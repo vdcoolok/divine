@@ -1,6 +1,4 @@
-import App from "./App.svelte";
-
-// Visible test: if this renders, JS is working
+// Visible test: if this renders, JS is working at all
 const testDiv = document.createElement("div");
 testDiv.textContent = "Divine JS is running";
 testDiv.style.cssText = "position:fixed;top:0;left:0;color:lime;font-family:monospace;z-index:99999;padding:10px;background:#000;";
@@ -17,16 +15,23 @@ window.addEventListener("unhandledrejection", (e) => {
   if (el) el.innerHTML = `<div style="color:red;padding:20px;font-family:monospace">Unhandled: ${String(e.reason)}</div>`;
 });
 
-const target = document.getElementById("app");
-console.log("Divine: mounting App, target found:", !!target);
-if (target) {
+// Load App dynamically so errors in App.svelte don't prevent this test from showing
+(async () => {
   try {
-    App({ target });
-    console.log("Divine: App mounted successfully");
+    const mod = await import("./App.svelte");
+    const App = mod.default;
+    const target = document.getElementById("app");
+    if (target) {
+      App({ target });
+      console.log("Divine: App mounted successfully");
+      testDiv.textContent = "Divine JS + App mounted OK";
+    }
   } catch (e) {
-    console.error("Divine: mount failed:", e);
-    target.innerHTML = `<div style="color:red;padding:20px;font-family:monospace">Mount failed: ${String(e)}</div>`;
+    console.error("Divine: failed to load App.svelte:", e);
+    const target = document.getElementById("app");
+    if (target) {
+      target.innerHTML = `<div style="color:red;padding:20px;font-family:monospace">App load failed: ${String(e)}</div>`;
+    }
+    testDiv.textContent = "Divine JS OK, App load FAILED";
   }
-} else {
-  console.error("Divine: #app mount target not found");
-}
+})();

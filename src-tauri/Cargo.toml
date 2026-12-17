@@ -3,11 +3,6 @@ name = "divine"
 version = "0.1.0"
 edition = "2024"
 
-[lib]
-crate-type = ["cdylib"]
-name = "divine"
-path = "src/lib.rs"
-
 [dependencies]
 tauri = { version = "2", features = ["tauri-runtime-wry"] }
 serde = { version = "1", features = ["derive"] }
