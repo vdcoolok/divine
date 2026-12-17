@@ -8,6 +8,7 @@ export type SpeedId = "slowed" | "normal" | "spedUp" | "nightcore";
 
 export interface AppState {
   isAuthenticated: boolean;
+  loginError: string;
   googleConnected: boolean;
   spotifyConnected: boolean;
   youtubeMusicConnected: boolean;
@@ -55,8 +56,34 @@ function normalizePath(value: string): string {
   return trimmed === "" || trimmed === "/index.html" ? "/login" : trimmed;
 }
 
+const GUEST_KEY = "divine.guest";
+
+export function hasRememberedGuest(): boolean {
+  try {
+    return typeof window !== "undefined" && window.localStorage.getItem(GUEST_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function rememberGuest(on: boolean) {
+  try {
+    if (typeof window === "undefined") return;
+    if (on) window.localStorage.setItem(GUEST_KEY, "1");
+    else window.localStorage.removeItem(GUEST_KEY);
+  } catch {}
+}
+
+function initialRoute(): string {
+  if (typeof window === "undefined") return "/login";
+  const path = normalizePath(window.location.pathname);
+  if (path !== "/login") return path;
+  return hasRememberedGuest() ? "/home" : "/login";
+}
+
 export const appState: AppState = {
   isAuthenticated: false,
+  loginError: "",
   googleConnected: false,
   spotifyConnected: false,
   youtubeMusicConnected: false,
@@ -68,7 +95,7 @@ export const appState: AppState = {
   youtubeMusicCookies: "",
   likedTrackIds: [],
 
-  route: typeof window !== "undefined" ? normalizePath(window.location.pathname) : "/login",
+  route: initialRoute(),
   reducedMotion: false,
   isLandscape: typeof window !== "undefined" && window.innerWidth > window.innerHeight,
 
@@ -207,6 +234,16 @@ export function setAuthStatus(status: AuthStatus) {
   appState.spotifyAccountName = status.spotify_account_name ?? "";
   appState.spotifyAccountThumbnail = status.spotify_account_thumbnail ?? "";
   appState.isAuthenticated = status.google_connected || status.spotify_connected;
+  if (appState.isAuthenticated) {
+    appState.loginError = "";
+    rememberGuest(false);
+  }
+  emit();
+}
+
+export function setLoginError(message: string) {
+  if (appState.loginError === message) return;
+  appState.loginError = message;
   emit();
 }
 

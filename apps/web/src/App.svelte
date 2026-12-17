@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { appState, setRoute, onStateChange, setPlaybackState, setLandscape, setAuthStatus, setLikedTrackIds, setShowMiniPlayer, setReducedMotion } from "./lib/state.ts";
+  import { appState, setRoute, onStateChange, setPlaybackState, setLandscape, setAuthStatus, setLoginError, setLikedTrackIds, setShowMiniPlayer, setReducedMotion } from "./lib/state.ts";
   import { getSettings, getAuthStatus, completeGoogleLogin, completeSpotifyLogin, onPlaybackState, getLikedTracks } from "./lib/api.ts";
   import { initPlayer, setVolumeLevel } from "./lib/player.ts";
   import { applyTheme } from "./lib/theme.ts";
@@ -13,8 +13,10 @@
 
   let route = $state(appState.route);
   let isAuthenticated = $state(appState.isAuthenticated);
+  let loginError = $state(appState.loginError);
   let reducedMotion = $state(appState.reducedMotion);
   let isLandscape = $state(appState.isLandscape);
+  let bootChecked = $state(appState.route !== "/login");
 
   function readViewport() {
     setLandscape(window.innerWidth > window.innerHeight);
@@ -26,6 +28,7 @@
     const sync = () => {
       route = appState.route;
       isAuthenticated = appState.isAuthenticated;
+      loginError = appState.loginError;
       reducedMotion = appState.reducedMotion;
       isLandscape = appState.isLandscape;
     };
@@ -68,10 +71,27 @@
 
   $effect(() => {
     let alive = true;
+    const done = (status?: any) => {
+      if (!alive) return;
+      if (status) {
+        setAuthStatus(status);
+        const connected = status.google_connected || status.spotify_connected;
+        if (connected && appState.route === "/login") {
+          navigate("/home");
+        }
+      }
+      bootChecked = true;
+    };
     getAuthStatus()
-      .then((status) => { if (alive) setAuthStatus(status); })
-      .catch(() => {});
-    return () => { alive = false; };
+      .then((status) => done(status))
+      .catch(() => done());
+    const timer = setTimeout(() => {
+      if (alive) bootChecked = true;
+    }, 1200);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
   });
 
   $effect(() => {
@@ -87,9 +107,16 @@
           return;
         }
         setAuthStatus(status);
+        setLoginError("");
         navigate("/home");
-      } catch (e) {
+      } catch (e: any) {
         console.error("Divine: login failed", e);
+        const message = typeof e === "string" ? e : e?.message ?? "Sign-in failed. Please try again.";
+        setLoginError(message);
+      } finally {
+        try {
+          (window as any).DivineNative?.finishLogin?.();
+        } catch {}
       }
     };
     (window as any).__divineAuth = handler;
@@ -129,6 +156,7 @@
 </script>
 
 <div class="app" class:landscape={isLandscape} data-reduced-motion={reducedMotion ? "on" : undefined}>
+  {#if bootChecked}
   {#if route === "/home" && !isLandscape}
     <header class="home-top">
       <button class="home-logo-btn" onclick={() => navigate("/home")} aria-label="Divine home">
@@ -147,7 +175,7 @@
     class:content-land={isLandscape && route !== "/login" && route !== "/player"}
   >
     {#if route === "/login"}
-      <LoginView onLogin={() => { navigate("/home"); }} />
+      <LoginView externalError={loginError} onLogin={() => { navigate("/home"); }} />
     {:else if route === "/home"}
       <HomeView />
     {:else if route === "/library"}
@@ -163,6 +191,7 @@
 
   {#if route !== "/login" && route !== "/player"}
     <Dock {route} />
+  {/if}
   {/if}
 </div>
 

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { appState, onStateChange, setAuthStatus, setShowMiniPlayer } from "../state.ts";
+  import { appState, onStateChange, setAuthStatus, setLoginError, setShowMiniPlayer } from "../state.ts";
   import {
     getSettings, setSetting, resetSettings, getAuthStatus, logout,
     syncProviders, getSyncState, getStorageInfo, clearCache,
@@ -55,6 +55,7 @@
   let spotifyAccountName = $state(appState.spotifyAccountName);
   let authBusy = $state("");
   let authError = $state("");
+  let loginError = $state(appState.loginError);
 
   let syncState = $state<SyncState | null>(null);
   let syncing = $state(false);
@@ -102,6 +103,7 @@
       youtubeMusicConnected = appState.youtubeMusicConnected;
       youtubeAccountName = appState.youtubeAccountName;
       spotifyAccountName = appState.spotifyAccountName;
+      loginError = appState.loginError;
     };
     syncAuth();
     const off = onStateChange(syncAuth);
@@ -182,6 +184,7 @@
 
   function connect(provider: "google" | "spotify") {
     authError = "";
+    setLoginError("");
     const native = (window as any).DivineNative;
     const fn = provider === "google" ? native?.loginGoogle : native?.loginSpotify;
     if (typeof fn !== "function") {
@@ -554,8 +557,8 @@
           </div>
         </div>
 
-        {#if authError}
-          <div class="banner error" role="alert">{authError}</div>
+        {#if authError || loginError}
+          <div class="banner error" role="alert">{authError || loginError}</div>
         {/if}
 
         <h3 class="group-title">Sync</h3>

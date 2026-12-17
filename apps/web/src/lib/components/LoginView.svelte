@@ -1,14 +1,15 @@
 <script lang="ts">
-  import { appState } from "../state.ts";
+  import { rememberGuest, setLoginError } from "../state.ts";
   import Icon from "./Icon.svelte";
 
-  let { onLogin = () => {} } = $props();
+  let { onLogin = () => {}, externalError = "" } = $props();
 
   let loading = $state(false);
   let error = $state("");
 
   async function signIn(provider: "google" | "spotify") {
     error = "";
+    setLoginError("");
     const native = (window as any).DivineNative;
     if (provider === "google" && typeof native?.loginGoogle === "function") {
       loading = true;
@@ -36,7 +37,8 @@
   }
 
   function continueAsGuest() {
-    appState.isAuthenticated = true;
+    setLoginError("");
+    rememberGuest(true);
     onLogin();
   }
 </script>
@@ -79,8 +81,8 @@
           <span class="provider-go" aria-hidden="true"><Icon name="chevron-right" size={18} /></span>
         </button>
 
-        {#if error}
-          <div class="error-msg" role="alert">{error}</div>
+        {#if error || externalError}
+          <div class="error-msg" role="alert">{error || externalError}</div>
         {/if}
 
         <div class="or-row" aria-hidden="true">
