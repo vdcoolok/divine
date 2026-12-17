@@ -1,11 +1,8 @@
-//! Tauri API bridge for Divine.
-//! Wraps `invoke` calls to Rust commands with typed payloads.
+// Tauri API bridge for Divine. Every wrapper maps to a real command in
+// src-tauri/src/commands.rs and mirrors the serialized Rust DTOs.
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { Track, Playlist, PlaybackState } from "../../crates-divine-core-types";
-
-// --- Types mirrored from Rust divine-core ---
 
 export type TrackSource = "local" | "spotify" | "youtube_music";
 
@@ -31,6 +28,22 @@ export interface DivinePlaylist {
   owner: string;
 }
 
+export interface DivineArtist {
+  id: string;
+  name: string;
+  thumbnail: string | null;
+  source: TrackSource;
+}
+
+export interface DivineAlbum {
+  id: string;
+  title: string;
+  artist: string;
+  year: number | null;
+  thumbnail: string | null;
+  source: TrackSource;
+}
+
 export interface PlaybackInfo {
   state: "playing" | "paused" | "stopped";
   track: DivineTrack | null;
@@ -38,9 +51,13 @@ export interface PlaybackInfo {
   position_ms: number;
 }
 
-export interface SettingPayload {
-  key: string;
-  value: unknown;
+export interface AuthStatus {
+  google_connected: boolean;
+  spotify_connected: boolean;
+  youtube_account_name: string | null;
+  youtube_account_thumbnail: string | null;
+  spotify_account_name: string | null;
+  spotify_account_thumbnail: string | null;
 }
 
 export interface SyncReport {
@@ -49,96 +66,197 @@ export interface SyncReport {
   spotify_playlists: number;
   youtube_music_tracks: number;
   youtube_music_playlists: number;
+  error?: string | null;
+}
+
+export interface SyncState {
+  status: string;
+  last_sync: string | null;
+  spotify_tracks: number;
+  spotify_playlists: number;
+  youtube_music_tracks: number;
+  youtube_music_playlists: number;
+}
+
+export interface StorageInfo {
+  bytes: number;
+  track_count: number;
+}
+
+export interface DivineSettings {
+  theme: string;
+  bg_blur: string;
+  reduced_motion: boolean;
+  show_lyrics: boolean;
+  show_mini_player: boolean;
+  compact_mode: boolean;
+  crossfade: number;
+  gapless: boolean;
+  normalize_volume: boolean;
+  default_volume: number;
+  auto_sync: boolean;
+  import_playlists: boolean;
+  download_quality: string;
+  auto_download: boolean;
+  last_sync: string | null;
 }
 
 // --- Settings ---
 
-export async function getSettings(): Promise<any> {
+export function getSettings(): Promise<DivineSettings> {
   return invoke("get_settings");
 }
 
-export async function setSetting(key: string, value: unknown): Promise<void> {
-  return invoke("set_setting", { payload: { key, value } as SettingPayload });
+export function setSetting(key: string, value: unknown): Promise<DivineSettings> {
+  return invoke("set_setting", { payload: { key, value } });
+}
+
+export function resetSettings(): Promise<DivineSettings> {
+  return invoke("reset_settings");
+}
+
+// --- Auth ---
+
+export function getAuthStatus(): Promise<AuthStatus> {
+  return invoke("get_auth_status");
+}
+
+export function completeGoogleLogin(
+  cookies: string,
+  visitorData?: string | null,
+  dataSyncId?: string | null,
+): Promise<AuthStatus> {
+  return invoke("complete_google_login", {
+    cookies,
+    visitorData: visitorData ?? null,
+    dataSyncId: dataSyncId ?? null,
+  });
+}
+
+export function completeSpotifyLogin(spDc: string, spKey?: string | null): Promise<AuthStatus> {
+  return invoke("complete_spotify_login", {
+    spDc,
+    spKey: spKey ?? null,
+  });
+}
+
+export function logout(provider?: "google" | "spotify"): Promise<AuthStatus> {
+  return invoke("logout", { provider: provider ?? null });
 }
 
 // --- Playback ---
 
-export async function playTrack(track: Partial<DivineTrack>): Promise<void> {
-  return invoke("play_track", {
-    payload: {
-      track_id: track.id ?? "",
-      title: track.title ?? "",
-      artist: track.artist ?? "",
-      album: track.album ?? "",
-      duration_ms: track.duration_ms ?? 0,
-      thumbnail: track.thumbnail ?? null,
-      source: track.source ?? "local",
-    },
-  });
+export interface PlayTrackPayload {
+  track_id: string;
+  title: string;
+  artist: string;
+  album: string;
+  duration_ms: number;
+  thumbnail: string | null;
+  source: TrackSource;
+  stream_url?: string | null;
 }
 
-export async function pauseTrack(): Promise<void> {
+export function playTrack(track: Partial<DivineTrack>): Promise<PlaybackInfo> {
+  const payload: PlayTrackPayload = {
+    track_id: track.id ?? "",
+    title: track.title ?? "",
+    artist: track.artist ?? "",
+    album: track.album ?? "",
+    duration_ms: track.duration_ms ?? 0,
+    thumbnail: track.thumbnail ?? null,
+    source: track.source ?? "youtube_music",
+    stream_url: track.stream_url ?? null,
+  };
+  return invoke("play_track", { payload });
+}
+
+export function pauseTrack(): Promise<PlaybackInfo> {
   return invoke("pause_track");
 }
 
-export async function resumeTrack(): Promise<void> {
+export function resumeTrack(): Promise<PlaybackInfo> {
   return invoke("resume_track");
 }
 
-export async function stopTrack(): Promise<void> {
+export function stopTrack(): Promise<PlaybackInfo> {
   return invoke("stop_track");
 }
 
-export async function getPlaybackState(): Promise<PlaybackInfo> {
+export function getPlaybackState(): Promise<PlaybackInfo> {
   return invoke("get_playback_state");
 }
 
-export async function setVolume(volume: number): Promise<void> {
+export function setVolume(volume: number): Promise<void> {
   return invoke("set_volume", { volume });
 }
 
-export async function seek(ms: number): Promise<void> {
+export function seek(ms: number): Promise<void> {
   return invoke("seek", { ms });
 }
 
 // --- Library / Search ---
 
-export async function searchTracks(query: string, limit = 50): Promise<DivineTrack[]> {
+export function searchTracks(query: string, limit = 50): Promise<DivineTrack[]> {
   return invoke("search_tracks", { query, limit });
 }
 
-export async function getLibrary(): Promise<DivineTrack[]> {
+export function getLibrary(): Promise<DivineTrack[]> {
   return invoke("get_library");
 }
 
-export async function getPlaylists(): Promise<DivinePlaylist[]> {
+export function getPlaylists(): Promise<DivinePlaylist[]> {
   return invoke("get_playlists");
 }
 
-export async function browse(): Promise<DivineTrack[]> {
+export function browse(): Promise<DivineTrack[]> {
   return invoke("browse");
 }
 
-// --- Providers ---
-
-export async function connectSpotify(clientId: string): Promise<void> {
-  return invoke("connect_spotify", { client_id: clientId });
+export function getPlaylistTracks(playlistId: string): Promise<DivineTrack[]> {
+  return invoke("get_playlist_tracks", { playlistId });
 }
 
-export async function connectYouTubeMusic(cookies: string): Promise<void> {
-  return invoke("connect_youtube_music", { cookies });
+export function importPlaylist(playlistId: string): Promise<DivinePlaylist> {
+  return invoke("import_playlist", { playlistId });
 }
 
-export async function importPlaylist(playlistId: string): Promise<DivinePlaylist> {
-  return invoke("import_playlist", { playlist_id: playlistId });
+export function getArtists(): Promise<DivineArtist[]> {
+  return invoke("get_artists");
 }
 
-export async function syncProviders(): Promise<string> {
+export function getAlbums(): Promise<DivineAlbum[]> {
+  return invoke("get_albums");
+}
+
+export function getRecentTracks(): Promise<DivineTrack[]> {
+  return invoke("get_recent_tracks");
+}
+
+export function getLikedTracks(): Promise<string[]> {
+  return invoke("get_liked_tracks");
+}
+
+export function setLiked(trackId: string, liked: boolean): Promise<void> {
+  return invoke("set_liked", { trackId, liked });
+}
+
+// --- Sync & storage ---
+
+export function syncProviders(): Promise<SyncReport> {
   return invoke("sync_providers");
 }
 
-export async function getSyncState(): Promise<string> {
+export function getSyncState(): Promise<SyncState> {
   return invoke("get_sync_state");
+}
+
+export function getStorageInfo(): Promise<StorageInfo> {
+  return invoke("get_storage_info");
+}
+
+export function clearCache(): Promise<StorageInfo> {
+  return invoke("clear_cache");
 }
 
 // --- Playback state listener ---

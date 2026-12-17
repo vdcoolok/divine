@@ -27,6 +27,24 @@ pub enum TrackSource {
     Local,
 }
 
+impl TrackSource {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            TrackSource::Spotify => "spotify",
+            TrackSource::YouTubeMusic => "youtube_music",
+            TrackSource::Local => "local",
+        }
+    }
+
+    pub fn from_str_loose(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "spotify" => TrackSource::Spotify,
+            "youtube_music" | "youtubemusic" | "youtube" => TrackSource::YouTubeMusic,
+            _ => TrackSource::Local,
+        }
+    }
+}
+
 /// A playlist.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Playlist {

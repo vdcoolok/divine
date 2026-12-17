@@ -1,10 +1,13 @@
-//! Settings management using Tauri Store.
+//! Settings management with JSON persistence.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Mutex;
 
 /// Application settings.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     pub theme: String,
     pub bg_blur: String,
@@ -14,16 +17,49 @@ pub struct Settings {
     pub spotify_refresh_token: Option<String>,
     pub youtube_music_cookies: Option<String>,
     pub last_sync: Option<String>,
+
+    pub show_lyrics: bool,
+    pub show_mini_player: bool,
+    pub compact_mode: bool,
+    pub crossfade: f64,
+    pub gapless: bool,
+    pub normalize_volume: bool,
+    pub default_volume: f64,
+    pub auto_sync: bool,
+    pub import_playlists: bool,
+    pub download_quality: String,
+    pub auto_download: bool,
 }
 
-impl Settings {
-    pub fn new() -> Self {
+impl Default for Settings {
+    fn default() -> Self {
         Self {
             theme: "dot".to_string(),
             bg_blur: "medium".to_string(),
             reduced_motion: false,
-            ..Default::default()
+            spotify_client_id: None,
+            spotify_access_token: None,
+            spotify_refresh_token: None,
+            youtube_music_cookies: None,
+            last_sync: None,
+            show_lyrics: true,
+            show_mini_player: true,
+            compact_mode: false,
+            crossfade: 0.0,
+            gapless: true,
+            normalize_volume: true,
+            default_volume: 80.0,
+            auto_sync: true,
+            import_playlists: true,
+            download_quality: "High (320kbps)".to_string(),
+            auto_download: false,
         }
+    }
+}
+
+impl Settings {
+    pub fn new() -> Self {
+        Self::default()
     }
 
     pub fn is_spotify_authenticated(&self) -> bool {
@@ -32,6 +68,154 @@ impl Settings {
 
     pub fn is_youtube_music_authenticated(&self) -> bool {
         self.youtube_music_cookies.is_some()
+    }
+
+    pub fn load(path: &std::path::Path) -> Self {
+        crate::auth::load_json::<Settings>(path)
+    }
+
+    pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
+        crate::auth::save_json(path, self)
+    }
+
+    /// Apply a key/value pair. Accepts both camelCase (frontend) and snake_case.
+    pub fn set(&mut self, key: &str, value: &serde_json::Value) -> bool {
+        let key_norm = key
+            .chars()
+            .filter(|c| *c != '_' && *c != '-')
+            .flat_map(|c| c.to_lowercase())
+            .collect::<String>();
+        match key_norm.as_str() {
+            "theme" => {
+                if let Some(v) = value.as_str() {
+                    self.theme = v.to_string();
+                    return true;
+                }
+            }
+            "bgblur" => {
+                if let Some(v) = value.as_str() {
+                    self.bg_blur = v.to_string();
+                    return true;
+                }
+            }
+            "reducedmotion" => {
+                if let Some(v) = value.as_bool() {
+                    self.reduced_motion = v;
+                    return true;
+                }
+            }
+            "showlyrics" => {
+                if let Some(v) = value.as_bool() {
+                    self.show_lyrics = v;
+                    return true;
+                }
+            }
+            "showminiplayer" => {
+                if let Some(v) = value.as_bool() {
+                    self.show_mini_player = v;
+                    return true;
+                }
+            }
+            "compactmode" => {
+                if let Some(v) = value.as_bool() {
+                    self.compact_mode = v;
+                    return true;
+                }
+            }
+            "crossfade" => {
+                if let Some(v) = value.as_f64() {
+                    self.crossfade = v.clamp(0.0, 12.0);
+                    return true;
+                }
+            }
+            "gapless" => {
+                if let Some(v) = value.as_bool() {
+                    self.gapless = v;
+                    return true;
+                }
+            }
+            "normalizevolume" => {
+                if let Some(v) = value.as_bool() {
+                    self.normalize_volume = v;
+                    return true;
+                }
+            }
+            "defaultvolume" => {
+                if let Some(v) = value.as_f64() {
+                    self.default_volume = v.clamp(0.0, 100.0);
+                    return true;
+                }
+            }
+            "autosync" => {
+                if let Some(v) = value.as_bool() {
+                    self.auto_sync = v;
+                    return true;
+                }
+            }
+            "importplaylists" => {
+                if let Some(v) = value.as_bool() {
+                    self.import_playlists = v;
+                    return true;
+                }
+            }
+            "downloadquality" => {
+                if let Some(v) = value.as_str() {
+                    self.download_quality = v.to_string();
+                    return true;
+                }
+            }
+            "autodownload" => {
+                if let Some(v) = value.as_bool() {
+                    self.auto_download = v;
+                    return true;
+                }
+            }
+            "spotifyclientid" => {
+                self.spotify_client_id = value.as_str().map(|s| s.to_string());
+                return true;
+            }
+            _ => {}
+        }
+        false
+    }
+}
+
+pub struct SettingsState {
+    inner: Mutex<Settings>,
+    path: PathBuf,
+}
+
+impl SettingsState {
+    pub fn open(path: PathBuf) -> Self {
+        let settings = Settings::load(&path);
+        Self {
+            inner: Mutex::new(settings),
+            path,
+        }
+    }
+
+    pub fn get(&self) -> Settings {
+        self.inner.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    pub fn set(&self, key: &str, value: &serde_json::Value) -> Result<Settings, String> {
+        let next = {
+            let mut guard = self.inner.lock().map_err(|e| e.to_string())?;
+            if !guard.set(key, value) {
+                return Err(format!("unknown setting: {key}"));
+            }
+            guard.clone()
+        };
+        next.save(&self.path).map_err(|e| e.to_string())?;
+        Ok(next)
+    }
+
+    pub fn reset(&self) -> Result<Settings, String> {
+        let next = Settings::new();
+        next.save(&self.path).map_err(|e| e.to_string())?;
+        let mut guard = self.inner.lock().map_err(|e| e.to_string())?;
+        *guard = next.clone();
+        Ok(next)
     }
 }
 
@@ -72,14 +256,23 @@ pub fn settings_to_map(settings: &Settings) -> HashMap<String, serde_json::Value
 }
 
 pub fn settings_from_map(map: &HashMap<String, serde_json::Value>) -> Settings {
-    Settings {
-        theme: map.get("theme").and_then(|v| v.as_str()).unwrap_or("dot").to_string(),
-        bg_blur: map.get("bg_blur").and_then(|v| v.as_str()).unwrap_or("medium").to_string(),
-        reduced_motion: map.get("reduced_motion").and_then(|v| v.as_bool()).unwrap_or(false),
-        spotify_client_id: map.get("spotify_client_id").and_then(|v| v.as_str()).map(|s| s.to_string()),
-        spotify_access_token: map.get("spotify_access_token").and_then(|v| v.as_str()).map(|s| s.to_string()),
-        spotify_refresh_token: map.get("spotify_refresh_token").and_then(|v| v.as_str()).map(|s| s.to_string()),
-        youtube_music_cookies: map.get("youtube_music_cookies").and_then(|v| v.as_str()).map(|s| s.to_string()),
-        last_sync: map.get("last_sync").and_then(|v| v.as_str()).map(|s| s.to_string()),
+    let mut s = Settings::new();
+    if let Some(v) = map.get("theme").and_then(|v| v.as_str()) {
+        s.theme = v.to_string();
     }
+    if let Some(v) = map.get("bg_blur").and_then(|v| v.as_str()) {
+        s.bg_blur = v.to_string();
+    }
+    if let Some(v) = map.get("reduced_motion").and_then(|v| v.as_bool()) {
+        s.reduced_motion = v;
+    }
+    s.spotify_client_id = map.get("spotify_client_id").and_then(|v| v.as_str()).map(|v| v.to_string());
+    s.spotify_access_token = map.get("spotify_access_token").and_then(|v| v.as_str()).map(|v| v.to_string());
+    s.spotify_refresh_token = map.get("spotify_refresh_token").and_then(|v| v.as_str()).map(|v| v.to_string());
+    s.youtube_music_cookies = map.get("youtube_music_cookies").and_then(|v| v.as_str()).map(|v| v.to_string());
+    s.last_sync = map.get("last_sync").and_then(|v| v.as_str()).map(|v| v.to_string());
+    for (k, v) in map {
+        s.set(k, v);
+    }
+    s
 }

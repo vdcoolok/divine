@@ -1,27 +1,28 @@
-//! App state for Divine using Svelte 5 runes.
-//! NOTE: $state() only works in .svelte files — this is a .ts file,
-//! so appState is a plain object. Components create their own $state()
-//! copies from appState values where needed.
+//! App state for Divine. Plain object mutated in place; views subscribe to
+//! `onStateChange` for the fields they care about.
 
-import type { DivineTrack, DivinePlaylist, PlaybackInfo } from "./api.ts";
+import type { AuthStatus, DivineTrack, DivinePlaylist, PlaybackInfo } from "./api.ts";
+
+export type RepeatMode = "off" | "all" | "one";
+export type SpeedId = "slowed" | "normal" | "spedUp" | "nightcore";
 
 export interface AppState {
-  // Auth
   isAuthenticated: boolean;
+  googleConnected: boolean;
   spotifyConnected: boolean;
   youtubeMusicConnected: boolean;
+  youtubeAccountName: string;
+  youtubeAccountThumbnail: string;
+  spotifyAccountName: string;
+  spotifyAccountThumbnail: string;
   spotifyClientId: string;
   youtubeMusicCookies: string;
+  likedTrackIds: string[];
 
-  // UI
   route: string;
-  themeId: "dot" | "pop" | "material" | "dark" | "light";
-  blur: "none" | "light" | "medium" | "heavy";
   reducedMotion: boolean;
-  sidebarOpen: boolean;
   isLandscape: boolean;
 
-  // Player
   isPlaying: boolean;
   currentTrack: DivineTrack | null;
   playbackState: "playing" | "paused" | "stopped";
@@ -29,34 +30,48 @@ export interface AppState {
   positionMs: number;
   durationMs: number;
 
-  // Library
   libraryTracks: DivineTrack[];
   playlists: DivinePlaylist[];
   searchQuery: string;
   searchResults: DivineTrack[];
   loading: boolean;
 
-  // Mini player
+  queue: DivineTrack[];
+  queueIndex: number;
+  shuffle: boolean;
+  repeat: RepeatMode;
+  recentTracks: DivineTrack[];
+
   showMiniPlayer: boolean;
+  speed: SpeedId;
+  fx8d: boolean;
+  eqGains: number[];
+  previousRoute: string;
+  openPlaylistId: string | null;
+}
+
+function normalizePath(value: string): string {
+  const trimmed = (value || "").replace(/\/+$/, "");
+  return trimmed === "" || trimmed === "/index.html" ? "/login" : trimmed;
 }
 
 export const appState: AppState = {
-  // Auth
   isAuthenticated: false,
+  googleConnected: false,
   spotifyConnected: false,
   youtubeMusicConnected: false,
+  youtubeAccountName: "",
+  youtubeAccountThumbnail: "",
+  spotifyAccountName: "",
+  spotifyAccountThumbnail: "",
   spotifyClientId: "",
   youtubeMusicCookies: "",
+  likedTrackIds: [],
 
-  // UI
-  route: "/home",
-  themeId: "dot",
-  blur: "medium",
+  route: typeof window !== "undefined" ? normalizePath(window.location.pathname) : "/login",
   reducedMotion: false,
-  sidebarOpen: false,
   isLandscape: typeof window !== "undefined" && window.innerWidth > window.innerHeight,
 
-  // Player
   isPlaying: false,
   currentTrack: null,
   playbackState: "stopped",
@@ -64,43 +79,238 @@ export const appState: AppState = {
   positionMs: 0,
   durationMs: 0,
 
-  // Library
   libraryTracks: [],
   playlists: [],
   searchQuery: "",
   searchResults: [],
   loading: false,
 
-  // Mini player
+  queue: [],
+  queueIndex: -1,
+  shuffle: false,
+  repeat: "off",
+  recentTracks: [],
+
   showMiniPlayer: true,
+  speed: "normal",
+  fx8d: false,
+  eqGains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  previousRoute: "/home",
+  openPlaylistId: null,
 };
 
+type Listener = () => void;
+const listeners = new Set<Listener>();
+
+export function onStateChange(fn: Listener): () => void {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+}
+
+function emit() {
+  for (const fn of listeners) fn();
+}
+
+function rememberRecent(track: DivineTrack) {
+  const rest = appState.recentTracks.filter((t) => t.id !== track.id);
+  appState.recentTracks = [track, ...rest].slice(0, 12);
+}
+
+function syncQueueForTrack(track: DivineTrack) {
+  const idx = appState.queue.findIndex((t) => t.id === track.id);
+  if (idx >= 0) {
+    appState.queueIndex = idx;
+  } else {
+    appState.queue = [...appState.queue, track];
+    appState.queueIndex = appState.queue.length - 1;
+  }
+}
+
 export function setRoute(path: string) {
+  if (appState.route === "/player" && path !== "/player") {
+    appState.previousRoute = path === "/login" ? "/home" : path;
+  }
+  if (typeof window !== "undefined") window.history.pushState({}, "", path);
   appState.route = path;
-  window.history.pushState({}, "", path);
+  emit();
+}
+
+export function updateProgress(positionMs: number, durationMs: number) {
+  appState.positionMs = positionMs;
+  appState.durationMs = durationMs;
+  emit();
+}
+
+export function setSpeedMode(speed: SpeedId) {
+  appState.speed = speed;
+  emit();
+}
+
+export function set8DMode(on: boolean) {
+  appState.fx8d = on;
+  emit();
+}
+
+export function setEqGainList(gains: number[]) {
+  appState.eqGains = gains.slice();
+  emit();
 }
 
 export function setLandscape(isLandscape: boolean) {
+  if (appState.isLandscape === isLandscape) return;
   appState.isLandscape = isLandscape;
+  emit();
 }
 
 export function setPlaying(playing: boolean) {
   appState.isPlaying = playing;
+  emit();
 }
 
 export function setCurrentTrack(track: DivineTrack | null) {
   appState.currentTrack = track;
-  appState.showMiniPlayer = track !== null;
+  if (track) {
+    rememberRecent(track);
+    syncQueueForTrack(track);
+  }
+  emit();
 }
 
 export function setPlaybackState(state: PlaybackInfo) {
+  const sameTrack = appState.currentTrack?.id === (state.track?.id ?? "");
   appState.playbackState = state.state;
   appState.currentTrack = state.track ?? null;
   appState.isPlaying = state.state === "playing";
   appState.volume = state.volume;
-  appState.positionMs = state.position_ms;
+  if (!sameTrack || state.state === "stopped") {
+    appState.positionMs = state.position_ms;
+    appState.durationMs = state.track?.duration_ms ?? 0;
+  }
+  if (state.track) {
+    rememberRecent(state.track);
+    syncQueueForTrack(state.track);
+  }
+  emit();
 }
 
-export function toggleSidebar() {
-  appState.sidebarOpen = !appState.sidebarOpen;
+export function setAuthenticated(value: boolean) {
+  appState.isAuthenticated = value;
+  emit();
+}
+
+export function setAuthStatus(status: AuthStatus) {
+  appState.googleConnected = status.google_connected;
+  appState.youtubeMusicConnected = status.google_connected;
+  appState.spotifyConnected = status.spotify_connected;
+  appState.youtubeAccountName = status.youtube_account_name ?? "";
+  appState.youtubeAccountThumbnail = status.youtube_account_thumbnail ?? "";
+  appState.spotifyAccountName = status.spotify_account_name ?? "";
+  appState.spotifyAccountThumbnail = status.spotify_account_thumbnail ?? "";
+  appState.isAuthenticated = status.google_connected || status.spotify_connected;
+  emit();
+}
+
+export function setReducedMotion(value: boolean) {
+  if (appState.reducedMotion === value) return;
+  appState.reducedMotion = value;
+  emit();
+}
+
+export function setShowMiniPlayer(value: boolean) {
+  appState.showMiniPlayer = value;
+  emit();
+}
+
+export function setLikedTrackIds(ids: string[]) {
+  appState.likedTrackIds = ids.slice();
+  emit();
+}
+
+export function toggleLikedTrackId(trackId: string, liked: boolean) {
+  const set = new Set(appState.likedTrackIds);
+  if (liked) set.add(trackId);
+  else set.delete(trackId);
+  appState.likedTrackIds = Array.from(set);
+  emit();
+}
+
+// --- Queue ---
+
+export function setQueue(tracks: DivineTrack[], startIndex = 0) {
+  appState.queue = tracks.slice();
+  appState.queueIndex = appState.queue.length
+    ? Math.max(0, Math.min(startIndex, appState.queue.length - 1))
+    : -1;
+  emit();
+}
+
+export function selectQueueIndex(index: number) {
+  if (index < 0 || index >= appState.queue.length) return;
+  appState.queueIndex = index;
+  emit();
+}
+
+export function setShuffle(on: boolean) {
+  appState.shuffle = on;
+  emit();
+}
+
+export function cycleRepeat() {
+  appState.repeat = appState.repeat === "off" ? "all" : appState.repeat === "all" ? "one" : "off";
+  emit();
+}
+
+export function nextQueueIndex(dir: 1 | -1): number | null {
+  const n = appState.queue.length;
+  if (n === 0) return null;
+  const cur = appState.queueIndex;
+  if (dir === 1 && appState.shuffle) {
+    if (n === 1) return 0;
+    let next = Math.floor(Math.random() * n);
+    if (next === cur) next = (next + 1) % n;
+    return next;
+  }
+  if (dir === 1) {
+    if (cur < 0) return 0;
+    if (cur < n - 1) return cur + 1;
+    return appState.repeat === "all" ? 0 : null;
+  }
+  if (cur <= 0) return appState.repeat === "all" ? n - 1 : null;
+  return cur - 1;
+}
+
+export function removeQueueIndex(index: number) {
+  if (index < 0 || index >= appState.queue.length) return;
+  appState.queue = appState.queue.filter((_, i) => i !== index);
+  if (index < appState.queueIndex) appState.queueIndex -= 1;
+  else if (index === appState.queueIndex) {
+    appState.queueIndex = Math.min(appState.queueIndex, appState.queue.length - 1);
+  }
+  if (appState.queue.length === 0) appState.queueIndex = -1;
+  emit();
+}
+
+export function moveQueueIndex(from: number, to: number) {
+  const n = appState.queue.length;
+  if (from < 0 || from >= n || to < 0 || to >= n || from === to) return;
+  const next = appState.queue.slice();
+  const [item] = next.splice(from, 1);
+  next.splice(to, 0, item);
+  appState.queue = next;
+  if (appState.queueIndex === from) appState.queueIndex = to;
+  else if (from < appState.queueIndex && to >= appState.queueIndex) appState.queueIndex -= 1;
+  else if (from > appState.queueIndex && to <= appState.queueIndex) appState.queueIndex += 1;
+  emit();
+}
+
+export function clearUpNext() {
+  const cur = appState.queueIndex;
+  if (cur < 0) {
+    appState.queue = [];
+    appState.queueIndex = -1;
+  } else {
+    appState.queue = [appState.queue[cur]];
+    appState.queueIndex = 0;
+  }
+  emit();
 }

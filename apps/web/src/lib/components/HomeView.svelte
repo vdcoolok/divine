@@ -1,45 +1,82 @@
 <script lang="ts">
-  import { appState, setRoute, setCurrentTrack, setPlaying } from "../state.ts";
-  import { browse, getPlaybackState, playTrack } from "../api.ts";
+  import { appState, onStateChange, setRoute } from "../state.ts";
+  import { browse, getPlaylists, getRecentTracks } from "../api.ts";
+  import { playNow } from "../player.ts";
+  import { openPlayer } from "../transition.ts";
+  import Icon from "./Icon.svelte";
 
-  let featured: any[] = [];
-  let recent: any[] = [];
-  let loading = false;
+  let featured: any[] = $state([]);
+  let playlists: any[] = $state([]);
+  let recent: any[] = $state([]);
+  let loading = $state(true);
+  let loadError = $state("");
+  let activeTrackId = $state<string | null>(null);
 
   $effect(() => {
-    loadHome();
+    let alive = true;
+    const syncLocal = () => {
+      activeTrackId = appState.currentTrack?.id ?? null;
+    };
+    syncLocal();
+    const off = onStateChange(syncLocal);
+    loadHome(() => alive);
+    return () => {
+      alive = false;
+      off();
+    };
   });
 
-  async function loadHome() {
+  async function loadHome(isAlive: () => boolean) {
     loading = true;
+    loadError = "";
     try {
-      const [browseTracks, playback] = await Promise.all([
+      const results = await Promise.allSettled([
         browse(),
-        getPlaybackState(),
+        getPlaylists(),
+        getRecentTracks(),
       ]);
-      featured = browseTracks.slice(0, 6);
-      if (playback.track) {
-        recent = [playback.track];
-        setPlaying(playback.state === "playing");
-        setCurrentTrack(playback.track);
+      if (!isAlive()) return;
+      const [browseRes, playlistsRes, recentRes] = results;
+      featured = browseRes.status === "fulfilled" ? (browseRes.value ?? []).slice(0, 12) : [];
+      playlists = playlistsRes.status === "fulfilled" ? (playlistsRes.value ?? []).slice(0, 8) : [];
+      const serverRecent = recentRes.status === "fulfilled" ? (recentRes.value ?? []) : [];
+      const merged = [...appState.recentTracks, ...serverRecent];
+      const seen = new Set<string>();
+      recent = merged.filter((t) => {
+        if (!t?.id || seen.has(t.id)) return false;
+        seen.add(t.id);
+        return true;
+      }).slice(0, 6);
+      if (browseRes.status === "rejected" && playlistsRes.status === "rejected") {
+        loadError = typeof browseRes.reason === "string"
+          ? browseRes.reason
+          : "Could not load music right now.";
       }
-    } catch (e) {
+    } catch (e: any) {
+      if (isAlive()) {
+        featured = [];
+        playlists = [];
+        loadError = e?.message ?? "Could not load music right now.";
+      }
     } finally {
-      loading = false;
+      if (isAlive()) loading = false;
     }
   }
 
-  function playTrackItem(track: any) {
-    playTrack(track).then(() => {
-      setCurrentTrack(track);
-      setPlaying(true);
-      appState.route = "/player";
-      window.history.pushState({}, "", "/player");
-    });
+  function playTrackItem(track: any, list: any[] = [], index = 0) {
+    if (!track) return;
+    const queueList = list.length > 0 ? list : [track];
+    playNow(track, queueList, Math.max(0, index)).catch(() => {});
+    openPlayer();
+  }
+
+  function openPlaylist(playlist: any) {
+    appState.openPlaylistId = playlist.id;
+    setRoute("/library");
   }
 
   function formatTime(ms: number) {
-    const totalSeconds = Math.floor(ms / 1000);
+    const totalSeconds = Math.floor((ms || 0) / 1000);
     const m = Math.floor(totalSeconds / 60);
     const s = totalSeconds % 60;
     return `${m}:${s.toString().padStart(2, "0")}`;
@@ -47,371 +84,226 @@
 </script>
 
 <div class="home-view">
-  <div class="home-header">
-    <h1>Home</h1>
-    <p>Welcome back to Divine</p>
-  </div>
-
   {#if loading}
-    <div class="loading">Loading your music...</div>
+    <div class="loading" aria-live="polite">Loading your music…</div>
   {:else}
-    <div class="hero">
-      <div class="hero-content">
-        <h2>Your music, your way</h2>
-        <p>Stream from Spotify, YouTube Music, and your local library — all in one player.</p>
-        <div class="hero-actions" style="margin-top: 16px; display: flex; gap: 10px;">
-          <button class="hero-btn primary" onclick={() => setRoute("/library")}>
-            <span class="action-icon">▣</span> Browse Library
-          </button>
-          <button class="hero-btn" onclick={() => setRoute("/player")}>
-            <span class="action-icon">♪</span> Open Player
+    <section class="section" style="--i: 0" aria-label="Featured">
+      <div class="section-header">
+        <h2 class="section-title">Featured</h2>
+        <button class="link-btn" onclick={() => setRoute("/library")}>
+          <span>Browse all</span>
+          <Icon name="chevron-right" size={15} />
+        </button>
+      </div>
+      {#if featured.length > 0}
+        <div class="track-grid">
+          {#each featured as track, i (track.id ?? i)}
+            <div
+              class="track-card"
+              class:playing={activeTrackId === track.id}
+              role="button"
+              tabindex="0"
+              aria-label={`Play ${track.title} by ${track.artist}`}
+              onclick={() => playTrackItem(track, featured, i)}
+              onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); playTrackItem(track, featured, i); } }}
+              style:--i={Math.min(i, 12)}
+            >
+              <div class="card-cover">
+                {#if track.thumbnail}
+                  <img class="cover-img" src={track.thumbnail} alt="" />
+                {:else}
+                  <div class="cover-placeholder"><Icon name="music" size={30} /></div>
+                {/if}
+                <button
+                  class="card-play"
+                  aria-label={`Play ${track.title}`}
+                  onclick={(e) => { e.stopPropagation(); playTrackItem(track, featured, i); }}
+                >
+                  <Icon name="play" size={16} />
+                </button>
+              </div>
+              <div class="card-info">
+                <div class="card-title">{track.title}</div>
+                <div class="card-artist">{track.artist}</div>
+              </div>
+            </div>
+          {/each}
+        </div>
+      {:else}
+        <div class="empty-state">
+          <div class="empty-icon"><Icon name="music" size={26} /></div>
+          <div class="empty-text">{loadError || "No featured tracks yet"}</div>
+          <div class="empty-hint">Search for a song or open Library to find music.</div>
+          <button class="empty-action" onclick={() => setRoute("/library")}>Open Library</button>
+        </div>
+      {/if}
+    </section>
+
+    {#if playlists.length > 0}
+      <section class="section" style="--i: 1" aria-label="Playlists">
+        <div class="section-header">
+          <h2 class="section-title">Playlists</h2>
+          <button class="link-btn" onclick={() => setRoute("/library")}>
+            <span>All playlists</span>
+            <Icon name="chevron-right" size={15} />
           </button>
         </div>
-      </div>
-      <div class="hero-vinyl">
-        <div class="vinyl-disc" style="border-color: var(--theme-accent, #6366f1);">
-          <div class="vinyl-label"></div>
+        <div class="playlist-scroll">
+          {#each playlists as playlist, i (playlist.id ?? i)}
+            <button
+              class="playlist-card"
+              aria-label={`Open playlist ${playlist.name}`}
+              onclick={() => openPlaylist(playlist)}
+              style:--i={i}
+            >
+              <span class="playlist-cover">
+                {#if playlist.thumbnail}
+                  <img src={playlist.thumbnail} alt="" draggable="false" />
+                {:else}
+                  <span class="cover-placeholder"><Icon name="library" size={26} /></span>
+                {/if}
+                <span class="playlist-count">{playlist.track_count} tracks</span>
+              </span>
+              <span class="playlist-name">{playlist.name}</span>
+              <span class="playlist-owner">{playlist.owner || "Playlist"}</span>
+            </button>
+          {/each}
         </div>
-      </div>
-    </div>
+      </section>
+    {/if}
 
-    <div class="section">
-      <div class="section-header">
-        <h3 class="section-title">Featured</h3>
-        <button class="view-all" onclick={() => setRoute("/library")}>Browse all →</button>
-      </div>
-      <div class="track-grid">
-        {#each featured as track, i}
-          <div
-            class="track-card"
-            role="button"
-            tabindex="0"
-            aria-label={`Play ${track.title} by ${track.artist}`}
-            onclick={() => playTrackItem(track)}
-            onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); playTrackItem(track); } }}
-            style:transition-delay={i * 60 + "ms"}
-          >
-            <div class="card-cover">
-              {#if track.thumbnail}
-                <img class="cover-img" src={track.thumbnail} alt="Cover" />
-              {:else}
-                <div class="cover-placeholder">⬡</div>
-              {/if}
-              <button class="card-play" onclick={(e) => { e.stopPropagation(); playTrackItem(track); }}>▶</button>
+    {#if recent.length > 0}
+      <section class="section" style="--i: 2" aria-label="Recently played">
+        <div class="section-header">
+          <h2 class="section-title">Recently Played</h2>
+        </div>
+        <div class="list-card">
+          {#each recent as track, i (track.id ?? i)}
+            <div
+              class="track-row"
+              role="button"
+              tabindex="0"
+              aria-label={`Play ${track.title} by ${track.artist}`}
+              onclick={() => playTrackItem(track, recent, i)}
+              onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); playTrackItem(track, recent, i); } }}
+              style:--i={i}
+            >
+              <span class="track-number">{String(i + 1).padStart(2, "0")}</span>
+              <div class="track-info">
+                <span class="track-title">{track.title}</span>
+                <span class="track-artist">{track.artist}</span>
+              </div>
+              <span class="track-duration">{formatTime(track.duration_ms)}</span>
+              <span class="row-play" aria-hidden="true"><Icon name="play" size={14} /></span>
             </div>
-            <div class="card-info">
-              <div class="card-title">{track.title}</div>
-              <div class="card-artist">{track.artist}</div>
-            </div>
-          </div>
-        {:else}
-          <div class="empty-state">
-            <div class="empty-icon">◆</div>
-            <div class="empty-text">No featured tracks yet</div>
-            <div class="empty-hint">Connect Spotify or YouTube Music to see featured content.</div>
-          </div>
-        {/each}
-      </div>
-    </div>
-
-    <div class="section">
-      <div class="section-header">
-        <h3 class="section-title">Recently Played</h3>
-      </div>
-      <div class="track-list">
-        {#each recent as track, i}
-          <div
-            class="track-row"
-            role="button"
-            tabindex="0"
-            aria-label={`Play ${track.title} by ${track.artist}`}
-            onclick={() => playTrackItem(track)}
-            onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); playTrackItem(track); } }}
-            style:transition-delay={i * 40 + "ms"}
-          >
-            <span class="track-number">{i + 1}</span>
-            <div class="track-info" onclick={(e) => { e.stopPropagation(); playTrackItem(track); }}>
-              <span class="track-title">{track.title}</span>
-              <span class="track-artist">{track.artist}</span>
-            </div>
-            <span class="track-duration">{formatTime(track.duration_ms)}</span>
-            <button class="track-play" onclick={(e) => { e.stopPropagation(); playTrackItem(track); }}>▶</button>
-          </div>
-        {:else}
-          <div class="track-row" style="justify-content: center; color: var(--theme-text-muted, #94a3b8);">
-            No recently played tracks. Start playing something!
-          </div>
-        {/each}
-      </div>
-    </div>
-
-    <div class="section">
-      <h3 class="section-title">Quick Actions</h3>
-      <div class="quick-actions">
-        <button class="action-btn primary" onclick={() => setRoute("/player")}>
-          <span class="action-icon">♪</span>
-          <span class="action-label">Open Player</span>
-        </button>
-        <button class="action-btn" onclick={() => setRoute("/library")}>
-          <span class="action-icon">▣</span>
-          <span class="action-label">Browse Library</span>
-        </button>
-        <button class="action-btn" onclick={() => setRoute("/settings")}>
-          <span class="action-icon">⚙</span>
-          <span class="action-label">Settings</span>
-        </button>
-      </div>
-    </div>
+          {/each}
+        </div>
+      </section>
+    {/if}
   {/if}
 </div>
 
 <style>
   .home-view {
-    padding: 24px;
-    overflow-y: auto;
-    height: calc(100vh - 56px - 72px);
+    padding: 4px 16px 220px;
+    max-width: 1040px;
+    margin: 0 auto;
   }
 
-  @media (orientation: landscape) and (min-width: 768px) {
-    .home-view {
-      height: calc(100vh - 56px);
-      padding: 32px 40px;
-    }
-  }
-
-  .home-header {
-    margin-bottom: 24px;
-  }
-
-  .home-header h1 {
-    font-size: 28px;
-    font-weight: 700;
-    margin: 0 0 4px 0;
-  }
-
-  .home-header p {
-    font-size: 15px;
-    color: var(--theme-text-muted, #94a3b8);
-    margin: 0;
-  }
-
-  .hero {
-    display: flex;
-    align-items: center;
-    gap: 32px;
-    margin-bottom: 32px;
-    padding: 32px;
-    background: var(--theme-surface, #1e293b);
-    border-radius: 20px;
-    border: 1px solid var(--theme-border, #334155);
-  }
-
-  .hero-content {
-    flex: 1;
-  }
-
-  .hero-content h2 {
-    font-size: 24px;
-    font-weight: 700;
-    margin: 0 0 8px 0;
-  }
-
-  .hero-content p {
-    font-size: 16px;
-    color: var(--theme-text-muted, #94a3b8);
-    margin: 0;
-  }
-
-  .hero-actions {
-    display: flex;
-    gap: 10px;
-  }
-
-  .hero-btn {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 10px 16px;
-    border-radius: var(--radius-md);
-    border: none;
-    font-size: 14px;
-    font-weight: 600;
-    cursor: pointer;
-    transition: background var(--dur-hover) var(--ease-hover), transform var(--dur-press) var(--ease-press), opacity var(--dur-hover) var(--ease-hover);
-    color: #ffffff;
-  }
-
-  .hero-btn.primary {
-    background: var(--theme-accent, #6366f1);
-  }
-
-  .hero-btn:not(.primary) {
-    background: var(--theme-surface, #1e293b);
-    border: 1px solid var(--theme-border, #334155);
-    color: var(--theme-text, #f8fafc);
-  }
-
-  .hero-btn:focus-visible {
-    outline: none;
-    box-shadow: var(--focus-ring);
-  }
-
-  .hero-btn:active {
-    transform: scale(0.96);
-  }
-
-  .hero-btn:hover {
-    opacity: 0.9;
-    transform: translateY(-1px);
-  }
-
-  @media (hover: none) {
-    .hero-btn:hover {
-      opacity: 1;
-      transform: translateY(0);
-    }
-  }
-
-  .action-icon {
-    font-size: 16px;
-  }
-
-  .hero-vinyl {
-    width: 140px;
-    height: 140px;
-    flex-shrink: 0;
-  }
-
-  .vinyl-disc {
-    width: 100%;
-    height: 100%;
-    border: 4px solid var(--theme-accent, #6366f1);
-    border-radius: 50%;
-    position: relative;
-    animation: spin 4s linear infinite;
-  }
-
-  .vinyl-label {
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%);
-    width: 40%;
-    height: 40%;
-    background: var(--theme-bg, #0f172a);
-    border-radius: 50%;
-    border: 2px solid var(--theme-accent, #6366f1);
-  }
-
-  @keyframes spin {
-    from { transform: rotate(0deg); }
-    to { transform: rotate(360deg); }
+  .loading {
+    padding: 48px 0;
+    text-align: center;
+    color: var(--text-2, #8c8c87);
+    font-size: 18px;
   }
 
   .section {
     margin-bottom: 24px;
+    animation: rise 460ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+    animation-delay: calc(var(--i, 0) * 65ms);
   }
 
   .section-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin-bottom: 16px;
+    margin-bottom: 10px;
+    padding: 0 4px;
   }
 
   .section-title {
-    font-size: 18px;
-    font-weight: 600;
+    font-size: 21px;
+    font-weight: 700;
     margin: 0;
+    line-height: 1.1;
   }
 
-  .view-all {
-    background: none;
+  .link-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    min-height: 44px;
+    padding: 0 6px;
     border: none;
-    color: var(--theme-accent, #6366f1);
-    font-size: 13px;
-    font-weight: 600;
+    background: transparent;
+    color: var(--accent-red, #ff453a);
+    font-size: 15px;
+    font-weight: 700;
     cursor: pointer;
-    padding: 4px 8px;
-    border-radius: var(--radius-sm);
-    transition: background var(--dur-hover) var(--ease-hover), color var(--dur-hover) var(--ease-hover);
+    border-radius: 10px;
+    transition: opacity 140ms ease;
   }
 
-  .view-all:focus-visible {
-    outline: none;
-    box-shadow: var(--focus-ring);
-  }
-
-  .view-all:active {
-    transform: scale(0.96);
-  }
-
-  .view-all:hover {
-    background: rgba(99, 102, 241, 0.1);
+  .link-btn:active {
+    opacity: 0.65;
   }
 
   .track-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
-    gap: 16px;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 12px;
   }
 
   .track-card {
-    background: var(--theme-surface, #1e293b);
-    border: 1px solid var(--theme-border, #334155);
-    border-radius: var(--radius-lg);
-    overflow: hidden;
-    cursor: pointer;
-    transition: border-color var(--dur-hover) var(--ease-hover), transform var(--dur-press) var(--ease-press), background var(--dur-hover) var(--ease-hover);
     display: flex;
     flex-direction: column;
-    animation: enter var(--dur-enter) var(--ease-enter) both;
-  }
-
-  .track-card:focus-visible {
-    outline: none;
-    box-shadow: var(--focus-ring);
-    border-color: var(--theme-accent, #6366f1);
+    padding: 10px;
+    border-radius: 18px;
+    background: var(--surface, #1a1a1a);
+    box-shadow: var(--shadow-up);
+    cursor: pointer;
+    animation: rise 380ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+    animation-delay: calc(var(--i, 0) * 45ms);
+    transition: transform 140ms cubic-bezier(0.2, 0, 0, 1), box-shadow 180ms ease;
   }
 
   .track-card:active {
-    transform: scale(0.98);
+    transform: scale(0.975);
+    box-shadow: var(--shadow-dn);
   }
 
-  .track-card:hover {
-    border-color: var(--theme-accent, #6366f1);
-    transform: translateY(-2px);
-    background: rgba(255, 255, 255, 0.03);
-  }
-
-  @media (hover: none) {
+  @media (hover: hover) and (pointer: fine) {
     .track-card:hover {
-      transform: translateY(0);
-      border-color: var(--theme-border, #334155);
-      background: var(--theme-surface, #1e293b);
+      transform: translateY(-2px);
     }
-    .track-card:active {
-      transform: scale(0.98);
-    }
-  }
-
-  @keyframes enter {
-    from { opacity: 0; transform: translateY(12px); }
-    to { opacity: 1; transform: translateY(0); }
   }
 
   .card-cover {
     position: relative;
     width: 100%;
-    height: 160px;
-    background: var(--theme-bg, #0f172a);
+    aspect-ratio: 1;
+    border-radius: 12px;
     overflow: hidden;
+    background: var(--recessed, #030303);
+    box-shadow: var(--shadow-dn);
+    margin-bottom: 10px;
   }
 
   .cover-img {
     width: 100%;
     height: 100%;
     object-fit: cover;
+    display: block;
   }
 
   .cover-placeholder {
@@ -420,257 +312,316 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    font-size: 40px;
-    color: var(--theme-text-muted, #94a3b8);
+    color: var(--text-2, #8c8c87);
   }
 
   .card-play {
     position: absolute;
-    bottom: 12px;
-    right: 12px;
-    width: var(--touch-target);
-    height: var(--touch-target);
-    border-radius: var(--radius-full);
-    background: var(--theme-accent, #6366f1);
-    color: #ffffff;
+    right: 8px;
+    bottom: 8px;
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
     border: none;
-    font-size: 14px;
-    cursor: pointer;
+    background: var(--accent, #f2f2ee);
+    color: var(--on-accent, #0a0a0a);
     display: flex;
     align-items: center;
     justify-content: center;
-    opacity: 0;
-    transform: translateY(10px);
-    transition: opacity var(--dur-hover) var(--ease-hover), transform var(--dur-hover) var(--ease-hover);
-  }
-
-  .track-card:hover .card-play {
-    opacity: 1;
-    transform: translateY(0);
-  }
-
-  .card-play:focus-visible {
-    outline: none;
-    box-shadow: var(--focus-ring);
+    cursor: pointer;
+    box-shadow: var(--shadow-knob);
+    transition: transform 120ms cubic-bezier(0.2, 0, 0, 1);
   }
 
   .card-play:active {
-    transform: translateY(0) scale(0.92);
+    transform: scale(0.88);
   }
 
   .card-info {
-    padding: 12px;
+    min-width: 0;
+    padding: 0 2px 2px;
   }
 
   .card-title {
-    font-size: 14px;
-    font-weight: 600;
-    margin: 0 0 4px 0;
+    font-size: 18px;
+    font-weight: 700;
+    line-height: 1.1;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
   .card-artist {
-    font-size: 12px;
-    color: var(--theme-text-muted, #94a3b8);
-    margin: 0;
+    font-size: 14px;
+    color: var(--text-2, #8c8c87);
+    line-height: 1.2;
+    margin-top: 2px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
-  .track-list {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
+  .list-card {
+    border-radius: 16px;
+    background: var(--surface, #1a1a1a);
+    box-shadow: var(--shadow-up);
+    padding: 4px;
+    overflow: hidden;
   }
 
   .track-row {
     display: flex;
     align-items: center;
-    gap: 12px;
-    padding: 12px 16px;
-    background: var(--theme-surface, #1e293b);
-    border-radius: var(--radius-md);
-    border: 1px solid var(--theme-border, #334155);
+    gap: 10px;
+    min-height: 56px;
+    padding: 6px 10px;
+    border-radius: 12px;
     cursor: pointer;
-    transition: background var(--dur-hover) var(--ease-hover), transform var(--dur-press) var(--ease-press);
-    animation: enter var(--dur-enter) var(--ease-enter) both;
-  }
-
-  .track-row:focus-visible {
-    outline: none;
-    box-shadow: var(--focus-ring);
-    border-color: var(--theme-accent, #6366f1);
+    animation: rise 340ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+    animation-delay: calc(var(--i, 0) * 35ms);
+    transition: background-color 140ms linear, transform 120ms cubic-bezier(0.2, 0, 0, 1);
   }
 
   .track-row:active {
-    transform: scale(0.98);
+    background: var(--recessed, #030303);
+    transform: scale(0.99);
   }
 
-  .track-row:hover {
-    background: rgba(255, 255, 255, 0.05);
-  }
-
-  @media (hover: none) {
+  @media (hover: hover) and (pointer: fine) {
     .track-row:hover {
-      background: var(--theme-surface, #1e293b);
-    }
-    .track-row:active {
-      transform: scale(0.98);
+      background: #202020;
     }
   }
 
   .track-number {
+    width: 26px;
+    flex-shrink: 0;
     font-size: 13px;
-    color: var(--theme-text-muted, #94a3b8);
+    color: var(--text-2, #8c8c87);
     font-variant-numeric: tabular-nums;
-    min-width: 24px;
   }
 
   .track-info {
     flex: 1;
     min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
   }
 
   .track-title {
-    display: block;
-    font-size: 14px;
-    font-weight: 600;
+    font-size: 18px;
+    font-weight: 700;
+    line-height: 1.1;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
   .track-artist {
-    display: block;
-    font-size: 12px;
-    color: var(--theme-text-muted, #94a3b8);
+    font-size: 14px;
+    color: var(--text-2, #8c8c87);
+    line-height: 1.15;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
   .track-duration {
-    font-size: 12px;
-    color: var(--theme-text-muted, #94a3b8);
+    font-size: 13px;
+    color: var(--text-2, #8c8c87);
     font-variant-numeric: tabular-nums;
-    min-width: 36px;
-    text-align: right;
+    flex-shrink: 0;
   }
 
-  .track-play {
-    width: var(--touch-target);
-    height: var(--touch-target);
-    border-radius: var(--radius-md);
-    border: none;
-    background: var(--theme-accent, #6366f1);
-    color: #ffffff;
-    font-size: 12px;
-    cursor: pointer;
+  .row-play {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    background: var(--recessed, #030303);
+    box-shadow: var(--shadow-dn);
+    color: var(--text, #f2f2ee);
     display: flex;
     align-items: center;
     justify-content: center;
-    opacity: 0;
-    transition: opacity var(--dur-hover) var(--ease-hover), transform var(--dur-press) var(--ease-press);
-  }
-
-  .track-row:hover .track-play {
-    opacity: 1;
-  }
-
-  .track-play:focus-visible {
-    outline: none;
-    box-shadow: var(--focus-ring);
-  }
-
-  .track-play:active {
-    transform: scale(0.92);
-  }
-
-  .quick-actions {
-    display: flex;
-    gap: 12px;
-  }
-
-  .action-btn {
-    flex: 1;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 10px;
-    padding: 14px;
-    border: none;
-    border-radius: var(--radius-md);
-    color: #ffffff;
-    font-size: 14px;
-    font-weight: 600;
-    cursor: pointer;
-    transition: opacity var(--dur-hover) var(--ease-hover), transform var(--dur-press) var(--ease-press);
-  }
-
-  .action-btn.primary {
-    background: var(--theme-accent, #6366f1);
-  }
-
-  .action-btn:not(.primary) {
-    background: var(--theme-surface, #1e293b);
-    border: 1px solid var(--theme-border, #334155);
-  }
-
-  .action-btn:focus-visible {
-    outline: none;
-    box-shadow: var(--focus-ring);
-  }
-
-  .action-btn:active {
-    transform: scale(0.96);
-  }
-
-  .action-btn:hover {
-    opacity: 0.85;
-  }
-
-  @media (hover: none) {
-    .action-btn:hover {
-      opacity: 1;
-    }
-  }
-
-  .loading {
-    display: flex;
-    justify-content: center;
-    padding: 60px;
-    color: var(--theme-text-muted, #94a3b8);
+    flex-shrink: 0;
   }
 
   .empty-state {
     display: flex;
     flex-direction: column;
     align-items: center;
-    justify-content: center;
-    padding: 40px;
-    color: var(--theme-text-muted, #94a3b8);
     text-align: center;
+    gap: 6px;
+    padding: 28px 20px;
+    border-radius: 18px;
+    background: var(--surface, #1a1a1a);
+    box-shadow: var(--shadow-up);
   }
 
   .empty-icon {
-    font-size: 48px;
-    margin-bottom: 12px;
-    opacity: 0.5;
+    width: 52px;
+    height: 52px;
+    border-radius: 26px;
+    background: var(--recessed, #030303);
+    box-shadow: var(--shadow-dn);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-2, #8c8c87);
+    margin-bottom: 4px;
   }
 
   .empty-text {
-    font-size: 16px;
-    font-weight: 600;
-    margin: 0 0 6px 0;
-    color: var(--theme-text, #f8fafc);
+    font-size: 18px;
+    font-weight: 700;
   }
 
   .empty-hint {
+    font-size: 14px;
+    color: var(--text-2, #8c8c87);
+    max-width: 280px;
+    line-height: 1.3;
+  }
+
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(10px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+
+  .empty-action {
+    margin-top: 8px;
+    min-height: 44px;
+    padding: 0 18px;
+    border: none;
+    border-radius: 22px;
+    background: var(--accent, #f2f2ee);
+    color: var(--on-accent, #0a0a0a);
+    font-size: 15px;
+    font-weight: 700;
+    cursor: pointer;
+    box-shadow: var(--shadow-knob);
+    transition: transform 120ms cubic-bezier(0.2, 0, 0, 1), background-color 160ms ease;
+  }
+
+  .empty-action:active {
+    transform: scale(0.96);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .empty-action:hover {
+      background: #ffffff;
+    }
+  }
+
+  .track-card.playing {
+    box-shadow: var(--shadow-up), 0 0 0 1px var(--accent-red, #ff453a);
+  }
+
+  .playlist-scroll {
+    display: flex;
+    gap: 12px;
+    overflow-x: auto;
+    padding: 2px 2px 6px;
+    margin: 0 -2px;
+    scrollbar-width: none;
+    scroll-snap-type: x proximity;
+  }
+
+  .playlist-scroll::-webkit-scrollbar {
+    display: none;
+  }
+
+  .playlist-card {
+    flex: 0 0 148px;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 3px;
+    padding: 10px;
+    border: none;
+    border-radius: 18px;
+    background: var(--surface, #1a1a1a);
+    box-shadow: var(--shadow-up);
+    color: var(--text, #f2f2ee);
+    text-align: left;
+    cursor: pointer;
+    scroll-snap-align: start;
+    animation: rise 380ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+    animation-delay: calc(var(--i, 0) * 45ms);
+    transition: transform 140ms cubic-bezier(0.2, 0, 0, 1), box-shadow 180ms ease;
+  }
+
+  .playlist-card:active {
+    transform: scale(0.975);
+    box-shadow: var(--shadow-dn);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .playlist-card:hover {
+      transform: translateY(-2px);
+    }
+  }
+
+  .playlist-cover {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 1;
+    border-radius: 12px;
+    overflow: hidden;
+    background: var(--recessed, #030303);
+    box-shadow: var(--shadow-dn);
+    margin-bottom: 8px;
+    display: block;
+  }
+
+  .playlist-cover img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .playlist-count {
+    position: absolute;
+    left: 6px;
+    bottom: 6px;
+    padding: 3px 7px;
+    border-radius: 9px;
+    background: rgba(0, 0, 0, 0.62);
+    color: var(--text, #f2f2ee);
+    font-size: 11px;
+    font-weight: 700;
+  }
+
+  .playlist-name {
+    font-size: 16px;
+    font-weight: 700;
+    line-height: 1.15;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .playlist-owner {
     font-size: 13px;
-    opacity: 0.7;
-    margin: 0;
+    color: var(--text-2, #8c8c87);
+    line-height: 1.2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  @media (min-width: 720px) {
+    .home-view {
+      padding: 10px 28px 220px;
+    }
   }
 </style>

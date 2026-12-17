@@ -1,9 +1,14 @@
-//! Two-way sync orchestration between Spotify and YouTube Music.
+//! Provider sync: pulls libraries and playlists from connected providers into
+//! the local SQLite cache.
 
 use crate::{Provider, spotify::Spotify, youtube_music::YouTubeMusic};
 use anyhow::Result;
+use divine_core::auth::AuthStore;
+use divine_core::db::Database;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
-/// Sync engine that mirrors tracks and playlists between providers.
+/// Sync engine that mirrors tracks and playlists between providers and DB.
 pub struct Sync {
     spotify: Option<Spotify>,
     youtube_music: Option<YouTubeMusic>,
@@ -17,6 +22,19 @@ impl Sync {
         }
     }
 
+    /// Build a sync engine for whichever providers are currently authenticated.
+    pub fn from_auth(auth: Arc<AuthStore>) -> Self {
+        let snapshot = auth.snapshot();
+        let mut engine = Self::new();
+        if snapshot.spotify_connected() {
+            engine.spotify = Some(Spotify::new(auth.clone()));
+        }
+        if snapshot.youtube_connected() {
+            engine.youtube_music = Some(YouTubeMusic::new(auth));
+        }
+        engine
+    }
+
     pub fn with_spotify(mut self, spotify: Spotify) -> Self {
         self.spotify = Some(spotify);
         self
@@ -27,25 +45,57 @@ impl Sync {
         self
     }
 
-    /// Run a full sync: pull from both providers and merge.
-    pub fn sync(&self) -> Result<SyncReport> {
+    /// Fetch from both providers and write tracks and playlists into the cache.
+    pub fn sync_into(&self, db: &Database) -> Result<SyncReport> {
         let mut report = SyncReport::default();
+        let mut errors: Vec<String> = Vec::new();
 
         if let Some(sp) = &self.spotify {
-            let sp_tracks = sp.get_library()?;
-            report.spotify_tracks = sp_tracks.len();
-            report.spotify_playlists = sp.get_playlists()?.len() as u32;
-            // Merge Spotify tracks into local library
-            // (handled by Tauri commands calling the DB)
+            match sp.get_library() {
+                Ok(tracks) => {
+                    for track in &tracks {
+                        let _ = db.insert_track(track);
+                    }
+                    report.spotify_tracks = tracks.len();
+                }
+                Err(e) => errors.push(format!("Spotify library: {e}")),
+            }
+            match sp.get_playlists() {
+                Ok(playlists) => {
+                    for playlist in &playlists {
+                        let _ = db.insert_playlist(playlist);
+                    }
+                    report.spotify_playlists = playlists.len() as u32;
+                }
+                Err(e) => errors.push(format!("Spotify playlists: {e}")),
+            }
         }
 
         if let Some(yt) = &self.youtube_music {
-            let yt_tracks = yt.get_library()?;
-            report.youtube_music_tracks = yt_tracks.len();
-            report.youtube_music_playlists = yt.get_playlists()?.len() as u32;
+            match yt.get_library() {
+                Ok(tracks) => {
+                    for track in &tracks {
+                        let _ = db.insert_track(track);
+                    }
+                    report.youtube_music_tracks = tracks.len();
+                }
+                Err(e) => errors.push(format!("YouTube Music library: {e}")),
+            }
+            match yt.get_playlists() {
+                Ok(playlists) => {
+                    for playlist in &playlists {
+                        let _ = db.insert_playlist(playlist);
+                    }
+                    report.youtube_music_playlists = playlists.len() as u32;
+                }
+                Err(e) => errors.push(format!("YouTube Music playlists: {e}")),
+            }
         }
 
-        report.success = true;
+        if !errors.is_empty() {
+            report.error = Some(errors.join("; "));
+        }
+        report.success = report.error.is_none();
         Ok(report)
     }
 
@@ -54,11 +104,13 @@ impl Sync {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct SyncReport {
     pub success: bool,
     pub spotify_tracks: usize,
     pub spotify_playlists: u32,
     pub youtube_music_tracks: usize,
     pub youtube_music_playlists: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }

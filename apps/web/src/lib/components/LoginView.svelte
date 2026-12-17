@@ -1,385 +1,260 @@
 <script lang="ts">
   import { appState } from "../state.ts";
-  import { connectSpotify, connectYouTubeMusic } from "../api.ts";
+  import Icon from "./Icon.svelte";
 
   let { onLogin = () => {} } = $props();
 
-  let spotifyClientId = $state("");
-  let ytCookies = $state("");
   let loading = $state(false);
-  let spotifyError = $state("");
-  let ytError = $state("");
+  let error = $state("");
 
-  const SPOTIFY_AUTH_URL = "https://accounts.spotify.com/authorize";
-  const SPOTIFY_CLIENT_ID = ""; // User enters their own
-  const SPOTIFY_REDIRECT_URI = "http://localhost:5173/callback";
-  const SPOTIFY_SCOPES = [
-    "user-read-private",
-    "user-read-email",
-    "user-library-read",
-    "playlist-read-private",
-    "playlist-read-collaborative",
-    "user-top-read",
-    "user-read-recently-played",
-  ].join(" ");
-
-  async function handleSpotifyLogin() {
-    if (!spotifyClientId.trim()) {
-      spotifyError = "Please enter your Spotify Client ID";
+  async function signIn(provider: "google" | "spotify") {
+    error = "";
+    const native = (window as any).DivineNative;
+    if (provider === "google" && typeof native?.loginGoogle === "function") {
+      loading = true;
+      try {
+        native.loginGoogle();
+      } catch (e: any) {
+        error = e?.message ?? "Could not open Google sign-in";
+      } finally {
+        loading = false;
+      }
       return;
     }
-    loading = true;
-    spotifyError = "";
-    try {
-      await connectSpotify(spotifyClientId.trim());
-      appState.spotifyConnected = true;
-      appState.isAuthenticated = true;
-      appState.spotifyClientId = spotifyClientId.trim();
-      onLogin();
-    } catch (e: any) {
-      spotifyError = e.message ?? "Spotify connection failed";
-    } finally {
-      loading = false;
-    }
-  }
-
-  async function handleYTMusicLogin() {
-    if (!ytCookies.trim()) {
-      ytError = "Please paste your YouTube Music cookies";
+    if (provider === "spotify" && typeof native?.loginSpotify === "function") {
+      loading = true;
+      try {
+        native.loginSpotify();
+      } catch (e: any) {
+        error = e?.message ?? "Could not open Spotify sign-in";
+      } finally {
+        loading = false;
+      }
       return;
     }
-    loading = true;
-    ytError = "";
-    try {
-      await connectYouTubeMusic(ytCookies.trim());
-      appState.youtubeMusicConnected = true;
-      appState.isAuthenticated = true;
-      appState.youtubeMusicCookies = ytCookies.trim();
-      onLogin();
-    } catch (e: any) {
-      ytError = e.message ?? "YouTube Music connection failed";
-    } finally {
-      loading = false;
-    }
+    error = "Sign-in is available in the Divine Android app.";
   }
 
-  function openSpotifyOAuth() {
-    const params = new URLSearchParams({
-      client_id: spotifyClientId.trim(),
-      response_type: "token",
-      redirect_uri: SPOTIFY_REDIRECT_URI,
-      scope: SPOTIFY_SCOPES,
-    });
-    const url = `${SPOTIFY_AUTH_URL}?${params}`;
-    window.open(url, "spotify-oauth", "width=500,height=600");
+  function continueAsGuest() {
+    appState.isAuthenticated = true;
+    onLogin();
   }
 </script>
 
 <div class="login-view">
-  <div class="login-card">
-    <div class="login-header">
-      <div class="logo">⬡</div>
-      <h1>Divine</h1>
-      <p class="subtitle">Connect your music to get started</p>
-    </div>
+  <div class="login-inner">
+    <header class="welcome-head" style="--i: 0">
+      <h1>Welcome to Divine</h1>
+      <p class="subtitle">Your music, playlists, and songs in one place.</p>
+    </header>
 
-    <div class="login-options">
-      <button class="login-btn spotify" onclick={handleSpotifyLogin} disabled={loading}>
-        <span class="btn-icon">◆</span>
-        {#if loading}Connecting...{:else}Connect Spotify{/if}
+    <div class="auth-actions" style="--i: 1">
+      <button class="provider-btn primary" onclick={() => signIn("google")} disabled={loading}>
+        <Icon name="google" size={20} />
+        <span>Continue with Google</span>
       </button>
 
-      <button class="login-btn youtube" onclick={handleYTMusicLogin} disabled={loading}>
-        <span class="btn-icon">▶</span>
-        {#if loading}Connecting...{:else}Connect YouTube Music{/if}
+      <button class="provider-btn surface" onclick={() => signIn("spotify")} disabled={loading}>
+        <Icon name="spotify" size={20} />
+        <span>Continue with Spotify</span>
+      </button>
+
+      {#if error}
+        <div class="error-msg" role="alert">{error}</div>
+      {/if}
+
+      <div class="or-row" aria-hidden="true">
+        <span class="or-line"></span>
+        <span class="or-text">or</span>
+        <span class="or-line"></span>
+      </div>
+
+      <button class="guest-btn" onclick={continueAsGuest} disabled={loading}>
+        Continue as guest
       </button>
     </div>
 
-    {#if spotifyError}
-      <div class="error-msg">{spotifyError}</div>
-    {/if}
-    {#if ytError}
-      <div class="error-msg">{ytError}</div>
-    {/if}
-
-    <div class="spotify-setup">
-      <h3>Spotify Setup</h3>
-      <p class="setup-hint">
-        Get your Client ID from the <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">Spotify Developer Dashboard</a>.
-      </p>
-      <input
-        type="text"
-        placeholder="Spotify Client ID"
-        bind:value={spotifyClientId}
-        class="client-id-input"
-      />
-      <button class="oauth-btn" onclick={openSpotifyOAuth} disabled={!spotifyClientId.trim() || loading}>
-        Open Spotify OAuth
-      </button>
-      <p class="setup-hint">
-        OAuth flow opens in a popup. After authorizing, your playlists and liked songs will be available in Library.
-      </p>
-    </div>
-
-    <div class="yt-setup" style="margin-top: 20px;">
-      <h3>YouTube Music Setup</h3>
-      <p class="setup-hint">
-        Export your YouTube Music cookies (use a browser extension like "Get cookies.txt") and paste them below.
-      </p>
-      <textarea
-        placeholder="Paste cookies.txt content here..."
-        bind:value={ytCookies}
-        class="cookies-input"
-      ></textarea>
-      <p class="setup-hint">
-        Cookie-based auth lets you browse your YouTube Music library without OAuth.
-      </p>
-    </div>
-
-    <div class="footer-note">
-      Divine supports Spotify, YouTube Music, and local files.<br/>
-      Create your own music universe.
-    </div>
+    <p class="footer-note" style="--i: 2">Spotify, YouTube Music, and local songs.</p>
   </div>
 </div>
 
 <style>
   .login-view {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    height: 100vh;
-    background: var(--theme-bg, #0f172a);
-    padding: 24px;
+    height: 100%;
+    overflow-y: auto;
+    background: var(--bg, #0a0a0a);
+    padding: calc(28px + env(safe-area-inset-top, 0px)) 18px calc(40px + env(safe-area-inset-bottom, 0px));
+    scrollbar-width: none;
   }
 
-  .login-card {
+  .login-view::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+
+  .login-inner {
     width: 100%;
-    max-width: 420px;
-    padding: 40px 24px;
+    max-width: 430px;
+    margin: 0 auto;
+    padding-bottom: 16px;
   }
 
-  .login-header {
-    text-align: center;
-    margin-bottom: 40px;
+  .welcome-head {
+    margin: 4px 0 22px;
+    animation: rise 460ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+    animation-delay: calc(var(--i) * 55ms);
   }
 
-  .logo {
-    font-size: 48px;
-    margin-bottom: 12px;
-  }
-
-  .login-header h1 {
-    font-size: 32px;
+  .welcome-head h1 {
+    margin: 0 0 8px;
+    font-size: clamp(34px, 9vw, 44px);
     font-weight: 700;
-    margin: 0 0 8px 0;
-    letter-spacing: -0.5px;
+    line-height: 1.02;
+    letter-spacing: 0.4px;
   }
 
   .subtitle {
-    font-size: 16px;
-    color: var(--theme-text-muted, #94a3b8);
     margin: 0;
+    font-size: 16px;
+    line-height: 1.3;
+    color: var(--text-2, #8c8c87);
   }
 
-  .login-options {
+  .auth-actions {
     display: flex;
     flex-direction: column;
-    gap: 12px;
-    margin-bottom: 32px;
+    gap: 10px;
+    animation: rise 540ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+    animation-delay: calc(var(--i) * 55ms);
   }
 
-  .login-btn {
+  .provider-btn {
+    position: relative;
     display: flex;
     align-items: center;
-    justify-content: center;
+    justify-content: flex-start;
     gap: 10px;
-    padding: 14px 20px;
+    width: 100%;
+    min-height: 54px;
+    padding: 0 18px;
     border: none;
-    border-radius: var(--radius-lg);
-    font-size: 15px;
-    font-weight: 600;
+    border-radius: 27px;
+    font-size: 18px;
+    font-weight: 700;
     cursor: pointer;
-    transition: background var(--dur-hover) var(--ease-hover), transform var(--dur-press) var(--ease-press), opacity var(--dur-hover) var(--ease-hover);
-    min-height: var(--touch-target);
+    transition:
+      transform 120ms cubic-bezier(0.2, 0, 0, 1),
+      background-color 180ms ease,
+      box-shadow 180ms ease,
+      opacity 160ms ease;
   }
 
-  .login-btn.spotify {
-    background: #1db954;
-    color: #ffffff;
+  .provider-btn.primary {
+    background: var(--accent, #f2f2ee);
+    color: var(--on-accent, #0a0a0a);
+    box-shadow: var(--shadow-knob);
   }
 
-  .login-btn.spotify:focus-visible {
-    outline: none;
-    box-shadow: var(--focus-ring);
+  .provider-btn.surface {
+    background: var(--surface, #1a1a1a);
+    color: var(--text, #f2f2ee);
+    box-shadow: var(--shadow-up);
   }
 
-  .login-btn.spotify:active:not(:disabled) {
-    transform: scale(0.96);
+  .provider-btn:active:not(:disabled) {
+    transform: scale(0.97);
   }
 
-  .login-btn.spotify:hover:not(:disabled) {
-    background: #1ed760;
-    transform: translateY(-1px);
+  .provider-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
   }
 
-  .login-btn.youtube {
-    background: #ff0000;
-    color: #ffffff;
-  }
-
-  .login-btn.youtube:focus-visible {
-    outline: none;
-    box-shadow: var(--focus-ring);
-  }
-
-  .login-btn.youtube:active:not(:disabled) {
-    transform: scale(0.96);
-  }
-
-  .login-btn.youtube:hover:not(:disabled) {
-    background: #ff4444;
-    transform: translateY(-1px);
-  }
-
-  .login-btn:disabled {
-    opacity: 0.6;
-    cursor: not-allowed;
-  }
-
-  @media (hover: none) {
-    .login-btn.spotify:hover:not(:disabled) {
-      transform: translateY(0);
+  @media (hover: hover) and (pointer: fine) {
+    .provider-btn.primary:hover:not(:disabled) {
+      background: #ffffff;
     }
-    .login-btn.youtube:hover:not(:disabled) {
-      transform: translateY(0);
+    .provider-btn.surface:hover:not(:disabled) {
+      background: #212121;
     }
-  }
-
-  .btn-icon {
-    font-size: 20px;
   }
 
   .error-msg {
-    margin-bottom: 16px;
     padding: 10px 14px;
-    background: rgba(239, 68, 68, 0.15);
-    border: 1px solid rgba(239, 68, 68, 0.3);
-    border-radius: 8px;
-    color: #fca5a5;
-    font-size: 13px;
-  }
-
-  .spotify-setup, .yt-setup {
-    background: rgba(255, 255, 255, 0.04);
-    border: 1px solid var(--theme-border, #334155);
     border-radius: 12px;
-    padding: 16px;
-    margin-bottom: 20px;
-  }
-
-  .spotify-setup h3, .yt-setup h3 {
-    margin: 0 0 10px 0;
+    background: var(--recessed, #030303);
+    box-shadow: var(--shadow-dn);
+    color: var(--accent-red, #ff453a);
     font-size: 14px;
-    font-weight: 600;
+    font-weight: 700;
   }
 
-  .setup-hint {
-    font-size: 12px;
-    color: var(--theme-text-muted, #94a3b8);
-    margin: 0 0 10px 0;
-    line-height: 1.5;
+  .or-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 4px 2px;
   }
 
-  .setup-hint a {
-    color: var(--theme-accent, #6366f1);
-    text-decoration: none;
+  .or-line {
+    flex: 1;
+    height: 1px;
+    background: var(--border, #262626);
   }
 
-  .setup-hint a:hover {
-    text-decoration: underline;
+  .or-text {
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 1.4px;
+    text-transform: uppercase;
+    color: var(--text-2, #8c8c87);
   }
 
-  .client-id-input {
-    width: 100%;
-    padding: 10px 12px;
-    border-radius: var(--radius-md);
-    border: 1px solid var(--theme-border, #334155);
-    background: var(--theme-bg, #0f172a);
-    color: var(--theme-text, #f8fafc);
-    font-size: 14px;
-    margin-bottom: 10px;
-    outline: none;
-    min-height: var(--touch-target);
-    transition: border-color var(--dur-hover) var(--ease-hover), box-shadow var(--dur-hover) var(--ease-hover);
-  }
-
-  .client-id-input:focus {
-    outline: none;
-    box-shadow: var(--focus-ring);
-    border-color: var(--theme-accent, #6366f1);
-  }
-
-  .oauth-btn {
-    width: 100%;
-    padding: 10px;
-    border-radius: var(--radius-md);
-    border: 1px solid var(--theme-accent, #6366f1);
+  .guest-btn {
+    min-height: 48px;
+    border: none;
+    border-radius: 24px;
     background: transparent;
-    color: var(--theme-accent, #6366f1);
-    font-size: 13px;
-    font-weight: 600;
+    color: var(--text, #f2f2ee);
+    font-size: 16px;
+    font-weight: 700;
     cursor: pointer;
-    transition: background var(--dur-hover) var(--ease-hover), color var(--dur-hover) var(--ease-hover), border-color var(--dur-hover) var(--ease-hover), transform var(--dur-press) var(--ease-press);
-    min-height: var(--touch-target);
+    transition: transform 120ms cubic-bezier(0.2, 0, 0, 1), color 160ms ease, opacity 140ms ease;
   }
 
-  .oauth-btn:focus-visible {
-    outline: none;
-    box-shadow: var(--focus-ring);
+  .guest-btn:active:not(:disabled) {
+    transform: scale(0.97);
+    color: var(--accent-red, #ff453a);
   }
 
-  .oauth-btn:active:not(:disabled) {
-    transform: scale(0.96);
-  }
-
-  .oauth-btn:hover:not(:disabled) {
-    background: var(--theme-accent, #6366f1);
-    color: #ffffff;
-  }
-
-  .oauth-btn:disabled {
+  .guest-btn:disabled {
     opacity: 0.5;
-    cursor: not-allowed;
   }
 
-  .cookies-input {
-    width: 100%;
-    min-height: 80px;
-    padding: 10px 12px;
-    border-radius: var(--radius-md);
-    border: 1px solid var(--theme-border, #334155);
-    background: var(--theme-bg, #0f172a);
-    color: var(--theme-text, #f8fafc);
-    font-size: 13px;
-    font-family: inherit;
-    resize: vertical;
-    margin-bottom: 10px;
-    outline: none;
-    transition: border-color var(--dur-hover) var(--ease-hover), box-shadow var(--dur-hover) var(--ease-hover);
-  }
-
-  .cookies-input:focus {
-    outline: none;
-    box-shadow: var(--focus-ring);
-    border-color: var(--theme-accent, #6366f1);
+  @media (hover: hover) and (pointer: fine) {
+    .guest-btn:hover:not(:disabled) {
+      color: var(--accent-red, #ff453a);
+    }
   }
 
   .footer-note {
+    margin: 22px 0 0;
     text-align: center;
-    font-size: 12px;
-    opacity: 0.6;
-    line-height: 1.6;
-    margin-top: 8px;
+    font-size: 13px;
+    color: var(--text-2, #8c8c87);
+    animation: rise 560ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+    animation-delay: calc(var(--i) * 55ms);
+  }
+
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(14px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
   }
 </style>

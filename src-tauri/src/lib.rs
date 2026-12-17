@@ -1,3 +1,70 @@
-#[cfg(mobile)]
-#[tauri::mobile_entry_point]
-fn init() {}
+//! Divine library entry point. Shared by the desktop binary (`main.rs`) and
+//! the Android JNI entry (`#[tauri::mobile_entry_point]`).
+
+use divine_core::auth::AuthStore;
+use divine_core::db::Database;
+use divine_core::settings::SettingsState;
+use std::sync::{Arc, Mutex};
+use tauri::Manager;
+
+mod commands;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_store::Builder::new().build())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_shell::init())
+        .setup(|app| {
+            let data_dir = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&data_dir)?;
+
+            let db = Database::open_at(data_dir.join("library.db"))
+                .expect("failed to open database");
+            app.manage(db);
+
+            app.manage(SettingsState::open(data_dir.join("settings.json")));
+
+            let auth = Arc::new(AuthStore::open(data_dir.join("auth.json")));
+            app.manage(auth);
+
+            app.manage(commands::AudioPlayerState {
+                player: Arc::new(Mutex::new(divine_audio::player::Player::new())),
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_settings,
+            commands::set_setting,
+            commands::reset_settings,
+            commands::get_auth_status,
+            commands::complete_google_login,
+            commands::complete_spotify_login,
+            commands::logout,
+            commands::play_track,
+            commands::pause_track,
+            commands::resume_track,
+            commands::stop_track,
+            commands::get_playback_state,
+            commands::set_volume,
+            commands::seek,
+            commands::search_tracks,
+            commands::get_library,
+            commands::get_playlists,
+            commands::browse,
+            commands::get_playlist_tracks,
+            commands::import_playlist,
+            commands::get_artists,
+            commands::get_albums,
+            commands::get_recent_tracks,
+            commands::get_liked_tracks,
+            commands::set_liked,
+            commands::sync_providers,
+            commands::get_sync_state,
+            commands::get_storage_info,
+            commands::clear_cache,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

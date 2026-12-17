@@ -42,7 +42,11 @@ impl Provider for Local {
     }
 
     fn get_track_url(&self, track_id: &str) -> Result<String> {
-        Ok(track_id.to_string())
+        let path = track_id.strip_prefix("local:").unwrap_or(track_id).trim();
+        if path.is_empty() {
+            anyhow::bail!("missing local track path");
+        }
+        Ok(format!("file://{path}"))
     }
 
     fn get_library(&self) -> Result<Vec<Track>> {
@@ -80,18 +84,27 @@ impl Local {
     }
 
     fn metadata_from_path(&self, path: &std::path::Path) -> Result<Track> {
-        // Use symphonia to read metadata
-        let _ = path;
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Untitled")
+            .trim();
+        let (artist, title) = match stem.split_once(" - ") {
+            Some((a, t)) if !a.trim().is_empty() && !t.trim().is_empty() => {
+                (a.trim().to_string(), t.trim().to_string())
+            }
+            _ => (String::new(), stem.to_string()),
+        };
         Ok(Track {
             id: format!("local:{}", path.display()),
-            title: path.file_stem().and_then(|s| s.to_str()).unwrap_or("unknown").to_string(),
-            artist: "Unknown Artist".to_string(),
-            album: "Unknown Album".to_string(),
+            title,
+            artist,
+            album: String::new(),
             duration_ms: 0,
             thumbnail: None,
             color: None,
             source: TrackSource::Local,
-            stream_url: Some(path.to_string_lossy().to_string()),
+            stream_url: Some(format!("file://{}", path.to_string_lossy())),
         })
     }
 }

@@ -2,6 +2,7 @@
 
 pub mod models;
 pub mod db;
+pub mod auth;
 pub mod settings;
 pub mod sync;
 
