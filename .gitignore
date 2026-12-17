@@ -1,0 +1,32 @@
+# Rust
+target/
+**/*.rs.bak
+Cargo.lock.old
+
+# Tauri
+src-tauri/gen/
+*.app
+*.dmg
+
+# Svelte / Vite
+apps/web/node_modules/
+apps/web/.svelte-kit/
+apps/web/build/
+apps/web/.env
+apps/web/.env.local
+apps/web/.env.*.local
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Env
+.env
+.env.local
+*.log
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
