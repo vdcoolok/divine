@@ -3,11 +3,17 @@ name = "divine"
 version = "0.1.0"
 edition = "2024"
 
+[lib]
+crate-type = ["cdylib"]
+name = "divine"
+path = "src/lib.rs"
+
 [dependencies]
 tauri = { version = "2", features = ["tauri-runtime-wry"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
+openssl-sys = { version = "0.9" }
 tauri-plugin-store = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
@@ -17,4 +23,4 @@ divine-audio = { path = "../crates/divine-audio" }
 divine-providers = { path = "../crates/divine-providers" }
 
 [build-dependencies]
-tauri-build = { version = "2" }
+tauri-build = { version = "2", features = [] }

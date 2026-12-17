@@ -709,6 +709,7 @@ dependencies = [
  "divine-audio",
  "divine-core",
  "divine-providers",
+ "openssl-sys",
  "serde",
  "serde_json",
  "tauri",
