@@ -5,6 +5,87 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct TrackPlayStat {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub thumbnail: Option<String>,
+    pub duration_ms: i64,
+    pub plays: u64,
+    pub listened_ms: i64,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ArtistPlayStat {
+    pub name: String,
+    pub plays: u64,
+    pub listened_ms: i64,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DailyPlayStat {
+    pub date: String,
+    pub plays: u64,
+    pub listened_ms: i64,
+    pub top_track_id: Option<String>,
+    pub top_title: Option<String>,
+    pub top_artist: Option<String>,
+    pub top_thumbnail: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct RecentPlay {
+    pub track_id: String,
+    pub title: String,
+    pub artist: String,
+    pub thumbnail: Option<String>,
+    pub played_at: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct LibraryTotals {
+    pub tracks: u64,
+    pub playlists: u64,
+    pub albums: u64,
+    pub artists: u64,
+    pub liked: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ListeningStats {
+    pub total_plays: u64,
+    pub unique_tracks: u64,
+    pub listened_ms: i64,
+    pub first_played_at: Option<String>,
+    pub last_played_at: Option<String>,
+    pub library: LibraryTotals,
+    pub top_tracks: Vec<TrackPlayStat>,
+    pub top_artists: Vec<ArtistPlayStat>,
+    pub daily: Vec<DailyPlayStat>,
+    pub hourly: Vec<u64>,
+    pub weekday: Vec<u64>,
+    pub recent: Vec<RecentPlay>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DayEvent {
+    pub track_id: String,
+    pub title: String,
+    pub artist: String,
+    pub played_at: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DayDetail {
+    pub date: String,
+    pub plays: u64,
+    pub listened_ms: i64,
+    pub tracks: Vec<TrackPlayStat>,
+    pub events: Vec<DayEvent>,
+}
+
 #[derive(Clone)]
 pub struct Database {
     conn: Arc<Mutex<Connection>>,
@@ -369,6 +450,391 @@ impl Database {
         let mut stmt = conn.prepare("SELECT track_id FROM liked_tracks ORDER BY liked_at DESC")?;
         let rows = stmt.query_map([], |row| row.get(0))?;
         rows.collect()
+    }
+
+
+    pub fn listening_stats(&self) -> rusqlite::Result<ListeningStats> {
+        let conn = self.conn.lock().unwrap();
+        let total_plays: u64 = conn.query_row("SELECT COUNT(*) FROM play_history", [], |r| r.get(0))?;
+        let unique_tracks: u64 = conn.query_row(
+            "SELECT COUNT(DISTINCT track_id) FROM play_history",
+            [],
+            |r| r.get(0),
+        )?;
+        let listened_ms: i64 = conn.query_row(
+            "SELECT COALESCE(SUM(COALESCE(t.duration_ms, 0)), 0)
+             FROM play_history h LEFT JOIN tracks t ON t.id = h.track_id",
+            [],
+            |r| r.get(0),
+        )?;
+        let first_played_at: Option<String> = conn.query_row(
+            "SELECT MIN(played_at) FROM play_history",
+            [],
+            |r| r.get(0),
+        )?;
+        let last_played_at: Option<String> = conn.query_row(
+            "SELECT MAX(played_at) FROM play_history",
+            [],
+            |r| r.get(0),
+        )?;
+
+        let library = LibraryTotals {
+            tracks: conn.query_row("SELECT COUNT(*) FROM tracks", [], |r| r.get(0))?,
+            playlists: conn.query_row("SELECT COUNT(*) FROM playlists", [], |r| r.get(0))?,
+            albums: conn.query_row("SELECT COUNT(*) FROM albums", [], |r| r.get(0))?,
+            artists: conn.query_row("SELECT COUNT(*) FROM artists", [], |r| r.get(0))?,
+            liked: conn.query_row("SELECT COUNT(*) FROM liked_tracks", [], |r| r.get(0))?,
+        };
+
+        let mut top_tracks = Vec::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT h.track_id,
+                        MAX(COALESCE(t.title, 'Unknown')),
+                        MAX(COALESCE(t.artist, 'Unknown')),
+                        MAX(t.thumbnail),
+                        COALESCE(MAX(t.duration_ms), 0),
+                        COUNT(*) AS plays,
+                        COALESCE(MAX(t.duration_ms), 0) * COUNT(*)
+                 FROM play_history h
+                 LEFT JOIN tracks t ON t.id = h.track_id
+                 GROUP BY h.track_id
+                 ORDER BY plays DESC, MAX(h.played_at) DESC
+                 LIMIT 20",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok(TrackPlayStat {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    artist: r.get(2)?,
+                    thumbnail: r.get(3)?,
+                    duration_ms: r.get(4)?,
+                    plays: r.get(5)?,
+                    listened_ms: r.get(6)?,
+                })
+            })?;
+            for row in rows {
+                top_tracks.push(row?);
+            }
+        }
+
+        let mut top_artists = Vec::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT MAX(COALESCE(t.artist, 'Unknown')) AS artist,
+                        COUNT(*) AS plays,
+                        COALESCE(SUM(COALESCE(t.duration_ms, 0)), 0) AS listened
+                 FROM play_history h
+                 LEFT JOIN tracks t ON t.id = h.track_id
+                 GROUP BY COALESCE(t.artist, 'Unknown')
+                 ORDER BY plays DESC
+                 LIMIT 15",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok(ArtistPlayStat {
+                    name: r.get(0)?,
+                    plays: r.get(1)?,
+                    listened_ms: r.get(2)?,
+                })
+            })?;
+            for row in rows {
+                top_artists.push(row?);
+            }
+        }
+
+        let mut top_by_day: std::collections::HashMap<String, TrackPlayStat> =
+            std::collections::HashMap::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT substr(h.played_at, 1, 10) AS day,
+                        h.track_id,
+                        MAX(COALESCE(t.title, 'Unknown')),
+                        MAX(COALESCE(t.artist, 'Unknown')),
+                        MAX(t.thumbnail),
+                        COALESCE(MAX(t.duration_ms), 0),
+                        COUNT(*) AS plays
+                 FROM play_history h
+                 LEFT JOIN tracks t ON t.id = h.track_id
+                 GROUP BY day, h.track_id
+                 ORDER BY day DESC, plays DESC, MAX(h.id) DESC",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    TrackPlayStat {
+                        id: r.get(1)?,
+                        title: r.get(2)?,
+                        artist: r.get(3)?,
+                        thumbnail: r.get(4)?,
+                        duration_ms: r.get(5)?,
+                        plays: r.get(6)?,
+                        listened_ms: 0,
+                    },
+                ))
+            })?;
+            for row in rows {
+                let (day, stat) = row?;
+                top_by_day.entry(day).or_insert(stat);
+            }
+        }
+
+        let mut daily = Vec::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT substr(h.played_at, 1, 10) AS day,
+                        COUNT(*) AS plays,
+                        COALESCE(SUM(COALESCE(t.duration_ms, 0)), 0) AS listened
+                 FROM play_history h
+                 LEFT JOIN tracks t ON t.id = h.track_id
+                 GROUP BY day
+                 ORDER BY day DESC
+                 LIMIT 400",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, u64>(1)?, r.get::<_, i64>(2)?))
+            })?;
+            for row in rows {
+                let (date, plays, listened_ms) = row?;
+                let top = top_by_day.get(&date);
+                daily.push(DailyPlayStat {
+                    date,
+                    plays,
+                    listened_ms,
+                    top_track_id: top.map(|t| t.id.clone()),
+                    top_title: top.map(|t| t.title.clone()),
+                    top_artist: top.map(|t| t.artist.clone()),
+                    top_thumbnail: top.and_then(|t| t.thumbnail.clone()),
+                });
+            }
+            daily.reverse();
+        }
+
+        let mut hourly = vec![0u64; 24];
+        {
+            let mut stmt = conn.prepare(
+                "SELECT CAST(substr(played_at, 12, 2) AS INTEGER) AS hr, COUNT(*)
+                 FROM play_history
+                 WHERE length(played_at) >= 13
+                 GROUP BY hr",
+            )?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, u64>(1)?)))?;
+            for row in rows {
+                let (hr, count) = row?;
+                if (0..24).contains(&hr) {
+                    hourly[hr as usize] = count;
+                }
+            }
+        }
+
+        let mut weekday = vec![0u64; 7];
+        for day in &daily {
+            if let Ok(date) = chrono::NaiveDate::parse_from_str(&day.date, "%Y-%m-%d") {
+                use chrono::Datelike;
+                let idx = date.weekday().num_days_from_monday() as usize;
+                weekday[idx] += day.plays;
+            }
+        }
+
+        let mut recent = Vec::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT h.track_id,
+                        COALESCE(t.title, 'Unknown'),
+                        COALESCE(t.artist, 'Unknown'),
+                        t.thumbnail,
+                        h.played_at
+                 FROM play_history h
+                 LEFT JOIN tracks t ON t.id = h.track_id
+                 ORDER BY h.id DESC
+                 LIMIT 40",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok(RecentPlay {
+                    track_id: r.get(0)?,
+                    title: r.get(1)?,
+                    artist: r.get(2)?,
+                    thumbnail: r.get(3)?,
+                    played_at: r.get(4)?,
+                })
+            })?;
+            for row in rows {
+                recent.push(row?);
+            }
+        }
+
+        Ok(ListeningStats {
+            total_plays,
+            unique_tracks,
+            listened_ms,
+            first_played_at,
+            last_played_at,
+            library,
+            top_tracks,
+            top_artists,
+            daily,
+            hourly,
+            weekday,
+            recent,
+        })
+    }
+
+    pub fn day_detail(&self, date: &str) -> rusqlite::Result<DayDetail> {
+        let conn = self.conn.lock().unwrap();
+        let plays: u64 = conn.query_row(
+            "SELECT COUNT(*) FROM play_history WHERE substr(played_at, 1, 10) = ?1",
+            params![date],
+            |r| r.get(0),
+        )?;
+        let listened_ms: i64 = conn.query_row(
+            "SELECT COALESCE(SUM(COALESCE(t.duration_ms, 0)), 0)
+             FROM play_history h LEFT JOIN tracks t ON t.id = h.track_id
+             WHERE substr(h.played_at, 1, 10) = ?1",
+            params![date],
+            |r| r.get(0),
+        )?;
+        let mut tracks = Vec::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT h.track_id,
+                        MAX(COALESCE(t.title, 'Unknown')),
+                        MAX(COALESCE(t.artist, 'Unknown')),
+                        MAX(t.thumbnail),
+                        COALESCE(MAX(t.duration_ms), 0),
+                        COUNT(*) AS plays,
+                        COALESCE(MAX(t.duration_ms), 0) * COUNT(*)
+                 FROM play_history h
+                 LEFT JOIN tracks t ON t.id = h.track_id
+                 WHERE substr(h.played_at, 1, 10) = ?1
+                 GROUP BY h.track_id
+                 ORDER BY plays DESC, MAX(h.id) DESC",
+            )?;
+            let rows = stmt.query_map(params![date], |r| {
+                Ok(TrackPlayStat {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    artist: r.get(2)?,
+                    thumbnail: r.get(3)?,
+                    duration_ms: r.get(4)?,
+                    plays: r.get(5)?,
+                    listened_ms: r.get(6)?,
+                })
+            })?;
+            for row in rows {
+                tracks.push(row?);
+            }
+        }
+        let mut events = Vec::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT h.track_id,
+                        COALESCE(t.title, 'Unknown'),
+                        COALESCE(t.artist, 'Unknown'),
+                        h.played_at
+                 FROM play_history h
+                 LEFT JOIN tracks t ON t.id = h.track_id
+                 WHERE substr(h.played_at, 1, 10) = ?1
+                 ORDER BY h.id DESC
+                 LIMIT 300",
+            )?;
+            let rows = stmt.query_map(params![date], |r| {
+                Ok(DayEvent {
+                    track_id: r.get(0)?,
+                    title: r.get(1)?,
+                    artist: r.get(2)?,
+                    played_at: r.get(3)?,
+                })
+            })?;
+            for row in rows {
+                events.push(row?);
+            }
+        }
+        Ok(DayDetail {
+            date: date.to_string(),
+            plays,
+            listened_ms,
+            tracks,
+            events,
+        })
+    }
+
+    pub fn playlist_track_count(&self, playlist_id: &str) -> rusqlite::Result<u32> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT COUNT(*) FROM playlist_tracks WHERE playlist_id = ?1",
+            params![playlist_id],
+            |r| r.get(0),
+        )
+    }
+
+    pub fn get_playlist_tracks_range(
+        &self,
+        playlist_id: &str,
+        offset: u32,
+        limit: u32,
+    ) -> rusqlite::Result<Vec<Track>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT t.id, t.title, t.artist, t.album, t.duration_ms, t.thumbnail, t.color, t.source, t.stream_url
+             FROM playlist_tracks pt
+             JOIN tracks t ON t.id = pt.track_id
+             WHERE pt.playlist_id = ?1
+             ORDER BY pt.position ASC
+             LIMIT ?2 OFFSET ?3",
+        )?;
+        let rows = stmt.query_map(params![playlist_id, limit, offset], Self::row_to_track)?;
+        rows.collect()
+    }
+
+    pub fn append_playlist_tracks(
+        &self,
+        playlist_id: &str,
+        tracks: &[Track],
+    ) -> rusqlite::Result<u32> {
+        let mut conn = self.conn.lock().unwrap();
+        let existing: Vec<String> = {
+            let mut stmt = conn.prepare(
+                "SELECT track_id FROM playlist_tracks WHERE playlist_id = ?1",
+            )?;
+            let rows = stmt.query_map(params![playlist_id], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<Vec<String>>>()?
+        };
+        let mut known: std::collections::HashSet<String> = existing.into_iter().collect();
+        let mut next_pos: u32 = conn.query_row(
+            "SELECT COALESCE(MAX(position) + 1, 0) FROM playlist_tracks WHERE playlist_id = ?1",
+            params![playlist_id],
+            |r| r.get(0),
+        )?;
+        let tx = conn.transaction()?;
+        let mut added = 0u32;
+        for track in tracks {
+            if !known.insert(track.id.clone()) {
+                continue;
+            }
+            tx.execute(
+                "INSERT OR REPLACE INTO tracks (id, title, artist, album, duration_ms, thumbnail, color, source, stream_url, added_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    track.id,
+                    track.title,
+                    track.artist,
+                    track.album,
+                    track.duration_ms,
+                    track.thumbnail,
+                    track.color,
+                    source_str(&track.source),
+                    track.stream_url,
+                    crate::models::now().to_rfc3339(),
+                ],
+            )?;
+            tx.execute(
+                "INSERT OR REPLACE INTO playlist_tracks (playlist_id, track_id, position) VALUES (?1, ?2, ?3)",
+                params![playlist_id, track.id, next_pos],
+            )?;
+            next_pos += 1;
+            added += 1;
+        }
+        tx.commit()?;
+        Ok(added)
     }
 
     pub fn get_sync_state(&self, key: &str) -> rusqlite::Result<Option<String>> {

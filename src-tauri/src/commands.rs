@@ -1,7 +1,10 @@
 //! Tauri commands bridging Rust core/audio/providers to the Svelte frontend.
 
 use divine_core::{
-    auth::{AuthState, AuthStore},
+    auth::{
+        has_complete_youtube_login_cookies, has_youtube_login_cookie, normalize_auth_value,
+        normalize_data_sync_id, AuthState, AuthStore,
+    },
     db::Database,
     models::{Album, Artist, PlaybackState, Playlist, Track, TrackSource},
     settings::{Settings, SettingsState},
@@ -16,6 +19,31 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, State};
+
+fn dlog(tag: &str, msg: &str) {
+    #[cfg(target_os = "android")]
+    {
+        use std::ffi::CString;
+        unsafe extern "C" {
+            fn __android_log_write(prio: i32, tag: *const std::ffi::c_char, text: *const std::ffi::c_char) -> i32;
+        }
+        if let (Ok(t), Ok(m)) = (CString::new(tag), CString::new(msg)) {
+            unsafe {
+                __android_log_write(4, t.as_ptr(), m.as_ptr());
+            }
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        eprintln!("[{tag}] {msg}");
+    }
+}
+
+macro_rules! dlog {
+    ($tag:expr, $($arg:tt)*) => {
+        dlog($tag, &format!($($arg)*))
+    };
+}
 
 /// App state: the audio player lives here (shared across commands).
 pub struct AudioPlayerState {
@@ -79,6 +107,8 @@ pub struct AuthStatus {
     pub google_connected: bool,
     pub spotify_connected: bool,
     pub youtube_account_name: Option<String>,
+    pub youtube_account_email: Option<String>,
+    pub youtube_account_channel_handle: Option<String>,
     pub youtube_account_thumbnail: Option<String>,
     pub spotify_account_name: Option<String>,
     pub spotify_account_thumbnail: Option<String>,
@@ -86,9 +116,11 @@ pub struct AuthStatus {
 
 fn auth_status_of(snapshot: &AuthState) -> AuthStatus {
     AuthStatus {
-        google_connected: snapshot.youtube_connected(),
+        google_connected: snapshot.google_connected(),
         spotify_connected: snapshot.spotify_connected(),
-        youtube_account_name: snapshot.youtube_account_name.clone(),
+        youtube_account_name: snapshot.youtube_display_name(),
+        youtube_account_email: snapshot.youtube_account_email.clone(),
+        youtube_account_channel_handle: snapshot.youtube_account_channel_handle.clone(),
         youtube_account_thumbnail: snapshot.youtube_account_thumbnail.clone(),
         spotify_account_name: snapshot.spotify_account_name.clone(),
         spotify_account_thumbnail: snapshot.spotify_account_thumbnail.clone(),
@@ -151,67 +183,65 @@ pub fn reset_settings(settings: State<'_, SettingsState>) -> Result<Settings, St
 
 // --- Auth ---
 
-fn cookie_has(cookies: &str, name: &str) -> bool {
-    cookies.split(';').any(|part| {
-        let mut kv = part.trim().splitn(2, '=');
-        let k = kv.next().unwrap_or("").trim();
-        let v = kv.next().unwrap_or("").trim();
-        k == name && !v.is_empty()
-    })
-}
-
 #[tauri::command]
-pub fn get_auth_status(auth: State<'_, Arc<AuthStore>>) -> AuthStatus {
-    auth_status_of(&auth.snapshot())
+pub async fn get_auth_status(auth: State<'_, Arc<AuthStore>>) -> Result<AuthStatus, String> {
+    Ok(auth_status_of(&auth.snapshot()))
 }
 
 #[tauri::command]
 pub async fn complete_google_login(
     auth: State<'_, Arc<AuthStore>>,
-    cookies: String,
+    cookie: String,
     visitor_data: Option<String>,
     data_sync_id: Option<String>,
 ) -> Result<AuthStatus, String> {
     let store = auth.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let cookies = cookies.trim().to_string();
-        let has_login = cookie_has(&cookies, "LOGIN_INFO");
-        let has_sapisid = cookie_has(&cookies, "SAPISID")
-            || cookie_has(&cookies, "__Secure-3PAPISID")
-            || cookie_has(&cookies, "__Secure-1PAPISID");
-        if cookies.is_empty() || !has_login || !has_sapisid {
-            return Err("Google login did not return YouTube Music session cookies.".to_string());
+        let normalized_cookie = cookie.trim().to_string();
+        if !has_youtube_login_cookie(Some(&normalized_cookie)) {
+            return Err("YouTube login cookie is missing".to_string());
         }
-        let previous = store.snapshot();
-        store.update(|s| {
-            s.youtube_cookies = Some(cookies.clone());
-            s.youtube_visitor_data = visitor_data
-                .clone()
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty());
-            s.youtube_data_sync_id = data_sync_id
-                .clone()
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty());
-            s.youtube_account_name = None;
-            s.youtube_account_thumbnail = None;
-        });
+        if !has_complete_youtube_login_cookies(Some(&normalized_cookie)) {
+            return Err("YouTube login cookies are incomplete".to_string());
+        }
+
+        let normalized_visitor = normalize_auth_value(visitor_data.as_deref());
+        let candidate_data_sync_id = normalize_data_sync_id(data_sync_id.as_deref());
+        let initial = AuthState {
+            youtube_cookies: Some(normalized_cookie.clone()),
+            youtube_visitor_data: normalized_visitor.clone(),
+            youtube_data_sync_id: candidate_data_sync_id.clone(),
+            ..Default::default()
+        };
+        let verification = AuthState {
+            youtube_data_sync_id: None,
+            ..initial
+        };
+
         let yt = YouTubeMusic::new(store.clone());
-        match yt.account_info() {
-            Ok(account) => {
-                let status = store.update(|s| {
-                    s.youtube_account_name = Some(account.name);
-                    if account.thumbnail.is_some() {
-                        s.youtube_account_thumbnail = account.thumbnail;
-                    }
-                });
-                Ok(auth_status_of(&status))
-            }
-            Err(e) => {
-                store.update(|s| *s = previous);
-                Err(format!("YouTube Music account check failed: {e}"))
-            }
-        }
+        let account = yt
+            .account_info_for(&verification)
+            .map_err(|e| e.to_string())?;
+        let network_data_sync_id = yt
+            .account_data_sync_id_for(&verification)
+            .ok()
+            .and_then(|value| normalize_data_sync_id(Some(&value)));
+        let resolved_data_sync_id = network_data_sync_id
+            .or(candidate_data_sync_id)
+            .ok_or_else(|| "YouTube DataSyncId is missing".to_string())?;
+
+        let status = store.update(|s| {
+            s.clear_supabase();
+            s.youtube_cookies = Some(normalized_cookie);
+            s.youtube_visitor_data = normalized_visitor;
+            s.youtube_data_sync_id = Some(resolved_data_sync_id);
+            s.youtube_account_name = Some(account.name);
+            s.youtube_account_email = account.email;
+            s.youtube_account_channel_handle = account.channel_handle;
+            s.youtube_account_thumbnail = account.thumbnail;
+            s.youtube_preferred_client = None;
+        });
+        Ok(auth_status_of(&status))
     })
     .await
     .map_err(|e| format!("login task failed: {e}"))?
@@ -256,14 +286,15 @@ pub async fn complete_spotify_login(
 }
 
 #[tauri::command]
-pub fn logout(auth: State<'_, Arc<AuthStore>>, provider: Option<String>) -> AuthStatus {
-    let status = auth.update(|s| match provider.as_deref() {
+pub async fn logout(
+    auth: State<'_, Arc<AuthStore>>,
+    provider: Option<String>,
+) -> Result<AuthStatus, String> {
+    let store = auth.inner().clone();
+    let status = store.update(|s| match provider.as_deref() {
         Some("google") => {
-            s.youtube_cookies = None;
-            s.youtube_visitor_data = None;
-            s.youtube_data_sync_id = None;
-            s.youtube_account_name = None;
-            s.youtube_account_thumbnail = None;
+            s.clear_supabase();
+            s.clear_google_legacy();
         }
         Some("spotify") => {
             s.spotify_sp_dc = None;
@@ -276,7 +307,7 @@ pub fn logout(auth: State<'_, Arc<AuthStore>>, provider: Option<String>) -> Auth
         }
         _ => *s = AuthState::default(),
     });
-    auth_status_of(&status)
+    Ok(auth_status_of(&status))
 }
 
 // --- Playback ---
@@ -312,11 +343,13 @@ pub async fn play_track(
     player: State<'_, AudioPlayerState>,
     db: State<'_, Database>,
     auth: State<'_, Arc<AuthStore>>,
+    stream_proxy: State<'_, crate::stream_proxy::StreamProxy>,
     payload: PlayTrackPayload,
 ) -> Result<PlaybackInfo, String> {
     let player_arc = player.player.clone();
     let db = db.inner().clone();
     let auth = auth.inner().clone();
+    let proxy = stream_proxy.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let source = TrackSource::from_str_loose(&payload.source);
         let mut track = Track {
@@ -333,9 +366,9 @@ pub async fn play_track(
         if track.id.trim().is_empty() {
             return Err("cannot play a track without an id".to_string());
         }
-        let url = match source {
+        let (url, user_agent, referer) = match source {
             TrackSource::Local => {
-                if let Some(url) = payload.stream_url.clone().filter(|u| !u.is_empty()) {
+                let local = if let Some(url) = payload.stream_url.clone().filter(|u| !u.is_empty()) {
                     url
                 } else if let Some(existing) = db
                     .get_track(&track.id)
@@ -347,21 +380,44 @@ pub async fn play_track(
                 } else {
                     let path = track.id.strip_prefix("local:").unwrap_or(&track.id);
                     format!("file://{path}")
-                }
+                };
+                (local, None, None)
             }
-            TrackSource::YouTubeMusic => YouTubeMusic::new(auth.clone())
-                .get_track_url(&track.id)
-                .map_err(|e| format!("YouTube Music stream failed: {e}"))?,
-            TrackSource::Spotify => Spotify::new(auth.clone())
-                .get_track_url(&track.id)
-                .map_err(|e| format!("Spotify stream failed: {e}"))?,
+            TrackSource::YouTubeMusic => {
+                let stream = YouTubeMusic::new(auth.clone())
+                    .get_track_stream(&track.id)
+                    .map_err(|e| {
+                        dlog!("DivineRust", "yt stream failed {}: {}", track.id, e);
+                        format!("YouTube Music stream failed: {e}")
+                    })?;
+                (stream.url, stream.user_agent, stream.referer)
+            }
+            TrackSource::Spotify => {
+                let stream = Spotify::new(auth.clone())
+                    .get_track_stream(&track.id)
+                    .map_err(|e| {
+                        dlog!("DivineRust", "spotify stream failed {}: {}", track.id, e);
+                        format!("Spotify stream failed: {e}")
+                    })?;
+                (stream.url, stream.user_agent, stream.referer)
+            }
+        };
+        dlog!("DivineRust", "play_track {} src={} url={}", track.id, track.source.as_str(), &url.chars().take(90).collect::<String>());
+        let playable_url = if url.starts_with("http://") || url.starts_with("https://") {
+            let proxied = proxy.register(&url, user_agent.as_deref(), referer.as_deref());
+            dlog!("DivineRust", "play_track {} proxy={}", track.id, proxied);
+            proxied
+        } else {
+            url.clone()
         };
         track.stream_url = Some(url);
         let _ = db.insert_track(&track);
         let _ = db.record_play(&track.id);
+        let mut playable = track;
+        playable.stream_url = Some(playable_url);
         let info = {
             let mut p = player_arc.lock().map_err(|e| e.to_string())?;
-            p.play(track);
+            p.play(playable);
             playback_info(&p)
         };
         emit_playback(&app, &info);
@@ -422,6 +478,57 @@ pub fn seek(player: State<'_, AudioPlayerState>, ms: u64) -> Result<(), String> 
     let mut p = player.player.lock().map_err(|e| e.to_string())?;
     p.set_position(ms);
     Ok(())
+}
+
+// --- Lyrics ---
+
+#[tauri::command]
+pub async fn fetch_lyrics(
+    track_id: String,
+    title: String,
+    artist: String,
+    duration_seconds: f64,
+) -> Result<Option<divine_providers::lyrics::LyricsResult>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        divine_providers::lyrics::fetch_lyrics(&track_id, &title, &artist, duration_seconds)
+    })
+    .await
+    .map_err(|e| format!("lyrics task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn fetch_lyrics_provider(
+    track_id: String,
+    title: String,
+    artist: String,
+    duration_seconds: f64,
+    provider: String,
+) -> Result<Option<divine_providers::lyrics::LyricsResult>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        divine_providers::lyrics::fetch_lyrics_with_provider(
+            &track_id,
+            &title,
+            &artist,
+            duration_seconds,
+            Some(&provider),
+        )
+    })
+    .await
+    .map_err(|e| format!("lyrics task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn fetch_lyrics_options(
+    track_id: String,
+    title: String,
+    artist: String,
+    duration_seconds: f64,
+) -> Result<Vec<divine_providers::lyrics::LyricsResult>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        divine_providers::lyrics::fetch_lyrics_options(&track_id, &title, &artist, duration_seconds)
+    })
+    .await
+    .map_err(|e| format!("lyrics task failed: {e}"))
 }
 
 // --- Search & Library ---
@@ -495,12 +602,14 @@ pub async fn get_library(
         let snapshot = auth.snapshot();
         let mut lists: Vec<Vec<Track>> = Vec::new();
         let mut errors: Vec<String> = Vec::new();
+        let mut fetched = false;
 
         if snapshot.youtube_connected() {
             match YouTubeMusic::new(auth.clone()).get_library() {
                 Ok(tracks) => {
                     cache_tracks(&db, &tracks);
                     lists.push(tracks);
+                    fetched = true;
                 }
                 Err(e) => errors.push(format!("YouTube Music: {e}")),
             }
@@ -510,16 +619,27 @@ pub async fn get_library(
                 Ok(tracks) => {
                     cache_tracks(&db, &tracks);
                     lists.push(tracks);
+                    fetched = true;
                 }
                 Err(e) => errors.push(format!("Spotify: {e}")),
             }
         }
         let cached = db.get_all_tracks().unwrap_or_default();
-        if lists.is_empty() && cached.is_empty() && !errors.is_empty() {
-            return Err(errors.join("; "));
+        if !fetched {
+            if cached.is_empty() && !errors.is_empty() {
+                return Err(errors.join("; "));
+            }
+            lists.push(cached);
+        } else {
+            let local: Vec<Track> = cached
+                .into_iter()
+                .filter(|t| t.source == TrackSource::Local)
+                .collect();
+            if !local.is_empty() {
+                lists.push(local);
+            }
         }
-        lists.push(cached);
-        Ok(merge_tracks(lists, 500))
+        Ok(merge_tracks(lists, 1000))
     })
     .await
     .map_err(|e| format!("library task failed: {e}"))?
@@ -535,15 +655,19 @@ pub async fn get_playlists(
     tauri::async_runtime::spawn_blocking(move || {
         let snapshot = auth.snapshot();
         let mut fetched: Vec<Playlist> = Vec::new();
+        let mut errors: Vec<String> = Vec::new();
+        let mut youtube_failed = false;
+        let mut spotify_failed = false;
 
         let yt = YouTubeMusic::new(auth.clone());
         if snapshot.youtube_connected() {
             match yt.get_playlists() {
-                Ok(pls) if !pls.is_empty() => fetched.extend(pls),
-                _ => {
-                    if let Ok(pls) = yt.home_playlists() {
-                        fetched.extend(pls);
-                    }
+                Ok(pls) => {
+                    fetched.extend(pls);
+                }
+                Err(e) => {
+                    youtube_failed = true;
+                    errors.push(format!("YouTube Music playlists: {e}"));
                 }
             }
         } else if let Ok(pls) = yt.home_playlists() {
@@ -551,8 +675,16 @@ pub async fn get_playlists(
         }
 
         if snapshot.spotify_connected() {
-            if let Ok(pls) = Spotify::new(auth.clone()).get_playlists() {
-                fetched.extend(pls);
+            match Spotify::new(auth.clone()).get_playlists() {
+                Ok(pls) => {
+                    dlog!("DivineRust", "get_playlists spotify ok: {}", pls.iter().map(|p| format!("{}[{}]", p.name, p.track_count)).collect::<Vec<_>>().join(", "));
+                    fetched.extend(pls);
+                }
+                Err(e) => {
+                    dlog!("DivineRust", "get_playlists spotify err: {}", e);
+                    spotify_failed = true;
+                    errors.push(format!("Spotify playlists: {e}"));
+                }
             }
         }
 
@@ -560,10 +692,25 @@ pub async fn get_playlists(
             let _ = db.insert_playlist(playlist);
         }
 
-        let cached = db.get_all_playlists().unwrap_or_default();
+        let mut playlists = fetched;
+        if youtube_failed || spotify_failed {
+            let cached = db.get_all_playlists().unwrap_or_default();
+            for playlist in cached {
+                let matches_failed = (youtube_failed
+                    && playlist.source == TrackSource::YouTubeMusic)
+                    || (spotify_failed && playlist.source == TrackSource::Spotify);
+                if matches_failed {
+                    playlists.push(playlist);
+                }
+            }
+        }
+        if playlists.is_empty() && !errors.is_empty() {
+            return Err(errors.join("; "));
+        }
+
         let mut seen = HashSet::new();
         let mut out: Vec<PlaylistDto> = Vec::new();
-        for playlist in fetched.into_iter().chain(cached.into_iter()) {
+        for playlist in playlists {
             if seen.insert(playlist.id.clone()) {
                 out.push(PlaylistDto::from(playlist));
             }
@@ -618,35 +765,59 @@ pub async fn get_playlist_tracks(
         if id.is_empty() {
             return Err("missing playlist id".to_string());
         }
-        let cached = db.get_playlist_tracks(&id).unwrap_or_default();
-        if !cached.is_empty() {
-            return Ok(cached);
-        }
         if id.starts_with("ytmusic:") {
-            let (playlist, tracks) = YouTubeMusic::new(auth.clone())
-                .playlist_bundle(&id)
-                .map_err(|e| format!("YouTube Music playlist failed: {e}"))?;
-            let mut playlist = playlist;
-            if !tracks.is_empty() {
-                playlist.track_count = tracks.len() as u32;
+            match YouTubeMusic::new(auth.clone()).playlist_bundle(&id) {
+                Ok((mut playlist, tracks)) => {
+                    if !tracks.is_empty() {
+                        playlist.track_count = tracks.len() as u32;
+                    }
+                    let _ = db.insert_playlist(&playlist);
+                    persist_playlist_tracks(&db, &id, &tracks);
+                    Ok(tracks)
+                }
+                Err(e) => {
+                    dlog!("DivineRust", "get_playlist_tracks yt {} err: {}", id, e);
+                    let cached = db.get_playlist_tracks(&id).unwrap_or_default();
+                    if !cached.is_empty() {
+                        Ok(cached)
+                    } else {
+                        Err(format!("YouTube Music playlist failed: {e}"))
+                    }
+                }
             }
-            let _ = db.insert_playlist(&playlist);
-            persist_playlist_tracks(&db, &id, &tracks);
-            Ok(tracks)
         } else if id.starts_with("spotify:") {
             let sp = Spotify::new(auth.clone());
-            let mut playlist = sp
-                .playlist_info(&id)
-                .map_err(|e| format!("Spotify playlist failed: {e}"))?;
-            let tracks = sp.playlist_tracks(&id).unwrap_or_default();
-            if !tracks.is_empty() {
-                playlist.track_count = tracks.len() as u32;
+            match (|| -> Result<Vec<Track>, String> {
+                let mut playlist = sp.playlist_info(&id).map_err(|e| e.to_string())?;
+                let tracks = sp.playlist_tracks(&id).map_err(|e| e.to_string())?;
+                if !tracks.is_empty() {
+                    playlist.track_count = tracks.len() as u32;
+                }
+                let _ = db.insert_playlist(&playlist);
+                persist_playlist_tracks(&db, &id, &tracks);
+                Ok(tracks)
+            })() {
+                Ok(tracks) => {
+                    dlog!("DivineRust", "get_playlist_tracks spotify {} got {}", id, tracks.len());
+                    Ok(tracks)
+                }
+                Err(e) => {
+                    dlog!("DivineRust", "get_playlist_tracks spotify {} err: {}", id, e);
+                    let cached = db.get_playlist_tracks(&id).unwrap_or_default();
+                    if !cached.is_empty() {
+                        Ok(cached)
+                    } else {
+                        Err(format!("Spotify playlist failed: {e}"))
+                    }
+                }
             }
-            let _ = db.insert_playlist(&playlist);
-            persist_playlist_tracks(&db, &id, &tracks);
-            Ok(tracks)
         } else {
-            Err(format!("unknown playlist source for {id}"))
+            let cached = db.get_playlist_tracks(&id).unwrap_or_default();
+            if cached.is_empty() {
+                Err(format!("unknown playlist source for {id}"))
+            } else {
+                Ok(cached)
+            }
         }
     })
     .await
@@ -710,79 +881,109 @@ pub async fn import_playlist(
 }
 
 #[tauri::command]
-pub fn get_artists(db: State<'_, Database>) -> Result<Vec<Artist>, String> {
-    let tracks = db.get_all_tracks().map_err(|e| e.to_string())?;
-    let mut map: HashMap<String, Artist> = HashMap::new();
-    for track in tracks {
-        let name = track.artist.trim().to_string();
-        if name.is_empty() {
-            continue;
+pub async fn get_artists(
+    db: State<'_, Database>,
+    auth: State<'_, Arc<AuthStore>>,
+) -> Result<Vec<Artist>, String> {
+    let db = db.inner().clone();
+    let auth = auth.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let snapshot = auth.snapshot();
+        if snapshot.youtube_connected() {
+            if let Ok(artists) = YouTubeMusic::new(auth.clone()).library_artists() {
+                return Ok(artists);
+            }
         }
-        let key = name.to_lowercase();
-        match map.get_mut(&key) {
-            Some(artist) => {
-                if artist.thumbnail.is_none() && track.thumbnail.is_some() {
-                    artist.thumbnail = track.thumbnail;
+        let tracks = db.get_all_tracks().map_err(|e| e.to_string())?;
+        let mut map: HashMap<String, Artist> = HashMap::new();
+        for track in tracks {
+            let name = track.artist.trim().to_string();
+            if name.is_empty() {
+                continue;
+            }
+            let key = name.to_lowercase();
+            match map.get_mut(&key) {
+                Some(artist) => {
+                    if artist.thumbnail.is_none() && track.thumbnail.is_some() {
+                        artist.thumbnail = track.thumbnail;
+                    }
+                }
+                None => {
+                    map.insert(
+                        key,
+                        Artist {
+                            id: format!("artist:{}", name.to_lowercase().replace(' ', "-")),
+                            name,
+                            thumbnail: track.thumbnail,
+                            source: track.source,
+                        },
+                    );
                 }
             }
-            None => {
-                map.insert(
-                    key,
-                    Artist {
-                        id: format!("artist:{}", name.to_lowercase().replace(' ', "-")),
-                        name,
-                        thumbnail: track.thumbnail,
-                        source: track.source,
-                    },
-                );
-            }
         }
-    }
-    let mut out: Vec<Artist> = map.into_values().collect();
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-    Ok(out)
+        let mut out: Vec<Artist> = map.into_values().collect();
+        out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        Ok(out)
+    })
+    .await
+    .map_err(|e| format!("artists task failed: {e}"))?
 }
 
 #[tauri::command]
-pub fn get_albums(db: State<'_, Database>) -> Result<Vec<Album>, String> {
-    let tracks = db.get_all_tracks().map_err(|e| e.to_string())?;
-    let mut map: HashMap<String, Album> = HashMap::new();
-    for track in tracks {
-        let title = track.album.trim().to_string();
-        if title.is_empty() {
-            continue;
+pub async fn get_albums(
+    db: State<'_, Database>,
+    auth: State<'_, Arc<AuthStore>>,
+) -> Result<Vec<Album>, String> {
+    let db = db.inner().clone();
+    let auth = auth.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let snapshot = auth.snapshot();
+        if snapshot.youtube_connected() {
+            if let Ok(albums) = YouTubeMusic::new(auth.clone()).library_albums() {
+                return Ok(albums);
+            }
         }
-        let artist = track.artist.trim().to_string();
-        let key = format!("{}::{}", title.to_lowercase(), artist.to_lowercase());
-        match map.get_mut(&key) {
-            Some(album) => {
-                if album.thumbnail.is_none() && track.thumbnail.is_some() {
-                    album.thumbnail = track.thumbnail;
+        let tracks = db.get_all_tracks().map_err(|e| e.to_string())?;
+        let mut map: HashMap<String, Album> = HashMap::new();
+        for track in tracks {
+            let title = track.album.trim().to_string();
+            if title.is_empty() {
+                continue;
+            }
+            let artist = track.artist.trim().to_string();
+            let key = format!("{}::{}", title.to_lowercase(), artist.to_lowercase());
+            match map.get_mut(&key) {
+                Some(album) => {
+                    if album.thumbnail.is_none() && track.thumbnail.is_some() {
+                        album.thumbnail = track.thumbnail;
+                    }
+                }
+                None => {
+                    map.insert(
+                        key,
+                        Album {
+                            id: format!("album:{}", title.to_lowercase().replace(' ', "-")),
+                            title,
+                            artist,
+                            year: None,
+                            thumbnail: track.thumbnail,
+                            source: track.source,
+                        },
+                    );
                 }
             }
-            None => {
-                map.insert(
-                    key,
-                    Album {
-                        id: format!("album:{}", title.to_lowercase().replace(' ', "-")),
-                        title,
-                        artist,
-                        year: None,
-                        thumbnail: track.thumbnail,
-                        source: track.source,
-                    },
-                );
-            }
         }
-    }
-    let mut out: Vec<Album> = map.into_values().collect();
-    out.sort_by(|a, b| {
-        a.title
-            .to_lowercase()
-            .cmp(&b.title.to_lowercase())
-            .then_with(|| a.artist.to_lowercase().cmp(&b.artist.to_lowercase()))
-    });
-    Ok(out)
+        let mut out: Vec<Album> = map.into_values().collect();
+        out.sort_by(|a, b| {
+            a.title
+                .to_lowercase()
+                .cmp(&b.title.to_lowercase())
+                .then_with(|| a.artist.to_lowercase().cmp(&b.artist.to_lowercase()))
+        });
+        Ok(out)
+    })
+    .await
+    .map_err(|e| format!("albums task failed: {e}"))?
 }
 
 #[tauri::command]

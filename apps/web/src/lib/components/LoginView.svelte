@@ -16,7 +16,7 @@
       try {
         native.loginGoogle();
       } catch (e: any) {
-        error = e?.message ?? "Could not open Google sign-in";
+        error = typeof e === "string" ? e : e?.message ?? "Could not open Google sign-in";
       } finally {
         loading = false;
       }

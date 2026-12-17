@@ -1,3 +1,7 @@
+<script module lang="ts">
+  let portLyricsSaved = false;
+</script>
+
 <script lang="ts">
   import { untrack } from "svelte";
   import {
@@ -9,9 +13,17 @@
   import { setLiked } from "../api.ts";
   import {
     playNow, togglePlayback, stopPlaybackNow, seekToMs, setVolumeLevel,
-    setSpeed, set8D, setEqGains,
+    setSpeed, set8D, setEqGains, currentPlaybackMs, loadMoreQueue,
   } from "../player.ts";
-  import { closePlayer } from "../transition.ts";
+  import {
+    closePlayer, isPlayerSettled, onPlayerSettled,
+    beginPlayerDrag, movePlayerDrag, endPlayerDrag, cancelPlayerDrag,
+  } from "../transition.ts";
+  import {
+    fetchLyrics, cachedLyrics, fetchLyricsOptions,
+    getLyricsPref, setLyricsPref, setLyricsOffset, storeLyrics,
+  } from "../lyrics.ts";
+  import type { Lyrics, LyricLine } from "../lyrics.ts";
   import Icon from "./Icon.svelte";
 
   let { reducedMotion = appState.reducedMotion } = $props();
@@ -40,6 +52,8 @@
   ];
 
   let isPlaying = $state(appState.isPlaying);
+  let foreground = $state(typeof document === "undefined" ? true : !document.hidden);
+  let playerSettled = $state(isPlayerSettled());
   let currentTrack: any = $state(appState.currentTrack);
   let volume = $state(appState.volume ?? 1.0);
   let positionMs = $state(appState.positionMs ?? 0);
@@ -50,13 +64,26 @@
   let scrubMs = $state(0);
   let scrubPointer: number | null = null;
 
-  let showLyrics = $state(false);
+  let portLyrics = $state(portLyricsSaved);
+  let landLyrics = $state(true);
+  const showLyrics = $derived(geo.land ? landLyrics : portLyrics);
+
+  function setLyrics(open: boolean) {
+    if (geo.land) {
+      landLyrics = open;
+      return;
+    }
+    portLyrics = open;
+    portLyricsSaved = open;
+  }
+
   let showQueue = $state(false);
   let showEffects = $state(false);
   let showEqualizer = $state(false);
 
   let queue: any[] = $state(appState.queue.slice());
   let queueIndex = $state(appState.queueIndex);
+  let queueSource = $state(appState.queueSource);
   let shuffleOn = $state(appState.shuffle);
   let repeatMode = $state<"off" | "all" | "one">(appState.repeat);
 
@@ -122,6 +149,7 @@
       const ctlBottom = insetBottom + 12;
       return {
         land: true, W, H, R, r, rt, cx, cy, a0, a1, ta0, ta1,
+        cx1: cx, cy1: cy, b0: a0, b1: a1, tb0: ta0, tb1: ta1, rimY: 0, yLow1: 0,
         panelL, iconsTop: 0, ctlBottom, yLeft: 0,
       };
     }
@@ -135,10 +163,63 @@
       Math.acos(clamp1(M / rt)),
       Math.acos(clamp1((W - M) / rt)),
     );
+    const rimY = insetTop + 96;
+    const cy1 = rimY - R;
+    const half = (rr: number) => Math.asin(clamp1((W / 2 - M) / rr));
+    const [b0, b1] = cut(Math.PI / 2 + half(r), Math.PI / 2 - half(r));
+    const [tb0, tb1] = cut(Math.PI / 2 + half(rt), Math.PI / 2 - half(rt));
     const yLeft = r * Math.sin(A0);
     return {
       land: false, W, H, R, r, rt, cx: 0, cy: 0, a0, a1, ta0, ta1,
+      cx1: W / 2, cy1, b0, b1, tb0, tb1, rimY, yLow1: cy1 + r,
       panelL: 0, iconsTop: yLeft + 38, ctlBottom: insetBottom + 12, yLeft,
+    };
+  });
+
+  let lyricsTween = $state(0);
+  let lyricsRaf = 0;
+  let wasLandscape = false;
+
+  $effect(() => {
+    if (geo.land && !wasLandscape) landLyrics = true;
+    wasLandscape = geo.land;
+  });
+
+  $effect(() => {
+    const target = showLyrics && !geo.land ? 1 : 0;
+    const from = untrack(() => lyricsTween);
+    cancelAnimationFrame(lyricsRaf);
+    lyricsRaf = 0;
+    if (from === target) return;
+    const duration = reducedMotion ? 200 : 520;
+    const t0 = performance.now();
+    const step = (now: number) => {
+      const t = Math.min(1, (now - t0) / duration);
+      const eased = 1 - Math.pow(1 - t, 4);
+      lyricsTween = from + (target - from) * eased;
+      if (t < 1) lyricsRaf = requestAnimationFrame(step);
+      else lyricsRaf = 0;
+    };
+    lyricsRaf = requestAnimationFrame(step);
+    return () => {
+      cancelAnimationFrame(lyricsRaf);
+      lyricsRaf = 0;
+    };
+  });
+
+  const anim = $derived.by(() => {
+    if (geo.land) {
+      return { cx: geo.cx, cy: geo.cy, a0: geo.a0, a1: geo.a1, ta0: geo.ta0, ta1: geo.ta1 };
+    }
+    const k = lyricsTween;
+    const mix = (a: number, b: number) => a + (b - a) * k;
+    return {
+      cx: mix(0, geo.cx1),
+      cy: mix(0, geo.cy1),
+      a0: mix(geo.a0, geo.b0),
+      a1: mix(geo.a1, geo.b1),
+      ta0: mix(geo.ta0, geo.tb0),
+      ta1: mix(geo.ta1, geo.tb1),
     };
   });
 
@@ -163,15 +244,16 @@
   const durMs = $derived(durationMs > 0 ? durationMs : (currentTrack?.duration_ms ?? 0));
   const shownMs = $derived(scrubbing ? scrubMs : positionMs);
   const progress = $derived(durMs > 0 ? Math.max(0, Math.min(1, shownMs / durMs)) : 0);
-  const arcTrack = $derived(svgArc(geo.cx, geo.cy, geo.r, geo.a0, geo.a1));
-  const arcEndAngle = $derived(geo.a0 + (geo.a1 - geo.a0) * progress);
-  const arcFill = $derived(svgArc(geo.cx, geo.cy, geo.r, geo.a0, arcEndAngle));
-  const knobX = $derived(geo.cx + geo.r * Math.cos(arcEndAngle));
-  const knobY = $derived(geo.cy + geo.r * Math.sin(arcEndAngle));
-  const leftLabelStyle = $derived(labelTransform(geo.ta0, geo.rt, geo.cx, geo.cy));
-  const rightLabelStyle = $derived(labelTransform(geo.ta1, geo.rt, geo.cx, geo.cy));
+  const arcTrack = $derived(svgArc(anim.cx, anim.cy, geo.r, anim.a0, anim.a1));
+  const arcEndAngle = $derived(anim.a0 + (anim.a1 - anim.a0) * progress);
+  const arcFill = $derived(svgArc(anim.cx, anim.cy, geo.r, anim.a0, arcEndAngle));
+  const knobX = $derived(anim.cx + geo.r * Math.cos(arcEndAngle));
+  const knobY = $derived(anim.cy + geo.r * Math.sin(arcEndAngle));
+  const leftLabelStyle = $derived(labelTransform(anim.ta0, geo.rt, anim.cx, anim.cy));
+  const rightLabelStyle = $derived(labelTransform(anim.ta1, geo.rt, anim.cx, anim.cy));
   const isLiked = $derived(currentTrack != null && likedIds.includes(currentTrack.id));
   const labelR = $derived(geo.R * LABEL_RATIO);
+  const spindleVisible = $derived(Math.max(Math.abs(anim.cx), Math.abs(anim.cy)) > 32);
   const speedIndex = $derived(Math.max(0, SPEED_STOPS.findIndex((s) => s.id === fxSpeed)));
   const speedShown = $derived(speedPreview ?? speedIndex);
   const fxOn = $derived(fx8d || fxSpeed !== "normal");
@@ -194,17 +276,416 @@
         ? "Stops after this song"
         : `${formatSleepTime(sleepRemainingMs)} left`
   );
-  const lyricLines = $derived(
-    currentTrack
-      ? [
-          currentTrack.title,
-          `${currentTrack.artist}${currentTrack.album ? " — " + currentTrack.album : ""}`,
-          "Lyrics aren't available for this track.",
-        ]
-      : ["Nothing playing", "Pick a track to start."]
-  );
-  const lyricsBody = $derived(lyricLines.join("\n\n"));
-  const anyOverlay = $derived((showLyrics && !geo.land) || showQueue || showEffects || showEqualizer);
+  let lyrics = $state<Lyrics | null>(null);
+  let lyricsLoading = $state(false);
+  let lyricsTrackId = "";
+  let lyricProvider = $state<string | undefined>(undefined);
+  let lyricOffsetMs = $state(0);
+  let lyricsOptionsOpen = $state(false);
+  let lyricsOptions = $state<Lyrics[]>([]);
+  let lyricsOptionsLoading = $state(false);
+  let lyricsOptionsTrackId = "";
+  let lyricsOptionsLoaded = $state(false);
+  let lyricsMenuHoldTimer: ReturnType<typeof setTimeout> | undefined;
+  let lyricsPressX = 0;
+  let lyricsPressY = 0;
+  let lyricsLongPressed = false;
+  let lyricsBoxEl: HTMLDivElement | undefined = $state();
+  let landLyricsEl: HTMLDivElement | undefined = $state();
+  let lyricNowMs = $state(currentPlaybackMs());
+  let lyricBrowse = $state(false);
+  let lyricScrollSuppress = false;
+  let lyricBrowseTimer: ReturnType<typeof setTimeout> | undefined;
+  let lyricProgrammaticTimer: ReturnType<typeof setTimeout> | undefined;
+  let lyricLastActive = -1;
+  let lyricLastKey = "";
+
+  const LYRIC_INTRO_MIN = 4;
+  const LYRIC_GAP_MIN = 10;
+  const LYRIC_LEAD = 0.2;
+
+  interface LyricRow {
+    t: number | null;
+    text: string;
+    music?: boolean;
+  }
+
+  function singFor(text: string) {
+    return Math.min(6, Math.max(3, text.length * 0.18));
+  }
+
+  function buildLyricRows(source: Lyrics | null, durationSec: number): LyricRow[] {
+    if (!source) return [];
+    if (!source.synced) {
+      return source.lines
+        .filter((line) => line.text.trim().length > 0)
+        .map((line) => ({ t: null as number | null, text: line.text }));
+    }
+    const src = source.lines.filter((line) => line.t != null) as { t: number; text: string }[];
+    const rows: LyricRow[] = [];
+    if (src.length && src[0].t >= LYRIC_INTRO_MIN) {
+      rows.push({ t: 0, text: "", music: true });
+    }
+    for (let i = 0; i < src.length; i++) {
+      const line = src[i];
+      if (!line.text.trim()) {
+        if (!rows.length || !rows[rows.length - 1].music) {
+          rows.push({ t: line.t, text: "", music: true });
+        }
+        continue;
+      }
+      rows.push({ t: line.t, text: line.text });
+      const nextT = i + 1 < src.length ? src[i + 1].t : durationSec > 0 ? durationSec : null;
+      if (nextT != null && nextT - line.t >= LYRIC_GAP_MIN) {
+        const at = line.t + singFor(line.text);
+        if (nextT - at >= LYRIC_GAP_MIN / 2) {
+          rows.push({ t: at, text: "", music: true });
+        }
+      }
+    }
+    return rows;
+  }
+
+  const lyricsActiveId = $derived(currentTrack?.id ?? "");
+
+  function lyricsDurationFor(track: any) {
+    if (!track) return 0;
+    return (durationMs > 0 ? durationMs : (track.duration_ms ?? 0)) / 1000;
+  }
+
+  $effect(() => {
+    const id = lyricsActiveId;
+    return untrack(() => {
+      if (id === lyricsTrackId) return;
+      lyricsTrackId = id;
+      lyricBrowse = false;
+      lyricsOptionsOpen = false;
+      lyricsOptions = [];
+      lyricsOptionsTrackId = "";
+      lyricsOptionsLoading = false;
+      lyricsOptionsLoaded = false;
+      const track = currentTrack;
+      const pref = id ? getLyricsPref(id) : { offsetMs: 0 };
+      lyricProvider = pref.provider;
+      lyricOffsetMs = pref.offsetMs;
+      const cached = id ? cachedLyrics(id, pref.provider) : undefined;
+      lyrics = cached ?? null;
+      lyricsLoading = false;
+      if (!track || cached !== undefined) return;
+      let alive = true;
+      lyricsLoading = true;
+      const durationSec = lyricsDurationFor(track);
+      const load = pref.provider
+        ? fetchLyrics(track, durationSec, pref.provider).then((result) =>
+            result ?? fetchLyrics(track, durationSec),
+          )
+        : fetchLyrics(track, durationSec);
+      load
+        .then((result) => {
+          if (!alive) return;
+          lyrics = result;
+          lyricProvider = result?.provider ?? pref.provider;
+          lyricsLoading = false;
+        })
+        .catch(() => {
+          if (alive) lyricsLoading = false;
+        });
+      return () => {
+        alive = false;
+      };
+    });
+  });
+
+  async function openLyricsOptions() {
+    const track = currentTrack;
+    if (!track) return;
+    showQueue = false;
+    showEffects = false;
+    showEqualizer = false;
+    sleepOpen = false;
+    audioDragY = 0;
+    audioDragging = false;
+    lyricsOptionsOpen = true;
+    if (lyricsOptionsTrackId === track.id && (lyricsOptions.length > 0 || lyricsOptionsLoading)) {
+      return;
+    }
+    lyricsOptionsTrackId = track.id;
+    lyricsOptions = [];
+    lyricsOptionsLoading = true;
+    lyricsOptionsLoaded = false;
+    const result = await fetchLyricsOptions(track, lyricsDurationFor(track));
+    if (lyricsOptionsTrackId !== track.id) return;
+    lyricsOptions = result;
+    lyricsOptionsLoaded = true;
+    lyricsOptionsLoading = false;
+  }
+
+  async function applyLyricsProvider(provider: string | null, preloaded?: Lyrics | null) {
+    const track = currentTrack;
+    if (!track) return;
+    setLyricsPref(track.id, { provider });
+    lyricProvider = provider ?? undefined;
+    if (!provider) {
+      lyricsLoading = true;
+      const result = await fetchLyrics(track, lyricsDurationFor(track));
+      lyrics = result;
+      lyricProvider = result?.provider;
+      lyricsLoading = false;
+      lyricLastActive = -1;
+      return;
+    }
+    let result = preloaded ?? cachedLyrics(track.id, provider) ?? null;
+    if (!result) {
+      lyricsLoading = true;
+      result = await fetchLyrics(track, lyricsDurationFor(track), provider);
+      lyricsLoading = false;
+    }
+    if (result) {
+      lyrics = result;
+      storeLyrics(track.id, result, provider);
+      lyricProvider = provider;
+      lyricLastActive = -1;
+      requestAnimationFrame(() => scrollToActiveLyric(false));
+    }
+  }
+
+  function nudgeLyricOffset(deltaMs: number) {
+    if (!currentTrack) return;
+    lyricOffsetMs = Math.max(-10000, Math.min(10000, lyricOffsetMs + deltaMs));
+    setLyricsOffset(currentTrack.id, lyricOffsetMs);
+    lyricLastActive = -1;
+    if (showLyrics || geo.land) {
+      requestAnimationFrame(() => scrollToActiveLyric(true));
+    }
+  }
+
+  function resetLyricOffset() {
+    if (!currentTrack) return;
+    lyricOffsetMs = 0;
+    setLyricsOffset(currentTrack.id, 0);
+    lyricLastActive = -1;
+    if (showLyrics || geo.land) {
+      requestAnimationFrame(() => scrollToActiveLyric(true));
+    }
+  }
+
+  function formatLyricOffset(ms: number) {
+    const value = ms / 1000;
+    if (Math.abs(value) < 0.001) return "0.00s";
+    return `${value > 0 ? "+" : "−"}${Math.abs(value).toFixed(2)}s`;
+  }
+
+  let closeDragPointer: number | null = null;
+  let closeDragStartX = 0;
+  let closeDragStartY = 0;
+  let closeDragLastY = 0;
+  let closeDragActive = false;
+  let closeDragCandidate = false;
+  let suppressGrabberClickUntil = 0;
+
+  function canStartCloseDrag(target: EventTarget | null) {
+    if (!(target instanceof Element)) return true;
+    if (target.closest(".grabber-btn")) return true;
+    if (target.closest("button, a, input, textarea, select, [role='slider'], svg, .lyrics-inline, .land-lyrics, .queue-sheet, .queue-list, .overlay-panel, .audio-stack, .land-bottom, .icons-col, .ctl-wrap, .info, .vol-rail, .land-top")) {
+      return false;
+    }
+    if (geo.land && !target.closest(".disc-layer, .player-view, .land-panel")) return false;
+    return true;
+  }
+
+  function onCloseDragDown(e: PointerEvent) {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    if (!canStartCloseDrag(e.target)) return;
+    closeDragPointer = e.pointerId;
+    closeDragStartX = e.clientX;
+    closeDragStartY = e.clientY;
+    closeDragLastY = e.clientY;
+    closeDragActive = false;
+    closeDragCandidate = true;
+  }
+
+  function onCloseDragMove(e: PointerEvent) {
+    if (!closeDragCandidate || e.pointerId !== closeDragPointer) return;
+    const dx = e.clientX - closeDragStartX;
+    const dy = e.clientY - closeDragStartY;
+    if (!closeDragActive) {
+      if (dy > 8 && Math.abs(dx) < 24 && dy > Math.abs(dx) * 1.15) {
+        closeDragActive = true;
+        closeDragLastY = closeDragStartY;
+        (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
+        beginPlayerDrag();
+      } else if (Math.abs(dx) > 24 || dy < -12) {
+        closeDragCandidate = false;
+        closeDragPointer = null;
+      }
+    }
+    if (closeDragActive) {
+      closeDragLastY = e.clientY;
+      movePlayerDrag(dy);
+    }
+  }
+
+  function finishCloseDrag(e: PointerEvent) {
+    if (e.pointerId !== closeDragPointer) return;
+    closeDragPointer = null;
+    closeDragCandidate = false;
+    if (!closeDragActive) return;
+    closeDragActive = false;
+    suppressGrabberClickUntil = performance.now() + 450;
+    const dy = Math.max(0, e.clientY - closeDragStartY || closeDragLastY - closeDragStartY);
+    endPlayerDrag(dy);
+  }
+
+  function onGrabberClick(e: MouseEvent) {
+    if (performance.now() < suppressGrabberClickUntil) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    closePlayer();
+  }
+
+  function onCloseDragCancel(e: PointerEvent) {
+    if (e.pointerId !== closeDragPointer) return;
+    closeDragPointer = null;
+    closeDragCandidate = false;
+    if (closeDragActive) {
+      closeDragActive = false;
+      cancelPlayerDrag();
+    }
+  }
+
+  function onLyricsPointerDown(e: PointerEvent) {
+    if (e.button !== undefined && e.button !== 0) return;
+    lyricsLongPressed = false;
+    lyricsPressX = e.clientX;
+    lyricsPressY = e.clientY;
+    if (lyricsMenuHoldTimer) clearTimeout(lyricsMenuHoldTimer);
+    lyricsMenuHoldTimer = setTimeout(() => {
+      lyricsMenuHoldTimer = undefined;
+      lyricsLongPressed = true;
+      void openLyricsOptions();
+    }, 520);
+  }
+
+  function onLyricsPointerMove(e: PointerEvent) {
+    if (!lyricsMenuHoldTimer) return;
+    if (Math.abs(e.clientX - lyricsPressX) + Math.abs(e.clientY - lyricsPressY) > 16) {
+      clearTimeout(lyricsMenuHoldTimer);
+      lyricsMenuHoldTimer = undefined;
+    }
+  }
+
+  function onLyricsPointerEnd() {
+    if (lyricsMenuHoldTimer) {
+      clearTimeout(lyricsMenuHoldTimer);
+      lyricsMenuHoldTimer = undefined;
+    }
+  }
+
+  function onLyricsClick(e: MouseEvent) {
+    if (lyricsLongPressed) {
+      lyricsLongPressed = false;
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    toggleOverlay("lyrics");
+  }
+
+  const lyricRows = $derived.by<LyricRow[]>(() => buildLyricRows(lyrics, durMs / 1000));
+  const lyricsSynced = $derived(!!lyrics?.synced);
+  const lyricWaiting = $derived(lyricsLoading && !lyrics);
+
+  $effect(() => {
+    const enabled = (showLyrics || geo.land) && !!currentTrack;
+    if (!enabled) return;
+    lyricNowMs = currentPlaybackMs();
+    const id = window.setInterval(() => {
+      lyricNowMs = currentPlaybackMs();
+    }, 80);
+    return () => window.clearInterval(id);
+  });
+
+  const activeLyricIndex = $derived.by(() => {
+    if (!lyricsSynced || lyricRows.length === 0) return -1;
+    const sec = Math.max(0, lyricNowMs / 1000 - lyricOffsetMs / 1000);
+    let idx = -1;
+    for (let i = 0; i < lyricRows.length; i++) {
+      const stamp = lyricRows[i].t;
+      if (stamp == null) continue;
+      if (stamp <= sec + LYRIC_LEAD) idx = i;
+      else break;
+    }
+    return idx;
+  });
+
+  function lyricContainer() {
+    return geo.land ? landLyricsEl : lyricsBoxEl;
+  }
+
+  function scrollToActiveLyric(smooth = true) {
+    const idx = activeLyricIndex;
+    const container = lyricContainer();
+    if (idx < 0 || !container) return;
+    const el = container.querySelector(`[data-lyric-row="${idx}"]`) as HTMLElement | null;
+    if (!el) return;
+    const box = container.getBoundingClientRect();
+    const row = el.getBoundingClientRect();
+    const target = container.scrollTop + (row.top - box.top) - box.height * 0.5 + row.height / 2;
+    if (lyricProgrammaticTimer) clearTimeout(lyricProgrammaticTimer);
+    lyricScrollSuppress = true;
+    container.scrollTo({
+      top: Math.max(0, target),
+      behavior: smooth && !reducedMotion ? "smooth" : "auto",
+    });
+    lyricProgrammaticTimer = setTimeout(() => {
+      lyricScrollSuppress = false;
+    }, 700);
+  }
+
+  function markLyricBrowse() {
+    if (lyricScrollSuppress || !lyricsSynced) return;
+    lyricBrowse = true;
+    if (lyricBrowseTimer) clearTimeout(lyricBrowseTimer);
+    lyricBrowseTimer = setTimeout(() => {
+      lyricBrowse = false;
+      scrollToActiveLyric(true);
+    }, 1500);
+  }
+
+  function seekLyric(seconds: number | null) {
+    if (seconds == null) return;
+    lyricBrowse = false;
+    if (lyricBrowseTimer) clearTimeout(lyricBrowseTimer);
+    seekToMs(Math.max(0, seconds * 1000));
+    lyricNowMs = seconds * 1000;
+    lyricLastActive = -1;
+    requestAnimationFrame(() => scrollToActiveLyric(true));
+  }
+
+  $effect(() => {
+    const idx = activeLyricIndex;
+    if (!(showLyrics || geo.land)) return;
+    if (idx < 0) return;
+    const key = `${lyricTrackId}:${geo.land ? "l" : "p"}:${showLyrics ? "open" : "closed"}`;
+    const first = key !== lyricLastKey;
+    if (idx === lyricLastActive && !first) return;
+    lyricLastKey = key;
+    lyricLastActive = idx;
+    if (lyricBrowse) return;
+    if (first) requestAnimationFrame(() => scrollToActiveLyric(false));
+    else scrollToActiveLyric(true);
+  });
+
+  $effect(() => {
+    return () => {
+      if (lyricBrowseTimer) clearTimeout(lyricBrowseTimer);
+      if (lyricProgrammaticTimer) clearTimeout(lyricProgrammaticTimer);
+      if (lyricsMenuHoldTimer) clearTimeout(lyricsMenuHoldTimer);
+    };
+  });
+  const anyOverlay = $derived(showQueue || showEffects || showEqualizer || lyricsOptionsOpen);
 
   $effect(() => {
     const update = () => {
@@ -246,6 +727,7 @@
         }
         queue = appState.queue.slice();
         queueIndex = appState.queueIndex;
+        queueSource = appState.queueSource;
         shuffleOn = appState.shuffle;
         repeatMode = appState.repeat;
         likedIds = appState.likedTrackIds.slice();
@@ -285,7 +767,25 @@
   let spinning = false;
   let rafId = 0;
   let coastRaf = 0;
+  let spinStartTimer: ReturnType<typeof setTimeout> | undefined;
   let lastTs = 0;
+
+  $effect(() => {
+    const onVisibility = () => {
+      foreground = !document.hidden;
+    };
+    onVisibility();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  });
+
+  $effect(() => {
+    const off = onPlayerSettled((value) => {
+      playerSettled = value;
+    });
+    playerSettled = isPlayerSettled();
+    return off;
+  });
 
   function applyRot() {
     if (labelEl) labelEl.style.transform = `rotate(${rotAngle}deg)`;
@@ -335,19 +835,35 @@
   }
 
   $effect(() => {
-    if (reducedMotion) {
-      spinning = false;
-      cancelAnimationFrame(rafId);
-      cancelAnimationFrame(coastRaf);
-      applyRot();
-      return;
+    const desired = isPlaying && playerSettled && foreground && !reducedMotion;
+    if (desired) {
+      if (!spinning && !spinStartTimer) {
+        spinStartTimer = setTimeout(() => {
+          spinStartTimer = undefined;
+          if (isPlaying && playerSettled && foreground && !reducedMotion) startSpin();
+        }, 120);
+      }
+    } else {
+      if (spinStartTimer) {
+        clearTimeout(spinStartTimer);
+        spinStartTimer = undefined;
+      }
+      if (reducedMotion) {
+        spinning = false;
+        cancelAnimationFrame(rafId);
+        cancelAnimationFrame(coastRaf);
+        rotAngle = ((rotAngle % 360) + 360) % 360;
+        applyRot();
+      } else {
+        stopSpin(playerSettled);
+      }
     }
-    if (isPlaying) startSpin();
-    else stopSpin(true);
   });
 
   $effect(() => {
     return () => {
+      if (spinStartTimer) clearTimeout(spinStartTimer);
+      spinStartTimer = undefined;
       spinning = false;
       cancelAnimationFrame(rafId);
       cancelAnimationFrame(coastRaf);
@@ -505,7 +1021,7 @@
     durationMs = track.duration_ms ?? 0;
     positionMs = 0;
     showQueue = false;
-    playNow(track, appState.queue.slice(), i).catch(() => {});
+    playNow(track, appState.queue.slice(), i, appState.queueSource ?? undefined).catch(() => {});
   }
 
   function stepQueue(dir: 1 | -1) {
@@ -519,14 +1035,28 @@
     } else {
       idx = nextQueueIndex(dir);
     }
-    if (idx === null || idx < 0 || idx >= n) return;
+    if (idx === null) {
+      if (dir === 1 && appState.queueSource?.hasMore) {
+        void loadMoreQueue().then((added) => {
+          if (added > 0) stepQueue(1);
+        });
+      }
+      return;
+    }
+    if (idx < 0 || idx >= n) return;
     const track = appState.queue[idx];
     if (!track) return;
     if (appState.queueIndex !== idx) selectQueueIndex(idx);
     currentTrack = track;
     durationMs = track.duration_ms ?? 0;
     positionMs = 0;
-    playNow(track, appState.queue.slice(), idx).catch(() => {});
+    playNow(track, appState.queue.slice(), idx, appState.queueSource ?? undefined).catch(() => {});
+  }
+
+  function onQueueScroll(e: Event) {
+    const el = e.currentTarget as HTMLElement;
+    if (!queueSource?.hasMore || queueSource.loading) return;
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 400) void loadMoreQueue();
   }
 
   function toggleShuffle() {
@@ -638,7 +1168,8 @@
   function openEqualizer() {
     closeAudioSheet();
     showQueue = false;
-    if (!geo.land) showLyrics = false;
+    lyricsOptionsOpen = false;
+    if (!geo.land) setLyrics(false);
     showEqualizer = true;
   }
 
@@ -756,10 +1287,11 @@
     showQueue = false;
     showEffects = false;
     showEqualizer = false;
+    lyricsOptionsOpen = false;
     sleepOpen = false;
     audioDragY = 0;
     audioDragging = false;
-    if (!geo.land) showLyrics = false;
+    if (!geo.land) setLyrics(false);
   }
 
   function toggleOverlay(which: "lyrics" | "queue" | "effects") {
@@ -767,21 +1299,24 @@
       showQueue = false;
       showEffects = false;
       showEqualizer = false;
+      lyricsOptionsOpen = false;
       sleepOpen = false;
       audioDragY = 0;
       audioDragging = false;
-      showLyrics = !showLyrics;
+      setLyrics(!showLyrics);
     } else if (which === "queue") {
-      if (!geo.land) showLyrics = false;
+      if (!geo.land) setLyrics(false);
       showEffects = false;
       showEqualizer = false;
+      lyricsOptionsOpen = false;
       sleepOpen = false;
       audioDragY = 0;
       showQueue = !showQueue;
     } else {
-      if (!geo.land) showLyrics = false;
+      if (!geo.land) setLyrics(false);
       showQueue = false;
       showEqualizer = false;
+      lyricsOptionsOpen = false;
       showEffects = !showEffects;
       sleepOpen = false;
       audioDragY = 0;
@@ -790,7 +1325,20 @@
 </script>
 
 {#snippet iconButtons()}
-  <button class="col-btn" class:active={showLyrics} aria-label={showLyrics ? "Hide lyrics" : "Show lyrics"} aria-pressed={showLyrics} onclick={() => toggleOverlay("lyrics")}>
+  <button
+    class="col-btn"
+    class:active={showLyrics || lyricsOptionsOpen}
+    aria-label={`${showLyrics ? "Hide lyrics" : "Show lyrics"}. Hold for lyrics sources and timing`}
+    aria-pressed={showLyrics}
+    aria-haspopup="dialog"
+    aria-expanded={lyricsOptionsOpen}
+    onpointerdown={onLyricsPointerDown}
+    onpointermove={onLyricsPointerMove}
+    onpointerup={onLyricsPointerEnd}
+    onpointercancel={onLyricsPointerEnd}
+    oncontextmenu={(e) => e.preventDefault()}
+    onclick={onLyricsClick}
+  >
     <Icon name="lyrics" size={24} />
   </button>
   <button class="col-btn" class:active={showQueue} aria-label="Queue" aria-pressed={showQueue} onclick={() => toggleOverlay("queue")}>
@@ -846,10 +1394,63 @@
   </div>
 {/snippet}
 
-<div class="player-view" class:landscape={geo.land} bind:this={rootEl}>
+{#snippet lyricRowsView()}
+  {#if lyricWaiting}
+    <div class="lyrics-loading compact" aria-live="polite">
+      <span class="lyrics-loading-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+      <span>Loading lyrics…</span>
+    </div>
+  {:else if lyricRows.length === 0}
+    <div class="lyrics-empty compact">
+      <span class="lyrics-empty-title">{currentTrack ? "No lyrics found" : "Nothing playing"}</span>
+    </div>
+  {:else}
+    <div class="lyrics-spacer" aria-hidden="true"></div>
+    {#each lyricRows as row, i (i)}
+      {#if row.music}
+        <button
+          class="lyric-row music-row"
+          class:active-music={i === activeLyricIndex && !lyricBrowse}
+          data-lyric-row={i}
+          onclick={() => seekLyric(row.t)}
+          aria-label="Instrumental section"
+        >
+          <span class="music-notes" aria-hidden="true"><span>♪</span><span>♪</span><span>♪</span></span>
+        </button>
+      {:else if row.text}
+        <button
+          class="lyric-row"
+          class:active={i === activeLyricIndex}
+          class:near={lyricsSynced && activeLyricIndex >= 0 && Math.abs(i - activeLyricIndex) === 1}
+          class:browse={lyricBrowse && i !== activeLyricIndex}
+          class:unsynced={!lyricsSynced}
+          disabled={row.t == null}
+          data-lyric-row={i}
+          onclick={() => seekLyric(row.t)}
+        >
+          <span class="lyric-base">{row.text}</span>
+          <span class="lyric-lit" aria-hidden="true">{row.text}</span>
+        </button>
+      {:else}
+        <div class="lyric-gap" data-lyric-row={i}></div>
+      {/if}
+    {/each}
+    <div class="lyrics-spacer end" aria-hidden="true"></div>
+  {/if}
+{/snippet}
+
+<div
+  class="player-view"
+  class:landscape={geo.land}
+  bind:this={rootEl}
+  onpointerdown={onCloseDragDown}
+  onpointermove={onCloseDragMove}
+  onpointerup={finishCloseDrag}
+  onpointercancel={onCloseDragCancel}
+>
   <div class="inset-probe" bind:this={probeEl} aria-hidden="true"></div>
 
-  <div class="disc-layer" style="--cx:{geo.cx}px; --cy:{geo.cy}px;" aria-hidden="true">
+  <div class="disc-layer" style="--cx:{anim.cx}px; --cy:{anim.cy}px;" aria-hidden="true">
     <div
       class="disc-under"
       style="left:{-geo.R}px; top:{-geo.R}px; width:{geo.R * 2}px; height:{geo.R * 2}px; border-radius:50%"
@@ -857,7 +1458,11 @@
     <div
       class="disc-label"
       bind:this={labelEl}
-      style="left:{-labelR}px; top:{-labelR}px; width:{labelR * 2}px; height:{labelR * 2}px; border-radius:{labelR}px"
+      style:left={`${-labelR}px`}
+      style:top={`${-labelR}px`}
+      style:width={`${labelR * 2}px`}
+      style:height={`${labelR * 2}px`}
+      style:border-radius="50%"
     >
       {#key trackKey}
         <div class="label-content" style:background-color={currentTrack?.color ?? "#333333"}>
@@ -876,9 +1481,11 @@
         class="ring"
         style="left:{-labelR - 4}px; top:{-labelR - 4}px; width:{labelR * 2 + 8}px; height:{labelR * 2 + 8}px; border:1px solid rgba(255,255,255,0.08)"
       ></div>
-      <div class="ring" style="left:-11px; top:-11px; width:22px; height:22px; background:#6d6862"></div>
-      <div class="ring" style="left:-7.5px; top:-7.5px; width:15px; height:15px; background:#c9c3bb"></div>
-      <div class="ring" style="left:-5px; top:-5px; width:10px; height:10px; background:#050505"></div>
+      <div class="spindle" style:opacity={spindleVisible ? 1 : 0}>
+        <div class="ring" style="left:-11px; top:-11px; width:22px; height:22px; background:#6d6862"></div>
+        <div class="ring" style="left:-7.5px; top:-7.5px; width:15px; height:15px; background:#c9c3bb"></div>
+        <div class="ring" style="left:-5px; top:-5px; width:10px; height:10px; background:#050505"></div>
+      </div>
     </div>
   </div>
 
@@ -919,7 +1526,7 @@
       style="left:{geo.panelL}px; right:{Math.max(insetRight, 12) + 8}px; padding-top:{Math.max(insetTop, 6)}px; padding-bottom:{Math.max(insetBottom, 10)}px;"
     >
       <div class="grabber-wrap">
-        <button class="grabber-btn" aria-label="Close player" onclick={closePlayer}>
+        <button class="grabber-btn" aria-label="Close player" onclick={onGrabberClick}>
           <span class="grabber"></span>
         </button>
       </div>
@@ -936,10 +1543,16 @@
           <div class="big-title">{currentTrack?.title ?? "Select a track"}</div>
         </div>
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-        <div class="land-lyrics" role="region" aria-label="Lyrics" aria-hidden={!showLyrics} tabindex={showLyrics ? 0 : -1}>
-          {#each lyricLines as line, i}
-            <p class="land-lyric-line" class:first={i === 0}>{line}</p>
-          {/each}
+        <div
+          class="land-lyrics"
+          bind:this={landLyricsEl}
+          role="region"
+          aria-label="Lyrics"
+          aria-hidden={!showLyrics}
+          tabindex={showLyrics ? 0 : -1}
+          onscroll={markLyricBrowse}
+        >
+          {@render lyricRowsView()}
         </div>
       </div>
       <div class="land-bottom">
@@ -949,7 +1562,7 @@
     </div>
   {:else}
     <div class="grabber-wrap" style="top:{insetTop + 4}px">
-      <button class="grabber-btn" aria-label="Close player" onclick={closePlayer}>
+      <button class="grabber-btn" aria-label="Close player" onclick={onGrabberClick}>
         <span class="grabber"></span>
       </button>
     </div>
@@ -997,26 +1610,100 @@
     <div class="ctl-wrap" style="bottom:{geo.ctlBottom}px">
       {@render transport(false)}
     </div>
+
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+    <div
+      class="lyrics-inline"
+      bind:this={lyricsBoxEl}
+      role="region"
+      aria-label="Lyrics"
+      aria-hidden={!showLyrics}
+      tabindex={showLyrics ? 0 : -1}
+      onscroll={markLyricBrowse}
+      style="top:{geo.yLow1 + 26}px; bottom:{winH - geo.iconsTop + 2}px; opacity:{Math.max(0, Math.min(1, (lyricsTween - 0.3) / 0.7))}; transform:translateY({(1 - lyricsTween) * 90}px); pointer-events:{showLyrics ? 'auto' : 'none'};"
+    >
+      {@render lyricRowsView()}
+    </div>
   {/if}
 
   {#if anyOverlay}
     <div class="overlay-backdrop" role="presentation" onclick={closeOverlays}></div>
   {/if}
 
-  {#if showLyrics && !geo.land}
-    <div class="overlay-panel" role="dialog" aria-modal="true" aria-label="Lyrics">
+  {#if lyricsOptionsOpen}
+    <div class="overlay-panel lyrics-options-panel" role="dialog" aria-modal="true" aria-label="Lyrics options" onkeydown={(e) => { if (e.key === "Escape") lyricsOptionsOpen = false; }}>
       <div class="sheet-grabber" aria-hidden="true"></div>
       <div class="overlay-header">
         <div>
           <span class="eyebrow red">LYRICS</span>
-          <h2 class="overlay-title">{currentTrack?.title ?? "Lyrics"}</h2>
+          <h2 class="overlay-title">Sources &amp; timing</h2>
         </div>
-        <button class="icon-btn" aria-label="Close lyrics" onclick={() => showLyrics = false}>
+        <button class="icon-btn" aria-label="Close lyrics options" onclick={() => (lyricsOptionsOpen = false)}>
           <Icon name="close" size={18} />
         </button>
       </div>
-      <div class="lyrics-content">
-        <pre class="lyrics-text">{lyricsBody}</pre>
+      <div class="lyrics-options-body">
+        <div class="lo-current">
+          <span class="lo-current-title">{currentTrack?.title ?? "Nothing playing"}</span>
+          <span class="lo-current-sub">
+            {currentTrack?.artist ?? "—"}
+            {#if lyrics?.label || lyricProvider}
+              · {(lyrics?.label ?? lyricsOptions.find((o) => o.provider === lyricProvider)?.label ?? lyricProvider)}
+            {/if}
+          </span>
+        </div>
+
+        <div class="lo-section">
+          <div class="lo-section-head">
+            <span>Available sources</span>
+            <button class="lo-auto-btn" class:active={!lyricProvider} onclick={() => void applyLyricsProvider(null)}>
+              Auto
+            </button>
+          </div>
+          {#if lyricsOptionsLoading}
+            <div class="lo-loading" aria-live="polite">
+              <span class="lyrics-loading-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span>Searching lyrics providers…</span>
+            </div>
+          {:else if lyricsOptions.length === 0}
+            <div class="lo-empty">
+              {lyricsOptionsLoaded ? "No lyrics found from public sources for this track." : "No lyrics available."}
+            </div>
+          {:else}
+            <div class="lo-options-list">
+              {#each lyricsOptions as option (option.provider ?? option.label ?? option.lines.length)}
+                <button
+                  class="lo-option"
+                  class:active={(lyricProvider ?? lyrics?.provider) === option.provider}
+                  onclick={() => void applyLyricsProvider(option.provider ?? null, option)}
+                >
+                  <span class="lo-option-main">
+                    <span class="lo-option-label">{option.label ?? option.provider ?? "Lyrics"}</span>
+                    <span class="lo-option-sub">
+                      {option.lines.length} lines{option.source ? ` · ${option.source}` : ""}
+                    </span>
+                  </span>
+                  <span class="lo-badge" class:timed={option.synced}>{option.synced ? "SYNCED" : "PLAIN"}</span>
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </div>
+
+        <div class="lo-section lo-timing">
+          <div class="lo-section-head">
+            <span>Timing offset</span>
+            <span class="lo-offset-value">{formatLyricOffset(lyricOffsetMs)}</span>
+          </div>
+          <div class="lo-offset-row">
+            <button class="lo-offset-btn" aria-label="Shift lyrics 0.5 seconds earlier" onclick={() => nudgeLyricOffset(-500)}>−0.5s</button>
+            <button class="lo-offset-btn" aria-label="Shift lyrics 0.25 seconds earlier" onclick={() => nudgeLyricOffset(-250)}>−0.25s</button>
+            <button class="lo-offset-btn reset" class:active={lyricOffsetMs === 0} onclick={resetLyricOffset}>Reset</button>
+            <button class="lo-offset-btn" aria-label="Shift lyrics 0.25 seconds later" onclick={() => nudgeLyricOffset(250)}>+0.25s</button>
+            <button class="lo-offset-btn" aria-label="Shift lyrics 0.5 seconds later" onclick={() => nudgeLyricOffset(500)}>+0.5s</button>
+          </div>
+          <p class="lo-hint">Saved for this song. Positive values delay the highlight.</p>
+        </div>
       </div>
     </div>
   {/if}
@@ -1038,7 +1725,7 @@
           </button>
         </div>
       </div>
-      <div class="queue-list" role="list">
+      <div class="queue-list" role="list" onscroll={onQueueScroll}>
         {#if queue.length === 0}
           <div class="queue-empty">
             <span class="queue-empty-title">Queue is empty</span>
@@ -1087,6 +1774,13 @@
               </button>
             </div>
           {/each}
+          {#if queueSource?.hasMore || queueSource?.loading}
+            <div class="queue-more">
+              <button class="text-btn" disabled={queueSource.loading} onclick={() => void loadMoreQueue()}>
+                {queueSource.loading ? "Loading more songs…" : "Load more songs"}
+              </button>
+            </div>
+          {/if}
         {/if}
       </div>
     </div>
@@ -1352,7 +2046,8 @@
     width: 0;
     height: 0;
     z-index: 1;
-    pointer-events: none;
+    pointer-events: auto;
+    touch-action: none;
     transform: translate(var(--cx), var(--cy));
     animation: discIn 560ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)) both;
   }
@@ -1397,6 +2092,15 @@
       radial-gradient(circle closest-side, transparent 0 87.2%, rgba(255, 255, 255, 0.05) 87.3% 87.9%, transparent 88%),
       radial-gradient(circle closest-side, transparent 0 93.1%, rgba(255, 255, 255, 0.04) 93.2% 93.8%, transparent 93.9%),
       radial-gradient(circle closest-side, transparent 0 97.4%, rgba(255, 255, 255, 0.03) 97.5% 99%, transparent 99.1%);
+  }
+
+  .spindle {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 0;
+    height: 0;
+    transition: opacity 180ms ease;
   }
 
   .disc-label {
@@ -1504,6 +2208,7 @@
   }
 
   .grabber-btn {
+    touch-action: none;
     width: 88px;
     height: 44px;
     display: flex;
@@ -1993,13 +2698,41 @@
     position: absolute;
     inset: 0;
     overflow-y: auto;
-    padding: 4px 0 12px;
+    padding: 0 6px;
     opacity: 0;
     transform: translateY(18px);
     pointer-events: none;
+    scrollbar-width: none;
+    overscroll-behavior: contain;
+    mask-image: linear-gradient(
+      to bottom,
+      transparent 0%,
+      rgba(0, 0, 0, 0.25) 12%,
+      rgba(0, 0, 0, 0.75) 22.5%,
+      #000 30%,
+      #000 60%,
+      rgba(0, 0, 0, 0.6) 74%,
+      rgba(0, 0, 0, 0.18) 88%,
+      transparent 100%
+    );
+    -webkit-mask-image: linear-gradient(
+      to bottom,
+      transparent 0%,
+      rgba(0, 0, 0, 0.25) 12%,
+      rgba(0, 0, 0, 0.75) 22.5%,
+      #000 30%,
+      #000 60%,
+      rgba(0, 0, 0, 0.6) 74%,
+      rgba(0, 0, 0, 0.18) 88%,
+      transparent 100%
+    );
     transition:
       opacity 260ms cubic-bezier(0.23, 1, 0.32, 1),
       transform 260ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+
+  .land-lyrics::-webkit-scrollbar {
+    display: none;
   }
 
   .land-panel.lyrics-open .land-lyrics {
@@ -2008,16 +2741,23 @@
     pointer-events: auto;
   }
 
-  .land-lyric-line {
-    margin: 0 0 8px;
-    font-size: 18px;
-    font-weight: 600;
-    line-height: 1.25;
-    color: rgba(255, 255, 255, 0.55);
+  .land-lyrics .lyric-row {
+    font-size: 21px;
+    line-height: 26px;
+    padding: 6px 0;
   }
 
-  .land-lyric-line.first {
-    color: var(--text, #f2f2ee);
+  .land-lyrics .lyric-lit {
+    padding: 6px 0;
+  }
+
+  .land-lyrics .lyric-gap {
+    height: 12px;
+  }
+
+  .land-lyrics .lyrics-loading,
+  .land-lyrics .lyrics-empty {
+    padding-top: 28%;
   }
 
   .land-bottom {
@@ -2144,23 +2884,239 @@
     }
   }
 
-  .lyrics-content {
+  /* Inline lyrics (vinyl) */
+  .lyrics-inline {
+    position: absolute;
+    left: 20px;
+    right: 20px;
+    z-index: 4;
     overflow-y: auto;
-    padding: 14px;
-    border-radius: 16px;
-    background: var(--recessed, #030303);
-    box-shadow: var(--shadow-dn);
-    max-height: 48dvh;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+    mask-image: linear-gradient(
+      to bottom,
+      transparent 0%,
+      rgba(0, 0, 0, 0.25) 12%,
+      rgba(0, 0, 0, 0.75) 22.5%,
+      #000 30%,
+      #000 60%,
+      rgba(0, 0, 0, 0.6) 74%,
+      rgba(0, 0, 0, 0.18) 88%,
+      transparent 100%
+    );
+    -webkit-mask-image: linear-gradient(
+      to bottom,
+      transparent 0%,
+      rgba(0, 0, 0, 0.25) 12%,
+      rgba(0, 0, 0, 0.75) 22.5%,
+      #000 30%,
+      #000 60%,
+      rgba(0, 0, 0, 0.6) 74%,
+      rgba(0, 0, 0, 0.18) 88%,
+      transparent 100%
+    );
   }
 
-  .lyrics-text {
-    margin: 0;
-    font-family: inherit;
-    font-size: 17px;
-    line-height: 1.55;
-    color: var(--text, #f2f2ee);
-    white-space: pre-wrap;
+  .lyrics-inline::-webkit-scrollbar {
+    display: none;
   }
+
+  .lyrics-spacer {
+    height: 50%;
+  }
+
+  .lyrics-spacer.end {
+    height: 50%;
+  }
+
+  .lyric-row {
+    position: relative;
+    display: block;
+    width: 100%;
+    margin: 0;
+    padding: 6px 0;
+    border: none;
+    background: transparent;
+    color: inherit;
+    font-family: inherit;
+    font-size: 30px;
+    line-height: 38px;
+    font-weight: 800;
+    text-align: left;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .lyric-row:disabled {
+    cursor: default;
+  }
+
+  .lyric-base,
+  .lyric-lit {
+    display: block;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .lyric-base {
+    color: rgba(255, 255, 255, 0.2);
+    text-shadow: 0 0 9px rgba(255, 255, 255, 0.3);
+    transition: color 300ms ease, opacity 300ms ease, text-shadow 300ms ease;
+  }
+
+  .lyric-row.near .lyric-base {
+    color: rgba(255, 255, 255, 0.32);
+    text-shadow: 0 0 4px rgba(255, 255, 255, 0.32);
+  }
+
+  .lyric-row.browse .lyric-base {
+    color: rgba(255, 255, 255, 0.5);
+    text-shadow: none;
+  }
+
+  .lyric-row.unsynced .lyric-base {
+    color: rgba(242, 242, 238, 0.86);
+    text-shadow: none;
+  }
+
+  .lyric-lit {
+    position: absolute;
+    inset: 0;
+    padding: 6px 0;
+    color: #ffffff;
+    text-shadow: 0 0 12px rgba(255, 255, 255, 0.55);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 300ms ease;
+  }
+
+  .lyric-row.active .lyric-lit {
+    opacity: 1;
+  }
+
+  .lyric-row.active .lyric-base {
+    opacity: 0;
+  }
+
+  .lyric-row:active .lyric-base {
+    color: rgba(255, 255, 255, 0.55);
+  }
+
+  .lyric-gap {
+    height: 18px;
+  }
+
+  .music-row {
+    padding: 8px 0;
+  }
+
+  .music-notes {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    height: 38px;
+    font-size: 28px;
+    line-height: 38px;
+    font-weight: 800;
+    color: #ffffff;
+  }
+
+  .music-notes span {
+    display: inline-block;
+    opacity: 0.32;
+  }
+
+  .active-music .music-notes span {
+    animation: lyricNote 1.5s linear infinite;
+  }
+
+  .active-music .music-notes span:nth-child(2) {
+    animation-delay: 0.2s;
+  }
+
+  .active-music .music-notes span:nth-child(3) {
+    animation-delay: 0.4s;
+  }
+
+  @keyframes lyricNote {
+    0%,
+    100% {
+      opacity: 0.34;
+      transform: translateY(0);
+    }
+    16% {
+      opacity: 1;
+      transform: translateY(-5px);
+    }
+    34% {
+      opacity: 0.34;
+      transform: translateY(0);
+    }
+  }
+
+  .lyrics-loading,
+  .lyrics-empty {
+    min-height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    text-align: center;
+    color: rgba(255, 255, 255, 0.62);
+    font-size: 16px;
+    font-weight: 600;
+  }
+
+  .lyrics-loading.compact,
+  .lyrics-empty.compact {
+    min-height: 0;
+    padding: 13vh 0 0;
+  }
+
+  .lyrics-loading-dots {
+    display: inline-flex;
+    align-items: flex-end;
+    gap: 6px;
+    height: 22px;
+  }
+
+  .lyrics-loading-dots i {
+    display: block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.72);
+    animation: lyricDot 1.1s ease-in-out infinite;
+  }
+
+  .lyrics-loading-dots i:nth-child(2) {
+    animation-delay: 0.16s;
+  }
+
+  .lyrics-loading-dots i:nth-child(3) {
+    animation-delay: 0.32s;
+  }
+
+  @keyframes lyricDot {
+    0%,
+    100% {
+      transform: translateY(0);
+      opacity: 0.35;
+    }
+    40% {
+      transform: translateY(-6px);
+      opacity: 1;
+    }
+  }
+
+  .lyrics-empty-title {
+    font-size: 22px;
+    font-weight: 800;
+    color: var(--text, #f2f2ee);
+  }
+
 
   /* Queue */
   .queue-head-actions {
@@ -2199,6 +3155,16 @@
       color: var(--text, #f2f2ee);
       background: rgba(255, 255, 255, 0.06);
     }
+  }
+
+  .queue-more {
+    display: flex;
+    justify-content: center;
+    padding: 14px 0 8px;
+  }
+
+  .queue-more .text-btn:disabled {
+    opacity: 0.6;
   }
 
   .queue-list {
@@ -3287,6 +4253,324 @@
         opacity: 1;
         transform: translateX(-50%) translateY(0) scale(1);
       }
+    }
+  }
+
+  /* --- Lyrics sources + timing sheet --- */
+  .overlay-panel.lyrics-options-panel {
+    max-height: min(88dvh, 660px);
+    padding-bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .lyrics-options-body {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    padding: 0 1px 2px;
+  }
+
+  .lyrics-options-body::-webkit-scrollbar {
+    display: none;
+  }
+
+  .lo-current {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 10px 14px;
+    border-radius: 16px;
+    background: var(--surface, #1a1a1a);
+    box-shadow: var(--shadow-dn);
+    min-width: 0;
+  }
+
+  .lo-current-title,
+  .lo-current-sub {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lo-current-title {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--text, #f2f2ee);
+  }
+
+  .lo-current-sub {
+    font-size: 12px;
+    color: var(--text-2, #8c8c87);
+  }
+
+  .lo-section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .lo-section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 1.2px;
+    text-transform: uppercase;
+    color: var(--text-2, #8c8c87);
+  }
+
+  .lo-auto-btn {
+    border: none;
+    border-radius: 999px;
+    padding: 6px 12px;
+    background: var(--surface, #1a1a1a);
+    box-shadow: var(--shadow-up);
+    color: var(--text-2, #8c8c87);
+    font: inherit;
+    font-size: 10px;
+    letter-spacing: 0.8px;
+    text-transform: uppercase;
+    cursor: pointer;
+    transition: transform 120ms ease, color 150ms ease, box-shadow 150ms ease;
+  }
+
+  .lo-auto-btn:active {
+    transform: scale(0.94);
+  }
+
+  .lo-auto-btn.active {
+    color: var(--accent-red, #ff453a);
+    box-shadow: var(--shadow-dn);
+  }
+
+  .lo-loading,
+  .lo-empty {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 64px;
+    padding: 12px 14px;
+    border-radius: 16px;
+    background: var(--surface, #1a1a1a);
+    box-shadow: var(--shadow-dn);
+    font-size: 13px;
+    color: var(--text-2, #8c8c87);
+  }
+
+  .lo-options-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 230px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: none;
+    padding: 2px 1px;
+  }
+
+  .lo-options-list::-webkit-scrollbar {
+    display: none;
+  }
+
+  .lo-option {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    width: 100%;
+    min-height: 54px;
+    padding: 9px 12px;
+    border: 1px solid transparent;
+    border-radius: 16px;
+    background: var(--surface, #1a1a1a);
+    box-shadow: var(--shadow-up);
+    color: var(--text, #f2f2ee);
+    text-align: left;
+    cursor: pointer;
+    transition: transform 120ms cubic-bezier(0.2, 0, 0, 1), background-color 150ms ease, box-shadow 150ms ease;
+  }
+
+  .lo-option:active {
+    transform: scale(0.985);
+  }
+
+  .lo-option.active {
+    background: #202020;
+    border-color: rgba(255, 69, 58, 0.45);
+    box-shadow: var(--shadow-dn);
+  }
+
+  .lo-option-main {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .lo-option-label {
+    font-size: 14px;
+    font-weight: 700;
+    line-height: 1.2;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lo-option-sub {
+    font-size: 11px;
+    color: var(--text-2, #8c8c87);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lo-badge {
+    flex-shrink: 0;
+    border-radius: 999px;
+    padding: 4px 8px;
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text-2, #8c8c87);
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.8px;
+  }
+
+  .lo-badge.timed {
+    background: rgba(255, 69, 58, 0.16);
+    color: #ff6b62;
+  }
+
+  .lo-offset-value {
+    color: var(--accent, #f2f2ee);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.6px;
+  }
+
+  .lo-offset-row {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .lo-offset-btn {
+    min-height: 42px;
+    padding: 6px 4px;
+    border: none;
+    border-radius: 14px;
+    background: var(--surface, #1a1a1a);
+    box-shadow: var(--shadow-up);
+    color: var(--text, #f2f2ee);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: transform 120ms cubic-bezier(0.2, 0, 0, 1), box-shadow 150ms ease, color 150ms ease;
+  }
+
+  .lo-offset-btn:active {
+    transform: scale(0.94);
+    box-shadow: var(--shadow-dn);
+  }
+
+  .lo-offset-btn.reset {
+    color: var(--text-2, #8c8c87);
+  }
+
+  .lo-offset-btn.reset.active {
+    color: var(--accent-red, #ff453a);
+    box-shadow: var(--shadow-dn);
+  }
+
+  .lo-hint {
+    margin: 0;
+    font-size: 11px;
+    line-height: 1.35;
+    color: var(--text-2, #8c8c87);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .lo-option:hover,
+    .lo-offset-btn:hover,
+    .lo-auto-btn:hover {
+      background: #222222;
+    }
+  }
+
+  @media (orientation: landscape) and (max-height: 520px) {
+    .overlay-panel.lyrics-options-panel {
+      left: 50%;
+      right: auto;
+      bottom: 10px;
+      width: min(760px, calc(100vw - 28px));
+      max-height: calc(100dvh - 20px);
+      transform: translateX(-50%);
+      border-radius: 24px;
+      border-bottom: 1px solid var(--border, #262626);
+      padding: 8px 18px calc(12px + env(safe-area-inset-bottom, 0px));
+      animation: sheet-center 280ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+    }
+
+    .lyrics-options-panel .overlay-header {
+      margin-bottom: 8px;
+    }
+
+    .lyrics-options-panel .overlay-title {
+      font-size: 19px;
+    }
+
+    .lyrics-options-panel .sheet-grabber {
+      margin-bottom: 6px;
+      height: 4px;
+    }
+
+    .lyrics-options-body {
+      display: grid;
+      grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
+      gap: 10px 16px;
+      align-items: start;
+      overflow: hidden;
+    }
+
+    .lo-current {
+      grid-column: 1 / -1;
+      flex-direction: row;
+      align-items: baseline;
+      gap: 8px;
+      padding: 8px 12px;
+    }
+
+    .lo-current-sub {
+      flex-shrink: 1;
+    }
+
+    .lo-options-list {
+      max-height: 152px;
+    }
+
+    .lo-option {
+      min-height: 44px;
+      padding: 6px 10px;
+    }
+
+    .lo-offset-btn {
+      min-height: 36px;
+      font-size: 11px;
+    }
+
+    .lo-section {
+      gap: 6px;
+    }
+
+    .lo-hint {
+      display: none;
     }
   }
 </style>

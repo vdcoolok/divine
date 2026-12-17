@@ -1,0 +1,440 @@
+//! Loopback HTTP proxy for remote audio streams.
+//!
+//! Android WebView cannot stream the raw googlevideo URL directly (the media
+//! server binds the URL to the client UA and rejects cross-origin requests).
+//! The app resolves the URL in Rust, registers it here under an opaque token,
+//! and exposes it to the WebView as http://127.0.0.1:<port>/stream/<token>.
+//! The proxy replays the provider's required headers and forwards Range
+//! requests so seeking and streaming work unchanged.
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const MAX_HEADER_BYTES: usize = 16 * 1024;
+const MAX_HEADERS: usize = 64;
+const BUFFER_SIZE: usize = 32 * 1024;
+const STREAM_CHUNK: u64 = 1_000_000;
+const MAX_ENTRIES: usize = 256;
+const CORS_HEADERS: &str = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, HEAD, OPTIONS\r\nAccess-Control-Allow-Headers: Range, Content-Type\r\nAccess-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges, Content-Type\r\n";
+const FALLBACK_UA: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
+
+#[derive(Clone)]
+struct StreamEntry {
+    url: String,
+    user_agent: Option<String>,
+    referer: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct StreamProxy {
+    base: String,
+    entries: Arc<Mutex<HashMap<String, StreamEntry>>>,
+    counter: Arc<AtomicU64>,
+}
+
+impl StreamProxy {
+    pub fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind stream proxy listener");
+        let addr = listener.local_addr().expect("stream proxy address");
+        let base = format!("http://127.0.0.1:{}", addr.port());
+        let entries: Arc<Mutex<HashMap<String, StreamEntry>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let client = reqwest::blocking::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::limited(6))
+            .pool_max_idle_per_host(8)
+            .build()
+            .expect("build stream proxy client");
+
+        let bg_entries = entries.clone();
+        let bg_client = client.clone();
+        std::thread::Builder::new()
+            .name("divine-stream-proxy".into())
+            .spawn(move || {
+                for conn in listener.incoming() {
+                    let Ok(stream) = conn else { break };
+                    let entries = bg_entries.clone();
+                    let client = bg_client.clone();
+                    let _ = std::thread::Builder::new()
+                        .name("divine-stream-conn".into())
+                        .spawn(move || {
+                            let _ = handle_connection(stream, entries, client);
+                        });
+                }
+            })
+            .expect("spawn stream proxy listener");
+
+        Self {
+            base,
+            entries,
+            counter: Arc::new(AtomicU64::new(1)),
+        }
+    }
+
+    pub fn register(&self, url: &str, user_agent: Option<&str>, referer: Option<&str>) -> String {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        let seq = self.counter.fetch_add(1, Ordering::Relaxed);
+        let token = format!("{seq:x}{now:x}");
+        {
+            let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            if map.len() >= MAX_ENTRIES {
+                map.clear();
+            }
+            map.insert(
+                token.clone(),
+                StreamEntry {
+                    url: url.to_string(),
+                    user_agent: user_agent.map(|s| s.to_string()),
+                    referer: referer.map(|s| s.to_string()),
+                },
+            );
+        }
+        format!("{}/stream/{}", self.base, token)
+    }
+}
+
+fn handle_connection(
+    stream: TcpStream,
+    entries: Arc<Mutex<HashMap<String, StreamEntry>>>,
+    client: reqwest::blocking::Client,
+) -> std::io::Result<()> {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(60)));
+    let _ = stream.set_nodelay(true);
+
+    let mut writer = stream.try_clone()?;
+    let mut reader = BufReader::new(stream);
+
+    let mut request_line = String::new();
+    if reader.read_line(&mut request_line)? == 0 {
+        return Ok(());
+    }
+    let mut parts = request_line.trim().split_whitespace();
+    let method = parts.next().unwrap_or("").to_ascii_uppercase();
+    let target = parts.next().unwrap_or("").to_string();
+
+    let mut headers: Vec<(String, String)> = Vec::new();
+    let mut total = request_line.len();
+    loop {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line)?;
+        if n == 0 || line == "\r\n" || line == "\n" {
+            break;
+        }
+        total += n;
+        if total > MAX_HEADER_BYTES || headers.len() >= MAX_HEADERS {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            headers.push((name.trim().to_ascii_lowercase(), value.trim().to_string()));
+        }
+    }
+
+    if method == "OPTIONS" {
+        write_empty(&mut writer, 204, "No Content")?;
+        return Ok(());
+    }
+    if method != "GET" && method != "HEAD" {
+        write_empty(&mut writer, 405, "Method Not Allowed")?;
+        return Ok(());
+    }
+
+    let path = target.split('?').next().unwrap_or("");
+    let Some(token) = path.strip_prefix("/stream/") else {
+        write_empty(&mut writer, 404, "Not Found")?;
+        return Ok(());
+    };
+    let token = token.trim_end_matches('/');
+    let entry = {
+        let map = entries.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(token).cloned()
+    };
+    let Some(entry) = entry else {
+        write_empty(&mut writer, 404, "Not Found")?;
+        return Ok(());
+    };
+
+    let requested = headers
+        .iter()
+        .find(|(k, _)| k == "range")
+        .and_then(|(_, v)| parse_range(v));
+
+    let (client_start, client_end, has_range) = match requested {
+        Some(RequestedRange::From { start, end }) => (start, end, true),
+        Some(RequestedRange::Suffix(n)) => {
+            let probe_end = (n.min(STREAM_CHUNK)).saturating_sub(1);
+            let probe = match request_range(&client, &entry, 0, probe_end) {
+                Ok(resp) => resp,
+                Err(err) => {
+                    let body = format!("upstream error: {err}");
+                    let _ = write_plain(&mut writer, 502, "Bad Gateway", body.as_bytes());
+                    return Ok(());
+                }
+            };
+            if !probe.status().is_success() {
+                return write_error_passthrough(&mut writer, probe);
+            }
+            let total = content_range_total(probe.headers()).or_else(|| probe.content_length());
+            let Some(total) = total.filter(|t| *t > 0) else {
+                let _ = write_plain(&mut writer, 502, "Bad Gateway", b"unknown stream size");
+                return Ok(());
+            };
+            let start = total.saturating_sub(n);
+            (start, Some(total - 1), true)
+        }
+        None => (0, None, false),
+    };
+
+    let first_end = client_end
+        .map(|e| e.min(client_start.saturating_add(STREAM_CHUNK - 1)))
+        .unwrap_or(client_start.saturating_add(STREAM_CHUNK - 1));
+    let mut upstream = match request_range(&client, &entry, client_start, first_end) {
+        Ok(resp) => resp,
+        Err(err) => {
+            let body = format!("upstream error: {err}");
+            let _ = write_plain(&mut writer, 502, "Bad Gateway", body.as_bytes());
+            return Ok(());
+        }
+    };
+
+    let status = upstream.status();
+    if !status.is_success() {
+        return write_error_passthrough(&mut writer, upstream);
+    }
+
+    let (resp_code, resp_reason, length, total) = if status.as_u16() == 206 {
+        let Some(total) = content_range_total(upstream.headers()) else {
+            let _ = write_plain(&mut writer, 502, "Bad Gateway", b"missing content-range");
+            return Ok(());
+        };
+        if client_start >= total {
+            let head = format!(
+                "HTTP/1.1 416 Range Not Satisfiable\r\nAccess-Control-Allow-Origin: *\r\nContent-Range: bytes */{total}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            writer.write_all(head.as_bytes())?;
+            writer.flush()?;
+            return Ok(());
+        }
+        let resolved_end = client_end.unwrap_or(total - 1).min(total - 1);
+        let length = resolved_end - client_start + 1;
+        if has_range {
+            (206, "Partial Content", length, Some((resolved_end, total)))
+        } else {
+            (200, "OK", length, Some((resolved_end, total)))
+        }
+    } else if client_start == 0 {
+        match upstream.content_length() {
+            Some(total) => (200, "OK", total, Some((total.saturating_sub(1), total))),
+            None => (200, "OK", 0, None),
+        }
+    } else {
+        let _ = write_plain(&mut writer, 502, "Bad Gateway", b"upstream ignored range");
+        return Ok(());
+    };
+
+    let mut head = format!("HTTP/1.1 {resp_code} {resp_reason}\r\n");
+    head.push_str(CORS_HEADERS);
+    head.push_str("Connection: close\r\n");
+    let content_type = upstream
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| !v.contains('\r') && !v.contains('\n'))
+        .unwrap_or("application/octet-stream");
+    head.push_str(&format!("Content-Type: {content_type}\r\n"));
+    head.push_str("Accept-Ranges: bytes\r\n");
+    if let Some((resolved_end, total)) = total {
+        if has_range {
+            head.push_str(&format!(
+                "Content-Range: bytes {client_start}-{resolved_end}/{total}\r\n"
+            ));
+        }
+        head.push_str(&format!("Content-Length: {length}\r\n"));
+    }
+    for name in ["cache-control", "etag", "last-modified"] {
+        if let Some(value) = upstream.headers().get(name) {
+            if let Ok(text) = value.to_str() {
+                if !text.contains('\r') && !text.contains('\n') {
+                    head.push_str(&format!("{name}: {text}\r\n"));
+                }
+            }
+        }
+    }
+    head.push_str("\r\n");
+    writer.write_all(head.as_bytes())?;
+    writer.flush()?;
+
+    if method == "HEAD" {
+        return Ok(());
+    }
+
+    let end_target = total.map(|(resolved_end, _)| resolved_end);
+    let mut buf = vec![0u8; BUFFER_SIZE];
+    let mut written: u64 = 0;
+    loop {
+        let before = written;
+        loop {
+            match upstream.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let take = if total.is_some() {
+                        (n as u64).min(length.saturating_sub(written)) as usize
+                    } else {
+                        n
+                    };
+                    if take > 0 {
+                        writer.write_all(&buf[..take])?;
+                        writer.flush()?;
+                        written += take as u64;
+                    }
+                    if total.is_some() && written >= length {
+                        return Ok(());
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        if total.is_some() && written >= length {
+            return Ok(());
+        }
+        if written == before {
+            return Ok(());
+        }
+        let Some(resolved_end) = end_target else {
+            return Ok(());
+        };
+        let next_start = client_start + written;
+        if next_start > resolved_end {
+            return Ok(());
+        }
+        let next_end = (next_start + STREAM_CHUNK - 1).min(resolved_end);
+        let next = match request_range(&client, &entry, next_start, next_end) {
+            Ok(resp) => resp,
+            Err(_) => return Ok(()),
+        };
+        if next.status().as_u16() != 206 {
+            return Ok(());
+        }
+        upstream = next;
+    }
+}
+
+fn write_error_passthrough(
+    writer: &mut TcpStream,
+    mut upstream: reqwest::blocking::Response,
+) -> std::io::Result<()> {
+    let status = upstream.status();
+    let reason = status.canonical_reason().unwrap_or("");
+    let mut head = format!("HTTP/1.1 {} {}\r\n", status.as_u16(), reason);
+    head.push_str(CORS_HEADERS);
+    head.push_str("Connection: close\r\n");
+    let content_type = upstream
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| !v.contains('\r') && !v.contains('\n'))
+        .unwrap_or("text/plain");
+    head.push_str(&format!("Content-Type: {content_type}\r\n"));
+    if let Some(len) = upstream.content_length() {
+        head.push_str(&format!("Content-Length: {len}\r\n"));
+    }
+    head.push_str("\r\n");
+    writer.write_all(head.as_bytes())?;
+    writer.flush()?;
+    let mut buf = vec![0u8; BUFFER_SIZE];
+    let mut remaining: usize = 1 << 20;
+    while remaining > 0 {
+        match upstream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                let take = n.min(remaining);
+                writer.write_all(&buf[..take])?;
+                remaining -= take;
+            }
+            Err(_) => break,
+        }
+    }
+    writer.flush()
+}
+
+enum RequestedRange {
+    From { start: u64, end: Option<u64> },
+    Suffix(u64),
+}
+
+fn parse_range(value: &str) -> Option<RequestedRange> {
+    let spec = value.trim().strip_prefix("bytes=")?;
+    let first = spec.split(',').next()?.trim();
+    let (a, b) = first.split_once('-')?;
+    if a.trim().is_empty() {
+        let n: u64 = b.trim().parse().ok()?;
+        return if n > 0 {
+            Some(RequestedRange::Suffix(n))
+        } else {
+            None
+        };
+    }
+    let start: u64 = a.trim().parse().ok()?;
+    let end = if b.trim().is_empty() {
+        None
+    } else {
+        Some(b.trim().parse::<u64>().ok()?)
+    };
+    if let Some(e) = end {
+        if e < start {
+            return None;
+        }
+    }
+    Some(RequestedRange::From { start, end })
+}
+
+fn content_range_total(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    let value = headers.get(reqwest::header::CONTENT_RANGE)?.to_str().ok()?;
+    value.rsplit('/').next()?.trim().parse().ok()
+}
+
+fn request_range(
+    client: &reqwest::blocking::Client,
+    entry: &StreamEntry,
+    start: u64,
+    end: u64,
+) -> reqwest::Result<reqwest::blocking::Response> {
+    let mut req = client
+        .get(&entry.url)
+        .header(
+            reqwest::header::USER_AGENT,
+            entry.user_agent.as_deref().unwrap_or(FALLBACK_UA),
+        )
+        .header(reqwest::header::ACCEPT, "*/*")
+        .header(reqwest::header::ACCEPT_ENCODING, "identity")
+        .header(reqwest::header::RANGE, format!("bytes={start}-{end}"));
+    if let Some(referer) = entry.referer.as_deref() {
+        req = req.header(reqwest::header::REFERER, referer);
+    }
+    req.send()
+}
+
+fn write_empty(writer: &mut TcpStream, code: u16, reason: &str) -> std::io::Result<()> {
+    let head = format!(
+        "HTTP/1.1 {code} {reason}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, HEAD, OPTIONS\r\nAccess-Control-Allow-Headers: Range, Content-Type\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    writer.write_all(head.as_bytes())?;
+    writer.flush()
+}
+
+fn write_plain(writer: &mut TcpStream, code: u16, reason: &str, body: &[u8]) -> std::io::Result<()> {
+    let head = format!(
+        "HTTP/1.1 {code} {reason}\r\nAccess-Control-Allow-Origin: *\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    writer.write_all(head.as_bytes())?;
+    writer.write_all(body)?;
+    writer.flush()
+}

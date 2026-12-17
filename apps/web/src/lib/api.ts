@@ -55,6 +55,8 @@ export interface AuthStatus {
   google_connected: boolean;
   spotify_connected: boolean;
   youtube_account_name: string | null;
+  youtube_account_email: string | null;
+  youtube_account_channel_handle: string | null;
   youtube_account_thumbnail: string | null;
   spotify_account_name: string | null;
   spotify_account_thumbnail: string | null;
@@ -121,15 +123,17 @@ export function getAuthStatus(): Promise<AuthStatus> {
   return invoke("get_auth_status");
 }
 
-export function completeGoogleLogin(
-  cookies: string,
-  visitorData?: string | null,
-  dataSyncId?: string | null,
-): Promise<AuthStatus> {
+export interface GoogleLoginPayload {
+  cookie: string;
+  visitorData?: string | null;
+  dataSyncId?: string | null;
+}
+
+export function completeGoogleLogin(payload: GoogleLoginPayload): Promise<AuthStatus> {
   return invoke("complete_google_login", {
-    cookies,
-    visitorData: visitorData ?? null,
-    dataSyncId: dataSyncId ?? null,
+    cookie: payload.cookie,
+    visitorData: payload.visitorData ?? null,
+    dataSyncId: payload.dataSyncId ?? null,
   });
 }
 
@@ -195,6 +199,49 @@ export function seek(ms: number): Promise<void> {
   return invoke("seek", { ms });
 }
 
+// --- Lyrics ---
+
+export interface RustLyricLine {
+  t: number | null;
+  text: string;
+}
+
+export interface RustLyrics {
+  provider?: string;
+  label?: string;
+  synced: boolean;
+  lines: RustLyricLine[];
+  source?: string | null;
+}
+
+export function fetchLyricsRust(
+  trackId: string,
+  title: string,
+  artist: string,
+  durationSeconds: number,
+): Promise<RustLyrics | null> {
+  return invoke("fetch_lyrics", { trackId, title, artist, durationSeconds });
+}
+
+export function fetchLyricsProviderRust(
+  trackId: string,
+  title: string,
+  artist: string,
+  durationSeconds: number,
+  provider: string,
+): Promise<RustLyrics | null> {
+  return invoke("fetch_lyrics_provider", { trackId, title, artist, durationSeconds, provider });
+}
+
+export function fetchLyricsOptionsRust(
+  trackId: string,
+  title: string,
+  artist: string,
+  durationSeconds: number,
+): Promise<RustLyrics[]> {
+  return invoke("fetch_lyrics_options", { trackId, title, artist, durationSeconds });
+}
+
 // --- Library / Search ---
 
 export function searchTracks(query: string, limit = 50): Promise<DivineTrack[]> {
@@ -215,6 +262,103 @@ export function browse(): Promise<DivineTrack[]> {
 
 export function getPlaylistTracks(playlistId: string): Promise<DivineTrack[]> {
   return invoke("get_playlist_tracks", { playlistId });
+}
+
+export interface PlaylistPage {
+  playlist: DivinePlaylist | null;
+  tracks: DivineTrack[];
+  has_more: boolean;
+  loaded: number;
+  total: number | null;
+}
+
+export function getPlaylistTracksPage(
+  playlistId: string,
+  offset = 0,
+  limit = 100,
+  refresh = false,
+): Promise<PlaylistPage> {
+  return invoke("get_playlist_tracks_page", { playlistId, offset, limit, refresh });
+}
+
+export interface TrackPlayStat {
+  id: string;
+  title: string;
+  artist: string;
+  thumbnail: string | null;
+  duration_ms: number;
+  plays: number;
+  listened_ms: number;
+}
+
+export interface ArtistPlayStat {
+  name: string;
+  plays: number;
+  listened_ms: number;
+}
+
+export interface DailyPlayStat {
+  date: string;
+  plays: number;
+  listened_ms: number;
+  top_track_id: string | null;
+  top_title: string | null;
+  top_artist: string | null;
+  top_thumbnail: string | null;
+}
+
+export interface RecentPlay {
+  track_id: string;
+  title: string;
+  artist: string;
+  thumbnail: string | null;
+  played_at: string;
+}
+
+export interface LibraryTotals {
+  tracks: number;
+  playlists: number;
+  albums: number;
+  artists: number;
+  liked: number;
+}
+
+export interface ListeningStats {
+  total_plays: number;
+  unique_tracks: number;
+  listened_ms: number;
+  first_played_at: string | null;
+  last_played_at: string | null;
+  library: LibraryTotals;
+  top_tracks: TrackPlayStat[];
+  top_artists: ArtistPlayStat[];
+  daily: DailyPlayStat[];
+  hourly: number[];
+  weekday: number[];
+  recent: RecentPlay[];
+}
+
+export interface DayEvent {
+  track_id: string;
+  title: string;
+  artist: string;
+  played_at: string;
+}
+
+export interface DayDetail {
+  date: string;
+  plays: number;
+  listened_ms: number;
+  tracks: TrackPlayStat[];
+  events: DayEvent[];
+}
+
+export function getListeningStats(): Promise<ListeningStats> {
+  return invoke("get_listening_stats");
+}
+
+export function getDayPlays(date: string): Promise<DayDetail> {
+  return invoke("get_day_plays", { date });
 }
 
 export function importPlaylist(playlistId: string): Promise<DivinePlaylist> {

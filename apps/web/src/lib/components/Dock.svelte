@@ -1,23 +1,146 @@
 <script lang="ts">
   import { appState, onStateChange, setRoute } from "../state.ts";
   import { togglePlayback } from "../player.ts";
-  import { openPlayer } from "../transition.ts";
+  import { openPlayer, onPlayerProgress } from "../transition.ts";
   import Icon from "./Icon.svelte";
 
   let { route = "/home", visible = true } = $props();
+
+  let dockEl: HTMLElement | undefined = $state();
+  let dockProgress = 0;
+
+  function clamp01(v: number) {
+    return Math.max(0, Math.min(1, v));
+  }
+
+  function applyDockProgress(pv: number) {
+    dockProgress = pv;
+    const el = dockEl;
+    if (!el) return;
+    if (isLandscape) {
+      el.style.transform = `translateY(-50%) translate3d(${pv * 96}px, 0, 0)`;
+      el.style.opacity = `${clamp01(1 - pv / 0.7)}`;
+    } else {
+      el.style.transform = `translate3d(0, ${pv * 196}px, 0)`;
+      el.style.opacity = `${clamp01(1 - pv / 0.7)}`;
+    }
+    el.style.pointerEvents = pv > 0.02 ? "none" : "";
+  }
+
+  $effect(() => {
+    const off = onPlayerProgress((pv) => applyDockProgress(pv));
+    return off;
+  });
+
+  $effect(() => {
+    void dockEl;
+    void isLandscape;
+    applyDockProgress(dockProgress);
+  });
 
   let track = $state(appState.currentTrack);
   let isPlaying = $state(appState.isPlaying);
   let showMini = $state(appState.showMiniPlayer);
   let isLandscape = $state(appState.isLandscape);
+  let reducedMotion = $state(appState.reducedMotion);
+  let foreground = $state(typeof document === "undefined" ? true : !document.hidden);
+  const RPM = 3;
+  let spinAngle = 0;
+  let spinning = false;
+  let spinRaf = 0;
+  let coastRaf = 0;
+  let lastTs = 0;
+
+  function applyVinylAngle() {
+    for (const el of document.querySelectorAll<HTMLElement>("[data-vinyl-disc]")) {
+      el.style.transform = `rotate(${spinAngle}deg)`;
+    }
+  }
+
+  function startSpin() {
+    if (spinning) return;
+    spinning = true;
+    cancelAnimationFrame(spinRaf);
+    cancelAnimationFrame(coastRaf);
+    spinAngle = ((spinAngle % 360) + 360) % 360;
+    applyVinylAngle();
+    lastTs = performance.now();
+    const tick = (now: number) => {
+      if (!spinning) return;
+      const dt = Math.min(64, now - lastTs);
+      lastTs = now;
+      spinAngle += (360 / (60000 / RPM)) * dt;
+      applyVinylAngle();
+      spinRaf = requestAnimationFrame(tick);
+    };
+    spinRaf = requestAnimationFrame(tick);
+  }
+
+  function stopSpin(coast: boolean) {
+    if (!spinning) return;
+    spinning = false;
+    cancelAnimationFrame(spinRaf);
+    if (coast && !reducedMotion) {
+      const from = ((spinAngle % 360) + 360) % 360;
+      spinAngle = from;
+      const to = from + 10;
+      const start = performance.now();
+      const duration = 1400;
+      const step = (now: number) => {
+        const k = Math.min(1, (now - start) / duration);
+        const eased = 1 - Math.pow(1 - k, 3);
+        spinAngle = from + (to - from) * eased;
+        applyVinylAngle();
+        if (k < 1) coastRaf = requestAnimationFrame(step);
+      };
+      coastRaf = requestAnimationFrame(step);
+    } else {
+      spinAngle = ((spinAngle % 360) + 360) % 360;
+      applyVinylAngle();
+    }
+  }
+
+  $effect(() => {
+    const onVisibility = () => {
+      foreground = !document.hidden;
+    };
+    onVisibility();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  });
+
+  $effect(() => {
+    if (isPlaying && track && foreground && !reducedMotion) startSpin();
+    else stopSpin(true);
+  });
+
+  $effect(() => {
+    void track;
+    void isPlaying;
+    void showMini;
+    applyVinylAngle();
+  });
+
+  $effect(() => {
+    return () => {
+      spinning = false;
+      cancelAnimationFrame(spinRaf);
+      cancelAnimationFrame(coastRaf);
+    };
+  });
 
   const tabs = [
     { path: "/home", icon: "home", label: "Home" },
-    { path: "/library", icon: "search", label: "Library" },
+    { path: "/search", icon: "search", label: "Search" },
+    { path: "/library", icon: "library", label: "Library" },
     { path: "/settings", icon: "settings", label: "Settings" },
   ];
 
-  const activeIndex = $derived(Math.max(0, tabs.findIndex((t) => t.path === route)));
+  function isTabActive(path: string) {
+    return route === path || (path === "/library" && route.startsWith("/playlist"));
+  }
+
+  const activeIndex = $derived(Math.max(0, tabs.findIndex((t) => isTabActive(t.path))));
 
   $effect(() => {
     const sync = () => {
@@ -25,6 +148,7 @@
       isPlaying = appState.isPlaying;
       showMini = appState.showMiniPlayer;
       isLandscape = appState.isLandscape;
+      reducedMotion = appState.reducedMotion;
     };
     sync();
     const off = onStateChange(sync);
@@ -42,11 +166,7 @@
 </script>
 
 {#if visible && isLandscape}
-  <aside class="land-dock" aria-label="Primary">
-    <button class="land-search" aria-label="Search library" onclick={() => setRoute("/library")}>
-      <Icon name="search" size={25} />
-    </button>
-
+  <aside class="land-dock" aria-label="Primary" bind:this={dockEl}>
     <nav class="land-col" aria-label="Tabs">
       <span
         class="land-marker"
@@ -56,9 +176,9 @@
       {#each tabs as tab (tab.path)}
         <button
           class="land-tab"
-          class:active={route === tab.path}
+          class:active={isTabActive(tab.path)}
           aria-label={tab.label}
-          aria-current={route === tab.path ? "page" : undefined}
+          aria-current={isTabActive(tab.path) ? "page" : undefined}
           onclick={() => setRoute(tab.path)}
         >
           <Icon name={tab.icon} size={24} />
@@ -69,41 +189,59 @@
     {#if track}
       <button
         class="land-mini"
+        data-player-frame
         class:paused={!isPlaying}
         aria-label={`Open player: ${track.title} by ${track.artist}`}
         onclick={(e) => openFrom(e.currentTarget.querySelector(".land-mini-art"))}
       >
-        <span class="land-mini-art" data-mini-origin style:background-color={track.color ?? "#262626"}>
+        <span class="land-mini-art" data-mini-origin>
           {#if track.thumbnail}
-            <img src={track.thumbnail} alt="" />
+            <span class="vinyl-disc" data-vinyl-disc>
+              <img src={track.thumbnail} alt="" />
+            </span>
           {:else}
-            <Icon name="music" size={22} />
+            <span class="vinyl-disc placeholder" data-vinyl-disc>
+              <Icon name="music" size={20} />
+            </span>
           {/if}
         </span>
       </button>
     {:else}
-      <button class="land-mini idle" aria-label="Open player" onclick={(e) => openFrom(e.currentTarget.querySelector(".land-mini-art"))}>
+      <button class="land-mini idle" aria-label="Open search" onclick={() => setRoute("/search")}>
         <span class="land-mini-art" data-mini-origin>
-          <Icon name="disc" size={22} />
+          <Icon name="search" size={22} />
         </span>
       </button>
     {/if}
   </aside>
 {:else if visible}
-  <div class="dock-wrap">
+  <div class="dock-wrap" bind:this={dockEl}>
     {#if showMini}
-      <div class="mini-pill" class:idle={!track}>
-        <button class="mini-main" aria-label="Open player" onclick={(e) => openFrom(e.currentTarget.querySelector(".mini-art"))}>
-          <span class="mini-art" data-mini-origin style:background-color={track?.color ?? "#262626"}>
+      <div class="mini-pill" data-player-frame class:idle={!track}>
+        <button
+          class="mini-main"
+          aria-label={track ? "Open player" : "Open search"}
+          onclick={(e) => {
+            if (!track) { setRoute("/search"); return; }
+            openFrom(e.currentTarget.querySelector(".mini-art"));
+          }}
+        >
+          <span class="mini-art" data-mini-origin>
             {#if track?.thumbnail}
-              <img src={track.thumbnail} alt="" />
+              <span class="vinyl-disc" data-vinyl-disc>
+                <img src={track.thumbnail} alt="" />
+              </span>
+            {:else if track}
+              <span class="vinyl-disc placeholder" data-vinyl-disc>
+                <Icon name="music" size={18} />
+              </span>
             {:else}
-              <Icon name="music" size={19} />
+              <Icon name="search" size={19} />
             {/if}
           </span>
           <span class="mini-text">
             <span class="mini-title">{track?.title ?? "Nothing playing"}</span>
-            <span class="mini-artist">{track?.artist ?? "Pick a track to start"}</span>
+            <span class="mini-artist">{track?.artist ?? "Find something to play"}</span>
           </span>
         </button>
         {#if track}
@@ -118,9 +256,9 @@
       {#each tabs as tab (tab.path)}
         <button
           class="dock-tab"
-          class:active={route === tab.path}
+          class:active={isTabActive(tab.path)}
           aria-label={tab.label}
-          aria-current={route === tab.path ? "page" : undefined}
+          aria-current={isTabActive(tab.path) ? "page" : undefined}
           onclick={() => setRoute(tab.path)}
         >
           <span class="tab-glyph"><Icon name={tab.icon} size={24} /></span>
@@ -157,14 +295,20 @@
     height: 58px;
     padding: 0 7px;
     border-radius: 29px;
-    background: var(--float, #1c1c1c);
+    background: rgba(28, 28, 28, 0.82);
+    border: 1px solid rgba(255, 255, 255, 0.08);
     box-shadow: var(--shadow-float);
+    backdrop-filter: blur(24px) saturate(150%);
+    -webkit-backdrop-filter: blur(24px) saturate(150%);
     min-width: 0;
-    transition: transform 140ms cubic-bezier(0.2, 0, 0, 1), opacity 200ms linear;
+    transition: transform 140ms cubic-bezier(0.2, 0, 0, 1), opacity 200ms linear, background-color 200ms linear;
   }
 
   .mini-pill.idle {
-    opacity: 0.86;
+    background: rgba(32, 32, 32, 0.56);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 10px 30px rgba(0, 0, 0, 0.55);
+    backdrop-filter: blur(30px) saturate(170%);
+    -webkit-backdrop-filter: blur(30px) saturate(170%);
   }
 
   .mini-pill:active {
@@ -188,23 +332,47 @@
   }
 
   .mini-art {
+    position: relative;
     width: 42px;
     height: 42px;
-    border-radius: 12px;
+    border-radius: 50%;
     overflow: hidden;
     flex-shrink: 0;
     display: flex;
     align-items: center;
     justify-content: center;
     color: var(--text-2, #8c8c87);
+    background: #101010;
     box-shadow: var(--shadow-knob);
   }
 
-  .mini-art img {
-    width: 100%;
-    height: 100%;
+  .vinyl-disc {
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: radial-gradient(circle at 50% 45%, #1b1b1b 0%, #0c0c0c 62%, #050505 100%);
+    will-change: transform;
+  }
+
+  .vinyl-disc img {
+    width: 78%;
+    height: 78%;
+    border-radius: 50%;
     object-fit: cover;
     display: block;
+    box-shadow: 0 0 0 1.5px rgba(0, 0, 0, 0.9);
+  }
+
+  .land-mini-art .vinyl-disc img {
+    width: 84%;
+    height: 84%;
+  }
+
+  .vinyl-disc.placeholder {
+    color: var(--text-2, #8c8c87);
   }
 
   .mini-text {
@@ -275,8 +443,11 @@
     height: 66px;
     padding: 6px;
     border-radius: 33px;
-    background: var(--float, #1c1c1c);
+    background: rgba(28, 28, 28, 0.82);
+    border: 1px solid rgba(255, 255, 255, 0.08);
     box-shadow: var(--shadow-float);
+    backdrop-filter: blur(24px) saturate(150%);
+    -webkit-backdrop-filter: blur(24px) saturate(150%);
     gap: 2px;
   }
 
@@ -388,24 +559,30 @@
     gap: 10px;
   }
 
-  .land-search,
   .land-mini {
     width: 58px;
     height: 58px;
     padding: 0;
     border: 1px solid rgba(255, 255, 255, 0.1);
     border-radius: 22px;
-    background: var(--float, #1c1c1c);
+    background: rgba(28, 28, 28, 0.82);
     box-shadow: var(--shadow-float);
+    backdrop-filter: blur(24px) saturate(150%);
+    -webkit-backdrop-filter: blur(24px) saturate(150%);
     color: var(--text, #f2f2ee);
     display: flex;
     align-items: center;
     justify-content: center;
     cursor: pointer;
-    transition: transform 120ms cubic-bezier(0.2, 0, 0, 1), opacity 160ms ease;
+    transition: transform 120ms cubic-bezier(0.2, 0, 0, 1), opacity 160ms ease, background-color 200ms linear;
   }
 
-  .land-search:active,
+  .land-mini.idle {
+    background: rgba(32, 32, 32, 0.56);
+    backdrop-filter: blur(30px) saturate(170%);
+    -webkit-backdrop-filter: blur(30px) saturate(170%);
+  }
+
   .land-mini:active {
     transform: scale(0.93);
   }
@@ -469,25 +646,19 @@
   }
 
   .land-mini-art {
+    position: relative;
     width: 46px;
     height: 46px;
-    border-radius: 15px;
+    border-radius: 50%;
     overflow: hidden;
     display: flex;
     align-items: center;
     justify-content: center;
     color: var(--text-2, #8c8c87);
-  }
-
-  .land-mini-art img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    display: block;
+    background: #101010;
   }
 
   @media (hover: hover) and (pointer: fine) {
-    .land-search:hover,
     .land-mini:hover {
       border-color: rgba(255, 255, 255, 0.22);
     }

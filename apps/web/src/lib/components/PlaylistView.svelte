@@ -1,0 +1,1327 @@
+<script lang="ts">
+  import { appState, onStateChange, setRoute, toggleLikedTrackId } from "../state.ts";
+  import { getPlaylistTracksPage, getPlaylists, setLiked } from "../api.ts";
+  import type { DivineTrack, DivinePlaylist } from "../api.ts";
+  import { playNow } from "../player.ts";
+  import { openPlayer } from "../transition.ts";
+  import {
+    readPlaylistTracks,
+    writePlaylistTracks,
+    readPlaylistMeta,
+    writePlaylistMeta,
+    recordPlaylistPlayed,
+  } from "../cache.ts";
+  import Icon from "./Icon.svelte";
+
+  let { playlistId = "" } = $props();
+
+  let meta = $state<DivinePlaylist | null>(null);
+  let tracks = $state<DivineTrack[]>([]);
+  let loading = $state(true);
+  let refreshing = $state(false);
+  let error = $state("");
+  let hasMore = $state(false);
+  let loadingMore = $state(false);
+  let activeTrackId = $state<string | null>(null);
+  let isPlaying = $state(false);
+  let isLandscape = $state(appState.isLandscape);
+  let likedIds = $state<string[]>(appState.likedTrackIds.slice());
+  let toast = $state("");
+  let toastTimer: ReturnType<typeof setTimeout> | undefined;
+  let loadToken = 0;
+  let sentinelEl: HTMLElement | undefined = $state();
+
+  const PAGE_SIZE = 200;
+  const CACHE_WINDOW = 400;
+
+  $effect(() => {
+    const el = sentinelEl;
+    if (!el || loading || loadingMore || !hasMore) return;
+    if (typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) void loadMore();
+      },
+      { rootMargin: "700px 0px" },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  });
+
+  function cacheTracks(id: string, list: DivineTrack[]) {
+    writePlaylistTracks(id, list);
+  }
+
+  $effect(() => {
+    let alive = true;
+    const sync = () => {
+      activeTrackId = appState.currentTrack?.id ?? null;
+      isPlaying = appState.isPlaying;
+      isLandscape = appState.isLandscape;
+      likedIds = appState.likedTrackIds.slice();
+    };
+    sync();
+    const off = onStateChange(sync);
+    return () => {
+      alive = false;
+      off();
+      if (toastTimer) clearTimeout(toastTimer);
+    };
+  });
+
+  $effect(() => {
+    const id = playlistId;
+    if (!id) return;
+    const token = ++loadToken;
+    recordPlaylistPlayed(id);
+    void load(id, token);
+  });
+
+  function errorMessage(e: unknown, fallback: string): string {
+    if (typeof e === "string") return e;
+    if (e && typeof e === "object" && "message" in e) {
+      const message = (e as { message?: unknown }).message;
+      if (typeof message === "string" && message.trim()) return message;
+    }
+    return fallback;
+  }
+
+  function sourceLabel(source: string) {
+    return source === "youtube_music" ? "YouTube Music" : source === "spotify" ? "Spotify" : "Local";
+  }
+
+  function formatTime(ms: number) {
+    const totalSeconds = Math.floor((ms || 0) / 1000);
+    const m = Math.floor(totalSeconds / 60);
+    const s = totalSeconds % 60;
+    return `${m}:${s.toString().padStart(2, "0")}`;
+  }
+
+  function formatTotal(ms: number) {
+    const totalMinutes = Math.round((ms || 0) / 60000);
+    if (totalMinutes <= 0) return "";
+    if (totalMinutes < 60) return `${totalMinutes} min`;
+    const h = Math.floor(totalMinutes / 60);
+    const m = totalMinutes % 60;
+    return m > 0 ? `${h} hr ${m} min` : `${h} hr`;
+  }
+
+  function showToast(message: string) {
+    toast = message;
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      toast = "";
+    }, 3200);
+  }
+
+  async function load(id: string, token: number, forceRefresh = false) {
+    const cachedMeta = readPlaylistMeta(id);
+    meta = cachedMeta;
+    const cachedAll = forceRefresh ? null : readPlaylistTracks(id);
+    const cachedTracks = cachedAll && cachedAll.length > CACHE_WINDOW ? cachedAll.slice(0, CACHE_WINDOW) : cachedAll;
+    if (cachedAll && cachedTracks && cachedTracks.length < cachedAll.length) {
+      cacheTracks(id, cachedTracks);
+    }
+    if (cachedTracks && cachedTracks.length > 0) {
+      tracks = cachedTracks;
+      loading = false;
+      hasMore = cachedMeta?.track_count ? cachedTracks.length < cachedMeta.track_count : true;
+    } else if (forceRefresh && tracks.length > 0) {
+      loading = false;
+      hasMore = false;
+      loadingMore = false;
+    } else {
+      tracks = [];
+      loading = true;
+      hasMore = false;
+      loadingMore = false;
+    }
+    error = "";
+    refreshing = true;
+
+    if (!cachedMeta) {
+      getPlaylists()
+        .then((list) => {
+          if (token !== loadToken) return;
+          const found = (list ?? []).find((p) => p.id === id);
+          if (found) {
+            meta = found;
+            writePlaylistMeta(found);
+            if (tracks.length > 0 && meta.track_count > 0) {
+              hasMore = tracks.length < meta.track_count;
+            }
+          }
+        })
+        .catch(() => {});
+    }
+
+    try {
+      const page = await getPlaylistTracksPage(id, 0, PAGE_SIZE, forceRefresh);
+      if (token !== loadToken) return;
+      const next = page.tracks ?? [];
+      if (forceRefresh || cachedTracks === null || cachedTracks.length === 0 || next.length >= tracks.length) {
+        tracks = next;
+        if (next.length > 0) cacheTracks(id, next);
+      }
+      loading = false;
+      error = "";
+      if (page.playlist) {
+        meta = page.playlist;
+        writePlaylistMeta(page.playlist);
+      }
+      hasMore = !!page.has_more;
+    } catch (e) {
+      if (token !== loadToken) return;
+      loading = false;
+      if (tracks.length === 0) {
+        error = errorMessage(e, "Could not load this playlist.");
+      } else {
+        showToast("Showing saved copy · refresh failed");
+      }
+    } finally {
+      if (token === loadToken) refreshing = false;
+    }
+  }
+
+  async function loadMore() {
+    if (loading || loadingMore || !hasMore || !playlistId) return;
+    const token = loadToken;
+    loadingMore = true;
+    try {
+      const page = await getPlaylistTracksPage(playlistId, tracks.length, PAGE_SIZE, false);
+      if (token !== loadToken) return;
+      if (page.playlist && !meta) {
+        meta = page.playlist;
+        writePlaylistMeta(page.playlist);
+      }
+      const seen = new Set(tracks.map((t) => t.id));
+      const additions = (page.tracks ?? []).filter((t) => !seen.has(t.id));
+      if (additions.length > 0) {
+        const merged = [...tracks, ...additions];
+        tracks = merged;
+        cacheTracks(playlistId, merged);
+      }
+      hasMore = !!page.has_more && (additions.length > 0 || (page.tracks?.length ?? 0) > 0);
+      if ((page.tracks?.length ?? 0) === 0) hasMore = false;
+    } catch {
+      if (token === loadToken) showToast("Could not load more songs");
+    } finally {
+      if (token === loadToken) loadingMore = false;
+    }
+  }
+
+  function refresh() {
+    if (!playlistId) return;
+    hasMore = false;
+    loadingMore = false;
+    void load(playlistId, ++loadToken, true);
+  }
+
+  function goBack() {
+    if (typeof window !== "undefined" && window.history.length > 1) {
+      window.history.back();
+    } else {
+      setRoute("/library");
+    }
+  }
+
+  function playTrackItem(track: DivineTrack, index: number, originEl?: Element | null) {
+    if (!track) return;
+    const queue = tracks.length > 0 ? tracks : [track];
+    const safeIndex = Math.max(0, Math.min(index, queue.length - 1));
+    recordPlaylistPlayed(playlistId);
+    if (originEl) openPlayer(originEl);
+    const source = playlistId
+      ? {
+          playlistId,
+          total: meta?.track_count ?? tracks.length,
+          loaded: tracks.length,
+          hasMore: hasMore && tracks.length > 0,
+          loading: false,
+        }
+      : null;
+    playNow(track, queue, safeIndex, source).catch((e) => showToast(errorMessage(e, "Could not play this track.")));
+    if (!originEl) openPlayer();
+  }
+
+  function toggleLike(track: DivineTrack) {
+    const next = !likedIds.includes(track.id);
+    toggleLikedTrackId(track.id, next);
+    likedIds = appState.likedTrackIds.slice();
+    setLiked(track.id, next).catch(() => {
+      toggleLikedTrackId(track.id, !next);
+      likedIds = appState.likedTrackIds.slice();
+    });
+  }
+
+  function playAll(shuffle = false) {
+    if (tracks.length === 0) return;
+    const index = shuffle ? Math.floor(Math.random() * tracks.length) : 0;
+    playTrackItem(tracks[index], index);
+  }
+
+  const displayCount = $derived(Math.max(meta?.track_count ?? 0, tracks.length));
+  const totalMs = $derived(tracks.reduce((sum, t) => sum + (t.duration_ms || 0), 0));
+  const totalLabel = $derived(formatTotal(totalMs));
+  const ambientStyle = $derived(
+    meta?.thumbnail ? `background-image:url('${meta.thumbnail.replace(/'/g, "\\'")}')` : "",
+  );
+</script>
+
+{#snippet coverBlock()}
+  <div class="pl-cover">
+    {#if meta?.thumbnail}
+      <img src={meta.thumbnail} alt="" draggable="false" />
+    {:else}
+      <div class="pl-cover-placeholder"><Icon name="music" size={48} /></div>
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet infoBlock()}
+  <div class="pl-info">
+    <span class="eyebrow">Playlist</span>
+    <h1 class="pl-title">{meta?.name ?? "Playlist"}</h1>
+    <p class="pl-meta">
+      <span class="meta-pill">{meta?.owner || sourceLabel(meta?.source ?? "youtube_music")}</span>
+      <span class="meta-pill">{displayCount} songs</span>
+      {#if totalLabel}
+        <span class="meta-pill">{totalLabel}</span>
+      {/if}
+      {#if meta}
+        <span class="meta-pill">{sourceLabel(meta.source)}</span>
+      {/if}
+    </p>
+    {#if meta?.description}
+      <p class="pl-desc">{meta.description}</p>
+    {/if}
+    <div class="pl-actions">
+      <button class="action-btn primary" onclick={() => playAll(false)} disabled={tracks.length === 0}>
+        <Icon name="play" size={18} />
+        <span>Play</span>
+      </button>
+      <button class="action-btn" onclick={() => playAll(true)} disabled={tracks.length === 0}>
+        <Icon name="shuffle" size={18} />
+        <span>Shuffle</span>
+      </button>
+      {#if refreshing}
+        <span class="refresh-note" aria-live="polite">Refreshing…</span>
+      {/if}
+    </div>
+  </div>
+{/snippet}
+
+{#snippet tracksBlock()}
+  {#if loading}
+    <div class="pl-skeleton" aria-live="polite">
+      {#each Array(6) as _, i}
+        <div class="sk-row" style="animation-delay:{i * 55}ms">
+          <span class="sk-art"></span>
+          <span class="sk-lines"><i></i><b></b></span>
+          <span class="sk-dur"></span>
+        </div>
+      {/each}
+    </div>
+  {:else if error && tracks.length === 0}
+    <div class="pl-state error" role="alert">
+      <span>{error}</span>
+      <button class="retry-btn" onclick={refresh}>Try again</button>
+    </div>
+  {:else if tracks.length === 0}
+    <div class="pl-state">This playlist has no playable tracks.</div>
+  {:else}
+    <div class="pl-tracks">
+      {#each tracks as track, i (track.id + ":" + i)}
+        <button
+          class="pl-row"
+          class:active-track={activeTrackId === track.id}
+          aria-label={`Play ${track.title} by ${track.artist}`}
+          onclick={(e) => playTrackItem(track, i, e.currentTarget.querySelector(".pl-art"))}
+          style:--i={Math.min(i, 16)}
+        >
+          <span class="pl-num">
+            {#if activeTrackId === track.id}
+              {#if isPlaying}
+                <span class="eq-bars" aria-hidden="true"><i></i><i></i><i></i></span>
+              {:else}
+                <Icon name="play" size={13} />
+              {/if}
+            {:else}
+              {String(i + 1).padStart(2, "0")}
+            {/if}
+          </span>
+          <span class="pl-art" data-mini-origin>
+            {#if track.thumbnail}
+              <img src={track.thumbnail} alt="" draggable="false" loading="lazy" />
+            {:else}
+              <Icon name="music" size={16} />
+            {/if}
+          </span>
+          <span class="pl-track-info">
+            <span class="pl-track-title">{track.title}</span>
+            <span class="pl-track-artist">{track.artist}{track.album ? ` · ${track.album}` : ""}</span>
+          </span>
+          <span class="pl-dur">{formatTime(track.duration_ms)}</span>
+          <span class="pl-row-play" aria-hidden="true">
+            <Icon name={activeTrackId === track.id && isPlaying ? "pause" : "play"} size={14} />
+          </span>
+        </button>
+      {/each}
+      {#if hasMore || loadingMore}
+        <div class="pl-more" bind:this={sentinelEl}>
+          <button class="pl-more-btn" onclick={() => void loadMore()} disabled={loadingMore}>
+            {loadingMore ? "Loading more songs…" : "Load more songs"}
+          </button>
+        </div>
+      {/if}
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet landTracksBlock()}
+  {#if loading}
+    <div class="pl-skeleton" aria-live="polite">
+      {#each Array(7) as _, i}
+        <div class="sk-row" style="animation-delay:{i * 55}ms">
+          <span class="sk-art"></span>
+          <span class="sk-lines"><i></i><b></b></span>
+          <span class="sk-dur"></span>
+        </div>
+      {/each}
+    </div>
+  {:else if error && tracks.length === 0}
+    <div class="pl-state error" role="alert">
+      <span>{error}</span>
+      <button class="retry-btn" onclick={refresh}>Try again</button>
+    </div>
+  {:else if tracks.length === 0}
+    <div class="pl-state">This playlist has no playable tracks.</div>
+  {:else}
+    <div class="land-tracks">
+      {#each tracks as track, i (track.id + ":" + i)}
+        <div class="land-row" class:active-track={activeTrackId === track.id}>
+          <button
+            class="land-row-main"
+            aria-label={`Play ${track.title} by ${track.artist}`}
+            onclick={(e) => playTrackItem(track, i, e.currentTarget.querySelector(".pl-art"))}
+          >
+            <span class="pl-art land-art" data-mini-origin>
+              {#if track.thumbnail}
+                <img src={track.thumbnail} alt="" draggable="false" loading="lazy" />
+              {:else}
+                <Icon name="music" size={18} />
+              {/if}
+            </span>
+            <span class="pl-track-info">
+              <span class="pl-track-title">{track.title}</span>
+              <span class="pl-track-artist">{track.artist}</span>
+            </span>
+          </button>
+          <button
+            class="land-like"
+            class:on={likedIds.includes(track.id)}
+            aria-label={likedIds.includes(track.id) ? `Unlike ${track.title}` : `Like ${track.title}`}
+            aria-pressed={likedIds.includes(track.id)}
+            onclick={() => toggleLike(track)}
+          >
+            <Icon name="heart" size={20} filled={likedIds.includes(track.id)} />
+          </button>
+        </div>
+      {/each}
+      {#if hasMore || loadingMore}
+        <div class="pl-more" bind:this={sentinelEl}>
+          <button class="pl-more-btn" onclick={() => void loadMore()} disabled={loadingMore}>
+            {loadingMore ? "Loading more songs…" : "Load more songs"}
+          </button>
+        </div>
+      {/if}
+    </div>
+  {/if}
+{/snippet}
+
+<div class="playlist-view" class:landscape={isLandscape}>
+  {#if !isLandscape}
+    <div class="pl-bg" aria-hidden="true">
+      <div class="pl-ambient" style={ambientStyle}></div>
+      <div class="pl-shade"></div>
+    </div>
+  {/if}
+
+  {#if isLandscape}
+    <aside class="pl-left">
+      <div class="pl-left-inner">
+        <header class="pl-left-top">
+          <button class="icon-round" aria-label="Back" onclick={goBack}>
+            <Icon name="chevron-left" size={22} />
+          </button>
+          <button
+            class="icon-round"
+            class:spinning={refreshing}
+            aria-label="Refresh playlist"
+            onclick={refresh}
+          >
+            <Icon name="sync" size={19} />
+          </button>
+        </header>
+        {@render coverBlock()}
+        {@render infoBlock()}
+      </div>
+    </aside>
+    <section class="pl-right">
+      <div class="pl-right-inner">
+        {@render landTracksBlock()}
+      </div>
+    </section>
+  {:else}
+    <div class="pl-portrait">
+      <header class="pl-top">
+        <button class="icon-round" aria-label="Back" onclick={goBack}>
+          <Icon name="chevron-left" size={22} />
+        </button>
+        <div class="pl-top-copy">
+          <span class="eyebrow">Playlist</span>
+          <span class="pl-top-title">{meta?.name ?? "Playlist"}</span>
+        </div>
+        <button
+          class="icon-round"
+          class:spinning={refreshing}
+          aria-label="Refresh playlist"
+          onclick={refresh}
+        >
+          <Icon name="sync" size={19} />
+        </button>
+      </header>
+      <section class="pl-hero">
+        {@render coverBlock()}
+        {@render infoBlock()}
+      </section>
+      {@render tracksBlock()}
+    </div>
+  {/if}
+
+  {#if toast}
+    <div class="pl-toast" role="status">{toast}</div>
+  {/if}
+</div>
+
+<style>
+  .playlist-view {
+    --pl-pad: 16px;
+    position: relative;
+    width: 100%;
+    min-height: 100%;
+    padding: calc(10px + env(safe-area-inset-top, 0px)) var(--pl-pad) 230px;
+    max-width: none;
+    margin: 0;
+    overflow-x: clip;
+  }
+
+  .playlist-view.landscape {
+    height: 100%;
+    min-height: 0;
+    padding: 0;
+    display: flex;
+    align-items: stretch;
+    overflow: hidden;
+  }
+
+  .pl-bg {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 0;
+    height: 460px;
+    overflow: hidden;
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  .pl-portrait {
+    position: relative;
+    z-index: 1;
+  }
+
+  .pl-ambient {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 0;
+    height: 420px;
+    background-size: cover;
+    background-position: center 22%;
+    filter: blur(64px) saturate(1.25);
+    opacity: 0.32;
+    transform: scale(1.18);
+    transform-origin: top center;
+    pointer-events: none;
+  }
+
+  .pl-shade {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 0;
+    height: 460px;
+    background: linear-gradient(180deg, rgba(10, 10, 10, 0.35) 0%, rgba(10, 10, 10, 0.72) 52%, #0a0a0a 100%);
+    pointer-events: none;
+  }
+
+  .pl-left {
+    position: relative;
+    z-index: 1;
+    width: min(300px, max(250px, 36vw));
+    flex: 0 0 auto;
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-width: none;
+  }
+
+  .pl-left::-webkit-scrollbar,
+  .pl-right::-webkit-scrollbar {
+    display: none;
+  }
+
+  .pl-left-inner {
+    padding: calc(10px + env(safe-area-inset-top, 0px)) 16px calc(24px + env(safe-area-inset-bottom, 0px))
+      calc(16px + env(safe-area-inset-left, 0px));
+    display: flex;
+    flex-direction: column;
+  }
+
+  .pl-left-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .playlist-view.landscape .icon-round {
+    width: 42px;
+    height: 42px;
+  }
+
+  .playlist-view.landscape .pl-cover {
+    align-self: center;
+    width: clamp(110px, min(calc(36vw - 96px), 170px, calc(100dvh - 250px)), 300px);
+    margin-top: 8px;
+    border-radius: 16px;
+    box-shadow: none;
+  }
+
+  .playlist-view.landscape .pl-info {
+    align-items: center;
+    text-align: center;
+    gap: 0;
+    margin-top: 14px;
+    padding: 0 8px;
+  }
+
+  .playlist-view.landscape .pl-info > .eyebrow {
+    display: none;
+  }
+
+  .playlist-view.landscape .pl-title {
+    font-size: 28px;
+    font-weight: 700;
+    letter-spacing: 0;
+    line-height: 1.15;
+    text-align: center;
+    -webkit-line-clamp: 2;
+  }
+
+  .playlist-view.landscape .pl-meta {
+    justify-content: center;
+    margin-top: 6px;
+  }
+
+  .playlist-view.landscape .pl-desc {
+    color: rgba(242, 242, 238, 0.56);
+    font-size: 14px;
+    line-height: 20px;
+    text-align: center;
+    -webkit-line-clamp: 3;
+  }
+
+  .playlist-view.landscape .pl-actions {
+    justify-content: center;
+    gap: 12px;
+    margin-top: 20px;
+  }
+
+  .playlist-view.landscape .action-btn {
+    min-height: 44px;
+    padding: 0 18px;
+    font-size: 15px;
+  }
+
+  .pl-right {
+    position: relative;
+    z-index: 1;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-width: none;
+  }
+
+  .pl-right-inner {
+    padding: calc(8px + env(safe-area-inset-top, 0px)) 16px calc(24px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .land-tracks {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .land-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 0;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  }
+
+  .land-row-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: inherit;
+    font-family: inherit;
+    text-align: left;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .land-row .land-art {
+    width: 48px;
+    height: 48px;
+    border-radius: 10px;
+    box-shadow: none;
+  }
+
+  .land-row .pl-track-title {
+    font-size: 17px;
+    font-weight: 600;
+    color: var(--text, #f2f2ee);
+  }
+
+  .land-row.active-track .pl-track-title {
+    color: var(--accent-red, #ff453a);
+  }
+
+  .land-row .pl-track-artist {
+    margin-top: 3px;
+    font-size: 14px;
+    color: rgba(242, 242, 238, 0.56);
+  }
+
+  .land-like {
+    width: 40px;
+    height: 44px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: none;
+    background: transparent;
+    color: rgba(242, 242, 238, 0.56);
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .land-like.on {
+    color: var(--accent-red, #ff453a);
+  }
+
+  .land-like:active {
+    transform: scale(0.9);
+  }
+
+  .playlist-view.landscape .pl-toast {
+    bottom: calc(22px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .pl-top {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 4px 0 14px;
+  }
+
+  .icon-round {
+    width: 44px;
+    height: 44px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 50%;
+    background: rgba(24, 24, 24, 0.82);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+    color: var(--text, #f2f2ee);
+    cursor: pointer;
+    transition: transform 120ms cubic-bezier(0.2, 0, 0, 1), background-color 160ms ease;
+  }
+
+  .icon-round:active {
+    transform: scale(0.92);
+    background: rgba(40, 40, 40, 0.9);
+  }
+
+  .icon-round.spinning :global(svg) {
+    animation: spin 900ms linear infinite;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .icon-round:hover {
+      background: rgba(40, 40, 40, 0.9);
+    }
+  }
+
+  .pl-top-copy {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    line-height: 1.1;
+  }
+
+  .eyebrow {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 1.8px;
+    text-transform: uppercase;
+    color: rgba(255, 255, 255, 0.5);
+  }
+
+  .pl-top-title {
+    font-size: 18px;
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .pl-hero {
+    position: relative;
+    display: flex;
+    align-items: flex-end;
+    gap: 16px;
+    padding: 6px 0 20px;
+    animation: rise 440ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+  }
+
+  .pl-cover {
+    width: clamp(112px, 34vw, 168px);
+    aspect-ratio: 1;
+    flex-shrink: 0;
+    border-radius: 20px;
+    overflow: hidden;
+    background: #151515;
+    box-shadow: 0 20px 44px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  }
+
+  .pl-cover img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .pl-cover-placeholder {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-2, #8c8c87);
+    background: radial-gradient(circle at 38% 30%, #2c2c2c, #111111);
+  }
+
+  .pl-info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .pl-title {
+    margin: 0;
+    font-size: clamp(23px, 6vw, 34px);
+    font-weight: 800;
+    letter-spacing: -0.4px;
+    line-height: 1.05;
+    color: var(--text, #f2f2ee);
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .pl-meta {
+    margin: 2px 0 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    align-items: center;
+  }
+
+  .meta-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 9px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.05);
+    font-size: 12px;
+    font-weight: 600;
+    color: rgba(242, 242, 238, 0.8);
+    line-height: 1.25;
+  }
+
+  .pl-desc {
+    margin: 4px 0 0;
+    font-size: 13px;
+    line-height: 1.35;
+    color: rgba(242, 242, 238, 0.56);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .pl-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 9px;
+  }
+
+  .action-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 42px;
+    padding: 0 17px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 21px;
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text, #f2f2ee);
+    font-size: 15px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: transform 120ms cubic-bezier(0.2, 0, 0, 1), background-color 160ms ease, opacity 140ms ease;
+  }
+
+  .action-btn.primary {
+    border-color: transparent;
+    background: var(--accent, #f2f2ee);
+    color: var(--on-accent, #0a0a0a);
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.5);
+  }
+
+  .action-btn:active {
+    transform: scale(0.95);
+  }
+
+  .action-btn:disabled {
+    opacity: 0.42;
+    cursor: default;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .action-btn:not(.primary):hover {
+      background: rgba(255, 255, 255, 0.13);
+    }
+  }
+
+  .refresh-note {
+    font-size: 12px;
+    color: rgba(242, 242, 238, 0.5);
+  }
+
+  .pl-tracks {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin-top: 2px;
+    padding-top: 8px;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+  }
+
+  .pl-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 58px;
+    padding: 6px 8px;
+    border: 1px solid transparent;
+    border-radius: 14px;
+    background: transparent;
+    color: var(--text, #f2f2ee);
+    text-align: left;
+    cursor: pointer;
+    animation: rise 340ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+    animation-delay: calc(var(--i, 0) * 22ms);
+    transition: background-color 140ms ease, transform 120ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms ease;
+  }
+
+  .pl-row:active {
+    transform: scale(0.993);
+    background: rgba(255, 255, 255, 0.07);
+  }
+
+  .pl-row.active-track {
+    background: rgba(255, 255, 255, 0.07);
+    border-color: rgba(255, 255, 255, 0.09);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .pl-row:hover {
+      background: rgba(255, 255, 255, 0.055);
+    }
+  }
+
+  .pl-num {
+    width: 28px;
+    flex-shrink: 0;
+    text-align: center;
+    font-size: 14px;
+    font-weight: 700;
+    color: rgba(242, 242, 238, 0.42);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .active-track .pl-num {
+    color: var(--text, #f2f2ee);
+  }
+
+  .pl-art {
+    width: 44px;
+    height: 44px;
+    flex-shrink: 0;
+    border-radius: 11px;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #151515;
+    box-shadow: 0 4px 10px rgba(0, 0, 0, 0.4);
+    color: var(--text-2, #8c8c87);
+  }
+
+  .pl-art img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .pl-track-info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .pl-track-title {
+    font-size: 17px;
+    font-weight: 700;
+    line-height: 1.12;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .active-track .pl-track-title {
+    color: #ffffff;
+  }
+
+  .pl-track-artist {
+    font-size: 13px;
+    color: var(--text-2, #8c8c87);
+    line-height: 1.15;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .pl-dur {
+    font-size: 13px;
+    color: rgba(242, 242, 238, 0.46);
+    font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
+  }
+
+  .pl-row-play {
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    background: rgba(255, 255, 255, 0.06);
+    color: rgba(242, 242, 238, 0.7);
+    opacity: 0;
+    transition: opacity 140ms ease, background-color 160ms ease, transform 120ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .active-track .pl-row-play,
+  .pl-row:active .pl-row-play {
+    opacity: 1;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .pl-row:hover .pl-row-play {
+      opacity: 1;
+    }
+
+    .pl-row-play:hover {
+      background: var(--accent, #f2f2ee);
+      color: var(--on-accent, #0a0a0a);
+    }
+  }
+
+  .eq-bars {
+    display: inline-flex;
+    align-items: flex-end;
+    justify-content: center;
+    gap: 2px;
+    height: 13px;
+    vertical-align: middle;
+  }
+
+  .eq-bars i {
+    display: block;
+    width: 3px;
+    border-radius: 2px;
+    background: #ffffff;
+    animation: eqBounce 900ms ease-in-out infinite;
+  }
+
+  .eq-bars i:nth-child(1) {
+    height: 55%;
+    animation-delay: -160ms;
+  }
+
+  .eq-bars i:nth-child(2) {
+    height: 100%;
+    animation-delay: -40ms;
+  }
+
+  .eq-bars i:nth-child(3) {
+    height: 70%;
+  }
+
+  @keyframes eqBounce {
+    0%,
+    100% {
+      transform: scaleY(0.45);
+    }
+    50% {
+      transform: scaleY(1);
+    }
+  }
+
+  .pl-skeleton {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-top: 10px;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+  }
+
+  .sk-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 6px 8px;
+  }
+
+  .sk-art {
+    width: 44px;
+    height: 44px;
+    border-radius: 11px;
+    flex-shrink: 0;
+  }
+
+  .sk-lines {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .sk-lines i,
+  .sk-lines b,
+  .sk-dur,
+  .sk-art {
+    background: linear-gradient(100deg, #171717 30%, #212121 50%, #171717 70%);
+    background-size: 220% 100%;
+    animation: shimmer 1.25s linear infinite;
+  }
+
+  .sk-lines i {
+    display: block;
+    width: 52%;
+    height: 13px;
+    border-radius: 6px;
+  }
+
+  .sk-lines b {
+    display: block;
+    width: 34%;
+    height: 10px;
+    border-radius: 5px;
+  }
+
+  .sk-dur {
+    width: 34px;
+    height: 10px;
+    border-radius: 5px;
+  }
+
+  .pl-state {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    padding: 44px 20px;
+    text-align: center;
+    color: var(--text-2, #8c8c87);
+    font-size: 15px;
+  }
+
+  .retry-btn {
+    min-height: 40px;
+    padding: 0 16px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 20px;
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text, #f2f2ee);
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .pl-more {
+    display: flex;
+    justify-content: center;
+    padding: 18px 0 10px;
+  }
+
+  .pl-more-btn {
+    border: 1px solid var(--border, #262626);
+    background: rgba(255, 255, 255, 0.04);
+    color: rgba(242, 242, 238, 0.78);
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    padding: 10px 18px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: transform 140ms ease-out, background-color 160ms ease, opacity 160ms ease;
+  }
+
+  .pl-more-btn:active:not(:disabled) {
+    transform: scale(0.97);
+    background: rgba(255, 255, 255, 0.08);
+  }
+
+  .pl-more-btn:disabled {
+    opacity: 0.6;
+    cursor: default;
+  }
+
+  .pl-toast {
+    position: fixed;
+    left: 50%;
+    bottom: calc(156px + env(safe-area-inset-bottom, 0px));
+    transform: translateX(-50%);
+    z-index: 45;
+    max-width: calc(100vw - 40px);
+    padding: 10px 16px;
+    border-radius: 16px;
+    background: rgba(28, 28, 28, 0.95);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
+    color: var(--text, #f2f2ee);
+    font-size: 14px;
+    font-weight: 600;
+    text-align: center;
+  }
+
+  @keyframes zoomCover {
+    from {
+      opacity: 0;
+      transform: scale(0.94);
+    }
+    to {
+      opacity: 1;
+      transform: scale(1);
+    }
+  }
+
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(10px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  @keyframes shimmer {
+    from {
+      background-position: 120% 0;
+    }
+    to {
+      background-position: -120% 0;
+    }
+  }
+
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  @media (min-width: 720px) {
+    .playlist-view {
+      --pl-pad: 28px;
+    }
+  }
+
+  @media (max-width: 380px) {
+    .pl-hero {
+      gap: 12px;
+    }
+
+    .pl-cover {
+      width: 104px;
+      border-radius: 16px;
+    }
+
+    .pl-dur {
+      display: none;
+    }
+  }
+</style>

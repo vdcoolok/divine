@@ -2,10 +2,19 @@
 
 pub mod spotify;
 pub mod youtube_music;
+pub mod lyrics;
 pub mod local;
 pub mod sync;
 
 use divine_core::models::{Track, Playlist, TrackSource};
+
+/// A resolved playable stream together with the request headers the origin expects.
+#[derive(Debug, Clone)]
+pub struct TrackStream {
+    pub url: String,
+    pub user_agent: Option<String>,
+    pub referer: Option<String>,
+}
 
 /// Trait that all music providers implement.
 pub trait Provider: Send + Sync {

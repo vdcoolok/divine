@@ -12,6 +12,8 @@ import {
   set8DMode,
   setEqGainList,
   updateProgress,
+  appendQueueTracks,
+  setQueueSource,
 } from "./state.ts";
 import {
   playTrack as apiPlayTrack,
@@ -22,8 +24,10 @@ import {
   seek as apiSeek,
   getPlaybackState,
 } from "./api.ts";
+import { getPlaylistTracksPage } from "./api.ts";
+import { readPlaylistTracks, writePlaylistTracks } from "./cache.ts";
 import type { DivineTrack, PlaybackInfo } from "./api.ts";
-import type { SpeedId } from "./state.ts";
+import type { QueueSource, SpeedId } from "./state.ts";
 
 export const SPEED_RATES: Record<SpeedId, number> = {
   slowed: 0.85,
@@ -52,6 +56,7 @@ let loadToken = 0;
 let initialized = false;
 let switchingTrack = false;
 let pendingSeekMs: number | null = null;
+let hasPlayed = false;
 
 function clamp01(v: number) {
   return Math.max(0, Math.min(1, v));
@@ -181,7 +186,7 @@ function ensureGraph(): boolean {
 
 function audioErrorFallback(): void {
   if (!audio || !currentStreamUrl) return;
-  if (allowCors && !corsFallbackUsed) {
+  if (!hasPlayed && allowCors && !corsFallbackUsed) {
     corsFallbackUsed = true;
     allowCors = false;
     const token = loadToken;
@@ -195,6 +200,15 @@ function audioErrorFallback(): void {
     } catch {}
     return;
   }
+  // Fatal stream error: drop the broken source so pressing play resolves a
+  // fresh URL instead of replaying the same failed buffer from zero.
+  currentStreamUrl = "";
+  currentStreamId = "";
+  hasPlayed = false;
+  try {
+    audio.removeAttribute("src");
+    audio.load();
+  } catch {}
   setPlaying(false);
 }
 
@@ -223,6 +237,7 @@ function onLoadedMetadata() {
 
 function onPlaying() {
   if (!audio) return;
+  hasPlayed = true;
   if (allowCors) ensureGraph();
   applySpeed();
   setPlaying(true);
@@ -238,7 +253,11 @@ async function onEnded() {
     } catch {}
     return;
   }
-  const next = nextQueueIndex(1);
+  let next = nextQueueIndex(1);
+  if (next === null && appState.queueSource?.hasMore) {
+    await loadMoreQueue();
+    next = nextQueueIndex(1);
+  }
   if (next !== null && appState.queue[next]) {
     selectQueueIndex(next);
     await playNow(appState.queue[next]);
@@ -291,14 +310,47 @@ function teardownCurrent() {
   switchingTrack = true;
   try {
     audio.pause();
+    audio.removeAttribute("src");
+    audio.load();
   } catch {}
+  currentStreamUrl = "";
+  currentStreamId = "";
+  hasPlayed = false;
   pendingSeekMs = null;
+}
+
+export async function loadMoreQueue(): Promise<number> {
+  const src = appState.queueSource;
+  if (!src || !src.hasMore || src.loading) return 0;
+  const playlistId = src.playlistId;
+  setQueueSource({ ...src, loading: true });
+  try {
+    const page = await getPlaylistTracksPage(playlistId, src.loaded, 100, false);
+    if (appState.queueSource?.playlistId !== playlistId) return 0;
+    const incoming = page.tracks ?? [];
+    const queueIds = new Set(appState.queue.map((t) => t.id));
+    appendQueueTracks(incoming.filter((t) => !queueIds.has(t.id)));
+    if (incoming.length > 0) {
+      const cached = readPlaylistTracks(playlistId) ?? [];
+      const cachedIds = new Set(cached.map((t) => t.id));
+      const additions = incoming.filter((t) => !cachedIds.has(t.id));
+      if (additions.length > 0) writePlaylistTracks(playlistId, [...cached, ...additions]);
+    }
+    const loaded = src.loaded + incoming.length;
+    const hasMore = !!page.has_more && incoming.length > 0;
+    setQueueSource({ ...src, loaded, hasMore, loading: false });
+    return incoming.length;
+  } catch {
+    if (appState.queueSource?.playlistId === playlistId) setQueueSource({ ...src, loading: false });
+    return 0;
+  }
 }
 
 export async function playNow(
   track: DivineTrack | null | undefined,
   queue?: DivineTrack[],
   index?: number,
+  source?: QueueSource | null,
 ): Promise<void> {
   if (!initialized) initPlayer();
   if (!audio || !track) return;
@@ -306,7 +358,7 @@ export async function playNow(
     const start = typeof index === "number" && index >= 0
       ? Math.min(index, queue.length - 1)
       : Math.max(0, queue.findIndex((t) => t.id === track.id));
-    setQueue(queue, start);
+    setQueue(queue, start, source ?? null);
   } else if (appState.queue.some((t) => t.id === track.id)) {
     selectQueueIndex(appState.queue.findIndex((t) => t.id === track.id));
   } else {
@@ -326,6 +378,7 @@ export async function playNow(
     if (!url) throw new Error("No stream URL resolved for track");
     currentStreamUrl = url;
     currentStreamId = resolved.id;
+    hasPlayed = false;
     corsFallbackUsed = false;
     setCurrentTrack(resolved);
 
@@ -403,6 +456,9 @@ export function resumePlayback(): void {
 export function stopPlaybackNow(): void {
   if (!audio) return;
   loadToken += 1;
+  switchingTrack = false;
+  hasPlayed = false;
+  pendingSeekMs = null;
   try {
     audio.pause();
     audio.removeAttribute("src");
@@ -414,6 +470,13 @@ export function stopPlaybackNow(): void {
   updateProgress(0, 0);
   updateMediaSession(null);
   apiStopTrack().catch(() => {});
+}
+
+export function currentPlaybackMs(): number {
+  if (audio && currentStreamUrl && currentStreamId === appState.currentTrack?.id && Number.isFinite(audio.currentTime)) {
+    return Math.max(0, audio.currentTime * 1000);
+  }
+  return appState.positionMs ?? 0;
 }
 
 export function seekToMs(ms: number): void {

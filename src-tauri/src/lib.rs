@@ -8,6 +8,8 @@ use std::sync::{Arc, Mutex};
 use tauri::Manager;
 
 mod commands;
+mod profile;
+mod stream_proxy;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -32,6 +34,8 @@ pub fn run() {
             app.manage(commands::AudioPlayerState {
                 player: Arc::new(Mutex::new(divine_audio::player::Player::new())),
             });
+
+            app.manage(stream_proxy::StreamProxy::start());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -49,6 +53,9 @@ pub fn run() {
             commands::get_playback_state,
             commands::set_volume,
             commands::seek,
+            commands::fetch_lyrics,
+            commands::fetch_lyrics_provider,
+            commands::fetch_lyrics_options,
             commands::search_tracks,
             commands::get_library,
             commands::get_playlists,
@@ -64,6 +71,9 @@ pub fn run() {
             commands::get_sync_state,
             commands::get_storage_info,
             commands::clear_cache,
+            profile::get_listening_stats,
+            profile::get_day_plays,
+            profile::get_playlist_tracks_page,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

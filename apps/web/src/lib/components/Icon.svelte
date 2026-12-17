@@ -129,6 +129,39 @@
   {:else if name === "trash"}
     <path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l1 12.5h9L17.5 7" />
     <path d="M10 10.5v6M14 10.5v6" />
+  {:else if name === "filter"}
+    <path d="M4 6h16M7 12h10M10 18h4" />
+  {:else if name === "list"}
+    <path d="M8 6h12M8 12h12M8 18h12" />
+    <circle cx="4" cy="6" r="1.2" fill="currentColor" stroke="none" />
+    <circle cx="4" cy="12" r="1.2" fill="currentColor" stroke="none" />
+    <circle cx="4" cy="18" r="1.2" fill="currentColor" stroke="none" />
+  {:else if name === "grid"}
+    <rect x="3.5" y="3.5" width="17" height="17" rx="4" />
+    <path d="M3.5 12h17M12 3.5v17" />
+  {:else if name === "albums"}
+    <rect x="8" y="4" width="12" height="12" rx="3" />
+    <path d="M5 8v8a4 4 0 0 0 4 4h8" />
+  {:else if name === "apps"}
+    <circle cx="6" cy="6" r="1.6" fill="currentColor" stroke="none" />
+    <circle cx="12" cy="6" r="1.6" fill="currentColor" stroke="none" />
+    <circle cx="18" cy="6" r="1.6" fill="currentColor" stroke="none" />
+    <circle cx="6" cy="12" r="1.6" fill="currentColor" stroke="none" />
+    <circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none" />
+    <circle cx="18" cy="12" r="1.6" fill="currentColor" stroke="none" />
+    <circle cx="6" cy="18" r="1.6" fill="currentColor" stroke="none" />
+    <circle cx="12" cy="18" r="1.6" fill="currentColor" stroke="none" />
+    <circle cx="18" cy="18" r="1.6" fill="currentColor" stroke="none" />
+  {:else if name === "mic"}
+    <rect x="9" y="3" width="6" height="11" rx="3" />
+    <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M8.5 21h7" />
+  {:else if name === "sync"}
+    <path d="M20 11a8 8 0 0 0-14.3-4.9L4 8M4 4v4h4" />
+    <path d="M4 13a8 8 0 0 0 14.3 4.9L20 16M20 20v-4h-4" />
+  {:else if name === "plus"}
+    <path d="M12 5v14M5 12h14" />
+  {:else if name === "check"}
+    <path d="m5 12.5 4.5 4.5L19 7" />
   {:else if name === "chevron-right"}
     <path d="m9.5 5.5 6.5 6.5-6.5 6.5" />
   {:else if name === "chevron-left"}

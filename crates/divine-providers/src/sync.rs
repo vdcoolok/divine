@@ -29,7 +29,7 @@ impl Sync {
         if snapshot.spotify_connected() {
             engine.spotify = Some(Spotify::new(auth.clone()));
         }
-        if snapshot.youtube_connected() {
+        if snapshot.google_connected() {
             engine.youtube_music = Some(YouTubeMusic::new(auth));
         }
         engine
@@ -66,6 +66,30 @@ impl Sync {
                         let _ = db.insert_playlist(playlist);
                     }
                     report.spotify_playlists = playlists.len() as u32;
+                    for playlist in &playlists {
+                        let cached = db.get_playlist_tracks(&playlist.id).unwrap_or_default();
+                        if cached.is_empty() {
+                            continue;
+                        }
+                        match sp.playlist_tracks(&playlist.id) {
+                            Ok(tracks) if !tracks.is_empty() => {
+                                let mut updated = playlist.clone();
+                                updated.track_count = tracks.len() as u32;
+                                let _ = db.insert_playlist(&updated);
+                                let _ = db.clear_playlist_tracks(&playlist.id);
+                                for (index, track) in tracks.iter().enumerate() {
+                                    let _ = db.insert_track(track);
+                                    let _ = db.insert_playlist_track(
+                                        &playlist.id,
+                                        &track.id,
+                                        index as u32,
+                                    );
+                                }
+                            }
+                            Ok(_) => {}
+                            Err(_) => {}
+                        }
+                    }
                 }
                 Err(e) => errors.push(format!("Spotify playlists: {e}")),
             }
@@ -87,6 +111,28 @@ impl Sync {
                         let _ = db.insert_playlist(playlist);
                     }
                     report.youtube_music_playlists = playlists.len() as u32;
+                    for playlist in &playlists {
+                        let cached = db.get_playlist_tracks(&playlist.id).unwrap_or_default();
+                        if cached.is_empty() {
+                            continue;
+                        }
+                        match yt.playlist_bundle(&playlist.id) {
+                            Ok((mut info, tracks)) if !tracks.is_empty() => {
+                                info.track_count = tracks.len() as u32;
+                                let _ = db.insert_playlist(&info);
+                                let _ = db.clear_playlist_tracks(&playlist.id);
+                                for (index, track) in tracks.iter().enumerate() {
+                                    let _ = db.insert_track(track);
+                                    let _ = db.insert_playlist_track(
+                                        &playlist.id,
+                                        &track.id,
+                                        index as u32,
+                                    );
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
                 }
                 Err(e) => errors.push(format!("YouTube Music playlists: {e}")),
             }

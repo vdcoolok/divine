@@ -6,6 +6,14 @@ import type { AuthStatus, DivineTrack, DivinePlaylist, PlaybackInfo } from "./ap
 export type RepeatMode = "off" | "all" | "one";
 export type SpeedId = "slowed" | "normal" | "spedUp" | "nightcore";
 
+export interface QueueSource {
+  playlistId: string;
+  total: number;
+  loaded: number;
+  hasMore: boolean;
+  loading: boolean;
+}
+
 export interface AppState {
   isAuthenticated: boolean;
   loginError: string;
@@ -13,6 +21,8 @@ export interface AppState {
   spotifyConnected: boolean;
   youtubeMusicConnected: boolean;
   youtubeAccountName: string;
+  youtubeAccountEmail: string;
+  youtubeAccountChannelHandle: string;
   youtubeAccountThumbnail: string;
   spotifyAccountName: string;
   spotifyAccountThumbnail: string;
@@ -39,6 +49,7 @@ export interface AppState {
 
   queue: DivineTrack[];
   queueIndex: number;
+  queueSource: QueueSource | null;
   shuffle: boolean;
   repeat: RepeatMode;
   recentTracks: DivineTrack[];
@@ -88,6 +99,8 @@ export const appState: AppState = {
   spotifyConnected: false,
   youtubeMusicConnected: false,
   youtubeAccountName: "",
+  youtubeAccountEmail: "",
+  youtubeAccountChannelHandle: "",
   youtubeAccountThumbnail: "",
   spotifyAccountName: "",
   spotifyAccountThumbnail: "",
@@ -114,6 +127,7 @@ export const appState: AppState = {
 
   queue: [],
   queueIndex: -1,
+  queueSource: null,
   shuffle: false,
   repeat: "off",
   recentTracks: [],
@@ -158,6 +172,15 @@ export function setRoute(path: string) {
     appState.previousRoute = path === "/login" ? "/home" : path;
   }
   if (typeof window !== "undefined") window.history.pushState({}, "", path);
+  appState.route = path;
+  emit();
+}
+
+export function syncRouteFromHistory(path: string) {
+  if (appState.route === "/player" && path !== "/player") {
+    appState.previousRoute = path === "/login" ? "/home" : path;
+  }
+  if (appState.route === path) return;
   appState.route = path;
   emit();
 }
@@ -230,6 +253,8 @@ export function setAuthStatus(status: AuthStatus) {
   appState.youtubeMusicConnected = status.google_connected;
   appState.spotifyConnected = status.spotify_connected;
   appState.youtubeAccountName = status.youtube_account_name ?? "";
+  appState.youtubeAccountEmail = status.youtube_account_email ?? "";
+  appState.youtubeAccountChannelHandle = status.youtube_account_channel_handle ?? "";
   appState.youtubeAccountThumbnail = status.youtube_account_thumbnail ?? "";
   appState.spotifyAccountName = status.spotify_account_name ?? "";
   appState.spotifyAccountThumbnail = status.spotify_account_thumbnail ?? "";
@@ -273,8 +298,9 @@ export function toggleLikedTrackId(trackId: string, liked: boolean) {
 
 // --- Queue ---
 
-export function setQueue(tracks: DivineTrack[], startIndex = 0) {
+export function setQueue(tracks: DivineTrack[], startIndex = 0, source: QueueSource | null = null) {
   appState.queue = tracks.slice();
+  appState.queueSource = source;
   appState.queueIndex = appState.queue.length
     ? Math.max(0, Math.min(startIndex, appState.queue.length - 1))
     : -1;
@@ -337,6 +363,20 @@ export function moveQueueIndex(from: number, to: number) {
   if (appState.queueIndex === from) appState.queueIndex = to;
   else if (from < appState.queueIndex && to >= appState.queueIndex) appState.queueIndex -= 1;
   else if (from > appState.queueIndex && to <= appState.queueIndex) appState.queueIndex += 1;
+  emit();
+}
+
+export function appendQueueTracks(tracks: DivineTrack[]) {
+  if (!tracks.length) return;
+  const existing = new Set(appState.queue.map((t) => t.id));
+  const additions = tracks.filter((t) => !existing.has(t.id));
+  if (!additions.length) return;
+  appState.queue = [...appState.queue, ...additions];
+  emit();
+}
+
+export function setQueueSource(source: QueueSource | null) {
+  appState.queueSource = source;
   emit();
 }
 

@@ -182,7 +182,7 @@
     });
   }
 
-  function connect(provider: "google" | "spotify") {
+  async function connect(provider: "google" | "spotify") {
     authError = "";
     setLoginError("");
     const native = (window as any).DivineNative;
@@ -193,9 +193,13 @@
     }
     authBusy = provider;
     try {
-      fn.call(native);
+      if (provider === "google") {
+        native.loginGoogle();
+      } else {
+        native.loginSpotify();
+      }
     } catch (e: any) {
-      authError = e?.message ?? "Could not start sign-in.";
+      authError = typeof e === "string" ? e : e?.message ?? "Could not start sign-in.";
     } finally {
       authBusy = "";
     }

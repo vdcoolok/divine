@@ -23,6 +23,7 @@ pub struct Track {
 #[serde(rename_all = "snake_case")]
 pub enum TrackSource {
     Spotify,
+    #[serde(rename = "youtube_music", alias = "you_tube_music")]
     YouTubeMusic,
     Local,
 }

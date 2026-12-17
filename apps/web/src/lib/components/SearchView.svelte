@@ -1,0 +1,748 @@
+<script lang="ts">
+  import { appState, onStateChange } from "../state.ts";
+  import { searchTracks } from "../api.ts";
+  import type { DivineTrack } from "../api.ts";
+  import { playNow } from "../player.ts";
+  import { openPlayer } from "../transition.ts";
+  import Icon from "./Icon.svelte";
+
+  const RECENT_KEY = "divine.search.recent";
+  const MAX_RECENT = 8;
+
+  function readRecent(): string[] {
+    try {
+      const raw = window.localStorage.getItem(RECENT_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((v) => typeof v === "string").slice(0, MAX_RECENT) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function writeRecent(values: string[]) {
+    try {
+      window.localStorage.setItem(RECENT_KEY, JSON.stringify(values.slice(0, MAX_RECENT)));
+    } catch {}
+  }
+
+  let query = $state("");
+  let submitted = $state("");
+  let results = $state<DivineTrack[]>([]);
+  let loading = $state(false);
+  let error = $state("");
+  let hasSearched = $state(false);
+  let recent = $state<string[]>(readRecent());
+  let activeTrackId = $state<string | null>(null);
+  let isPlaying = $state(false);
+  let isLandscape = $state(appState.isLandscape);
+  let youtubeConnected = $state(false);
+  let spotifyConnected = $state(false);
+  let searchToken = 0;
+  let debounceTimer: ReturnType<typeof setTimeout> | undefined;
+  let inputEl: HTMLInputElement | null = null;
+
+  const suggestions = [
+    { label: "Trending", q: "top songs 2026" },
+    { label: "Lo-fi", q: "lofi hip hop" },
+    { label: "Chill", q: "chill mix" },
+    { label: "Hits", q: "pop hits" },
+  ];
+
+  $effect(() => {
+    const sync = () => {
+      activeTrackId = appState.currentTrack?.id ?? null;
+      isPlaying = appState.isPlaying;
+      isLandscape = appState.isLandscape;
+      youtubeConnected = appState.youtubeMusicConnected;
+      spotifyConnected = appState.spotifyConnected;
+    };
+    sync();
+    const off = onStateChange(sync);
+    return () => {
+      off();
+      if (debounceTimer) clearTimeout(debounceTimer);
+    };
+  });
+
+  function errorMessage(e: unknown, fallback: string): string {
+    if (typeof e === "string") return e;
+    if (e && typeof e === "object" && "message" in e) {
+      const m = (e as { message?: unknown }).message;
+      if (typeof m === "string" && m.trim()) return m;
+    }
+    return fallback;
+  }
+
+  function remember(value: string) {
+    const clean = value.trim();
+    if (!clean) return;
+    recent = [clean, ...recent.filter((v) => v.toLowerCase() !== clean.toLowerCase())].slice(0, MAX_RECENT);
+    writeRecent(recent);
+  }
+
+  async function runSearch(raw: string, rememberTerm = true) {
+    const q = raw.trim();
+    if (debounceTimer) clearTimeout(debounceTimer);
+    submitted = q;
+    error = "";
+    if (!q) {
+      loading = false;
+      hasSearched = false;
+      results = [];
+      return;
+    }
+    if (rememberTerm) remember(q);
+    const token = ++searchToken;
+    loading = true;
+    hasSearched = true;
+    try {
+      const found = await searchTracks(q, 50);
+      if (token !== searchToken) return;
+      results = found ?? [];
+    } catch (e) {
+      if (token !== searchToken) return;
+      results = [];
+      error = errorMessage(e, "Search failed. Try again.");
+    } finally {
+      if (token === searchToken) loading = false;
+    }
+  }
+
+  function onInput() {
+    if (debounceTimer) clearTimeout(debounceTimer);
+    const value = query;
+    debounceTimer = setTimeout(() => {
+      if (value.trim().length >= 2) runSearch(value, false);
+      else if (value.trim().length === 0) {
+        submitted = "";
+        results = [];
+        hasSearched = false;
+        loading = false;
+        error = "";
+      }
+    }, 420);
+  }
+
+  function submit(e: Event) {
+    e.preventDefault();
+    runSearch(query);
+    inputEl?.blur();
+  }
+
+  function choose(term: string) {
+    query = term;
+    runSearch(term);
+  }
+
+  function clear() {
+    query = "";
+    submitted = "";
+    results = [];
+    error = "";
+    hasSearched = false;
+    loading = false;
+    searchToken += 1;
+    inputEl?.focus();
+  }
+
+  function clearRecent() {
+    recent = [];
+    writeRecent([]);
+  }
+
+  function formatTime(ms: number) {
+    const total = Math.floor((ms || 0) / 1000);
+    const m = Math.floor(total / 60);
+    const s = total % 60;
+    return `${m}:${s.toString().padStart(2, "0")}`;
+  }
+
+  function playTrack(track: DivineTrack, index: number, originEl?: Element | null) {
+    const queue = results.length > 0 ? results : [track];
+    if (originEl) openPlayer(originEl);
+    playNow(track, queue, Math.max(0, Math.min(index, queue.length - 1)))
+      .catch((e) => {
+        error = errorMessage(e, "Could not play this track.");
+      });
+    if (!originEl) openPlayer();
+  }
+
+  function sourceLabel(source: string) {
+    return source === "youtube_music" ? "YouTube Music" : source === "spotify" ? "Spotify" : "Local";
+  }
+</script>
+
+<div class="search-root" class:landscape={isLandscape}>
+  <header class="search-head">
+    <h1>Search</h1>
+    <div class="provider-dots" aria-hidden="true">
+      <span class="dot yt" class:on={youtubeConnected} title="YouTube Music"></span>
+      <span class="dot sp" class:on={spotifyConnected} title="Spotify"></span>
+    </div>
+  </header>
+
+  <form class="search-form" onsubmit={submit} role="search">
+    <div class="search-field">
+      <span class="search-glyph" aria-hidden="true"><Icon name="search" size={19} /></span>
+      <input
+        bind:this={inputEl}
+        type="search"
+        placeholder="Songs, artists, albums…"
+        aria-label="Search music"
+        autocomplete="off"
+        autocorrect="off"
+        spellcheck="false"
+        enterkeyhint="search"
+        bind:value={query}
+        oninput={onInput}
+      />
+      {#if query.length > 0}
+        <button type="button" class="search-clear" aria-label="Clear search" onclick={clear}>
+          <Icon name="close" size={15} />
+        </button>
+      {/if}
+    </div>
+  </form>
+
+  {#if !hasSearched && !loading}
+    <section class="panel" aria-label="Search suggestions">
+      <div class="panel-title">Try a search</div>
+      <div class="chips">
+        {#each suggestions as item (item.label)}
+          <button class="chip" onclick={() => choose(item.q)}>{item.label}</button>
+        {/each}
+      </div>
+      {#if recent.length > 0}
+        <div class="recent-head">
+          <span class="panel-title">Recent</span>
+          <button class="text-btn" onclick={clearRecent}>Clear</button>
+        </div>
+        <div class="chips">
+          {#each recent as term (term)}
+            <button class="chip ghost" onclick={() => choose(term)}>
+              <Icon name="search" size={13} />
+              <span>{term}</span>
+            </button>
+          {/each}
+        </div>
+      {/if}
+    </section>
+  {/if}
+
+  {#if loading}
+    <div class="panel skeleton-panel" aria-live="polite" aria-label="Searching">
+      {#each Array(4) as _, i (i)}
+        <div class="skeleton-row">
+          <span class="skeleton-art"></span>
+          <span class="skeleton-copy">
+            <span class="skeleton-line"></span>
+            <span class="skeleton-line short"></span>
+          </span>
+        </div>
+      {/each}
+    </div>
+  {:else if error}
+    <div class="state-box error" role="alert">
+      <span>{error}</span>
+      <button class="retry-btn" onclick={() => runSearch(submitted || query, false)}>Try again</button>
+    </div>
+  {:else if hasSearched && results.length === 0}
+    <div class="state-box">
+      <span>No results for “{submitted}”.</span>
+      <span class="state-sub">Check the spelling or connect a music service in Settings.</span>
+    </div>
+  {:else if results.length > 0}
+    <section class="results" aria-label="Search results">
+      <div class="results-head">
+        <span class="panel-title">Top results</span>
+        <span class="results-count">{results.length} tracks</span>
+      </div>
+      <div class="result-list">
+        {#each results as track, i (track.id + ":" + i)}
+          <button
+            class="result-row"
+            class:active-track={activeTrackId === track.id}
+           
+            aria-label={`Play ${track.title} by ${track.artist}`}
+            onclick={(e) => playTrack(track, i, e.currentTarget.querySelector('.result-cover'))}
+            style="--i:{Math.min(i, 14)}"
+          >
+            <span class="result-cover" data-mini-origin>
+              {#if track.thumbnail}
+                <img src={track.thumbnail} alt="" draggable="false" loading="lazy" />
+              {:else}
+                <Icon name="music" size={18} />
+              {/if}
+              {#if activeTrackId === track.id && isPlaying}
+                <span class="playing-badge" aria-hidden="true"><Icon name="play" size={12} /></span>
+              {/if}
+            </span>
+            <span class="result-copy">
+              <span class="result-title">{track.title}</span>
+              <span class="result-sub">{track.artist}{track.album ? ` · ${track.album}` : ""}</span>
+            </span>
+            <span class="result-source">{sourceLabel(track.source)}</span>
+            <span class="result-duration">{formatTime(track.duration_ms)}</span>
+          </button>
+        {/each}
+      </div>
+    </section>
+  {/if}
+</div>
+
+<style>
+  .search-root {
+    min-height: 100%;
+    padding: calc(6px + env(safe-area-inset-top, 0px)) 16px 220px;
+    max-width: 1040px;
+    margin: 0 auto;
+  }
+
+  .search-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 0 12px;
+  }
+
+  .search-head h1 {
+    margin: 0;
+    font-size: 34px;
+    line-height: 1.05;
+    font-weight: 700;
+    letter-spacing: 0.4px;
+  }
+
+  .provider-dots {
+    display: flex;
+    gap: 6px;
+  }
+
+  .dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: #2c2c2c;
+  }
+
+  .dot.yt.on {
+    background: #ff453a;
+    box-shadow: 0 0 10px rgba(255, 69, 58, 0.7);
+  }
+
+  .dot.sp.on {
+    background: #1ed760;
+    box-shadow: 0 0 10px rgba(30, 215, 96, 0.7);
+  }
+
+  .search-form {
+    margin: 0;
+  }
+
+  .search-field {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 50px;
+    padding: 0 12px 0 16px;
+    border-radius: 25px;
+    background: var(--surface, #1a1a1a);
+    box-shadow: var(--shadow-up);
+    transition: box-shadow 160ms ease;
+  }
+
+  .search-field:focus-within {
+    box-shadow: var(--shadow-up), 0 0 0 1.5px rgba(255, 69, 58, 0.65);
+  }
+
+  .search-glyph {
+    display: flex;
+    color: var(--text-2, #8c8c87);
+    flex-shrink: 0;
+  }
+
+  .search-field input {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    color: var(--text, #f2f2ee);
+    font-size: 17px;
+    line-height: 1;
+    outline: none;
+    box-shadow: none;
+    appearance: none;
+    -webkit-appearance: none;
+    -webkit-user-select: text;
+    user-select: text;
+  }
+
+  .search-field input:focus,
+  .search-field input:focus-visible {
+    outline: none;
+    box-shadow: none;
+  }
+
+  .search-field input::placeholder {
+    color: var(--text-2, #8c8c87);
+    opacity: 0.78;
+  }
+
+  .search-field input::-webkit-search-cancel-button,
+  .search-field input::-webkit-search-decoration,
+  .search-field input::-webkit-search-results-button,
+  .search-field input::-webkit-search-results-decoration {
+    display: none;
+    -webkit-appearance: none;
+  }
+
+  .search-clear {
+    width: 28px;
+    height: 28px;
+    border: none;
+    border-radius: 50%;
+    background: rgba(242, 242, 238, 0.09);
+    color: var(--text-2, #8c8c87);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    cursor: pointer;
+    padding: 0;
+  }
+
+  .search-clear:active {
+    transform: scale(0.9);
+  }
+
+  .panel {
+    margin-top: 18px;
+    padding: 16px;
+    border-radius: 20px;
+    background: var(--surface, #1a1a1a);
+    box-shadow: var(--shadow-up);
+  }
+
+  .panel-title {
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 1.4px;
+    text-transform: uppercase;
+    color: var(--text-2, #8c8c87);
+  }
+
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 10px;
+  }
+
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 38px;
+    padding: 0 14px;
+    border: none;
+    border-radius: 19px;
+    background: var(--recessed, #030303);
+    box-shadow: var(--shadow-dn);
+    color: var(--text, #f2f2ee);
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: transform 120ms cubic-bezier(0.2, 0, 0, 1), color 140ms ease;
+  }
+
+  .chip:active {
+    transform: scale(0.95);
+    color: var(--accent-red, #ff453a);
+  }
+
+  .chip.ghost {
+    background: rgba(242, 242, 238, 0.05);
+    box-shadow: none;
+    color: var(--text-2, #8c8c87);
+  }
+
+  .recent-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 18px;
+  }
+
+  .text-btn {
+    border: none;
+    background: transparent;
+    color: var(--accent-red, #ff453a);
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    padding: 4px 2px;
+  }
+
+  .results {
+    margin-top: 18px;
+  }
+
+  .results-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 6px 8px;
+  }
+
+  .results-count {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-2, #8c8c87);
+  }
+
+  .result-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .result-row {
+    width: 100%;
+    min-height: 60px;
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    padding: 6px 8px;
+    border: none;
+    border-radius: 14px;
+    background: transparent;
+    color: var(--text, #f2f2ee);
+    text-align: left;
+    cursor: pointer;
+    animation: rise 320ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+    animation-delay: calc(var(--i, 0) * 22ms);
+    transition: background-color 130ms linear, transform 110ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .result-row:active {
+    background: var(--surface, #1a1a1a);
+    transform: scale(0.99);
+  }
+
+  .result-row.active-track {
+    background: var(--surface, #1a1a1a);
+    box-shadow: var(--shadow-up);
+  }
+
+  .result-cover {
+    position: relative;
+    width: 46px;
+    height: 46px;
+    border-radius: 11px;
+    overflow: hidden;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--surface, #1a1a1a);
+    box-shadow: var(--shadow-dn);
+    color: var(--text-2, #8c8c87);
+  }
+
+  .result-cover img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .playing-badge {
+    position: absolute;
+    right: 3px;
+    bottom: 3px;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: var(--accent-red, #ff453a);
+    color: #0a0a0a;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .result-copy {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .result-title {
+    font-size: 16px;
+    font-weight: 600;
+    line-height: 1.15;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .result-sub {
+    font-size: 13px;
+    color: var(--text-2, #8c8c87);
+    line-height: 1.15;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .result-source {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.4px;
+    padding: 2px 6px;
+    border-radius: 6px;
+    background: var(--surface, #1a1a1a);
+    color: var(--text-2, #8c8c87);
+    flex-shrink: 0;
+  }
+
+  .result-duration {
+    font-size: 12px;
+    color: var(--text-2, #8c8c87);
+    font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
+    min-width: 34px;
+    text-align: right;
+  }
+
+  .state-box {
+    margin-top: 18px;
+    padding: 28px 18px;
+    border-radius: 18px;
+    background: var(--surface, #1a1a1a);
+    box-shadow: var(--shadow-up);
+    color: var(--text-2, #8c8c87);
+    text-align: center;
+    font-size: 15px;
+    line-height: 1.35;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .state-box.error {
+    color: var(--accent-red, #ff453a);
+  }
+
+  .state-sub {
+    font-size: 13px;
+    opacity: 0.8;
+  }
+
+  .retry-btn {
+    border: none;
+    border-radius: 18px;
+    padding: 8px 16px;
+    background: var(--accent, #f2f2ee);
+    color: var(--on-accent, #0a0a0a);
+    font-size: 14px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .skeleton-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .skeleton-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .skeleton-art {
+    width: 46px;
+    height: 46px;
+    border-radius: 11px;
+    flex-shrink: 0;
+    background: linear-gradient(90deg, rgba(242, 242, 238, 0.06), rgba(242, 242, 238, 0.13), rgba(242, 242, 238, 0.06));
+    background-size: 200% 100%;
+    animation: shimmer 1300ms linear infinite;
+  }
+
+  .skeleton-copy {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .skeleton-line {
+    height: 13px;
+    border-radius: 7px;
+    background: linear-gradient(90deg, rgba(242, 242, 238, 0.06), rgba(242, 242, 238, 0.13), rgba(242, 242, 238, 0.06));
+    background-size: 200% 100%;
+    animation: shimmer 1300ms linear infinite;
+  }
+
+  .skeleton-line.short {
+    width: 52%;
+  }
+
+  .search-root.landscape {
+    max-width: none;
+    padding: calc(8px + env(safe-area-inset-top, 0px)) 76px 60px 24px;
+  }
+
+  @media (min-width: 720px) {
+    .search-root:not(.landscape) {
+      padding-left: 28px;
+      padding-right: 28px;
+    }
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .result-row:hover {
+      background: var(--surface, #1a1a1a);
+    }
+    .chip:hover {
+      color: var(--accent-red, #ff453a);
+    }
+  }
+
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  @keyframes shimmer {
+    from {
+      background-position: 200% 0;
+    }
+    to {
+      background-position: -200% 0;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .result-row,
+    .skeleton-art,
+    .skeleton-line {
+      animation: none !important;
+    }
+  }
+</style>

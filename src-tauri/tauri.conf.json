@@ -19,7 +19,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: https: ws: wss:;"
+      "csp": "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: https: ws: wss:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost http: https: ws: wss:; media-src 'self' blob: data: https: http:; img-src 'self' data: blob: https: http:;"
     }
   },
   "bundle": {

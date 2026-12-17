@@ -304,6 +304,31 @@ fn parse_rest_track(data: &Value) -> Option<Track> {
     })
 }
 
+fn parse_playlist_track_count(data: &Value) -> u32 {
+    let candidates = [
+        "/content/totalCount",
+        "/contents/totalCount",
+        "/tracks/totalCount",
+        "/tracksV2/totalCount",
+        "/totalCount",
+        "/trackCount",
+        "/numTracks",
+    ];
+    for path in candidates {
+        if let Some(n) = data.pointer(path).and_then(|v| v.as_u64()) {
+            return n as u32;
+        }
+    }
+    let mut found = Vec::new();
+    find_all(data, "totalCount", &mut found);
+    for value in found {
+        if let Some(n) = value.as_u64() {
+            return n as u32;
+        }
+    }
+    0
+}
+
 fn parse_rest_playlist(data: &Value) -> Option<Playlist> {
     let id = data.get("id").and_then(|v| v.as_str())?.to_string();
     let name = data.get("name").and_then(|v| v.as_str())?.to_string();
@@ -604,7 +629,7 @@ impl Spotify {
         Ok(account)
     }
 
-    fn gql_liked(&self, limit: u32, offset: u32) -> Result<Vec<Track>> {
+    fn gql_liked_page(&self, limit: u32, offset: u32) -> Result<(Vec<Track>, usize, usize)> {
         let resp = self.gql(
             "fetchLibraryTracks",
             HASH_FETCH_LIBRARY_TRACKS,
@@ -614,6 +639,10 @@ impl Spotify {
             .pointer("/data/me/library/tracks/items")
             .and_then(|v| v.as_array())
             .ok_or_else(|| anyhow!("fetchLibraryTracks response missing items"))?;
+        let total = resp
+            .pointer("/data/me/library/tracks/totalCount")
+            .and_then(|v| v.as_u64())
+            .unwrap_or((offset as usize + items.len()) as u64) as usize;
         let mut tracks = Vec::new();
         for elem in items {
             let Some(wrapper) = elem.get("track") else {
@@ -630,10 +659,15 @@ impl Spotify {
                 tracks.push(track);
             }
         }
-        Ok(tracks)
+        Ok((tracks, items.len(), total))
     }
 
-    fn gql_playlist_tracks(&self, playlist_id: &str, limit: u32, offset: u32) -> Result<Vec<Track>> {
+    fn gql_playlist_page(
+        &self,
+        playlist_id: &str,
+        limit: u32,
+        offset: u32,
+    ) -> Result<(Vec<Track>, usize, usize)> {
         let resp = self.gql(
             "fetchPlaylist",
             HASH_FETCH_PLAYLIST,
@@ -644,27 +678,97 @@ impl Spotify {
                 "enableWatchFeedEntrypoint": false
             }),
         )?;
-        let items = resp
-            .pointer("/data/playlistV2/content/items")
+        let content = resp
+            .pointer("/data/playlistV2/content")
+            .ok_or_else(|| anyhow!("fetchPlaylist response missing content"))?;
+        let items = content
+            .get("items")
             .and_then(|v| v.as_array())
             .ok_or_else(|| anyhow!("fetchPlaylist response missing content items"))?;
+        let total = content
+            .get("totalCount")
+            .and_then(|v| v.as_u64())
+            .map(|n| n as usize)
+            .unwrap_or(offset as usize + items.len());
         let mut tracks = Vec::new();
         for elem in items {
-            let Some(item_v2) = elem.get("itemV2") else {
+            let wrapper = elem
+                .get("itemV2")
+                .or_else(|| elem.get("track"))
+                .or_else(|| elem.get("data").map(|_| elem));
+            let Some(wrapper) = wrapper else {
                 continue;
             };
-            let Some(data) = item_v2.get("data") else {
-                continue;
-            };
-            let uri = item_v2
+            if let Some(typename) = wrapper.get("__typename").and_then(|v| v.as_str()) {
+                if typename != "Track" && typename != "TrackResponseWrapper" && typename != "LocalTrack" {
+                    continue;
+                }
+            }
+            let data = wrapper.get("data").unwrap_or(wrapper);
+            if let Some(data_type) = data.get("__typename").and_then(|v| v.as_str()) {
+                if data_type != "Track" {
+                    continue;
+                }
+            }
+            let uri = wrapper
                 .get("_uri")
                 .and_then(|v| v.as_str())
-                .or_else(|| item_v2.get("uri").and_then(|v| v.as_str()));
+                .or_else(|| wrapper.get("uri").and_then(|v| v.as_str()))
+                .or_else(|| data.get("_uri").and_then(|v| v.as_str()))
+                .or_else(|| data.get("uri").and_then(|v| v.as_str()));
+            if uri.map(|u| u.starts_with("spotify:local:")).unwrap_or(false) {
+                continue;
+            }
             if let Some(track) = parse_gql_track(data, uri) {
                 tracks.push(track);
             }
         }
-        Ok(tracks)
+        Ok((tracks, items.len(), total))
+    }
+
+    fn rest_playlist_tracks(&self, id: &str, offset: u32, limit: u32) -> Result<(Vec<Track>, usize, usize)> {
+        let resp = self.rest_get(
+            &format!("playlists/{id}/tracks"),
+            &[("limit", limit.to_string()), ("offset", offset.to_string())],
+        )?;
+        let items = resp
+            .get("items")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| anyhow!("Spotify playlist tracks response missing items"))?;
+        let total = resp
+            .get("total")
+            .and_then(|v| v.as_u64())
+            .map(|n| n as usize)
+            .unwrap_or(offset as usize + items.len());
+        let mut tracks = Vec::new();
+        for item in items {
+            if let Some(track) = item.get("track").and_then(parse_rest_track) {
+                tracks.push(track);
+            }
+        }
+        Ok((tracks, items.len(), total))
+    }
+
+    /// Fetch one raw slice of a playlist for progressive paging.
+    /// Returns `(tracks, raw_items_consumed, total_raw_items)`.
+    pub fn playlist_tracks_page(
+        &self,
+        playlist_id: &str,
+        offset: u32,
+        limit: u32,
+    ) -> Result<(Vec<Track>, u32, u32)> {
+        let id = playlist_id.strip_prefix("spotify:").unwrap_or(playlist_id).trim();
+        if id.is_empty() {
+            bail!("missing Spotify playlist id");
+        }
+        let limit = limit.clamp(1, 50);
+        match self.gql_playlist_page(id, limit, offset) {
+            Ok((tracks, raw_count, total)) => Ok((tracks, raw_count as u32, total as u32)),
+            Err(_) => {
+                let (tracks, raw_count, total) = self.rest_playlist_tracks(id, offset, limit.clamp(1, 100))?;
+                Ok((tracks, raw_count as u32, total as u32))
+            }
+        }
     }
 
     pub fn playlist_tracks(&self, playlist_id: &str) -> Result<Vec<Track>> {
@@ -672,23 +776,123 @@ impl Spotify {
         if id.is_empty() {
             bail!("missing Spotify playlist id");
         }
-        match self.gql_playlist_tracks(id, 100, 0) {
-            Ok(tracks) if !tracks.is_empty() => Ok(tracks),
-            _ => {
-                let resp = self.rest_get(&format!("playlists/{id}/tracks"), &[("limit", "100".to_string())])?;
-                let items = resp
-                    .get("items")
-                    .and_then(|v| v.as_array())
-                    .ok_or_else(|| anyhow!("Spotify playlist tracks response missing items"))?;
-                let mut tracks = Vec::new();
-                for item in items {
-                    if let Some(track) = item.get("track").and_then(parse_rest_track) {
-                        tracks.push(track);
+        let gql = (|| -> Result<Vec<Track>> {
+            let mut all = Vec::new();
+            let mut offset = 0usize;
+            let mut total = usize::MAX;
+            for _ in 0..100 {
+                let (tracks, raw_count, page_total) =
+                    self.gql_playlist_page(id, 50, offset as u32)?;
+                total = page_total;
+                all.extend(tracks);
+                offset += raw_count;
+                if raw_count == 0 || offset >= total || all.len() >= 5000 {
+                    break;
+                }
+            }
+            if all.is_empty() && total > 0 {
+                bail!("Spotify playlist {id} returned no playable tracks");
+            }
+            Ok(all)
+        })();
+        match gql {
+            Ok(tracks) => Ok(tracks),
+            Err(_) => {
+                let mut all = Vec::new();
+                let mut offset = 0usize;
+                let mut total = usize::MAX;
+                for _ in 0..100 {
+                    let (tracks, raw_count, page_total) =
+                        self.rest_playlist_tracks(id, offset as u32, 50)?;
+                    total = page_total;
+                    all.extend(tracks);
+                    offset += raw_count;
+                    if raw_count == 0 || offset >= total || all.len() >= 5000 {
+                        break;
                     }
                 }
-                Ok(tracks)
+                Ok(all)
             }
         }
+    }
+
+    fn gql_playlists_page(&self, limit: u32, offset: u32) -> Result<(Vec<Playlist>, usize, usize)> {
+        let resp = self.gql(
+            "libraryV3",
+            HASH_LIBRARY_V3,
+            json!({
+                "filters": ["Playlists"],
+                "order": null,
+                "textFilter": "",
+                "features": ["LIKED_SONGS", "YOUR_EPISODES_V2", "PRERELEASES", "EVENTS"],
+                "limit": limit,
+                "offset": offset,
+                "flatten": true,
+                "expandedFolders": [],
+                "folderUri": null,
+                "includeFoldersWhenFlattening": false
+            }),
+        )?;
+        let library_data = resp
+            .pointer("/data/me/libraryV3")
+            .ok_or_else(|| anyhow!("libraryV3 response missing data"))?;
+        let items = library_data
+            .get("items")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| anyhow!("libraryV3 response missing items"))?;
+        let total = library_data
+            .get("totalCount")
+            .and_then(|v| v.as_u64())
+            .map(|n| n as usize)
+            .unwrap_or(offset as usize + items.len());
+        let mut playlists = Vec::new();
+        for elem in items {
+            let Some(wrapper) = elem.get("item") else {
+                continue;
+            };
+            if wrapper.get("__typename").and_then(|v| v.as_str()).unwrap_or("")
+                != "PlaylistResponseWrapper"
+            {
+                continue;
+            }
+            let Some(data) = wrapper.get("data") else {
+                continue;
+            };
+            let uri = data
+                .get("uri")
+                .and_then(|v| v.as_str())
+                .or_else(|| wrapper.get("_uri").and_then(|v| v.as_str()))
+                .or_else(|| wrapper.get("uri").and_then(|v| v.as_str()))
+                .unwrap_or("");
+            let id = uri.rsplit(':').next().unwrap_or("").trim();
+            if id.is_empty() {
+                continue;
+            }
+            let name = data.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            if name.is_empty() {
+                continue;
+            }
+            let owner = data
+                .pointer("/ownerV2/data/name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Spotify")
+                .to_string();
+            let track_count = parse_playlist_track_count(data);
+            playlists.push(Playlist {
+                id: format!("spotify:{id}"),
+                name,
+                description: data
+                    .get("description")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string()),
+                thumbnail: data.get("images").and_then(find_image_url),
+                track_count,
+                source: TrackSource::Spotify,
+                owner,
+            });
+        }
+        Ok((playlists, items.len(), total))
     }
 
     pub fn playlist_info(&self, playlist_id: &str) -> Result<Playlist> {
@@ -721,10 +925,7 @@ impl Spotify {
                     .unwrap_or("Spotify")
                     .to_string();
                 let thumbnail = p.get("images").and_then(find_image_url);
-                let track_count = p
-                    .pointer("/content/totalCount")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0) as u32;
+                let track_count = parse_playlist_track_count(p);
                 Ok(Playlist {
                     id: format!("spotify:{id}"),
                     name,
@@ -777,6 +978,41 @@ impl Spotify {
         }
         Ok(ids)
     }
+    fn fill_missing_counts(&self, playlists: &mut [Playlist]) {
+        let missing: Vec<(usize, String)> = playlists
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.track_count == 0)
+            .map(|(i, p)| (i, p.id.clone()))
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let results = std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for chunk in missing.chunks(4) {
+                let results = &results;
+                scope.spawn(move || {
+                    for (index, id) in chunk {
+                        if let Ok(info) = self.playlist_info(id) {
+                            if info.track_count > 0 {
+                                if let Ok(mut guard) = results.lock() {
+                                    guard.push((*index, info.track_count));
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        if let Ok(guard) = results.into_inner() {
+            for (index, count) in guard {
+                if let Some(p) = playlists.get_mut(index) {
+                    p.track_count = count;
+                }
+            }
+        }
+    }
 }
 
 impl Spotify {
@@ -815,6 +1051,48 @@ impl Spotify {
             );
         }
         Ok(())
+    }
+}
+
+impl Spotify {
+    pub fn get_track_stream(&self, track_id: &str) -> Result<crate::TrackStream> {
+        let id = track_id
+            .strip_prefix("spotify:")
+            .unwrap_or(track_id)
+            .trim();
+        if id.is_empty() {
+            bail!("missing Spotify track id");
+        }
+        let track = self.rest_get(&format!("tracks/{id}"), &[])?;
+        if let Some(preview) = track
+            .get("preview_url")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            return Ok(crate::TrackStream {
+                url: preview.to_string(),
+                user_agent: None,
+                referer: None,
+            });
+        }
+        let title = track.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let artist = track
+            .get("artists")
+            .and_then(|v| v.as_array())
+            .and_then(|arr| arr.first())
+            .and_then(|a| a.get("name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if title.is_empty() {
+            bail!("Spotify track {id} has no preview and no metadata");
+        }
+        let query = format!("{title} {artist}").trim().to_string();
+        let yt = YouTubeMusic::anonymous();
+        let matches = yt.search(&query, 1)?;
+        let first = matches
+            .first()
+            .ok_or_else(|| anyhow!("No playable match found for Spotify track {id}"))?;
+        yt.get_track_stream(&first.id)
     }
 }
 
@@ -924,57 +1202,59 @@ impl Provider for Spotify {
     }
 
     fn get_track_url(&self, track_id: &str) -> Result<String> {
-        let id = track_id
-            .strip_prefix("spotify:")
-            .unwrap_or(track_id)
-            .trim();
-        if id.is_empty() {
-            bail!("missing Spotify track id");
-        }
-        let track = self.rest_get(&format!("tracks/{id}"), &[])?;
-        if let Some(preview) = track
-            .get("preview_url")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-        {
-            return Ok(preview.to_string());
-        }
-        let title = track.get("name").and_then(|v| v.as_str()).unwrap_or("");
-        let artist = track
-            .get("artists")
-            .and_then(|v| v.as_array())
-            .and_then(|arr| arr.first())
-            .and_then(|a| a.get("name"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        if title.is_empty() {
-            bail!("Spotify track {id} has no preview and no metadata");
-        }
-        let query = format!("{title} {artist}").trim().to_string();
-        let yt = YouTubeMusic::anonymous();
-        let matches = yt.search(&query, 1)?;
-        let first = matches
-            .first()
-            .ok_or_else(|| anyhow!("No playable match found for Spotify track {id}"))?;
-        yt.get_track_url(&first.id)
+        self.get_track_stream(track_id).map(|s| s.url)
     }
 
     fn get_library(&self) -> Result<Vec<Track>> {
         if !self.auth.snapshot().spotify_connected() {
             return Ok(Vec::new());
         }
-        match self.gql_liked(50, 0) {
+        let gql = (|| -> Result<Vec<Track>> {
+            let mut all = Vec::new();
+            let mut offset = 0usize;
+            let mut total = usize::MAX;
+            for _ in 0..100 {
+                let (tracks, raw_count, page_total) = self.gql_liked_page(50, offset as u32)?;
+                total = page_total;
+                all.extend(tracks);
+                offset += raw_count;
+                if raw_count == 0 || offset >= total || all.len() >= 5000 {
+                    break;
+                }
+            }
+            Ok(all)
+        })();
+        match gql {
             Ok(tracks) => Ok(tracks),
             Err(_) => {
-                let resp = self.rest_get("me/tracks", &[("limit", "50".to_string())])?;
-                let items = resp
-                    .get("items")
-                    .and_then(|v| v.as_array())
-                    .ok_or_else(|| anyhow!("Spotify liked tracks response missing items"))?;
-                Ok(items
-                    .iter()
-                    .filter_map(|item| item.get("track").and_then(parse_rest_track))
-                    .collect())
+                let mut all = Vec::new();
+                let mut offset = 0usize;
+                let mut total = usize::MAX;
+                for _ in 0..100 {
+                    let resp = self.rest_get(
+                        "me/tracks",
+                        &[("limit", "50".to_string()), ("offset", offset.to_string())],
+                    )?;
+                    let items = resp
+                        .get("items")
+                        .and_then(|v| v.as_array())
+                        .ok_or_else(|| anyhow!("Spotify liked tracks response missing items"))?;
+                    total = resp
+                        .get("total")
+                        .and_then(|v| v.as_u64())
+                        .map(|n| n as usize)
+                        .unwrap_or(offset + items.len());
+                    for item in items {
+                        if let Some(track) = item.get("track").and_then(parse_rest_track) {
+                            all.push(track);
+                        }
+                    }
+                    offset += items.len();
+                    if items.is_empty() || offset >= total || all.len() >= 5000 {
+                        break;
+                    }
+                }
+                Ok(all)
             }
         }
     }
@@ -983,83 +1263,56 @@ impl Provider for Spotify {
         if !self.auth.snapshot().spotify_connected() {
             return Ok(Vec::new());
         }
-        let gql_result = self
-            .gql(
-                "libraryV3",
-                HASH_LIBRARY_V3,
-                json!({
-                    "filters": ["Playlists"],
-                    "order": null,
-                    "textFilter": "",
-                    "features": ["LIKED_SONGS", "YOUR_EPISODES_V2", "PRERELEASES", "EVENTS"],
-                    "limit": 50,
-                    "offset": 0,
-                    "flatten": true,
-                    "expandedFolders": [],
-                    "folderUri": null,
-                    "includeFoldersWhenFlattening": false
-                }),
-            )
-            .and_then(|resp| {
-                let items = resp
-                    .pointer("/data/me/libraryV3/items")
-                    .and_then(|v| v.as_array())
-                    .ok_or_else(|| anyhow!("libraryV3 response missing items"))?;
-                let mut playlists = Vec::new();
-                for elem in items {
-                    let Some(wrapper) = elem.get("item") else {
-                        continue;
-                    };
-                    if wrapper.get("__typename").and_then(|v| v.as_str()).unwrap_or("")
-                        != "PlaylistResponseWrapper"
-                    {
-                        continue;
-                    }
-                    let Some(data) = wrapper.get("data") else {
-                        continue;
-                    };
-                    let uri = data.get("uri").and_then(|v| v.as_str()).unwrap_or("");
-                    let id = uri.rsplit(':').next().unwrap_or("").trim();
-                    if id.is_empty() {
-                        continue;
-                    }
-                    let name = data.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    if name.is_empty() {
-                        continue;
-                    }
-                    let owner = data
-                        .pointer("/ownerV2/data/name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("Spotify")
-                        .to_string();
-                    playlists.push(Playlist {
-                        id: format!("spotify:{id}"),
-                        name,
-                        description: data
-                            .get("description")
-                            .and_then(|v| v.as_str())
-                            .filter(|s| !s.is_empty())
-                            .map(|s| s.to_string()),
-                        thumbnail: data.get("images").and_then(find_image_url),
-                        track_count: data
-                            .pointer("/content/totalCount")
-                            .and_then(|v| v.as_u64())
-                            .unwrap_or(0) as u32,
-                        source: TrackSource::Spotify,
-                        owner,
-                    });
+        let gql = (|| -> Result<Vec<Playlist>> {
+            let mut all = Vec::new();
+            let mut offset = 0usize;
+            let mut total = usize::MAX;
+            for _ in 0..100 {
+                let (playlists, raw_count, page_total) = self.gql_playlists_page(50, offset as u32)?;
+                total = page_total;
+                all.extend(playlists);
+                offset += raw_count;
+                if raw_count == 0 || offset >= total || all.len() >= 2000 {
+                    break;
                 }
+            }
+            Ok(all)
+        })();
+        match gql {
+            Ok(mut playlists) => {
+                self.fill_missing_counts(&mut playlists);
                 Ok(playlists)
-            });
-        match gql_result {
-            Ok(playlists) => Ok(playlists),
+            }
             Err(_) => {
-                let resp = self.rest_get("me/playlists", &[("limit", "50".to_string())])?;
-                let items = resp
-                    .get("items")
-                    .and_then(|v| v.as_array())
-                    .ok_or_else(|| anyhow!("Spotify playlists response missing items"))?;
-                Ok(items.iter().filter_map(parse_rest_playlist).collect())
+                let mut all = Vec::new();
+                let mut offset = 0usize;
+                let mut total = usize::MAX;
+                for _ in 0..100 {
+                    let resp = self.rest_get(
+                        "me/playlists",
+                        &[("limit", "50".to_string()), ("offset", offset.to_string())],
+                    )?;
+                    let items = resp
+                        .get("items")
+                        .and_then(|v| v.as_array())
+                        .ok_or_else(|| anyhow!("Spotify playlists response missing items"))?;
+                    total = resp
+                        .get("total")
+                        .and_then(|v| v.as_u64())
+                        .map(|n| n as usize)
+                        .unwrap_or(offset + items.len());
+                    for item in items {
+                        if let Some(p) = parse_rest_playlist(item) {
+                            all.push(p);
+                        }
+                    }
+                    offset += items.len();
+                    if items.is_empty() || offset >= total || all.len() >= 2000 {
+                        break;
+                    }
+                }
+                self.fill_missing_counts(&mut all);
+                Ok(all)
             }
         }
     }

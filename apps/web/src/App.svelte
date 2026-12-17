@@ -1,11 +1,14 @@
 <script lang="ts">
-  import { appState, setRoute, onStateChange, setPlaybackState, setLandscape, setAuthStatus, setLoginError, setLikedTrackIds, setShowMiniPlayer, setReducedMotion } from "./lib/state.ts";
+  import { appState, setRoute, onStateChange, setPlaybackState, setLandscape, setAuthStatus, setLoginError, setLikedTrackIds, setShowMiniPlayer, setReducedMotion, syncRouteFromHistory } from "./lib/state.ts";
   import { getSettings, getAuthStatus, completeGoogleLogin, completeSpotifyLogin, onPlaybackState, getLikedTracks } from "./lib/api.ts";
   import { initPlayer, setVolumeLevel } from "./lib/player.ts";
   import { applyTheme } from "./lib/theme.ts";
+  import { setPrewarmHook, warmPlayerStage, syncPlayerStage, syncStageViewport } from "./lib/transition.ts";
 
   import HomeView from "./lib/components/HomeView.svelte";
   import LibraryView from "./lib/components/LibraryView.svelte";
+  import SearchView from "./lib/components/SearchView.svelte";
+  import PlaylistView from "./lib/components/PlaylistView.svelte";
   import PlayerView from "./lib/components/PlayerView.svelte";
   import SettingsView from "./lib/components/SettingsView.svelte";
   import LoginView from "./lib/components/LoginView.svelte";
@@ -17,9 +20,37 @@
   let reducedMotion = $state(appState.reducedMotion);
   let isLandscape = $state(appState.isLandscape);
   let bootChecked = $state(appState.route !== "/login");
+  let playerMounted = $state(false);
+  let contentEl = $state<HTMLElement | null>(null);
+
+  const playlistId = $derived(
+    route.startsWith("/playlist/") ? decodeURIComponent(route.slice("/playlist/".length)) : "",
+  );
+
+  $effect(() => {
+    setPrewarmHook(() => {
+      playerMounted = true;
+    });
+    return () => setPrewarmHook(null);
+  });
+
+  $effect(() => {
+    if (!playerMounted) return;
+    const raf = requestAnimationFrame(() => warmPlayerStage());
+    return () => cancelAnimationFrame(raf);
+  });
+
+  $effect(() => {
+    if (!bootChecked || playerMounted) return;
+    const timer = setTimeout(() => {
+      playerMounted = true;
+    }, 900);
+    return () => clearTimeout(timer);
+  });
 
   function readViewport() {
     setLandscape(window.innerWidth > window.innerHeight);
+    syncStageViewport();
   }
 
   $effect(() => {
@@ -37,7 +68,8 @@
     const off = onStateChange(sync);
     const onPop = () => {
       const raw = (window.location.pathname || "").replace(/\/+$/, "");
-      appState.route = raw === "" || raw === "/index.html" ? "/login" : raw;
+      syncRouteFromHistory(raw === "" || raw === "/index.html" ? "/login" : raw);
+      syncPlayerStage();
       sync();
     };
     window.addEventListener("popstate", onPop);
@@ -54,9 +86,10 @@
 
 
   $effect(() => {
-    const immersive = route === "/player" || route === "/login";
+    void route;
+    if (contentEl) contentEl.scrollTop = 0;
     try {
-      (window as any).DivineNative?.setImmersive?.(immersive);
+      (window as any).DivineNative?.setImmersive?.(true);
     } catch {}
   });
 
@@ -99,8 +132,16 @@
       try {
         if (!payload) return;
         let status;
-        if (payload.provider === "google" && payload.cookies) {
-          status = await completeGoogleLogin(payload.cookies, payload.visitorData ?? null, payload.dataSyncId ?? null);
+        if (payload.provider === "google" && payload.error) {
+          setLoginError(payload.error);
+          return;
+        }
+        if (payload.provider === "google" && payload.cookie) {
+          status = await completeGoogleLogin({
+            cookie: payload.cookie,
+            visitorData: payload.visitorData ?? null,
+            dataSyncId: payload.dataSyncId ?? null,
+          });
         } else if (payload.provider === "spotify" && payload.spDc) {
           status = await completeSpotifyLogin(payload.spDc, payload.spKey ?? null);
         } else {
@@ -157,18 +198,8 @@
 
 <div class="app" class:landscape={isLandscape} data-reduced-motion={reducedMotion ? "on" : undefined}>
   {#if bootChecked}
-  {#if route === "/home" && !isLandscape}
-    <header class="home-top">
-      <button class="home-logo-btn" onclick={() => navigate("/home")} aria-label="Divine home">
-        <img class="home-logo" src="/logo.png" alt="Divine" draggable="false" />
-      </button>
-      {#if !isAuthenticated}
-        <button class="top-action" onclick={() => navigate("/login")}>Log in</button>
-      {/if}
-    </header>
-  {/if}
-
   <main
+    bind:this={contentEl}
     class="content"
     class:content-player={route === "/player"}
     class:content-login={route === "/login"}
@@ -178,10 +209,14 @@
       <LoginView externalError={loginError} onLogin={() => { navigate("/home"); }} />
     {:else if route === "/home"}
       <HomeView />
+    {:else if route === "/search"}
+      <SearchView />
     {:else if route === "/library"}
       <LibraryView />
+    {:else if playlistId}
+      <PlaylistView {playlistId} />
     {:else if route === "/player"}
-      <PlayerView {reducedMotion} />
+      <!-- PlayerView is kept mounted in player-host below -->
     {:else if route === "/settings"}
       <SettingsView {reducedMotion} onReducedMotionChange={(v: boolean) => { reducedMotion = v; setReducedMotion(v); }} />
     {:else}
@@ -189,7 +224,23 @@
     {/if}
   </main>
 
-  {#if route !== "/login" && route !== "/player"}
+  {#if playerMounted}
+    <div class="player-stage" data-player-stage aria-hidden={route !== "/player"}>
+      <div class="player-frame" data-player-frame>
+        <div class="player-inner" data-player-inner>
+          <div class="player-screen" data-player-screen>
+            <PlayerView {reducedMotion} />
+          </div>
+        </div>
+      </div>
+      <div class="player-veil" data-player-veil></div>
+      <div class="player-fly" data-player-fly>
+        <div class="player-fly-clip" data-player-fly-clip></div>
+      </div>
+    </div>
+  {/if}
+
+  {#if route !== "/login"}
     <Dock {route} />
   {/if}
   {/if}
@@ -281,56 +332,6 @@
     color: var(--text, #f2f2ee);
   }
 
-  .home-top {
-    position: relative;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    height: calc(40px + env(safe-area-inset-top, 0px));
-    padding: env(safe-area-inset-top, 0px) 16px 0;
-    flex-shrink: 0;
-  }
-
-  .home-logo-btn {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 48px;
-    height: 36px;
-    padding: 0;
-    border: none;
-    border-radius: 12px;
-    background: transparent;
-    cursor: pointer;
-    transition: transform 120ms cubic-bezier(0.2, 0, 0, 1), opacity 140ms ease;
-  }
-
-  .home-logo-btn:active {
-    transform: scale(0.92);
-  }
-
-  .home-logo {
-    display: block;
-    height: 32px;
-    width: 32px;
-    object-fit: contain;
-    border-radius: 9px;
-  }
-
-  .top-action {
-    position: absolute;
-    right: 16px;
-    bottom: 2px;
-    border: none;
-    background: var(--accent, #f2f2ee);
-    color: var(--on-accent, #0a0a0a);
-    font-size: 14px;
-    font-weight: 700;
-    padding: 7px 13px;
-    border-radius: 18px;
-    cursor: pointer;
-  }
-
   .content {
     flex: 1;
     min-height: 0;
@@ -353,6 +354,77 @@
 
   .content-land {
     padding-right: calc(72px + env(safe-area-inset-right, 0px));
+  }
+
+  .player-stage {
+    position: fixed;
+    inset: 0;
+    z-index: 200;
+    display: none;
+    pointer-events: none;
+    contain: layout paint;
+    overflow: hidden;
+  }
+
+  .player-frame {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    transform-origin: left top;
+    will-change: transform, border-radius, width, height;
+    background: #0a0a0a;
+  }
+
+  .player-inner {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 100%;
+    transform-origin: left top;
+    will-change: transform;
+  }
+
+  .player-screen {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    will-change: opacity;
+  }
+
+  .player-veil {
+    position: absolute;
+    inset: 0;
+    background: #0b0b0b;
+    opacity: 0;
+    pointer-events: none;
+    will-change: opacity;
+  }
+
+  .player-fly {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100px;
+    height: 100px;
+    opacity: 0;
+    pointer-events: none;
+    transform-origin: left top;
+    will-change: transform, opacity;
+    overflow: hidden;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+  }
+
+  .player-fly-clip {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    background: #161616;
+    will-change: border-radius;
   }
 
   [data-reduced-motion="on"] :global(*) {
