@@ -3,8 +3,8 @@
   "version": "0.1.0",
   "identifier": "com.divine.music",
   "build": {
-    "beforeDevCommand": "echo dev",
-    "beforeBuildCommand": "echo build",
+    "beforeDevCommand": "bun run dev",
+    "beforeBuildCommand": "bun run build",
     "devUrl": "http://localhost:5173",
     "frontendDist": "../apps/web/build"
   },
@@ -34,20 +34,18 @@
     "copyright": "",
     "category": "Music",
     "shortDescription": "A cross-platform music player",
-    "longDescription": "Divine is a cross-platform music player with Spotify, YouTube Music, and local library support."
+    "longDescription": "Divine is a cross-platform music player with Spotify, YouTube Music, and local library support.",
+    "linux": {
+      "deb": {
+        "depends": []
+      },
+      "appimage": {}
+    }
   },
   "plugins": {
-    "store": {
-      "scope": ["*"]
-    },
-    "dialog": {
-      "scope": ["*"]
-    },
-    "fs": {
-      "scope": ["*"]
-    },
-    "shell": {
-      "scope": ["*"]
-    }
+    "store": null,
+    "dialog": null,
+    "fs": null,
+    "shell": null
   }
 }

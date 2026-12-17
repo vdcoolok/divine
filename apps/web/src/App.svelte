@@ -139,6 +139,11 @@
     overflow: hidden;
   }
 
+  :global(body) {
+    background: var(--theme-bg, #0f172a);
+    color: var(--theme-text, #f8fafc);
+  }
+
   :root {
     --dur-press: 100ms;
     --dur-hover: 150ms;
@@ -183,6 +188,7 @@
     height: 100vh;
     width: 100vw;
     overflow: hidden;
+    background: var(--theme-bg, #0f172a);
   }
 
   .app.landscape {
