@@ -51,7 +51,7 @@
 
 
   $effect(() => {
-    const immersive = route === "/player";
+    const immersive = route === "/player" || route === "/login";
     try {
       (window as any).DivineNative?.setImmersive?.(immersive);
     } catch {}
