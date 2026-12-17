@@ -1,29 +1,77 @@
 <script lang="ts">
-  import { $state } from "svelte";
+  import { appState } from "../state.ts";
+  import { connectSpotify, connectYouTubeMusic } from "../api.ts";
 
-  export let isAuthenticated: boolean = false;
-  export let onLogin: () => void;
+  let { onLogin = () => {} } = $props();
 
-  let spotifyClientId = "";
-  let ytCookies = "";
-  let loading = false;
+  let spotifyClientId = $state("");
+  let ytCookies = $state("");
+  let loading = $state(false);
+  let spotifyError = $state("");
+  let ytError = $state("");
+
+  const SPOTIFY_AUTH_URL = "https://accounts.spotify.com/authorize";
+  const SPOTIFY_CLIENT_ID = ""; // User enters their own
+  const SPOTIFY_REDIRECT_URI = "http://localhost:5173/callback";
+  const SPOTIFY_SCOPES = [
+    "user-read-private",
+    "user-read-email",
+    "user-library-read",
+    "playlist-read-private",
+    "playlist-read-collaborative",
+    "user-top-read",
+    "user-read-recently-played",
+  ].join(" ");
 
   async function handleSpotifyLogin() {
+    if (!spotifyClientId.trim()) {
+      spotifyError = "Please enter your Spotify Client ID";
+      return;
+    }
     loading = true;
-    // In production, this opens the Spotify OAuth URL in a browser
-    // For now, simulate authentication
-    await new Promise((r) => setTimeout(r, 1000));
-    isAuthenticated = true;
-    onLogin();
-    loading = false;
+    spotifyError = "";
+    try {
+      await connectSpotify(spotifyClientId.trim());
+      appState.spotifyConnected = true;
+      appState.isAuthenticated = true;
+      appState.spotifyClientId = spotifyClientId.trim();
+      onLogin();
+    } catch (e: any) {
+      spotifyError = e.message ?? "Spotify connection failed";
+    } finally {
+      loading = false;
+    }
   }
 
   async function handleYTMusicLogin() {
+    if (!ytCookies.trim()) {
+      ytError = "Please paste your YouTube Music cookies";
+      return;
+    }
     loading = true;
-    await new Promise((r) => setTimeout(r, 1000));
-    isAuthenticated = true;
-    onLogin();
-    loading = false;
+    ytError = "";
+    try {
+      await connectYouTubeMusic(ytCookies.trim());
+      appState.youtubeMusicConnected = true;
+      appState.isAuthenticated = true;
+      appState.youtubeMusicCookies = ytCookies.trim();
+      onLogin();
+    } catch (e: any) {
+      ytError = e.message ?? "YouTube Music connection failed";
+    } finally {
+      loading = false;
+    }
+  }
+
+  function openSpotifyOAuth() {
+    const params = new URLSearchParams({
+      client_id: spotifyClientId.trim(),
+      response_type: "token",
+      redirect_uri: SPOTIFY_REDIRECT_URI,
+      scope: SPOTIFY_SCOPES,
+    });
+    const url = `${SPOTIFY_AUTH_URL}?${params}`;
+    window.open(url, "spotify-oauth", "width=500,height=600");
   }
 </script>
 
@@ -47,23 +95,48 @@
       </button>
     </div>
 
-    <div class="spotify-setup" style="margin-top: 24px; padding: 16px; background: rgba(255,255,255,0.05); border-radius: 12px;">
-      <h3 style="margin: 0 0 12px 0; font-size: 14px;">Spotify Setup</h3>
-      <p style="font-size: 12px; opacity: 0.7; margin: 0 0 12px 0;">
-        Enter your Spotify Client ID from the Developer Dashboard.
+    {#if spotifyError}
+      <div class="error-msg">{spotifyError}</div>
+    {/if}
+    {#if ytError}
+      <div class="error-msg">{ytError}</div>
+    {/if}
+
+    <div class="spotify-setup">
+      <h3>Spotify Setup</h3>
+      <p class="setup-hint">
+        Get your Client ID from the <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">Spotify Developer Dashboard</a>.
       </p>
-      <input 
-        type="text" 
-        placeholder="Client ID" 
+      <input
+        type="text"
+        placeholder="Spotify Client ID"
         bind:value={spotifyClientId}
-        style="width: 100%; padding: 8px; border-radius: 6px; border: 1px solid #334155; background: #0f172a; color: #f8fafc;"
+        class="client-id-input"
       />
-      <p style="font-size: 11px; opacity: 0.5; margin-top: 8px;">
-        Once logged in, you can choose which playlists to import.
+      <button class="oauth-btn" onclick={openSpotifyOAuth} disabled={!spotifyClientId.trim() || loading}>
+        Open Spotify OAuth
+      </button>
+      <p class="setup-hint">
+        OAuth flow opens in a popup. After authorizing, your playlists and liked songs will be available in Library.
       </p>
     </div>
 
-    <div class="footer-note" style="margin-top: 24px; font-size: 12px; opacity: 0.6;">
+    <div class="yt-setup" style="margin-top: 20px;">
+      <h3>YouTube Music Setup</h3>
+      <p class="setup-hint">
+        Export your YouTube Music cookies (use a browser extension like "Get cookies.txt") and paste them below.
+      </p>
+      <textarea
+        placeholder="Paste cookies.txt content here..."
+        bind:value={ytCookies}
+        class="cookies-input"
+      ></textarea>
+      <p class="setup-hint">
+        Cookie-based auth lets you browse your YouTube Music library without OAuth.
+      </p>
+    </div>
+
+    <div class="footer-note">
       Divine supports Spotify, YouTube Music, and local files.<br/>
       Create your own music universe.
     </div>
@@ -77,11 +150,12 @@
     justify-content: center;
     height: 100vh;
     background: var(--theme-bg, #0f172a);
+    padding: 24px;
   }
 
   .login-card {
     width: 100%;
-    max-width: 400px;
+    max-width: 420px;
     padding: 40px 24px;
   }
 
@@ -158,8 +232,109 @@
     font-size: 20px;
   }
 
+  .error-msg {
+    margin-bottom: 16px;
+    padding: 10px 14px;
+    background: rgba(239, 68, 68, 0.15);
+    border: 1px solid rgba(239, 68, 68, 0.3);
+    border-radius: 8px;
+    color: #fca5a5;
+    font-size: 13px;
+  }
+
+  .spotify-setup, .yt-setup {
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--theme-border, #334155);
+    border-radius: 12px;
+    padding: 16px;
+    margin-bottom: 20px;
+  }
+
+  .spotify-setup h3, .yt-setup h3 {
+    margin: 0 0 10px 0;
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  .setup-hint {
+    font-size: 12px;
+    color: var(--theme-text-muted, #94a3b8);
+    margin: 0 0 10px 0;
+    line-height: 1.5;
+  }
+
+  .setup-hint a {
+    color: var(--theme-accent, #6366f1);
+    text-decoration: none;
+  }
+
+  .setup-hint a:hover {
+    text-decoration: underline;
+  }
+
+  .client-id-input {
+    width: 100%;
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--theme-border, #334155);
+    background: var(--theme-bg, #0f172a);
+    color: var(--theme-text, #f8fafc);
+    font-size: 14px;
+    margin-bottom: 10px;
+    outline: none;
+  }
+
+  .client-id-input:focus {
+    border-color: var(--theme-accent, #6366f1);
+  }
+
+  .oauth-btn {
+    width: 100%;
+    padding: 10px;
+    border-radius: 8px;
+    border: 1px solid var(--theme-accent, #6366f1);
+    background: transparent;
+    color: var(--theme-accent, #6366f1);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.2s;
+  }
+
+  .oauth-btn:hover:not(:disabled) {
+    background: var(--theme-accent, #6366f1);
+    color: #ffffff;
+  }
+
+  .oauth-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .cookies-input {
+    width: 100%;
+    min-height: 80px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--theme-border, #334155);
+    background: var(--theme-bg, #0f172a);
+    color: var(--theme-text, #f8fafc);
+    font-size: 13px;
+    font-family: inherit;
+    resize: vertical;
+    margin-bottom: 10px;
+    outline: none;
+  }
+
+  .cookies-input:focus {
+    border-color: var(--theme-accent, #6366f1);
+  }
+
   .footer-note {
     text-align: center;
+    font-size: 12px;
+    opacity: 0.6;
     line-height: 1.6;
+    margin-top: 8px;
   }
 </style>

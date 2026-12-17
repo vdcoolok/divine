@@ -1,5 +1,49 @@
 <script lang="ts">
-  export let theme: any;
+  import { appState, setRoute, setCurrentTrack, setPlaying } from "../state.ts";
+  import { browse, getPlaybackState, playTrack } from "../api.ts";
+
+  let featured: any[] = [];
+  let recent: any[] = [];
+  let loading = false;
+
+  $effect(() => {
+    loadHome();
+  });
+
+  async function loadHome() {
+    loading = true;
+    try {
+      const [browseTracks, playback] = await Promise.all([
+        browse(),
+        getPlaybackState(),
+      ]);
+      featured = browseTracks.slice(0, 6);
+      if (playback.track) {
+        recent = [playback.track];
+        setPlaying(playback.state === "playing");
+        setCurrentTrack(playback.track);
+      }
+    } catch (e) {
+    } finally {
+      loading = false;
+    }
+  }
+
+  function playTrackItem(track: any) {
+    playTrack(track).then(() => {
+      setCurrentTrack(track);
+      setPlaying(true);
+      appState.route = "/player";
+      window.history.pushState({}, "", "/player");
+    });
+  }
+
+  function formatTime(ms: number) {
+    const totalSeconds = Math.floor(ms / 1000);
+    const m = Math.floor(totalSeconds / 60);
+    const s = totalSeconds % 60;
+    return `${m}:${s.toString().padStart(2, "0")}`;
+  }
 </script>
 
 <div class="home-view">
@@ -8,48 +52,101 @@
     <p>Welcome back to Divine</p>
   </div>
 
-  <div class="hero">
-    <div class="hero-content">
-      <h2>Your music, your way</h2>
-      <p>Stream from Spotify, YouTube Music, and your local library — all in one player.</p>
-    </div>
-    <div class="hero-vinyl">
-      <div class="vinyl-disc" style="border-color: var(--theme-accent, #6366f1);">
-        <div class="vinyl-label"></div>
+  {#if loading}
+    <div class="loading">Loading your music...</div>
+  {:else}
+    <div class="hero">
+      <div class="hero-content">
+        <h2>Your music, your way</h2>
+        <p>Stream from Spotify, YouTube Music, and your local library — all in one player.</p>
+        <div class="hero-actions" style="margin-top: 16px; display: flex; gap: 10px;">
+          <button class="hero-btn primary" onclick={() => setRoute("/library")}>
+            <span class="action-icon">▣</span> Browse Library
+          </button>
+          <button class="hero-btn" onclick={() => setRoute("/player")}>
+            <span class="action-icon">♪</span> Open Player
+          </button>
+        </div>
+      </div>
+      <div class="hero-vinyl">
+        <div class="vinyl-disc" style="border-color: var(--theme-accent, #6366f1);">
+          <div class="vinyl-label"></div>
+        </div>
       </div>
     </div>
-  </div>
 
-  <div class="section">
-    <h3 class="section-title">Recent</h3>
-    <div class="track-list">
-      <div class="track-row">
-        <span class="track-number">01</span>
-        <span class="track-info">
-          <span class="track-title">Open your library</span>
-          <span class="track-artist">Start playing music</span>
-        </span>
+    <div class="section">
+      <div class="section-header">
+        <h3 class="section-title">Featured</h3>
+        <button class="view-all" onclick={() => setRoute("/library")}>Browse all →</button>
+      </div>
+      <div class="track-grid">
+        {#each featured as track}
+          <div class="track-card" onclick={() => playTrackItem(track)}>
+            <div class="card-cover">
+              {#if track.thumbnail}
+                <img class="cover-img" src={track.thumbnail} alt="Cover" />
+              {:else}
+                <div class="cover-placeholder">⬡</div>
+              {/if}
+              <button class="card-play" onclick={(e) => { e.stopPropagation(); playTrackItem(track); }}>▶</button>
+            </div>
+            <div class="card-info">
+              <div class="card-title">{track.title}</div>
+              <div class="card-artist">{track.artist}</div>
+            </div>
+          </div>
+        {:else}
+          <div class="empty-state">
+            <div class="empty-icon">◆</div>
+            <div class="empty-text">No featured tracks yet</div>
+            <div class="empty-hint">Connect Spotify or YouTube Music to see featured content.</div>
+          </div>
+        {/each}
       </div>
     </div>
-  </div>
 
-  <div class="section">
-    <h3 class="section-title">Quick Actions</h3>
-    <div class="quick-actions">
-      <button class="action-btn" style="background: var(--theme-accent, #6366f1);">
-        <span class="action-icon">▶</span>
-        <span class="action-label">Open Player</span>
-      </button>
-      <button class="action-btn">
-        <span class="action-icon">⬡</span>
-        <span class="action-label">Browse Library</span>
-      </button>
-      <button class="action-btn">
-        <span class="action-icon">⚙</span>
-        <span class="action-label">Settings</span>
-      </button>
+    <div class="section">
+      <div class="section-header">
+        <h3 class="section-title">Recently Played</h3>
+      </div>
+      <div class="track-list">
+        {#each recent as track, i}
+          <div class="track-row" onclick={() => playTrackItem(track)}>
+            <span class="track-number">{i + 1}</span>
+            <div class="track-info" onclick={(e) => { e.stopPropagation(); playTrackItem(track); }}>
+              <span class="track-title">{track.title}</span>
+              <span class="track-artist">{track.artist}</span>
+            </div>
+            <span class="track-duration">{formatTime(track.duration_ms)}</span>
+            <button class="track-play" onclick={(e) => { e.stopPropagation(); playTrackItem(track); }}>▶</button>
+          </div>
+        {:else}
+          <div class="track-row" style="justify-content: center; color: var(--theme-text-muted, #94a3b8);">
+            No recently played tracks. Start playing something!
+          </div>
+        {/each}
+      </div>
     </div>
-  </div>
+
+    <div class="section">
+      <h3 class="section-title">Quick Actions</h3>
+      <div class="quick-actions">
+        <button class="action-btn primary" onclick={() => setRoute("/player")}>
+          <span class="action-icon">♪</span>
+          <span class="action-label">Open Player</span>
+        </button>
+        <button class="action-btn" onclick={() => setRoute("/library")}>
+          <span class="action-icon">▣</span>
+          <span class="action-label">Browse Library</span>
+        </button>
+        <button class="action-btn" onclick={() => setRoute("/settings")}>
+          <span class="action-icon">⚙</span>
+          <span class="action-label">Settings</span>
+        </button>
+      </div>
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -57,6 +154,13 @@
     padding: 24px;
     overflow-y: auto;
     height: calc(100vh - 56px - 72px);
+  }
+
+  @media (orientation: landscape) and (min-width: 768px) {
+    .home-view {
+      height: calc(100vh - 56px);
+      padding: 32px 40px;
+    }
   }
 
   .home-header {
@@ -102,9 +206,48 @@
     margin: 0;
   }
 
+  .hero-actions {
+    display: flex;
+    gap: 10px;
+  }
+
+  .hero-btn {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 16px;
+    border-radius: 10px;
+    border: none;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.2s;
+    color: #ffffff;
+  }
+
+  .hero-btn.primary {
+    background: var(--theme-accent, #6366f1);
+  }
+
+  .hero-btn:not(.primary) {
+    background: var(--theme-surface, #1e293b);
+    border: 1px solid var(--theme-border, #334155);
+    color: var(--theme-text, #f8fafc);
+  }
+
+  .hero-btn:hover {
+    opacity: 0.9;
+    transform: translateY(-1px);
+  }
+
+  .action-icon {
+    font-size: 16px;
+  }
+
   .hero-vinyl {
     width: 140px;
     height: 140px;
+    flex-shrink: 0;
   }
 
   .vinyl-disc {
@@ -137,10 +280,126 @@
     margin-bottom: 24px;
   }
 
+  .section-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 16px;
+  }
+
   .section-title {
     font-size: 18px;
     font-weight: 600;
-    margin: 0 0 12px 0;
+    margin: 0;
+  }
+
+  .view-all {
+    background: none;
+    border: none;
+    color: var(--theme-accent, #6366f1);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    padding: 4px 8px;
+    border-radius: 6px;
+  }
+
+  .view-all:hover {
+    background: rgba(99, 102, 241, 0.1);
+  }
+
+  .track-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+    gap: 16px;
+  }
+
+  .track-card {
+    background: var(--theme-surface, #1e293b);
+    border: 1px solid var(--theme-border, #334155);
+    border-radius: 14px;
+    overflow: hidden;
+    cursor: pointer;
+    transition: all 0.2s;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .track-card:hover {
+    border-color: var(--theme-accent, #6366f1);
+    transform: translateY(-2px);
+    background: rgba(255, 255, 255, 0.03);
+  }
+
+  .card-cover {
+    position: relative;
+    width: 100%;
+    height: 160px;
+    background: var(--theme-bg, #0f172a);
+    overflow: hidden;
+  }
+
+  .cover-img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  .cover-placeholder {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 40px;
+    color: var(--theme-text-muted, #94a3b8);
+  }
+
+  .card-play {
+    position: absolute;
+    bottom: 12px;
+    right: 12px;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    background: var(--theme-accent, #6366f1);
+    color: #ffffff;
+    border: none;
+    font-size: 14px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0;
+    transform: translateY(10px);
+    transition: all 0.2s;
+  }
+
+  .track-card:hover .card-play {
+    opacity: 1;
+    transform: translateY(0);
+  }
+
+  .card-info {
+    padding: 12px;
+  }
+
+  .card-title {
+    font-size: 14px;
+    font-weight: 600;
+    margin: 0 0 4px 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .card-artist {
+    font-size: 12px;
+    color: var(--theme-text-muted, #94a3b8);
+    margin: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .track-list {
@@ -158,6 +417,7 @@
     border-radius: 10px;
     border: 1px solid var(--theme-border, #334155);
     cursor: pointer;
+    transition: all 0.2s;
   }
 
   .track-row:hover {
@@ -173,18 +433,53 @@
 
   .track-info {
     flex: 1;
+    min-width: 0;
   }
 
   .track-title {
     display: block;
     font-size: 14px;
     font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .track-artist {
     display: block;
     font-size: 12px;
     color: var(--theme-text-muted, #94a3b8);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .track-duration {
+    font-size: 12px;
+    color: var(--theme-text-muted, #94a3b8);
+    font-variant-numeric: tabular-nums;
+    min-width: 36px;
+    text-align: right;
+  }
+
+  .track-play {
+    width: 32px;
+    height: 32px;
+    border-radius: 6px;
+    border: none;
+    background: var(--theme-accent, #6366f1);
+    color: #ffffff;
+    font-size: 12px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0;
+    transition: all 0.2s;
+  }
+
+  .track-row:hover .track-play {
+    opacity: 1;
   }
 
   .quick-actions {
@@ -208,7 +503,11 @@
     transition: opacity 0.2s;
   }
 
-  .action-btn:not([style*="background"]) {
+  .action-btn.primary {
+    background: var(--theme-accent, #6366f1);
+  }
+
+  .action-btn:not(.primary) {
     background: var(--theme-surface, #1e293b);
     border: 1px solid var(--theme-border, #334155);
   }
@@ -217,7 +516,39 @@
     opacity: 0.85;
   }
 
-  .action-icon {
-    font-size: 18px;
+  .loading {
+    display: flex;
+    justify-content: center;
+    padding: 60px;
+    color: var(--theme-text-muted, #94a3b8);
+  }
+
+  .empty-state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 40px;
+    color: var(--theme-text-muted, #94a3b8);
+    text-align: center;
+  }
+
+  .empty-icon {
+    font-size: 48px;
+    margin-bottom: 12px;
+    opacity: 0.5;
+  }
+
+  .empty-text {
+    font-size: 16px;
+    font-weight: 600;
+    margin: 0 0 6px 0;
+    color: var(--theme-text, #f8fafc);
+  }
+
+  .empty-hint {
+    font-size: 13px;
+    opacity: 0.7;
+    margin: 0;
   }
 </style>

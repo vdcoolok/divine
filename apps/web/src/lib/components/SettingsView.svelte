@@ -1,13 +1,9 @@
 <script lang="ts">
-  import { $state } from "svelte";
   import type { ThemeId } from "../../theme.ts";
+  import { appState } from "../state.ts";
+  import { setSetting, getSettings } from "../api.ts";
 
-  export let themeId: ThemeId = "dot";
-  export let blur: "none" | "light" | "medium" | "heavy" = "medium";
-  export let reducedMotion: boolean = false;
-  export let onThemeChange: (id: ThemeId) => void = () => {};
-  export let onBlurChange: (b: "none" | "light" | "medium" | "heavy") => void = () => {};
-  export let onReducedMotionChange: (v: boolean) => void = () => {};
+  let { themeId = appState.themeId, blur = appState.blur, reducedMotion = appState.reducedMotion, onThemeChange = () => {}, onBlurChange = () => {}, onReducedMotionChange = () => {} } = $props();
 
   const themes: { id: ThemeId; name: string }[] = [
     { id: "dot", name: "Dotted" },
@@ -23,6 +19,90 @@
     { id: "medium", name: "Medium" },
     { id: "heavy", name: "Heavy" },
   ];
+
+  let themeIdLocal = $state(themeId);
+  let blurLocal = $state(blur);
+  let reducedMotionLocal = $state(reducedMotion);
+  let showLyrics = $state(true);
+  let showMiniPlayer = $state(true);
+  let compactMode = $state(false);
+
+  $effect(() => {
+    themeIdLocal = themeId;
+    blurLocal = blur;
+    reducedMotionLocal = reducedMotion;
+    showMiniPlayer = appState.showMiniPlayer;
+  });
+
+  let crossfade = $state(0);
+  let gapless = $state(true);
+  let normalizeVolume = $state(true);
+  let defaultVolume = $state(80);
+
+  let spotifyConnected = $state(appState.spotifyConnected);
+  let youtubeMusicConnected = $state(appState.youtubeMusicConnected);
+  let autoSync = $state(true);
+  let importPlaylists = $state(true);
+
+  let cacheSize = $state("0 MB");
+  let downloadQuality = $state("High (320kbps)");
+  let autoDownload = $state(false);
+
+  let appVersion = "1.0.0";
+
+  function saveAppearance() {
+    onThemeChange(themeIdLocal);
+    onBlurChange(blurLocal);
+    onReducedMotionChange(reducedMotionLocal);
+    setSetting("themeId", themeIdLocal);
+    setSetting("blur", blurLocal);
+    setSetting("reducedMotion", reducedMotionLocal);
+    setSetting("showLyrics", showLyrics);
+    setSetting("showMiniPlayer", showMiniPlayer);
+    setSetting("compactMode", compactMode);
+  }
+
+  function savePlayback() {
+    setSetting("crossfade", crossfade);
+    setSetting("gapless", gapless);
+    setSetting("normalizeVolume", normalizeVolume);
+    setSetting("defaultVolume", defaultVolume);
+  }
+
+  function saveProviders() {
+    setSetting("autoSync", autoSync);
+    setSetting("importPlaylists", importPlaylists);
+  }
+
+  function saveStorage() {
+    setSetting("downloadQuality", downloadQuality);
+    setSetting("autoDownload", autoDownload);
+  }
+
+  function clearCache() {
+    cacheSize = "0 MB";
+  }
+
+  function resetSettings() {
+    themeIdLocal = "dot";
+    blurLocal = "medium";
+    reducedMotionLocal = false;
+    showLyrics = true;
+    showMiniPlayer = true;
+    compactMode = false;
+    crossfade = 0;
+    gapless = true;
+    normalizeVolume = true;
+    defaultVolume = 80;
+    autoSync = true;
+    importPlaylists = true;
+    downloadQuality = "High (320kbps)";
+    autoDownload = false;
+    saveAppearance();
+    savePlayback();
+    saveProviders();
+    saveStorage();
+  }
 </script>
 
 <div class="settings-view">
@@ -31,79 +111,245 @@
     <p>Configure Divine</p>
   </div>
 
-  <div class="settings-section">
-    <h3 class="section-title">Appearance</h3>
-    
-    <div class="setting-row">
-      <span class="setting-label">Theme</span>
-      <div class="theme-picker">
-        {#each themes as t}
-          <button 
-            class="theme-option" 
-            class:active={themeId === t.id}
-            onclick={() => { themeId = t.id; onThemeChange(t.id); }}
-            style="--t-accent: {t.id === 'dot' ? '#6366f1' : t.id === 'pop' ? '#ef4444' : t.id === 'material' ? '#3b82f6' : t.id === 'dark' ? '#8b5cf6' : '#2563eb'};"
-          >
-            <span class="theme-dot"></span>
-            <span class="theme-name">{t.name}</span>
-          </button>
-        {/each}
+  <div class="settings-content">
+    <div class="settings-section">
+      <h3 class="section-title">Appearance</h3>
+      <div class="setting-card">
+        <div class="card-body">
+          <span class="setting-label">Theme</span>
+          <span class="setting-hint">Choose the visual theme of the app</span>
+        </div>
+        <div class="theme-picker">
+          {#each themes as t}
+            <button
+              class="theme-option"
+              class:active={themeIdLocal === t.id}
+              onclick={() => { themeIdLocal = t.id; saveAppearance(); }}
+              style="--t-accent: {t.id === 'dot' ? '#6366f1' : t.id === 'pop' ? '#ef4444' : t.id === 'material' ? '#3b82f6' : t.id === 'dark' ? '#8b5cf6' : '#2563eb'};"
+            >
+              <span class="theme-dot"></span>
+              <span class="theme-name">{t.name}</span>
+            </button>
+          {/each}
+        </div>
+      </div>
+
+      <div class="setting-card">
+        <div class="card-body">
+          <span class="setting-label">Background Blur</span>
+          <span class="setting-hint">Blur intensity behind panels</span>
+        </div>
+        <div class="blur-picker">
+          {#each blurLevels as b}
+            <button
+              class="blur-option"
+              class:active={blurLocal === b.id}
+              onclick={() => { blurLocal = b.id; saveAppearance(); }}
+            >
+              {b.name}
+            </button>
+          {/each}
+        </div>
+      </div>
+
+      <div class="setting-card toggle-card">
+        <div class="card-body">
+          <span class="setting-label">Reduced Motion</span>
+          <span class="setting-hint">Disable animations for better performance</span>
+        </div>
+        <label class="toggle">
+          <input type="checkbox" bind:checked={reducedMotionLocal} onchange={saveAppearance} />
+          <span class="toggle-slider"></span>
+        </label>
+      </div>
+
+      <div class="setting-card toggle-card">
+        <div class="card-body">
+          <span class="setting-label">Show Lyrics Panel</span>
+          <span class="setting-hint">Display lyrics in the player</span>
+        </div>
+        <label class="toggle">
+          <input type="checkbox" bind:checked={showLyrics} onchange={saveAppearance} />
+          <span class="toggle-slider"></span>
+        </label>
+      </div>
+
+      <div class="setting-card toggle-card">
+        <div class="card-body">
+          <span class="setting-label">Mini Player</span>
+          <span class="setting-hint">Show compact player overlay</span>
+        </div>
+        <label class="toggle">
+          <input type="checkbox" bind:checked={showMiniPlayer} onchange={saveAppearance} />
+          <span class="toggle-slider"></span>
+        </label>
+      </div>
+
+      <div class="setting-card toggle-card">
+        <div class="card-body">
+          <span class="setting-label">Compact Mode</span>
+          <span class="setting-hint">Denser list layouts</span>
+        </div>
+        <label class="toggle">
+          <input type="checkbox" bind:checked={compactMode} onchange={saveAppearance} />
+          <span class="toggle-slider"></span>
+        </label>
       </div>
     </div>
 
-    <div class="setting-row">
-      <span class="setting-label">Background Blur</span>
-      <div class="blur-picker">
-        {#each blurLevels as b}
-          <button 
-            class="blur-option" 
-            class:active={blur === b.id}
-            onclick={() => { blur = b.id; onBlurChange(b.id); }}
-          >
-            {b.name}
-          </button>
-        {/each}
+    <div class="settings-section">
+      <h3 class="section-title">Playback</h3>
+      <div class="setting-card slider-card">
+        <div class="card-body">
+          <span class="setting-label">Crossfade</span>
+          <span class="setting-hint">Crossfade duration between tracks (seconds)</span>
+          <span class="slider-value">{crossfade}s</span>
+        </div>
+        <input type="range" min="0" max="12" step="1" bind:value={crossfade} oninput={savePlayback} class="range-slider" />
+      </div>
+      <div class="setting-card toggle-card">
+        <div class="card-body">
+          <span class="setting-label">Gapless Playback</span>
+          <span class="setting-hint">Play tracks without gaps</span>
+        </div>
+        <label class="toggle">
+          <input type="checkbox" bind:checked={gapless} onchange={savePlayback} />
+          <span class="toggle-slider"></span>
+        </label>
+      </div>
+      <div class="setting-card toggle-card">
+        <div class="card-body">
+          <span class="setting-label">Volume Normalization</span>
+          <span class="setting-hint">Normalize volume across tracks</span>
+        </div>
+        <label class="toggle">
+          <input type="checkbox" bind:checked={normalizeVolume} onchange={savePlayback} />
+          <span class="toggle-slider"></span>
+        </label>
+      </div>
+      <div class="setting-card slider-card">
+        <div class="card-body">
+          <span class="setting-label">Default Volume</span>
+          <span class="setting-hint">Volume on app start</span>
+          <span class="slider-value">{defaultVolume}%</span>
+        </div>
+        <input type="range" min="0" max="100" step="5" bind:value={defaultVolume} oninput={savePlayback} class="range-slider" />
       </div>
     </div>
 
-    <div class="setting-row toggle-row">
-      <span class="setting-label">Reduced Motion</span>
-      <label class="toggle">
-        <input type="checkbox" bind:checked={reducedMotion} onchange={() => onReducedMotionChange(reducedMotion)} />
-        <span class="toggle-slider"></span>
-      </label>
-      <span class="setting-hint">Disable animations for better performance</span>
-    </div>
-  </div>
-
-  <div class="settings-section">
-    <h3 class="section-title">Music Services</h3>
-    
-    <div class="setting-row service-row">
-      <span class="setting-label">Spotify</span>
-      <div class="service-status">
-        <span class="status-dot" style="background: #1db954;"></span>
-        <span class="status-text">Not connected</span>
+    <div class="settings-section">
+      <h3 class="section-title">Music Services</h3>
+      <div class="setting-card service-card">
+        <div class="card-body">
+          <div class="service-header">
+            <span class="setting-label">Spotify</span>
+            <div class="service-status">
+              <span class="status-dot" style="background: {spotifyConnected ? '#1db954' : '#ef4444'};"></span>
+              <span class="status-text">{spotifyConnected ? 'Connected' : 'Not connected'}</span>
+            </div>
+          </div>
+          <span class="setting-hint">Import your liked songs and playlists</span>
+        </div>
+        <button
+          class="connect-btn"
+          onclick={() => { appState.route = "/login"; }}
+          class:connected={spotifyConnected}
+        >
+          {spotifyConnected ? "Connected" : "Connect"}
+        </button>
       </div>
-      <button class="connect-btn">Connect</button>
-      <p class="service-hint">Import your liked songs and playlists</p>
-    </div>
 
-    <div class="setting-row service-row">
-      <span class="setting-label">YouTube Music</span>
-      <div class="service-status">
-        <span class="status-dot" style="background: #ff0000;"></span>
-        <span class="status-text">Not connected</span>
+      <div class="setting-card service-card">
+        <div class="card-body">
+          <div class="service-header">
+            <span class="setting-label">YouTube Music</span>
+            <div class="service-status">
+              <span class="status-dot" style="background: {youtubeMusicConnected ? '#ff0000' : '#ef4444'};"></span>
+              <span class="status-text">{youtubeMusicConnected ? 'Connected' : 'Not connected'}</span>
+            </div>
+          </div>
+          <span class="setting-hint">Import your library on first launch</span>
+        </div>
+        <button
+          class="connect-btn"
+          onclick={() => { appState.route = "/login"; }}
+          class:connected={youtubeMusicConnected}
+        >
+          {youtubeMusicConnected ? "Connected" : "Connect"}
+        </button>
       </div>
-      <button class="connect-btn">Connect</button>
-      <p class="service-hint">Import your library on first launch</p>
+
+      <div class="setting-card toggle-card">
+        <div class="card-body">
+          <span class="setting-label">Auto Sync</span>
+          <span class="setting-hint">Auto-sync providers every 30 minutes</span>
+        </div>
+        <label class="toggle">
+          <input type="checkbox" bind:checked={autoSync} onchange={saveProviders} />
+          <span class="toggle-slider"></span>
+        </label>
+      </div>
+
+      <div class="setting-card toggle-card">
+        <div class="card-body">
+          <span class="setting-label">Import Playlists</span>
+          <span class="setting-hint">Import provider playlists into library</span>
+        </div>
+        <label class="toggle">
+          <input type="checkbox" bind:checked={importPlaylists} onchange={saveProviders} />
+          <span class="toggle-slider"></span>
+        </label>
+      </div>
     </div>
 
-    <div class="setting-row">
-      <span class="setting-label">Sync</span>
-      <div class="sync-controls">
-        <button class="sync-btn">Refresh Now</button>
-        <span class="sync-info">Auto-sync every 30 minutes</span>
+    <div class="settings-section">
+      <h3 class="section-title">Storage</h3>
+      <div class="setting-card slider-card">
+        <div class="card-body">
+          <span class="setting-label">Download Quality</span>
+          <span class="setting-hint">Quality for downloaded tracks</span>
+        </div>
+        <select bind:value={downloadQuality} onchange={saveStorage} class="quality-select">
+          <option value="High (320kbps)">High (320kbps)</option>
+          <option value="Medium (160kbps)">Medium (160kbps)</option>
+          <option value="Low (96kbps)">Low (96kbps)</option>
+        </select>
+      </div>
+      <div class="setting-card info-card">
+        <div class="card-body">
+          <span class="setting-label">Cache Size</span>
+          <span class="setting-hint">Offline cache storage</span>
+          <span class="cache-value">{cacheSize}</span>
+        </div>
+        <button class="clear-btn" onclick={clearCache}>Clear Cache</button>
+      </div>
+      <div class="setting-card toggle-card">
+        <div class="card-body">
+          <span class="setting-label">Auto Download</span>
+          <span class="setting-hint">Download tracks for offline listening</span>
+        </div>
+        <label class="toggle">
+          <input type="checkbox" bind:checked={autoDownload} onchange={saveStorage} />
+          <span class="toggle-slider"></span>
+        </label>
+      </div>
+    </div>
+
+    <div class="settings-section">
+      <h3 class="section-title">About</h3>
+      <div class="setting-card info-card">
+        <div class="card-body">
+          <span class="setting-label">Version</span>
+          <span class="setting-hint">Divine music player</span>
+          <span class="version-value">{appVersion}</span>
+        </div>
+      </div>
+      <div class="setting-card info-card">
+        <div class="card-body">
+          <span class="setting-label">Reset Settings</span>
+          <span class="setting-hint">Restore all settings to defaults</span>
+        </div>
+        <button class="reset-btn" onclick={resetSettings}>Reset All</button>
       </div>
     </div>
   </div>
@@ -114,6 +360,13 @@
     padding: 24px;
     overflow-y: auto;
     height: calc(100vh - 56px - 72px);
+  }
+
+  @media (orientation: landscape) and (min-width: 768px) {
+    .settings-view {
+      height: calc(100vh - 56px);
+      padding: 32px 40px;
+    }
   }
 
   .settings-header {
@@ -132,18 +385,26 @@
     margin: 0;
   }
 
+  .settings-content {
+    display: flex;
+    flex-direction: column;
+    gap: 24px;
+  }
+
   .settings-section {
-    margin-bottom: 32px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
   }
 
   .section-title {
     font-size: 16px;
     font-weight: 600;
-    margin: 0 0 16px 0;
+    margin: 0;
     opacity: 0.8;
   }
 
-  .setting-row {
+  .setting-card {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -151,12 +412,33 @@
     background: var(--theme-surface, #1e293b);
     border-radius: 12px;
     border: 1px solid var(--theme-border, #334155);
-    margin-bottom: 12px;
+  }
+
+  .card-body {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    flex: 1;
+    min-width: 0;
   }
 
   .setting-label {
     font-size: 15px;
     font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .setting-hint {
+    font-size: 12px;
+    color: var(--theme-text-muted, #94a3b8);
+  }
+
+  .slider-value, .cache-value, .version-value {
+    font-size: 13px;
+    color: var(--theme-accent, #6366f1);
+    font-variant-numeric: tabular-nums;
   }
 
   .theme-picker {
@@ -226,15 +508,9 @@
     color: #ffffff;
   }
 
-  .toggle-row {
-    flex-direction: row;
-    align-items: center;
-    gap: 16px;
-  }
-
-  .setting-hint {
-    font-size: 12px;
-    color: var(--theme-text-muted, #94a3b8);
+  .toggle-card {
+    padding-left: 4px;
+    padding-right: 4px;
   }
 
   .toggle {
@@ -282,17 +558,53 @@
     transform: translateX(20px);
   }
 
-  .service-row {
+  .range-slider {
+    width: 160px;
+    height: 4px;
+    background: rgba(255, 255, 255, 0.1);
+    border-radius: 2px;
+    outline: none;
+    -webkit-appearance: none;
+    accent-color: var(--theme-accent, #6366f1);
+  }
+
+  .range-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 14px;
+    height: 14px;
+    background: var(--theme-accent, #6366f1);
+    border-radius: 50%;
+    cursor: pointer;
+  }
+
+  .quality-select {
+    padding: 8px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--theme-border, #334155);
+    background: var(--theme-bg, #0f172a);
+    color: var(--theme-text, #f8fafc);
+    font-size: 13px;
+    outline: none;
+  }
+
+  .service-card {
     flex-direction: column;
     align-items: flex-start;
-    gap: 8px;
+    gap: 10px;
+  }
+
+  .service-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    margin-bottom: 4px;
   }
 
   .service-status {
     display: flex;
     align-items: center;
     gap: 8px;
-    margin-bottom: 6px;
   }
 
   .status-dot {
@@ -307,7 +619,8 @@
   }
 
   .connect-btn {
-    padding: 8px 16px;
+    width: 100%;
+    padding: 10px 16px;
     background: var(--theme-accent, #6366f1);
     color: #ffffff;
     border: none;
@@ -315,38 +628,50 @@
     font-size: 13px;
     font-weight: 600;
     cursor: pointer;
+    transition: all 0.2s;
   }
 
   .connect-btn:hover {
     opacity: 0.9;
   }
 
-  .service-hint {
-    font-size: 12px;
-    color: var(--theme-text-muted, #94a3b8);
+  .connect-btn.connected {
+    background: #1db954;
   }
 
-  .sync-controls {
-    display: flex;
-    gap: 12px;
-  }
-
-  .sync-btn {
+  .clear-btn {
     padding: 8px 16px;
-    background: var(--theme-surface, #1e293b);
-    border: 1px solid var(--theme-border, #334155);
-    color: var(--theme-text, #f8fafc);
     border-radius: 8px;
+    border: 1px solid rgba(239, 68, 68, 0.3);
+    background: transparent;
+    color: #fca5a5;
     font-size: 13px;
+    font-weight: 600;
     cursor: pointer;
+    transition: all 0.2s;
   }
 
-  .sync-btn:hover {
-    background: rgba(255, 255, 255, 0.05);
+  .clear-btn:hover {
+    background: rgba(239, 68, 68, 0.1);
   }
 
-  .sync-info {
-    font-size: 12px;
-    color: var(--theme-text-muted, #94a3b8);
+  .reset-btn {
+    padding: 10px 16px;
+    border-radius: 8px;
+    border: 1px solid rgba(239, 68, 68, 0.3);
+    background: transparent;
+    color: #fca5a5;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.2s;
+  }
+
+  .reset-btn:hover {
+    background: rgba(239, 68, 68, 0.1);
+  }
+
+  .info-card {
+    align-items: center;
   }
 </style>

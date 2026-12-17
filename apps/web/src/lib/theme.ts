@@ -1,6 +1,6 @@
 //! Theme engine for Divine: CSS custom properties + JSON theme definitions.
 
-import { browser } from "$app/environment";
+const browser = typeof window !== "undefined";
 
 export type ThemeId = "dot" | "pop" | "material" | "dark" | "light";
 export type BlurLevel = "none" | "light" | "medium" | "heavy";
