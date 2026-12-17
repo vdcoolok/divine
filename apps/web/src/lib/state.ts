@@ -1,9 +1,46 @@
 //! App state for Divine using Svelte 5 runes.
-//! Singleton state object shared across components.
+//! NOTE: $state() only works in .svelte files — this is a .ts file,
+//! so appState is a plain object. Components create their own $state()
+//! copies from appState values where needed.
 
 import type { DivineTrack, DivinePlaylist, PlaybackInfo } from "./api.ts";
 
-export const appState = $state({
+export interface AppState {
+  // Auth
+  isAuthenticated: boolean;
+  spotifyConnected: boolean;
+  youtubeMusicConnected: boolean;
+  spotifyClientId: string;
+  youtubeMusicCookies: string;
+
+  // UI
+  route: string;
+  themeId: "dot" | "pop" | "material" | "dark" | "light";
+  blur: "none" | "light" | "medium" | "heavy";
+  reducedMotion: boolean;
+  sidebarOpen: boolean;
+  isLandscape: boolean;
+
+  // Player
+  isPlaying: boolean;
+  currentTrack: DivineTrack | null;
+  playbackState: "playing" | "paused" | "stopped";
+  volume: number;
+  positionMs: number;
+  durationMs: number;
+
+  // Library
+  libraryTracks: DivineTrack[];
+  playlists: DivinePlaylist[];
+  searchQuery: string;
+  searchResults: DivineTrack[];
+  loading: boolean;
+
+  // Mini player
+  showMiniPlayer: boolean;
+}
+
+export const appState: AppState = {
   // Auth
   isAuthenticated: false,
   spotifyConnected: false,
@@ -12,31 +49,31 @@ export const appState = $state({
   youtubeMusicCookies: "",
 
   // UI
-  route: "/home" as string,
-  themeId: "dot" as "dot" | "pop" | "material" | "dark" | "light",
-  blur: "medium" as "none" | "light" | "medium" | "heavy",
+  route: "/home",
+  themeId: "dot",
+  blur: "medium",
   reducedMotion: false,
   sidebarOpen: false,
-  isLandscape: window.innerWidth > window.innerHeight,
+  isLandscape: typeof window !== "undefined" && window.innerWidth > window.innerHeight,
 
   // Player
   isPlaying: false,
-  currentTrack: null as DivineTrack | null,
-  playbackState: "stopped" as "playing" | "paused" | "stopped",
+  currentTrack: null,
+  playbackState: "stopped",
   volume: 1.0,
   positionMs: 0,
   durationMs: 0,
 
   // Library
-  libraryTracks: [] as DivineTrack[],
-  playlists: [] as DivinePlaylist[],
+  libraryTracks: [],
+  playlists: [],
   searchQuery: "",
-  searchResults: [] as DivineTrack[],
+  searchResults: [],
   loading: false,
 
   // Mini player
   showMiniPlayer: true,
-});
+};
 
 export function setRoute(path: string) {
   appState.route = path;

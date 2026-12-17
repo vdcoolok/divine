@@ -1,37 +1,26 @@
-// Visible test: if this renders, JS is working at all
-const testDiv = document.createElement("div");
-testDiv.textContent = "Divine JS is running";
-testDiv.style.cssText = "position:fixed;top:0;left:0;color:lime;font-family:monospace;z-index:99999;padding:10px;background:#000;";
-document.body.appendChild(testDiv);
+// App entry point for Divine.
+// Uses Svelte 5 mount() which properly sets up the component effect context.
 
-window.addEventListener("error", (e) => {
-  console.error("Divine JS Error:", e.message, e.filename, e.lineno);
-  const el = document.getElementById("app");
-  if (el) el.innerHTML = `<div style="color:red;padding:20px;font-family:monospace">JS Error: ${e.message}</div>`;
-});
-window.addEventListener("unhandledrejection", (e) => {
-  console.error("Divine Unhandled Rejection:", e.reason);
-  const el = document.getElementById("app");
-  if (el) el.innerHTML = `<div style="color:red;padding:20px;font-family:monospace">Unhandled: ${String(e.reason)}</div>`;
-});
+import { mount } from "svelte";
+import App from "./App.svelte";
 
-// Load App dynamically so errors in App.svelte don't prevent this test from showing
-(async () => {
+const target = document.getElementById("app");
+if (target) {
   try {
-    const mod = await import("./App.svelte");
-    const App = mod.default;
-    const target = document.getElementById("app");
-    if (target) {
-      App({ target });
-      console.log("Divine: App mounted successfully");
-      testDiv.textContent = "Divine JS + App mounted OK";
-    }
+    mount(App, { target });
+    console.log("Divine: App mounted successfully");
   } catch (e) {
-    console.error("Divine: failed to load App.svelte:", e);
-    const target = document.getElementById("app");
-    if (target) {
-      target.innerHTML = `<div style="color:red;padding:20px;font-family:monospace">App load failed: ${String(e)}</div>`;
-    }
-    testDiv.textContent = "Divine JS OK, App load FAILED";
+    console.error("Divine: mount failed:", e);
+    const errMsg = e?.message ?? String(e);
+    const errStack = e?.stack ? e.stack.split("\n").slice(0, 8).join("<br>") : "";
+    target.innerHTML = `
+      <div style="color:red;padding:20px;font-family:monospace;background:#2a1a1a;border:1px solid #ff4444;border-radius:8px;max-width:600px">
+        <div style="font-weight:bold;margin-bottom:8px">Mount failed</div>
+        <div style="margin-bottom:8px">${errMsg}</div>
+        ${errStack ? `<div style="font-size:11px;color:#ff9999">${errStack}</div>` : ""}
+      </div>
+    `;
   }
-})();
+} else {
+  console.error("Divine: #app mount target not found");
+}
