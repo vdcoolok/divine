@@ -410,8 +410,19 @@
     justify-content: space-between;
     padding: 16px;
     background: var(--theme-surface, #1e293b);
-    border-radius: 12px;
+    border-radius: var(--radius-lg);
     border: 1px solid var(--theme-border, #334155);
+    transition: border-color var(--dur-hover) var(--ease-hover), background var(--dur-hover) var(--ease-hover), transform var(--dur-press) var(--ease-press);
+  }
+
+  .setting-card:focus-within {
+    outline: none;
+    box-shadow: var(--focus-ring);
+    border-color: var(--theme-accent, #6366f1);
+  }
+
+  .setting-card:active {
+    transform: scale(0.98);
   }
 
   .card-body {
@@ -453,12 +464,23 @@
     gap: 8px;
     padding: 10px 16px;
     border: 2px solid var(--theme-border, #334155);
-    border-radius: 10px;
+    border-radius: var(--radius-md);
     background: var(--theme-bg, #0f172a);
     color: var(--theme-text, #f8fafc);
     cursor: pointer;
-    transition: all 0.2s;
+    transition: border-color var(--dur-hover) var(--ease-hover), background var(--dur-hover) var(--ease-hover), transform var(--dur-press) var(--ease-press);
     font-size: 14px;
+    min-height: var(--touch-target);
+  }
+
+  .theme-option:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+    border-color: var(--theme-accent, #6366f1);
+  }
+
+  .theme-option:active {
+    transform: scale(0.96);
   }
 
   .theme-option:hover {
@@ -468,6 +490,15 @@
   .theme-option.active {
     border-color: var(--theme-accent, #6366f1);
     background: rgba(99, 102, 241, 0.15);
+  }
+
+  @media (hover: none) {
+    .theme-option:hover {
+      border-color: var(--theme-border, #334155);
+    }
+    .theme-option:active {
+      transform: scale(0.96);
+    }
   }
 
   .theme-dot {
@@ -490,12 +521,23 @@
   .blur-option {
     padding: 8px 16px;
     border: 1px solid var(--theme-border, #334155);
-    border-radius: 8px;
+    border-radius: var(--radius-md);
     background: var(--theme-bg, #0f172a);
     color: var(--theme-text, #f8fafc);
     cursor: pointer;
     font-size: 13px;
-    transition: all 0.2s;
+    transition: border-color var(--dur-hover) var(--ease-hover), background var(--dur-hover) var(--ease-hover), transform var(--dur-press) var(--ease-press);
+    min-height: var(--touch-target);
+  }
+
+  .blur-option:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+    border-color: var(--theme-accent, #6366f1);
+  }
+
+  .blur-option:active {
+    transform: scale(0.96);
   }
 
   .blur-option:hover {
@@ -506,6 +548,15 @@
     background: var(--theme-accent, #6366f1);
     border-color: var(--theme-accent, #6366f1);
     color: #ffffff;
+  }
+
+  @media (hover: none) {
+    .blur-option:hover {
+      border-color: var(--theme-border, #334155);
+    }
+    .blur-option:active {
+      transform: scale(0.96);
+    }
   }
 
   .toggle-card {
@@ -526,6 +577,10 @@
     height: 0;
   }
 
+  .toggle input:focus-visible + .toggle-slider {
+    box-shadow: var(--focus-ring);
+  }
+
   .toggle-slider {
     position: absolute;
     cursor: pointer;
@@ -534,7 +589,7 @@
     right: 0;
     bottom: 0;
     background-color: var(--theme-border, #334155);
-    transition: 0.2s;
+    transition: background-color var(--dur-hover) var(--ease-hover);
     border-radius: 24px;
   }
 
@@ -550,12 +605,16 @@
     left: 3px;
     bottom: 3px;
     background-color: white;
-    transition: 0.2s;
+    transition: transform var(--dur-hover) var(--ease-hover);
     border-radius: 50%;
   }
 
   .toggle input:checked + .toggle-slider:before {
     transform: translateX(20px);
+  }
+
+  .toggle-slider:active {
+    transform: scale(0.95);
   }
 
   .range-slider {
@@ -579,12 +638,19 @@
 
   .quality-select {
     padding: 8px 12px;
-    border-radius: 8px;
+    border-radius: var(--radius-md);
     border: 1px solid var(--theme-border, #334155);
     background: var(--theme-bg, #0f172a);
     color: var(--theme-text, #f8fafc);
     font-size: 13px;
     outline: none;
+    transition: border-color var(--dur-hover) var(--ease-hover), box-shadow var(--dur-hover) var(--ease-hover);
+  }
+
+  .quality-select:focus {
+    outline: none;
+    box-shadow: var(--focus-ring);
+    border-color: var(--theme-accent, #6366f1);
   }
 
   .service-card {
@@ -624,11 +690,20 @@
     background: var(--theme-accent, #6366f1);
     color: #ffffff;
     border: none;
-    border-radius: 8px;
+    border-radius: var(--radius-md);
     font-size: 13px;
     font-weight: 600;
     cursor: pointer;
-    transition: all 0.2s;
+    transition: opacity var(--dur-hover) var(--ease-hover), transform var(--dur-press) var(--ease-press);
+  }
+
+  .connect-btn:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+
+  .connect-btn:active {
+    transform: scale(0.96);
   }
 
   .connect-btn:hover {
@@ -641,14 +716,23 @@
 
   .clear-btn {
     padding: 8px 16px;
-    border-radius: 8px;
+    border-radius: var(--radius-md);
     border: 1px solid rgba(239, 68, 68, 0.3);
     background: transparent;
     color: #fca5a5;
     font-size: 13px;
     font-weight: 600;
     cursor: pointer;
-    transition: all 0.2s;
+    transition: border-color var(--dur-hover) var(--ease-hover), background var(--dur-hover) var(--ease-hover), transform var(--dur-press) var(--ease-press);
+  }
+
+  .clear-btn:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+
+  .clear-btn:active {
+    transform: scale(0.96);
   }
 
   .clear-btn:hover {
@@ -657,14 +741,23 @@
 
   .reset-btn {
     padding: 10px 16px;
-    border-radius: 8px;
+    border-radius: var(--radius-md);
     border: 1px solid rgba(239, 68, 68, 0.3);
     background: transparent;
     color: #fca5a5;
     font-size: 13px;
     font-weight: 600;
     cursor: pointer;
-    transition: all 0.2s;
+    transition: border-color var(--dur-hover) var(--ease-hover), background var(--dur-hover) var(--ease-hover), transform var(--dur-press) var(--ease-press);
+  }
+
+  .reset-btn:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+
+  .reset-btn:active {
+    transform: scale(0.96);
   }
 
   .reset-btn:hover {

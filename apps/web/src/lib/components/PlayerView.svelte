@@ -222,10 +222,14 @@
 
     <div class="progress-section">
       <div class="progress-bar">
-        <div class="progress-track" onclick={(e) => {
+        <div class="progress-track" role="button" tabindex="0" aria-label="Seek to position" onclick={(e) => {
           const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
           const pct = (e.clientX - rect.left) / rect.width;
           seekTo(pct * durationMs);
+        }} onkeydown={(e) => {
+          if (e.key === "Enter" || e.key === " ") { e.preventDefault(); }
+          if (e.key === "ArrowLeft") { e.preventDefault(); seekTo(Math.max(0, positionMs - 5000)); }
+          if (e.key === "ArrowRight") { e.preventDefault(); seekTo(Math.min(durationMs, positionMs + 5000)); }
         }}>
           <div class="progress-fill" style:width={`${getProgress()}%`}></div>
         </div>
@@ -267,7 +271,16 @@
       </div>
       <div class="queue-list">
         {#each queue as track, i}
-          <div class="queue-item" class:current={currentTrack?.id === track.id} onclick={() => playTrackItem(track)}>
+          <div
+            class="queue-item"
+            class:current={currentTrack?.id === track.id}
+            role="button"
+            tabindex="0"
+            aria-label={`Play ${track.title} by ${track.artist}`}
+            aria-current={currentTrack?.id === track.id ? "true" : undefined}
+            onclick={() => playTrackItem(track)}
+            onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); playTrackItem(track); } }}
+          >
             <span class="queue-num">{i + 1}</span>
             <div class="queue-info">
               <div class="queue-title">{track.title}</div>
@@ -404,7 +417,17 @@
     font-size: 20px;
     cursor: pointer;
     padding: 4px;
-    border-radius: 8px;
+    border-radius: var(--radius-md);
+    transition: background var(--dur-hover) var(--ease-hover), transform var(--dur-press) var(--ease-press);
+  }
+
+  .back-btn:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+
+  .back-btn:active {
+    transform: scale(0.92);
   }
 
   .back-btn:hover {
@@ -425,12 +448,32 @@
     font-size: 18px;
     cursor: pointer;
     padding: 4px;
-    border-radius: 8px;
+    border-radius: var(--radius-md);
+    transition: color var(--dur-hover) var(--ease-hover), background var(--dur-hover) var(--ease-hover), transform var(--dur-press) var(--ease-press);
+  }
+
+  .menu-btn:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+
+  .menu-btn:active {
+    transform: scale(0.92);
   }
 
   .menu-btn:hover {
     color: var(--theme-text, #f8fafc);
     background: rgba(255, 255, 255, 0.05);
+  }
+
+  @media (hover: none) {
+    .back-btn:hover {
+      background: transparent;
+    }
+    .menu-btn:hover {
+      color: var(--theme-text-muted, #94a3b8);
+      background: transparent;
+    }
   }
 
   .vinyl-container {
@@ -582,7 +625,7 @@
   .control-btn {
     width: 48px;
     height: 48px;
-    border-radius: 50%;
+    border-radius: var(--radius-full);
     border: none;
     background: var(--theme-surface, #1e293b);
     color: var(--theme-text, #f8fafc);
@@ -591,7 +634,16 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    transition: all 0.2s;
+    transition: background var(--dur-hover) var(--ease-hover), transform var(--dur-press) var(--ease-press);
+  }
+
+  .control-btn:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+
+  .control-btn:active {
+    transform: scale(0.92);
   }
 
   .control-btn:hover {
@@ -608,6 +660,7 @@
 
   .control-btn.play-pause:hover {
     opacity: 0.9;
+    transform: scale(1.05);
   }
 
   .control-btn.stop {
@@ -615,6 +668,15 @@
     height: 40px;
     font-size: 18px;
     opacity: 0.7;
+  }
+
+  @media (hover: none) {
+    .control-btn:hover {
+      transform: scale(1);
+    }
+    .control-btn.play-pause:hover {
+      transform: scale(1);
+    }
   }
 
   .side-buttons {
@@ -629,9 +691,9 @@
   }
 
   .side-btn {
-    width: 48px;
-    height: 48px;
-    border-radius: 14px;
+    width: var(--touch-target);
+    height: var(--touch-target);
+    border-radius: var(--radius-md);
     border: none;
     background: rgba(255, 255, 255, 0.08);
     color: var(--theme-text, #f8fafc);
@@ -642,18 +704,33 @@
     justify-content: center;
     backdrop-filter: blur(12px);
     border: 1px solid rgba(255, 255, 255, 0.1);
-    transition: all 0.2s;
+    transition: background var(--dur-hover) var(--ease-hover), transform var(--dur-press) var(--ease-press), border-color var(--dur-hover) var(--ease-hover);
+  }
+
+  .side-btn:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+
+  .side-btn:active {
+    transform: scale(0.92);
   }
 
   .side-btn:hover {
     background: rgba(255, 255, 255, 0.15);
-    transform: scale(1.1);
+    transform: scale(1.05);
   }
 
   .side-btn.active {
     background: var(--theme-accent, #6366f1);
     color: #ffffff;
     border-color: var(--theme-accent, #6366f1);
+  }
+
+  @media (hover: none) {
+    .side-btn:hover {
+      transform: scale(1);
+    }
   }
 
   .side-btn.sleep {
@@ -702,7 +779,7 @@
     height: 100%;
     background: var(--theme-accent, #6366f1);
     border-radius: 2px;
-    transition: width 0.1s linear;
+    transition: width var(--dur-track) var(--ease-track);
   }
 
   .time-display {
@@ -747,9 +824,9 @@
   }
 
   .vol-mute {
-    width: 28px;
-    height: 28px;
-    border-radius: 6px;
+    width: var(--touch-target);
+    height: var(--touch-target);
+    border-radius: var(--radius-md);
     border: none;
     background: var(--theme-surface, #1e293b);
     color: var(--theme-text, #f8fafc);
@@ -758,6 +835,16 @@
     display: flex;
     align-items: center;
     justify-content: center;
+    transition: background var(--dur-hover) var(--ease-hover), transform var(--dur-press) var(--ease-press);
+  }
+
+  .vol-mute:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+
+  .vol-mute:active {
+    transform: scale(0.92);
   }
 
   .overlay-backdrop {
@@ -769,24 +856,36 @@
     background: rgba(0, 0, 0, 0.5);
     backdrop-filter: blur(4px);
     z-index: 200;
+    animation: backdropEnter var(--dur-enter) var(--ease-enter) both;
   }
 
   .overlay-panel {
     position: fixed;
     top: 50%;
     left: 50%;
-    transform: translate(-50%, -50%);
+    transform: translate(-50%, -50%) scale(0.9);
     width: 90vw;
     max-width: 500px;
     max-height: 80vh;
     background: var(--theme-surface, #1e293b);
     border: 1px solid var(--theme-border, #334155);
-    border-radius: 16px;
+    border-radius: var(--radius-xl);
     z-index: 210;
     display: flex;
     flex-direction: column;
     overflow: hidden;
     box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
+    animation: panelEnter var(--dur-enter) var(--ease-enter) both;
+  }
+
+  @keyframes backdropEnter {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+
+  @keyframes panelEnter {
+    from { opacity: 0; transform: translate(-50%, -50%) scale(0.9); }
+    to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
   }
 
   .overlay-header {
@@ -810,10 +909,22 @@
     font-size: 18px;
     cursor: pointer;
     padding: 4px;
+    border-radius: var(--radius-sm);
+    transition: color var(--dur-hover) var(--ease-hover), background var(--dur-hover) var(--ease-hover), transform var(--dur-press) var(--ease-press);
+  }
+
+  .overlay-close:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+
+  .overlay-close:active {
+    transform: scale(0.92);
   }
 
   .overlay-close:hover {
     color: var(--theme-text, #f8fafc);
+    background: rgba(255, 255, 255, 0.05);
   }
 
   .lyrics-content {
@@ -845,15 +956,35 @@
     gap: 12px;
     padding: 10px 14px;
     background: rgba(255, 255, 255, 0.03);
-    border-radius: 10px;
+    border-radius: var(--radius-md);
     border: 1px solid transparent;
     cursor: pointer;
-    transition: all 0.2s;
+    transition: background var(--dur-hover) var(--ease-hover), border-color var(--dur-hover) var(--ease-hover), transform var(--dur-press) var(--ease-press);
+  }
+
+  .queue-item:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+    border-color: var(--theme-accent, #6366f1);
+  }
+
+  .queue-item:active {
+    transform: scale(0.96);
   }
 
   .queue-item:hover {
     background: rgba(255, 255, 255, 0.08);
     border-color: var(--theme-border, #334155);
+  }
+
+  @media (hover: none) {
+    .queue-item:hover {
+      background: rgba(255, 255, 255, 0.03);
+      border-color: transparent;
+    }
+    .queue-item:active {
+      transform: scale(0.96);
+    }
   }
 
   .queue-item.current {
@@ -933,13 +1064,22 @@
 
   .sleep-preset {
     padding: 8px 16px;
-    border-radius: 8px;
+    border-radius: var(--radius-md);
     border: 1px solid var(--theme-border, #334155);
     background: var(--theme-bg, #0f172a);
     color: var(--theme-text, #f8fafc);
     font-size: 13px;
     cursor: pointer;
-    transition: all 0.2s;
+    transition: border-color var(--dur-hover) var(--ease-hover), background var(--dur-hover) var(--ease-hover), transform var(--dur-press) var(--ease-press);
+  }
+
+  .sleep-preset:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+
+  .sleep-preset:active {
+    transform: scale(0.96);
   }
 
   .sleep-preset:hover {
@@ -949,14 +1089,23 @@
 
   .sleep-cancel {
     padding: 10px 20px;
-    border-radius: 8px;
+    border-radius: var(--radius-md);
     border: 1px solid rgba(239, 68, 68, 0.3);
     background: transparent;
     color: #fca5a5;
     font-size: 13px;
     font-weight: 600;
     cursor: pointer;
-    transition: all 0.2s;
+    transition: border-color var(--dur-hover) var(--ease-hover), background var(--dur-hover) var(--ease-hover), transform var(--dur-press) var(--ease-press);
+  }
+
+  .sleep-cancel:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+
+  .sleep-cancel:active {
+    transform: scale(0.96);
   }
 
   .sleep-cancel:hover {
@@ -1004,13 +1153,22 @@
 
   .eq-presets button {
     padding: 8px 14px;
-    border-radius: 8px;
+    border-radius: var(--radius-md);
     border: 1px solid var(--theme-border, #334155);
     background: var(--theme-bg, #0f172a);
     color: var(--theme-text, #f8fafc);
     font-size: 13px;
     cursor: pointer;
-    transition: all 0.2s;
+    transition: border-color var(--dur-hover) var(--ease-hover), background var(--dur-hover) var(--ease-hover), transform var(--dur-press) var(--ease-press);
+  }
+
+  .eq-presets button:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+
+  .eq-presets button:active {
+    transform: scale(0.96);
   }
 
   .eq-presets button:hover {

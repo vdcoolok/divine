@@ -40,7 +40,7 @@
     {/if}
   </button>
 
-  <div class="mini-info" onclick={onOpen} class:clickable={true}>
+  <div class="mini-info" role="button" tabindex="0" aria-label="Open player" onclick={onOpen} onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onOpen(); } }} class:clickable={true}>
     <div class="mini-title">{trackTitle}</div>
     <div class="mini-subtitle">{trackArtist}</div>
   </div>
@@ -73,7 +73,7 @@
   .mini-cover {
     width: 48px;
     height: 48px;
-    border-radius: 10px;
+    border-radius: var(--radius-md);
     border: 1px solid var(--theme-border, #334155);
     overflow: hidden;
     background: var(--theme-bg, #0f172a);
@@ -82,6 +82,17 @@
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
+    transition: transform var(--dur-press) var(--ease-press), border-color var(--dur-hover) var(--ease-hover);
+  }
+
+  .mini-cover:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+    border-color: var(--theme-accent, #6366f1);
+  }
+
+  .mini-cover:active {
+    transform: scale(0.94);
   }
 
   .cover-img {
@@ -103,6 +114,11 @@
 
   .mini-info.clickable {
     cursor: pointer;
+    transition: transform var(--dur-press) var(--ease-press);
+  }
+
+  .mini-info.clickable:active {
+    transform: scale(0.98);
   }
 
   .mini-title {
@@ -130,9 +146,9 @@
   }
 
   .mini-play-pause {
-    width: 32px;
-    height: 32px;
-    border-radius: 8px;
+    width: var(--touch-target);
+    height: var(--touch-target);
+    border-radius: var(--radius-md);
     border: none;
     background: var(--theme-accent, #6366f1);
     color: #ffffff;
@@ -141,7 +157,16 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    transition: all 0.2s;
+    transition: opacity var(--dur-hover) var(--ease-hover), transform var(--dur-press) var(--ease-press);
+  }
+
+  .mini-play-pause:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+
+  .mini-play-pause:active {
+    transform: scale(0.92);
   }
 
   .mini-play-pause:hover {
@@ -151,19 +176,38 @@
 
   .mini-open {
     padding: 6px 12px;
-    border-radius: 8px;
+    border-radius: var(--radius-md);
     border: 1px solid var(--theme-border, #334155);
     background: var(--theme-bg, #0f172a);
     color: var(--theme-text, #f8fafc);
     font-size: 11px;
     font-weight: 600;
     cursor: pointer;
-    transition: all 0.2s;
+    transition: background var(--dur-hover) var(--ease-hover), border-color var(--dur-hover) var(--ease-hover), transform var(--dur-press) var(--ease-press);
+  }
+
+  .mini-open:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+
+  .mini-open:active {
+    transform: scale(0.94);
   }
 
   .mini-open:hover {
     background: rgba(255, 255, 255, 0.05);
     border-color: var(--theme-accent, #6366f1);
+  }
+
+  @media (hover: none) {
+    .mini-play-pause:hover {
+      transform: scale(1);
+    }
+    .mini-open:hover {
+      background: var(--theme-bg, #0f172a);
+      border-color: var(--theme-border, #334155);
+    }
   }
 
   @media (orientation: landscape) and (min-width: 768px) {

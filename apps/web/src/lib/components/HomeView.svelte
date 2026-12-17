@@ -81,8 +81,16 @@
         <button class="view-all" onclick={() => setRoute("/library")}>Browse all →</button>
       </div>
       <div class="track-grid">
-        {#each featured as track}
-          <div class="track-card" onclick={() => playTrackItem(track)}>
+        {#each featured as track, i}
+          <div
+            class="track-card"
+            role="button"
+            tabindex="0"
+            aria-label={`Play ${track.title} by ${track.artist}`}
+            onclick={() => playTrackItem(track)}
+            onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); playTrackItem(track); } }}
+            style:transition-delay={i * 60 + "ms"}
+          >
             <div class="card-cover">
               {#if track.thumbnail}
                 <img class="cover-img" src={track.thumbnail} alt="Cover" />
@@ -112,7 +120,15 @@
       </div>
       <div class="track-list">
         {#each recent as track, i}
-          <div class="track-row" onclick={() => playTrackItem(track)}>
+          <div
+            class="track-row"
+            role="button"
+            tabindex="0"
+            aria-label={`Play ${track.title} by ${track.artist}`}
+            onclick={() => playTrackItem(track)}
+            onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); playTrackItem(track); } }}
+            style:transition-delay={i * 40 + "ms"}
+          >
             <span class="track-number">{i + 1}</span>
             <div class="track-info" onclick={(e) => { e.stopPropagation(); playTrackItem(track); }}>
               <span class="track-title">{track.title}</span>
@@ -216,12 +232,12 @@
     align-items: center;
     gap: 8px;
     padding: 10px 16px;
-    border-radius: 10px;
+    border-radius: var(--radius-md);
     border: none;
     font-size: 14px;
     font-weight: 600;
     cursor: pointer;
-    transition: all 0.2s;
+    transition: background var(--dur-hover) var(--ease-hover), transform var(--dur-press) var(--ease-press), opacity var(--dur-hover) var(--ease-hover);
     color: #ffffff;
   }
 
@@ -235,9 +251,25 @@
     color: var(--theme-text, #f8fafc);
   }
 
+  .hero-btn:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+
+  .hero-btn:active {
+    transform: scale(0.96);
+  }
+
   .hero-btn:hover {
     opacity: 0.9;
     transform: translateY(-1px);
+  }
+
+  @media (hover: none) {
+    .hero-btn:hover {
+      opacity: 1;
+      transform: translateY(0);
+    }
   }
 
   .action-icon {
@@ -301,7 +333,17 @@
     font-weight: 600;
     cursor: pointer;
     padding: 4px 8px;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
+    transition: background var(--dur-hover) var(--ease-hover), color var(--dur-hover) var(--ease-hover);
+  }
+
+  .view-all:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+
+  .view-all:active {
+    transform: scale(0.96);
   }
 
   .view-all:hover {
@@ -317,18 +359,45 @@
   .track-card {
     background: var(--theme-surface, #1e293b);
     border: 1px solid var(--theme-border, #334155);
-    border-radius: 14px;
+    border-radius: var(--radius-lg);
     overflow: hidden;
     cursor: pointer;
-    transition: all 0.2s;
+    transition: border-color var(--dur-hover) var(--ease-hover), transform var(--dur-press) var(--ease-press), background var(--dur-hover) var(--ease-hover);
     display: flex;
     flex-direction: column;
+    animation: enter var(--dur-enter) var(--ease-enter) both;
+  }
+
+  .track-card:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+    border-color: var(--theme-accent, #6366f1);
+  }
+
+  .track-card:active {
+    transform: scale(0.98);
   }
 
   .track-card:hover {
     border-color: var(--theme-accent, #6366f1);
     transform: translateY(-2px);
     background: rgba(255, 255, 255, 0.03);
+  }
+
+  @media (hover: none) {
+    .track-card:hover {
+      transform: translateY(0);
+      border-color: var(--theme-border, #334155);
+      background: var(--theme-surface, #1e293b);
+    }
+    .track-card:active {
+      transform: scale(0.98);
+    }
+  }
+
+  @keyframes enter {
+    from { opacity: 0; transform: translateY(12px); }
+    to { opacity: 1; transform: translateY(0); }
   }
 
   .card-cover {
@@ -359,9 +428,9 @@
     position: absolute;
     bottom: 12px;
     right: 12px;
-    width: 32px;
-    height: 32px;
-    border-radius: 50%;
+    width: var(--touch-target);
+    height: var(--touch-target);
+    border-radius: var(--radius-full);
     background: var(--theme-accent, #6366f1);
     color: #ffffff;
     border: none;
@@ -372,12 +441,21 @@
     justify-content: center;
     opacity: 0;
     transform: translateY(10px);
-    transition: all 0.2s;
+    transition: opacity var(--dur-hover) var(--ease-hover), transform var(--dur-hover) var(--ease-hover);
   }
 
   .track-card:hover .card-play {
     opacity: 1;
     transform: translateY(0);
+  }
+
+  .card-play:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+
+  .card-play:active {
+    transform: translateY(0) scale(0.92);
   }
 
   .card-info {
@@ -414,14 +492,34 @@
     gap: 12px;
     padding: 12px 16px;
     background: var(--theme-surface, #1e293b);
-    border-radius: 10px;
+    border-radius: var(--radius-md);
     border: 1px solid var(--theme-border, #334155);
     cursor: pointer;
-    transition: all 0.2s;
+    transition: background var(--dur-hover) var(--ease-hover), transform var(--dur-press) var(--ease-press);
+    animation: enter var(--dur-enter) var(--ease-enter) both;
+  }
+
+  .track-row:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+    border-color: var(--theme-accent, #6366f1);
+  }
+
+  .track-row:active {
+    transform: scale(0.98);
   }
 
   .track-row:hover {
     background: rgba(255, 255, 255, 0.05);
+  }
+
+  @media (hover: none) {
+    .track-row:hover {
+      background: var(--theme-surface, #1e293b);
+    }
+    .track-row:active {
+      transform: scale(0.98);
+    }
   }
 
   .track-number {
@@ -463,9 +561,9 @@
   }
 
   .track-play {
-    width: 32px;
-    height: 32px;
-    border-radius: 6px;
+    width: var(--touch-target);
+    height: var(--touch-target);
+    border-radius: var(--radius-md);
     border: none;
     background: var(--theme-accent, #6366f1);
     color: #ffffff;
@@ -475,11 +573,20 @@
     align-items: center;
     justify-content: center;
     opacity: 0;
-    transition: all 0.2s;
+    transition: opacity var(--dur-hover) var(--ease-hover), transform var(--dur-press) var(--ease-press);
   }
 
   .track-row:hover .track-play {
     opacity: 1;
+  }
+
+  .track-play:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+
+  .track-play:active {
+    transform: scale(0.92);
   }
 
   .quick-actions {
@@ -495,12 +602,12 @@
     gap: 10px;
     padding: 14px;
     border: none;
-    border-radius: 10px;
+    border-radius: var(--radius-md);
     color: #ffffff;
     font-size: 14px;
     font-weight: 600;
     cursor: pointer;
-    transition: opacity 0.2s;
+    transition: opacity var(--dur-hover) var(--ease-hover), transform var(--dur-press) var(--ease-press);
   }
 
   .action-btn.primary {
@@ -512,8 +619,23 @@
     border: 1px solid var(--theme-border, #334155);
   }
 
+  .action-btn:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+
+  .action-btn:active {
+    transform: scale(0.96);
+  }
+
   .action-btn:hover {
     opacity: 0.85;
+  }
+
+  @media (hover: none) {
+    .action-btn:hover {
+      opacity: 1;
+    }
   }
 
   .loading {

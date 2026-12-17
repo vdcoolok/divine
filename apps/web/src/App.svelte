@@ -64,26 +64,26 @@
   });
 </script>
 
-<div class="app" class:landscape={appState.isLandscape} class:sidebar-open={appState.sidebarOpen}>
+<div class="app" class:landscape={appState.isLandscape} class:sidebar-open={appState.sidebarOpen} data-reduced-motion={appState.reducedMotion ? "on" : undefined}>
   <div class="bg-pattern" class:dots={getTheme().pattern === "dots"} class:grid={getTheme().pattern === "grid"}></div>
 
   <Sidebar {themeId} {blur} {reducedMotion} onNavigate={navigate} onToggle={() => toggleSidebar()} />
 
   <main class="main-content">
     <header class="top-bar">
-      <button class="sidebar-toggle" onclick={() => toggleSidebar()} title="Menu">
+      <button class="sidebar-toggle" onclick={() => toggleSidebar()} onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleSidebar(); } }} title="Menu" aria-label="Menu" aria-expanded={appState.sidebarOpen} aria-haspopup="true">
         <span class="hamburger"></span>
         <span class="hamburger"></span>
         <span class="hamburger"></span>
       </button>
-      <div class="app-logo" onclick={() => navigate("/home")}>⬡ DIVINE</div>
+      <button class="app-logo" onclick={() => navigate("/home")} onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); navigate("/home"); } }} title="Home" aria-label="Go to Home">⬡ DIVINE</button>
       <div class="top-spacer"></div>
       {#if appState.isAuthenticated}
-        <button class="nav-icon-btn" onclick={() => navigate("/library")} title="Library">▣</button>
-        <button class="nav-icon-btn" onclick={() => navigate("/player")} title="Player">♪</button>
-        <button class="nav-icon-btn" onclick={() => navigate("/settings")} title="Settings">⚙</button>
+        <button class="nav-icon-btn" onclick={() => navigate("/library")} onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); navigate("/library"); } }} title="Library" aria-label="Library">▣</button>
+        <button class="nav-icon-btn" onclick={() => navigate("/player")} onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); navigate("/player"); } }} title="Player" aria-label="Player">♪</button>
+        <button class="nav-icon-btn" onclick={() => navigate("/settings")} onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); navigate("/settings"); } }} title="Settings" aria-label="Settings">⚙</button>
       {:else}
-        <button class="nav-icon-btn" onclick={() => navigate("/login")} title="Login">⬡</button>
+        <button class="nav-icon-btn" onclick={() => navigate("/login")} onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); navigate("/login"); } }} title="Login" aria-label="Login">⬡</button>
       {/if}
     </header>
 
@@ -137,6 +137,45 @@
     height: 100vh;
     width: 100vw;
     overflow: hidden;
+  }
+
+  :root {
+    --dur-press: 100ms;
+    --dur-hover: 150ms;
+    --dur-enter: 300ms;
+    --dur-exit: 200ms;
+    --dur-track: 100ms;
+
+    --ease-press: cubic-bezier(0.2, 0, 0, 1);
+    --ease-hover: cubic-bezier(0.4, 0, 0.2, 1);
+    --ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
+    --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+    --ease-track: linear;
+
+    --space-1: 4px;
+    --space-2: 8px;
+    --space-3: 12px;
+    --space-4: 16px;
+    --space-5: 20px;
+    --space-6: 24px;
+    --space-8: 32px;
+
+    --radius-sm: 6px;
+    --radius-md: 10px;
+    --radius-lg: 14px;
+    --radius-xl: 16px;
+    --radius-full: 9999px;
+
+    --touch-target: 44px;
+    --focus-ring: 0 0 0 3px rgba(99, 102, 241, 0.4);
+  }
+
+  [data-reduced-motion="on"] {
+    --dur-press: 0ms;
+    --dur-hover: 0ms;
+    --dur-enter: 0ms;
+    --dur-exit: 0ms;
+    --dur-track: 0ms;
   }
 
   .app {
@@ -281,10 +320,33 @@
     padding: 8px;
     cursor: pointer;
     color: var(--theme-text, #f8fafc);
+    border-radius: 8px;
+    transition: background var(--dur-hover) var(--ease-hover);
+    width: var(--touch-target);
+    height: var(--touch-target);
+    display: flex;
+    align-items: center;
+    justify-content: center;
   }
 
   .app:not(.landscape) .sidebar-toggle {
-    display: block;
+    display: flex;
+  }
+
+  .sidebar-toggle:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+
+  .sidebar-toggle:active {
+    background: rgba(255, 255, 255, 0.1);
+    transform: scale(0.96);
+  }
+
+  @media (hover: none) {
+    .sidebar-toggle:hover {
+      background: transparent;
+    }
   }
 
   .hamburger {
@@ -294,7 +356,7 @@
     background: var(--theme-text, #f8fafc);
     margin: 4px 0;
     border-radius: 2px;
-    transition: all 0.3s;
+    transition: transform var(--dur-hover) var(--ease-hover), background var(--dur-hover) var(--ease-hover);
   }
 
   .app-logo {
@@ -304,6 +366,27 @@
     cursor: pointer;
     letter-spacing: -0.5px;
     margin-left: 8px;
+    background: none;
+    border: none;
+    padding: 4px 8px;
+    border-radius: 8px;
+    transition: background var(--dur-hover) var(--ease-hover);
+  }
+
+  .app-logo:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+
+  .app-logo:active {
+    background: rgba(99, 102, 241, 0.1);
+    transform: scale(0.96);
+  }
+
+  @media (hover: none) {
+    .app-logo:hover {
+      background: transparent;
+    }
   }
 
   .top-spacer {
@@ -311,9 +394,9 @@
   }
 
   .nav-icon-btn {
-    width: 40px;
-    height: 40px;
-    border-radius: 10px;
+    width: var(--touch-target);
+    height: var(--touch-target);
+    border-radius: var(--radius-md);
     border: none;
     background: transparent;
     color: var(--theme-text-muted, #94a3b8);
@@ -322,13 +405,30 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    transition: all 0.2s;
+    transition: background var(--dur-hover) var(--ease-hover), color var(--dur-hover) var(--ease-hover);
     margin-left: 8px;
+  }
+
+  .nav-icon-btn:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+
+  .nav-icon-btn:active {
+    background: rgba(255, 255, 255, 0.1);
+    transform: scale(0.94);
   }
 
   .nav-icon-btn:hover {
     background: rgba(255, 255, 255, 0.05);
     color: var(--theme-text, #f8fafc);
+  }
+
+  @media (hover: none) {
+    .nav-icon-btn:hover {
+      background: transparent;
+      color: var(--theme-text-muted, #94a3b8);
+    }
   }
 
   .route-content {

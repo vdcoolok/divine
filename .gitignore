@@ -12,6 +12,8 @@ src-tauri/gen/
 apps/web/node_modules/
 apps/web/.svelte-kit/
 apps/web/build/
+apps/build/
+apps/web/bun.lock
 apps/web/.env
 apps/web/.env.local
 apps/web/.env.*.local

@@ -137,7 +137,15 @@
       {#if displayTracks.length > 0}
         <div class="track-list">
           {#each displayTracks as track, i}
-            <div class="track-row" onclick={() => playTrackItem(track)}>
+            <div
+              class="track-row"
+              role="button"
+              tabindex="0"
+              aria-label={`Play ${track.title} by ${track.artist}`}
+              onclick={() => playTrackItem(track)}
+              onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); playTrackItem(track); } }}
+              style:transition-delay={i * 40 + "ms"}
+            >
               <span class="track-number">{searching ? (i + 1) : offset - displayTracks.length + i + 1}</span>
               <div class="track-info" onclick={(e) => { e.stopPropagation(); playTrackItem(track); }}>
                 <span class="track-title">{track.title}</span>
@@ -166,8 +174,16 @@
     <div class="playlists-view">
       {#if playlists.length > 0}
         <div class="playlist-grid">
-          {#each playlists as playlist}
-            <div class="playlist-card" onclick={() => { /* open playlist */ }}>
+          {#each playlists as playlist, i}
+            <div
+              class="playlist-card"
+              role="button"
+              tabindex="0"
+              aria-label={`Open playlist ${playlist.name}`}
+              onclick={() => { /* open playlist */ }}
+              onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); } }}
+              style:transition-delay={i * 60 + "ms"}
+            >
               <div class="card-cover">
                 {#if playlist.thumbnail}
                   <img class="cover-img" src={playlist.thumbnail} alt="Cover" />
@@ -296,16 +312,27 @@
     align-items: center;
     gap: 6px;
     padding: 10px 16px;
-    border-radius: 10px;
+    border-radius: var(--radius-md);
     border: 1px solid var(--theme-border, #334155);
     background: var(--theme-surface, #1e293b);
     color: var(--theme-text-muted, #94a3b8);
     font-size: 13px;
     font-weight: 500;
     cursor: pointer;
-    transition: all 0.2s;
+    transition: border-color var(--dur-hover) var(--ease-hover), color var(--dur-hover) var(--ease-hover), background var(--dur-hover) var(--ease-hover), transform var(--dur-press) var(--ease-press);
     white-space: nowrap;
     flex-shrink: 0;
+    min-height: var(--touch-target);
+  }
+
+  .tab-btn:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+    border-color: var(--theme-accent, #6366f1);
+  }
+
+  .tab-btn:active {
+    transform: scale(0.96);
   }
 
   .tab-btn:hover {
@@ -317,6 +344,16 @@
     background: var(--theme-accent, #6366f1);
     border-color: var(--theme-accent, #6366f1);
     color: #ffffff;
+  }
+
+  @media (hover: none) {
+    .tab-btn:hover {
+      border-color: var(--theme-border, #334155);
+      color: var(--theme-text-muted, #94a3b8);
+    }
+    .tab-btn:active {
+      transform: scale(0.96);
+    }
   }
 
   .tab-icon {
@@ -350,14 +387,34 @@
     gap: 12px;
     padding: 12px 16px;
     background: var(--theme-surface, #1e293b);
-    border-radius: 10px;
+    border-radius: var(--radius-md);
     border: 1px solid var(--theme-border, #334155);
     cursor: pointer;
-    transition: all 0.2s;
+    transition: background var(--dur-hover) var(--ease-hover), transform var(--dur-press) var(--ease-press);
+    animation: enter var(--dur-enter) var(--ease-enter) both;
+  }
+
+  .track-row:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+    border-color: var(--theme-accent, #6366f1);
+  }
+
+  .track-row:active {
+    transform: scale(0.98);
   }
 
   .track-row:hover {
     background: rgba(255, 255, 255, 0.05);
+  }
+
+  @media (hover: none) {
+    .track-row:hover {
+      background: var(--theme-surface, #1e293b);
+    }
+    .track-row:active {
+      transform: scale(0.98);
+    }
   }
 
   .track-number {
@@ -407,9 +464,9 @@
   }
 
   .track-play {
-    width: 32px;
-    height: 32px;
-    border-radius: 6px;
+    width: var(--touch-target);
+    height: var(--touch-target);
+    border-radius: var(--radius-md);
     border: none;
     background: var(--theme-accent, #6366f1);
     color: #ffffff;
@@ -419,24 +476,42 @@
     align-items: center;
     justify-content: center;
     opacity: 0;
-    transition: all 0.2s;
+    transition: opacity var(--dur-hover) var(--ease-hover), transform var(--dur-press) var(--ease-press);
   }
 
   .track-row:hover .track-play {
     opacity: 1;
   }
 
+  .track-play:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+
+  .track-play:active {
+    transform: scale(0.92);
+  }
+
   .load-more {
     display: block;
     margin: 24px auto 0;
     padding: 10px 20px;
-    border-radius: 10px;
+    border-radius: var(--radius-md);
     border: 1px solid var(--theme-border, #334155);
     background: transparent;
     color: var(--theme-text, #f8fafc);
     font-size: 14px;
     cursor: pointer;
-    transition: all 0.2s;
+    transition: border-color var(--dur-hover) var(--ease-hover), background var(--dur-hover) var(--ease-hover), transform var(--dur-press) var(--ease-press);
+  }
+
+  .load-more:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+
+  .load-more:active {
+    transform: scale(0.96);
   }
 
   .load-more:hover {
@@ -453,17 +528,43 @@
   .playlist-card {
     background: var(--theme-surface, #1e293b);
     border: 1px solid var(--theme-border, #334155);
-    border-radius: 14px;
+    border-radius: var(--radius-lg);
     overflow: hidden;
     cursor: pointer;
-    transition: all 0.2s;
+    transition: border-color var(--dur-hover) var(--ease-hover), transform var(--dur-press) var(--ease-press), background var(--dur-hover) var(--ease-hover);
     display: flex;
     flex-direction: column;
+    animation: enter var(--dur-enter) var(--ease-enter) both;
+  }
+
+  .playlist-card:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+    border-color: var(--theme-accent, #6366f1);
+  }
+
+  .playlist-card:active {
+    transform: scale(0.98);
   }
 
   .playlist-card:hover {
     border-color: var(--theme-accent, #6366f1);
     transform: translateY(-2px);
+  }
+
+  @media (hover: none) {
+    .playlist-card:hover {
+      transform: translateY(0);
+      border-color: var(--theme-border, #334155);
+    }
+    .playlist-card:active {
+      transform: scale(0.98);
+    }
+  }
+
+  @keyframes enter {
+    from { opacity: 0; transform: translateY(12px); }
+    to { opacity: 1; transform: translateY(0); }
   }
 
   .card-cover {

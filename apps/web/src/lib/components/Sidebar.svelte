@@ -33,6 +33,10 @@
         class="sidebar-nav-item"
         class:active={appState.route === item.path}
         onclick={() => { onNavigate(item.path); }}
+        onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onNavigate(item.path); } }}
+        aria-label={item.label}
+        aria-current={appState.route === item.path ? "page" : undefined}
+        type="button"
       >
         <span class="nav-icon">{item.icon}</span>
         <span class="nav-label">{item.label}</span>
@@ -46,16 +50,16 @@
         Account
       </div>
       {#if appState.isAuthenticated}
-        <button class="sidebar-nav-item" style="color: var(--theme-text, #f8fafc);">
+        <button class="sidebar-nav-item" aria-label="Profile" type="button">
           <span class="nav-icon">👤</span>
           <span class="nav-label">Profile</span>
         </button>
-        <button class="sidebar-nav-item" style="color: var(--theme-text, #f8fafc);">
+        <button class="sidebar-nav-item" aria-label="Connected Services" type="button">
           <span class="nav-icon">🔗</span>
           <span class="nav-label">Connected Services</span>
         </button>
       {:else}
-        <button class="sidebar-nav-item" onclick={() => onNavigate("/login")} style="background: var(--theme-accent, #6366f1); color: #ffffff;">
+        <button class="sidebar-nav-item" onclick={() => onNavigate("/login")} onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onNavigate("/login"); } }} style="background: var(--theme-accent, #6366f1); color: #ffffff;" aria-label="Log In" type="button">
           <span class="nav-icon">⬡</span>
           <span class="nav-label">Log In</span>
         </button>
@@ -66,7 +70,7 @@
       <div class="section-title" style="font-size: 11px; text-transform: uppercase; letter-spacing: 1px; opacity: 0.7; margin-bottom: 12px;">
         Appearance
       </div>
-      <button class="sidebar-nav-item" onclick={() => onNavigate("/settings")} style="color: var(--theme-text-muted, #94a3b8);">
+      <button class="sidebar-nav-item" onclick={() => onNavigate("/settings")} onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onNavigate("/settings"); } }} style="color: var(--theme-text-muted, #94a3b8);" aria-label="Themes" type="button">
         <span class="nav-icon">🎨</span>
         <span class="nav-label">Themes</span>
       </button>
@@ -128,16 +132,27 @@
     align-items: center;
     gap: 12px;
     padding: 12px 16px;
-    border-radius: 10px;
+    border-radius: var(--radius-md);
     color: var(--theme-text-muted, #94a3b8);
     cursor: pointer;
-    transition: all 0.2s;
+    transition: background var(--dur-hover) var(--ease-hover), color var(--dur-hover) var(--ease-hover);
     font-size: 14px;
     font-weight: 500;
     border: none;
     background: transparent;
     width: 100%;
     text-align: left;
+    min-height: var(--touch-target);
+  }
+
+  .sidebar-nav-item:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+
+  .sidebar-nav-item:active {
+    background: rgba(255, 255, 255, 0.08);
+    transform: scale(0.98);
   }
 
   .sidebar-nav-item:hover {
@@ -148,6 +163,17 @@
   .sidebar-nav-item.active {
     background: var(--theme-accent, #6366f1);
     color: #ffffff;
+  }
+
+  @media (hover: none) {
+    .sidebar-nav-item:hover {
+      background: transparent;
+      color: var(--theme-text-muted, #94a3b8);
+    }
+    .sidebar-nav-item:active {
+      background: rgba(255, 255, 255, 0.08);
+      transform: scale(0.98);
+    }
   }
 
   .sidebar-footer {
