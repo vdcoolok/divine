@@ -7,7 +7,7 @@
 <p align="center">All the love for music, in one app.</p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20macOS%20%7C%20Android-7C3AED?style=flat-square" alt="Platforms: Linux, Windows, macOS, Android" />
+  <img src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20macOS%20%7C%20Android%20%7C%20iOS-7C3AED?style=flat-square" alt="Platforms: Linux, Windows, macOS, Android, iOS" />
   <img src="https://img.shields.io/badge/Tauri-2-24C8D8?style=flat-square&logo=tauri&logoColor=white" alt="Tauri 2" />
   <img src="https://img.shields.io/badge/Svelte-5-FF3E00?style=flat-square&logo=svelte&logoColor=white" alt="Svelte 5" />
   <img src="https://img.shields.io/badge/Rust-2024-000000?style=flat-square&logo=rust&logoColor=white" alt="Rust 2024" />
@@ -17,7 +17,7 @@
 
 ## What it is
 
-Divine is a cross-platform music player for Linux, Windows, macOS, and Android. It brings Spotify and YouTube Music together with local tracks in one interface, with synced lyrics, queue prefetching, a 10-band equalizer, and a background palette sampled from album art. A Svelte 5 and Vite frontend talks to a Rust workspace over Tauri 2 commands, so desktop and mobile share the same library, player, and lyric engine.
+Divine is a cross-platform music player for Linux, Windows, macOS, Android, and iOS. It brings Spotify and YouTube Music together with local tracks in one interface, with synced lyrics, queue prefetching, a 10-band equalizer, and a background palette sampled from album art. A Svelte 5 and Vite frontend talks to a Rust workspace over Tauri 2 commands, so desktop and mobile share the same library, player, and lyric engine.
 
 ## Screenshots
 
@@ -99,7 +99,7 @@ Divine is a focused player, and a few edges are still open:
 - **Spotify streams**: use Spotify preview URLs when available and fall back to a matched YouTube Music stream.
 - **Local files**: the provider crate reads local tracks from MP3, FLAC, OGG, WAV, M4A, and AAC files, but the app does not include a folder picker yet.
 - **Offline downloads**: download quality and auto-download settings exist in Storage, but downloading tracks for offline use is not implemented.
-- **Platform builds**: GitHub Actions workflows cover Linux, Windows, macOS, and Android, with Android targeting `aarch64`.
+- **Platform builds**: GitHub Actions workflows cover Linux, Windows, macOS, Android, and iOS. Android targets `aarch64`, and the iOS artifact is an unsigned IPA for sideloading and signing with your own Apple ID.
 
 ## Get started
 
@@ -110,7 +110,8 @@ Install these tools before building from source:
 - **Bun**: installs and runs the Svelte frontend.
 - **Rust**: a stable toolchain with edition 2024 support.
 - **Tauri 2 system dependencies**: the platform packages listed in the Tauri documentation for Linux, Windows, or macOS.
-- **Android builds**: the Android SDK, NDK, OpenSSL for Android, and the `aarch64-linux-android` Rust target.
+- **Android builds**: the Android SDK, NDK, and the `aarch64-linux-android` Rust target.
+- **iOS builds**: a macOS host with Xcode, CocoaPods, and the `aarch64-apple-ios` Rust target.
 
 ### Run from source
 
@@ -139,6 +140,15 @@ For Android, initialize the project once and build the `aarch64` target:
 cargo tauri android init
 cargo tauri android build --target aarch64
 ```
+
+For iOS, initialize the Xcode project and export an unsigned IPA on macOS:
+
+```bash
+cargo tauri ios init
+cargo tauri ios build --no-sign --target aarch64
+```
+
+Sideloading tools such as AltStore and Sideloadly sign the IPA with your Apple ID during install.
 
 ### Use it
 
@@ -174,7 +184,7 @@ crates/divine-audio/           Playback state machine and queue metadata
 crates/divine-providers/       Spotify, YouTube Music, local files, lyrics, sync
 src-tauri/                     Tauri entrypoint, commands, login, stream proxy
 docs/screenshots/              Images used in this README
-.github/workflows/             Linux, Windows, macOS, and Android builds
+.github/workflows/             Linux, Windows, macOS, Android, and iOS builds
 ```
 
 ## License

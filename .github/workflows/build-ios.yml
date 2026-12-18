@@ -1,0 +1,56 @@
+name: Build iOS
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install frontend dependencies
+        working-directory: ./apps/web
+        run: bun install --frozen-lockfile
+
+      - name: Ensure CocoaPods
+        run: command -v pod >/dev/null || brew install cocoapods
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Initialize iOS project
+        run: cargo tauri ios init --ci --skip-targets-install
+
+      - name: Build unsigned IPA
+        run: cargo tauri ios build --ci --no-sign --target aarch64
+
+      - name: Collect IPA
+        run: |
+          IPA=$(find src-tauri/gen/apple -name '*.ipa' | head -1)
+          test -n "$IPA"
+          mkdir -p dist
+          cp "$IPA" dist/Divine-unsigned.ipa
+          ls -lh dist
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: divine-ios-unsigned
+          path: dist/Divine-unsigned.ipa
+          if-no-files-found: error
