@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { appState, setRoute, onStateChange, setPlaybackState, setLandscape, setAuthStatus, setLoginError, setLikedTrackIds, setShowMiniPlayer, setReducedMotion, syncRouteFromHistory } from "./lib/state.ts";
-  import { getSettings, getAuthStatus, completeGoogleLogin, completeSpotifyLogin, onPlaybackState, getLikedTracks } from "./lib/api.ts";
+  import { appState, setRoute, onStateChange, setLandscape, setAuthStatus, setLoginError, setLikedTrackIds, setShowMiniPlayer, setReducedMotion, syncRouteFromHistory } from "./lib/state.ts";
+  import { getSettings, getAuthStatus, completeGoogleLogin, completeSpotifyLogin, getLikedTracks } from "./lib/api.ts";
   import { initPlayer, setVolumeLevel } from "./lib/player.ts";
   import { applyTheme } from "./lib/theme.ts";
-  import { setPrewarmHook, warmPlayerStage, syncPlayerStage, syncStageViewport } from "./lib/transition.ts";
+  import { setPrewarmHook, warmPlayerStage, syncPlayerStage, syncStageViewport, closePlayer } from "./lib/transition.ts";
 
   import HomeView from "./lib/components/HomeView.svelte";
   import LibraryView from "./lib/components/LibraryView.svelte";
@@ -55,7 +55,7 @@
 
   $effect(() => {
     applyTheme();
-    window.history.replaceState({}, "", appState.route);
+    window.history.replaceState({ divineRoute: true, root: true }, "", appState.route);
     const sync = () => {
       route = appState.route;
       isAuthenticated = appState.isAuthenticated;
@@ -84,6 +84,32 @@
   });
 
 
+
+  $effect(() => {
+    if (typeof window === "undefined") return;
+    const onGlobalEscape = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      const atRoute = appState.route;
+      if (atRoute === "/login" || atRoute === "/home") return;
+      setTimeout(() => {
+        if (e.defaultPrevented || appState.route !== atRoute) return;
+        if (atRoute === "/player") {
+          closePlayer();
+          return;
+        }
+        const state = window.history.state;
+        if (state && state.divineRoute && state.from && state.from !== atRoute) {
+          window.history.back();
+          return;
+        }
+        if (atRoute === "/search" || atRoute === "/library") setRoute("/home");
+        else if (atRoute.startsWith("/playlist/") || atRoute === "/settings") setRoute("/library");
+        else setRoute("/home");
+      }, 0);
+    };
+    window.addEventListener("keydown", onGlobalEscape);
+    return () => window.removeEventListener("keydown", onGlobalEscape);
+  });
 
   $effect(() => {
     void route;
@@ -179,18 +205,6 @@
     return () => { alive = false; };
   });
 
-  $effect(() => {
-    let unsub: any = null;
-    let alive = true;
-    onPlaybackState((state) => setPlaybackState(state))
-      .then((u) => { if (alive) unsub = u; else u(); })
-      .catch(() => {});
-    return () => {
-      alive = false;
-      if (unsub) unsub();
-    };
-  });
-
   function navigate(path: string) {
     setRoute(path);
   }
@@ -229,7 +243,7 @@
       <div class="player-frame" data-player-frame>
         <div class="player-inner" data-player-inner>
           <div class="player-screen" data-player-screen>
-            <PlayerView {reducedMotion} />
+            <PlayerView {reducedMotion} visible={route === "/player"} />
           </div>
         </div>
       </div>
@@ -251,6 +265,14 @@
     font-family: "DivineDot";
     src: url("/fonts/Handjet.ttf") format("truetype");
     font-weight: 100 900;
+    font-style: normal;
+    font-display: swap;
+  }
+
+  @font-face {
+    font-family: "DivineRounded";
+    src: url("/fonts/Nunito.ttf") format("truetype");
+    font-weight: 200 1000;
     font-style: normal;
     font-display: swap;
   }
@@ -280,12 +302,21 @@
   }
 
   :global(html) {
-    font-family: "DivineDot", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    letter-spacing: 0.2px;
+    font-family: "DivineRounded", "Nunito", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-weight: 500;
+    letter-spacing: -0.005em;
     -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    font-kerning: normal;
     -webkit-tap-highlight-color: transparent;
     -webkit-user-select: none;
     user-select: none;
+  }
+
+  :global(.dot-display) {
+    font-family: "DivineDot", sans-serif;
+    letter-spacing: 0.4px;
   }
 
   :global(*),
@@ -316,9 +347,9 @@
     letter-spacing: inherit;
   }
 
+  :global(:focus),
   :global(:focus-visible) {
     outline: none;
-    box-shadow: 0 0 0 2px var(--accent-red, #ff453a);
   }
 
   .app {

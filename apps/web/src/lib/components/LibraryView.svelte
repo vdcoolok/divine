@@ -2,7 +2,7 @@
   import { appState, onStateChange, setRoute } from "../state.ts";
   import {
     getLibrary, getPlaylists, getArtists, getAlbums, getListeningStats,
-    getLikedTracks, importPlaylist, syncProviders,
+    getLikedTracks, importPlaylist, syncProviders, updatePlaylistDetails, deletePlaylist,
   } from "../api.ts";
   import type {
     DivineTrack, DivinePlaylist, DivineArtist, DivineAlbum, ListeningStats,
@@ -13,7 +13,7 @@
   import Icon from "./Icon.svelte";
   import ProfileOverlay from "./ProfileOverlay.svelte";
 
-  type Filter = "all" | "profile" | "playlist" | "album" | "artist";
+  type Filter = "all" | "profile" | "playlist" | "album" | "artist" | "archived";
   type Sort = "recents" | "alpha";
   type Layout = "list" | "columns" | "covers2" | "covers3";
   type ViewMode = "custom" | "az" | "album" | "artist";
@@ -100,6 +100,21 @@
   let importValue = $state("");
   let importBusy = $state(false);
   let importError = $state("");
+
+  let menuEntry = $state<LibraryEntry | null>(null);
+  let menuPos = $state({ x: 0, y: 0 });
+  let editEntry = $state<LibraryEntry | null>(null);
+  let editName = $state("");
+  let editDescription = $state("");
+  let editThumb = $state("");
+  let editSaving = $state(false);
+  let editError = $state("");
+  let deleteEntry = $state<LibraryEntry | null>(null);
+  let deleteBusy = $state(false);
+  let coverInput: HTMLInputElement | undefined = $state();
+  let suppressClickUntil = 0;
+  let longPressTimer: ReturnType<typeof setTimeout> | undefined;
+  let pressOrigin = { x: 0, y: 0 };
 
   let selected = $state<LibraryEntry | null>(null);
   let collectionTracks = $state<DivineTrack[]>([]);
@@ -194,7 +209,11 @@
   });
 
   const entries = $derived.by(() => {
+    const isArchived = (entry: LibraryEntry) =>
+      entry.kind === "playlist" && !!(entry.raw as DivinePlaylist | null)?.archived;
     let list = allEntries.filter((entry) => {
+      if (filter === "archived") return isArchived(entry);
+      if (isArchived(entry)) return false;
       if (filter === "all") return true;
       if (filter === "playlist") return entry.kind === "liked" || entry.kind === "playlist";
       if (filter === "album") return entry.kind === "album";
@@ -226,7 +245,7 @@
   const viewMode = $derived<ViewMode>(
     filter === "album" ? "album" : filter === "artist" ? "artist" : sort === "alpha" ? "az" : "custom",
   );
-  const filteredActive = $derived(filter === "album" || filter === "artist" || sort === "alpha");
+  const filteredActive = $derived(filter === "album" || filter === "artist" || filter === "archived" || sort === "alpha");
   const viewLabel = $derived(
     viewMode === "custom" ? "Custom order" : viewMode === "az" ? "A–Z" : viewMode === "album" ? "Albums" : "Artists",
   );
@@ -518,6 +537,223 @@
     }
   }
 
+  function closeMenu() {
+    menuEntry = null;
+  }
+
+  function findEntry(id: string): LibraryEntry | null {
+    return allEntries.find((e) => e.kind === "playlist" && e.id === id) ?? null;
+  }
+
+  function openMenuFor(entry: LibraryEntry, clientX: number, clientY: number) {
+    if (entry.kind !== "playlist") return;
+    const width = 246;
+    const height = 268;
+    const x = Math.max(10, Math.min(clientX, window.innerWidth - width - 10));
+    const y = Math.max(10, Math.min(clientY, window.innerHeight - height - 10));
+    menuPos = { x, y };
+    menuEntry = entry;
+  }
+
+  function openMenuById(id: string, clientX: number, clientY: number) {
+    const entry = findEntry(id);
+    if (entry) openMenuFor(entry, clientX, clientY);
+  }
+
+  function entryMenu(node: HTMLElement, id: string) {
+    let entryId = id;
+    const clearTimer = () => {
+      if (longPressTimer) {
+        clearTimeout(longPressTimer);
+        longPressTimer = undefined;
+      }
+    };
+    const onContext = (e: MouseEvent) => {
+      if (e.pointerType === "touch") return;
+      const entry = findEntry(entryId);
+      if (!entry) return;
+      e.preventDefault();
+      e.stopPropagation();
+      clearTimer();
+      suppressClickUntil = Date.now() + 450;
+      openMenuFor(entry, e.clientX, e.clientY);
+    };
+    const onDown = (e: PointerEvent) => {
+      if (e.pointerType === "mouse") return;
+      clearTimer();
+      pressOrigin = { x: e.clientX, y: e.clientY };
+      longPressTimer = setTimeout(() => {
+        longPressTimer = undefined;
+        const entry = findEntry(entryId);
+        if (!entry) return;
+        suppressClickUntil = Date.now() + 900;
+        try { navigator.vibrate?.(12); } catch {}
+        openMenuFor(entry, pressOrigin.x, pressOrigin.y);
+      }, 520);
+    };
+    const onMove = (e: PointerEvent) => {
+      if (!longPressTimer) return;
+      if (Math.hypot(e.clientX - pressOrigin.x, e.clientY - pressOrigin.y) > 10) clearTimer();
+    };
+    const onUp = () => clearTimer();
+    node.addEventListener("contextmenu", onContext);
+    node.addEventListener("pointerdown", onDown);
+    node.addEventListener("pointermove", onMove);
+    node.addEventListener("pointerup", onUp);
+    node.addEventListener("pointercancel", onUp);
+    node.addEventListener("pointerleave", onUp);
+    return {
+      update(nextId: string) { entryId = nextId; },
+      destroy() {
+        clearTimer();
+        node.removeEventListener("contextmenu", onContext);
+        node.removeEventListener("pointerdown", onDown);
+        node.removeEventListener("pointermove", onMove);
+        node.removeEventListener("pointerup", onUp);
+        node.removeEventListener("pointercancel", onUp);
+        node.removeEventListener("pointerleave", onUp);
+      },
+    };
+  }
+
+  function openEdit(entry: LibraryEntry) {
+    const raw = entry.raw as DivinePlaylist | null;
+    editEntry = entry;
+    editName = raw?.name ?? entry.title;
+    editDescription = raw?.description ?? "";
+    editThumb = raw?.thumbnail ?? entry.thumb ?? "";
+    editError = "";
+    editSaving = false;
+    menuEntry = null;
+  }
+
+  function openCoverPicker() {
+    if (!coverInput) {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = "image/*";
+      input.onchange = () => void handleCoverFile(input.files?.[0]);
+      input.click();
+      return;
+    }
+    coverInput.value = "";
+    coverInput.click();
+  }
+
+  async function handleCoverFile(file: File | undefined) {
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      editError = "Choose an image file.";
+      return;
+    }
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ""));
+        reader.onerror = () => reject(new Error("Could not read image"));
+        reader.readAsDataURL(file);
+      });
+      const img = new Image();
+      await new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve();
+        img.onerror = () => reject(new Error("Could not decode image"));
+        img.src = dataUrl;
+      });
+      const size = 512;
+      const scale = Math.min(1, size / Math.max(img.width || 1, img.height || 1));
+      const w = Math.max(1, Math.round((img.width || 1) * scale));
+      const h = Math.max(1, Math.round((img.height || 1) * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("Could not process image");
+      ctx.drawImage(img, 0, 0, w, h);
+      editThumb = canvas.toDataURL("image/jpeg", 0.86);
+      editError = "";
+    } catch (e) {
+      editError = errorMessage(e, "Could not load that image.");
+    }
+  }
+
+  function updatePlaylistLocal(updated: DivinePlaylist) {
+    playlists = playlists.map((p) => (p.id === updated.id ? updated : p));
+    writePlaylistMeta(updated);
+    if (selected?.kind === "playlist" && selected.id === updated.id) {
+      selected = {
+        ...selected,
+        title: updated.name,
+        thumb: updated.thumbnail,
+        subtitle: `${updated.owner || sourceLabel(updated.source)} • ${updated.track_count} songs`,
+        raw: updated,
+      };
+    }
+    writeLibraryCache({ tracks, playlists, artists, albums, likedIds });
+  }
+
+  async function saveEdit(e: Event) {
+    e.preventDefault();
+    if (!editEntry || editSaving) return;
+    const name = editName.trim();
+    if (!name) {
+      editError = "Playlist name cannot be empty.";
+      return;
+    }
+    editSaving = true;
+    editError = "";
+    try {
+      const updated = await updatePlaylistDetails(editEntry.id, {
+        name,
+        description: editDescription,
+        thumbnail: editThumb,
+      });
+      updatePlaylistLocal(updated);
+      editEntry = null;
+      showToast("Playlist updated");
+    } catch (err) {
+      editError = errorMessage(err, "Could not update playlist.");
+    } finally {
+      editSaving = false;
+    }
+  }
+
+  async function toggleArchive(entry: LibraryEntry) {
+    const raw = entry.raw as DivinePlaylist | null;
+    if (!raw) return;
+    closeMenu();
+    try {
+      const updated = await updatePlaylistDetails(entry.id, { archived: !raw.archived });
+      updatePlaylistLocal(updated);
+      showToast(updated.archived ? "Playlist archived" : "Playlist restored");
+    } catch (e) {
+      showToast(errorMessage(e, "Could not update playlist."));
+    }
+  }
+
+  async function confirmDelete() {
+    if (!deleteEntry || deleteBusy) return;
+    deleteBusy = true;
+    try {
+      await deletePlaylist(deleteEntry.id);
+      const id = deleteEntry.id;
+      playlists = playlists.filter((p) => p.id !== id);
+      try { window.localStorage.removeItem(`divine.playlist.meta.v1.${id}`); } catch {}
+      try { window.localStorage.removeItem(`divine.playlist.tracks.v1.${id}`); } catch {}
+      writeLibraryCache({ tracks, playlists, artists, albums, likedIds });
+      deleteEntry = null;
+      showToast("Playlist deleted");
+    } catch (e) {
+      showToast(errorMessage(e, "Could not delete playlist."));
+    } finally {
+      deleteBusy = false;
+    }
+  }
+
+  function quickChangeCover(entry: LibraryEntry) {
+    openEdit(entry);
+    setTimeout(() => openCoverPicker(), 0);
+  }
+
   function resolveImportId(raw: string): string {
     const value = raw.trim();
     if (!value) return "";
@@ -572,15 +808,29 @@
 
   function handleGlobalKey(e: KeyboardEvent) {
     if (e.key !== "Escape") return;
-    if (filterOpen) filterOpen = false;
-    else if (accountOpen) accountOpen = false;
-    else if (importOpen) importOpen = false;
-    else if (selected) closeDetail();
+    if (menuEntry) { e.preventDefault(); closeMenu(); }
+    else if (editEntry) { e.preventDefault(); editEntry = null; }
+    else if (deleteEntry) { e.preventDefault(); deleteEntry = null; }
+    else if (filterOpen) { e.preventDefault(); filterOpen = false; }
+    else if (accountOpen) { e.preventDefault(); accountOpen = false; }
+    else if (importOpen) { e.preventDefault(); importOpen = false; }
+    else if (selected) { e.preventDefault(); closeDetail(); }
   }
 
   $effect(() => {
+    const onClickCapture = (e: MouseEvent) => {
+      if (Date.now() < suppressClickUntil) {
+        suppressClickUntil = 0;
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
     window.addEventListener("keydown", handleGlobalKey);
-    return () => window.removeEventListener("keydown", handleGlobalKey);
+    window.addEventListener("click", onClickCapture, true);
+    return () => {
+      window.removeEventListener("keydown", handleGlobalKey);
+      window.removeEventListener("click", onClickCapture, true);
+    };
   });
 </script>
 
@@ -754,11 +1004,11 @@
   <div class="entries entries-{layout}">
     {#if layout === "list"}
       {#each entries as entry, i (entry.key)}
-        <button class="entry-row" onclick={() => openEntry(entry)} style="--i:{Math.min(i, 12)}">
+        <button class="entry-row" use:entryMenu={entry.id} onclick={() => openEntry(entry)} style="--i:{Math.min(i, 12)}">
           {@render coverBox(entry, 56)}
           <span class="entry-copy">
             <span class="entry-title">{entry.title}</span>
-            <span class="entry-sub">{entry.subtitle}</span>
+            <span class="entry-sub">{entry.subtitle}{entry.kind === "playlist" && (entry.raw as DivinePlaylist | null)?.archived ? " · Archived" : ""}</span>
           </span>
           <span class="entry-chevron" aria-hidden="true"><Icon name="chevron-right" size={17} /></span>
         </button>
@@ -774,7 +1024,7 @@
       {/if}
     {:else if layout === "columns"}
       {#each entries as entry, i (entry.key)}
-        <button class="entry-chip" onclick={() => openEntry(entry)} style="--i:{Math.min(i, 12)}">
+        <button class="entry-chip" use:entryMenu={entry.id} onclick={() => openEntry(entry)} style="--i:{Math.min(i, 12)}">
           {@render coverBox(entry, 46)}
           <span class="chip-title">{entry.title}</span>
         </button>
@@ -787,7 +1037,7 @@
       {/if}
     {:else}
       {#each entries as entry, i (entry.key)}
-        <button class="entry-tile" class:artist-tile={entry.kind === "artist"} onclick={() => openEntry(entry)} style="--i:{Math.min(i, 12)}">
+        <button class="entry-tile" class:artist-tile={entry.kind === "artist"} use:entryMenu={entry.id} onclick={() => openEntry(entry)} style="--i:{Math.min(i, 12)}">
           {@render coverBox(entry, 200)}
           <span class="tile-title">{entry.title}</span>
           <span class="tile-sub">{shortSubtitle(entry)}</span>
@@ -1018,6 +1268,7 @@
             { id: "playlist", label: "Playlists", icon: "list" },
             { id: "album", label: "Albums", icon: "disc" },
             { id: "artist", label: "Artists", icon: "mic" },
+            { id: "archived", label: "Archived", icon: "archive" },
           ] as option}
             <button
               class="sheet-row"
@@ -1104,6 +1355,99 @@
             </button>
           </div>
         </form>
+      </div>
+    </div>
+  {/if}
+
+  {#if menuEntry}
+    <div class="ctx-backdrop" role="presentation" onclick={closeMenu} oncontextmenu={(e) => { e.preventDefault(); closeMenu(); }}></div>
+    <div class="ctx-menu" role="menu" aria-label={`${menuEntry.title} options`} style="left:{menuPos.x}px; top:{menuPos.y}px;">
+      <div class="ctx-head">
+        <span class="ctx-thumb">
+          {#if menuEntry.thumb}
+            <img src={menuEntry.thumb} alt="" draggable="false" />
+          {:else}
+            <Icon name="music" size={18} />
+          {/if}
+        </span>
+        <span class="ctx-copy">
+          <span class="ctx-name">{menuEntry.title}</span>
+          <span class="ctx-sub">{menuEntry.count} songs</span>
+        </span>
+      </div>
+      <button class="ctx-item" role="menuitem" onclick={() => openEdit(menuEntry!)}>
+        <Icon name="pencil" size={18} /><span>Edit name &amp; details</span>
+      </button>
+      <button class="ctx-item" role="menuitem" onclick={() => quickChangeCover(menuEntry!)}>
+        <Icon name="image" size={18} /><span>Change cover image</span>
+      </button>
+      <button class="ctx-item" role="menuitem" onclick={() => toggleArchive(menuEntry!)}>
+        <Icon name="archive" size={18} /><span>{(menuEntry.raw as DivinePlaylist | null)?.archived ? "Restore playlist" : "Archive playlist"}</span>
+      </button>
+      <button class="ctx-item danger" role="menuitem" onclick={() => { deleteEntry = menuEntry; menuEntry = null; }}>
+        <Icon name="trash" size={18} /><span>Delete playlist</span>
+      </button>
+    </div>
+  {/if}
+
+  {#if editEntry}
+    <div class="sheet-backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget && !editSaving) editEntry = null; }}>
+      <div class="sheet edit-sheet" role="dialog" aria-modal="true" aria-label="Edit playlist">
+        <div class="sheet-handle" aria-hidden="true"></div>
+        <div class="sheet-title">Edit playlist</div>
+        <form class="edit-form" onsubmit={saveEdit}>
+          <div class="edit-cover-row">
+            <button type="button" class="edit-cover" onclick={openCoverPicker} aria-label="Change playlist cover image">
+              {#if editThumb}
+                <img src={editThumb} alt="" draggable="false" />
+              {:else}
+                <Icon name="music" size={34} />
+              {/if}
+              <span class="edit-cover-badge"><Icon name="pencil" size={14} /></span>
+            </button>
+            <div class="edit-cover-copy">
+              <span class="edit-label">Cover image</span>
+              <span class="edit-hint">Tap the cover to choose a photo, or paste an image URL.</span>
+              <div class="edit-cover-actions">
+                <button type="button" class="edit-link" onclick={openCoverPicker}>Choose photo</button>
+                {#if editThumb}
+                  <button type="button" class="edit-link danger" onclick={() => (editThumb = "")}>Remove</button>
+                {/if}
+              </div>
+            </div>
+          </div>
+          <input class="sheet-input" type="url" bind:value={editThumb} placeholder="https://… image URL" aria-label="Cover image URL" autocomplete="off" />
+          <label class="edit-field">
+            <span class="edit-label">Playlist name</span>
+            <input class="sheet-input" type="text" bind:value={editName} maxlength="120" aria-label="Playlist name" autocomplete="off" />
+          </label>
+          <label class="edit-field">
+            <span class="edit-label">Description</span>
+            <textarea class="sheet-input edit-textarea" bind:value={editDescription} rows="3" maxlength="400" placeholder="Optional description" aria-label="Playlist description"></textarea>
+          </label>
+          {#if editError}
+            <div class="import-error" role="alert">{editError}</div>
+          {/if}
+          <div class="import-actions">
+            <button type="button" class="secondary-action" disabled={editSaving} onclick={() => (editEntry = null)}>Cancel</button>
+            <button type="submit" class="primary-action" disabled={editSaving}>{editSaving ? "Saving…" : "Save changes"}</button>
+          </div>
+        </form>
+        <input bind:this={coverInput} type="file" accept="image/*" hidden onchange={(e) => void handleCoverFile(e.currentTarget.files?.[0])} />
+      </div>
+    </div>
+  {/if}
+
+  {#if deleteEntry}
+    <div class="sheet-backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget && !deleteBusy) deleteEntry = null; }}>
+      <div class="sheet confirm-sheet" role="alertdialog" aria-modal="true" aria-label="Delete playlist">
+        <div class="sheet-handle" aria-hidden="true"></div>
+        <div class="sheet-title">Delete playlist?</div>
+        <p class="sheet-hint">“{deleteEntry.title}” will be removed from Divine. You can archive playlists instead if you want to keep them.</p>
+        <div class="import-actions">
+          <button type="button" class="secondary-action" disabled={deleteBusy} onclick={() => (deleteEntry = null)}>Cancel</button>
+          <button type="button" class="danger-btn" disabled={deleteBusy} onclick={confirmDelete}>{deleteBusy ? "Deleting…" : "Delete"}</button>
+        </div>
       </div>
     </div>
   {/if}
@@ -1347,11 +1691,6 @@
     transition: color 150ms ease;
   }
 
-  .hero-open:hover .hero-cta,
-  .hero-open:focus-visible .hero-cta {
-    color: var(--accent-red, #ff453a);
-  }
-
   .hero-cta-arrow {
     display: flex;
     align-items: center;
@@ -1466,10 +1805,6 @@
     background: var(--surface, #1a1a1a);
     box-shadow: var(--shadow-dn);
     transition: box-shadow 160ms ease;
-  }
-
-  .search-field:focus-within {
-    box-shadow: var(--shadow-dn), 0 0 0 1.5px rgba(255, 69, 58, 0.7);
   }
 
   .search-glyph {
@@ -2468,10 +2803,6 @@
     -webkit-appearance: none;
   }
 
-  .import-form input:focus {
-    box-shadow: var(--shadow-dn), 0 0 0 1.5px rgba(255, 69, 58, 0.7);
-  }
-
   .import-form input::placeholder {
     color: var(--text-2, #8c8c87);
     opacity: 0.75;
@@ -2491,6 +2822,294 @@
   .import-actions .primary-action,
   .import-actions .secondary-action {
     min-height: 44px;
+  }
+
+  .ctx-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 450;
+    background: transparent;
+  }
+
+  .ctx-menu {
+    position: fixed;
+    z-index: 451;
+    width: 246px;
+    padding: 7px;
+    border-radius: 20px;
+    background: rgba(28, 28, 28, 0.96);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    box-shadow: 0 22px 50px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    backdrop-filter: blur(24px) saturate(140%);
+    -webkit-backdrop-filter: blur(24px) saturate(140%);
+    animation: ctx-in 160ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+  }
+
+  .ctx-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 7px 8px 10px;
+    margin-bottom: 4px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  }
+
+  .ctx-thumb {
+    width: 40px;
+    height: 40px;
+    flex-shrink: 0;
+    border-radius: 10px;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #232323;
+    color: var(--text-2, #8c8c87);
+  }
+
+  .ctx-thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .ctx-copy {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .ctx-name {
+    font-size: 14px;
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .ctx-sub {
+    font-size: 12px;
+    color: var(--text-2, #8c8c87);
+  }
+
+  .ctx-item {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    min-height: 44px;
+    padding: 0 10px;
+    border: none;
+    border-radius: 13px;
+    background: transparent;
+    color: var(--text, #f2f2ee);
+    font-size: 14px;
+    font-weight: 600;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .ctx-item :global(svg) {
+    color: var(--text-2, #8c8c87);
+    flex-shrink: 0;
+  }
+
+  .ctx-item:active {
+    background: rgba(242, 242, 238, 0.08);
+  }
+
+  .ctx-item.danger,
+  .ctx-item.danger :global(svg) {
+    color: var(--accent-red, #ff453a);
+  }
+
+  .edit-form {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 0 4px 4px;
+  }
+
+  .edit-sheet {
+    max-height: min(88dvh, 720px);
+    overflow-y: auto;
+    scrollbar-width: none;
+  }
+
+  .edit-sheet::-webkit-scrollbar {
+    display: none;
+  }
+
+  .edit-cover-row {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+
+  .edit-cover {
+    position: relative;
+    width: 96px;
+    height: 96px;
+    flex-shrink: 0;
+    padding: 0;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 18px;
+    overflow: hidden;
+    background: #232323;
+    color: var(--text-2, #8c8c87);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+
+  .edit-cover img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .edit-cover-badge {
+    position: absolute;
+    right: 6px;
+    bottom: 6px;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: rgba(10, 10, 10, 0.82);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text, #f2f2ee);
+  }
+
+  .edit-cover-copy {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .edit-label {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 1.2px;
+    text-transform: uppercase;
+    color: var(--text-2, #8c8c87);
+  }
+
+  .edit-hint {
+    font-size: 13px;
+    line-height: 1.35;
+    color: var(--text-2, #8c8c87);
+  }
+
+  .edit-cover-actions {
+    display: flex;
+    gap: 14px;
+    margin-top: 2px;
+  }
+
+  .edit-link {
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: var(--text, #f2f2ee);
+    font-size: 13px;
+    font-weight: 700;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    cursor: pointer;
+  }
+
+  .edit-link.danger {
+    color: var(--accent-red, #ff453a);
+  }
+
+  .edit-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .sheet-input {
+    width: 100%;
+    min-height: 46px;
+    padding: 11px 14px;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 15px;
+    background: var(--recessed, #030303);
+    box-shadow: var(--shadow-dn);
+    color: var(--text, #f2f2ee);
+    font-family: inherit;
+    font-size: 15px;
+    outline: none;
+    resize: none;
+    appearance: none;
+    -webkit-appearance: none;
+  }
+
+  .sheet-input::placeholder {
+    color: var(--text-2, #8c8c87);
+    opacity: 0.75;
+  }
+
+  .sheet-input:focus {
+    border-color: rgba(242, 242, 238, 0.22);
+  }
+
+  .edit-textarea {
+    min-height: 84px;
+    line-height: 1.4;
+  }
+
+  .danger-btn {
+    flex: 1;
+    min-height: 44px;
+    border: none;
+    border-radius: 22px;
+    background: var(--accent-red, #ff453a);
+    color: #fff;
+    font-family: inherit;
+    font-size: 15px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .danger-btn:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+
+  .confirm-sheet .import-actions {
+    padding: 2px 4px 0;
+  }
+
+  .confirm-sheet .secondary-action,
+  .confirm-sheet .danger-btn {
+    flex: 1;
+  }
+
+  @keyframes ctx-in {
+    from {
+      opacity: 0;
+      transform: scale(0.94) translateY(4px);
+    }
+    to {
+      opacity: 1;
+      transform: scale(1) translateY(0);
+    }
+  }
+
+  /* Desktop pointer polish for the context menu */
+  @media (hover: hover) and (pointer: fine) {
+    .ctx-item:hover {
+      background: rgba(242, 242, 238, 0.08);
+    }
   }
 
   .toast {

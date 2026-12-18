@@ -351,10 +351,6 @@
     transition: box-shadow 160ms ease;
   }
 
-  .search-field:focus-within {
-    box-shadow: var(--shadow-up), 0 0 0 1.5px rgba(255, 69, 58, 0.65);
-  }
-
   .search-glyph {
     display: flex;
     color: var(--text-2, #8c8c87);

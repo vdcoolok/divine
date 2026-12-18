@@ -4,6 +4,12 @@
 import { mount } from "svelte";
 import App from "./App.svelte";
 
+const isAndroidNative =
+  typeof (window as any).DivineNative === "object" || /Android/i.test(navigator.userAgent);
+if (!isAndroidNative) {
+  document.documentElement.classList.add("desktop-ui");
+}
+
 const target = document.getElementById("app");
 if (target) {
   try {

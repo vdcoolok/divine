@@ -20,13 +20,38 @@
     beginPlayerDrag, movePlayerDrag, endPlayerDrag, cancelPlayerDrag,
   } from "../transition.ts";
   import {
-    fetchLyrics, cachedLyrics, fetchLyricsOptions,
+    fetchLyrics, cachedLyrics, fetchLyricsOptions, prefetchLyrics,
     getLyricsPref, setLyricsPref, setLyricsOffset, storeLyrics,
+    DEFAULT_LYRIC_OFFSET_MS,
   } from "../lyrics.ts";
-  import type { Lyrics, LyricLine } from "../lyrics.ts";
+  import type { Lyrics, LyricBackground, LyricLine, LyricWord } from "../lyrics.ts";
   import Icon from "./Icon.svelte";
+  import DynamicBackground from "./DynamicBackground.svelte";
 
-  let { reducedMotion = appState.reducedMotion } = $props();
+  let { reducedMotion = appState.reducedMotion, visible = true } = $props();
+
+  const LYRIC_SCALE_KEY = "divine.lyrics.scale";
+
+  function readLyricScale(): number {
+    try {
+      if (typeof window === "undefined") return 1;
+      const n = Number(window.localStorage.getItem(LYRIC_SCALE_KEY));
+      if (!Number.isFinite(n)) return 1;
+      return Math.round(Math.min(2, Math.max(0.7, n)) * 10) / 10;
+    } catch {
+      return 1;
+    }
+  }
+
+  let lyricsScale = $state(readLyricScale());
+
+  function setLyricScale(value: number) {
+    const next = Math.round(Math.min(2, Math.max(0.7, value)) * 10) / 10;
+    lyricsScale = next;
+    try {
+      if (typeof window !== "undefined") window.localStorage.setItem(LYRIC_SCALE_KEY, String(next));
+    } catch {}
+  }
 
   const M = 14;
   const PILL = 46;
@@ -176,6 +201,8 @@
     };
   });
 
+  const wide = $derived(geo.land && winW >= 1200 && winW >= winH * 1.35);
+
   let lyricsTween = $state(0);
   let lyricsRaf = 0;
   let wasLandscape = false;
@@ -280,7 +307,7 @@
   let lyricsLoading = $state(false);
   let lyricsTrackId = "";
   let lyricProvider = $state<string | undefined>(undefined);
-  let lyricOffsetMs = $state(0);
+  let lyricOffsetMs = $state(DEFAULT_LYRIC_OFFSET_MS);
   let lyricsOptionsOpen = $state(false);
   let lyricsOptions = $state<Lyrics[]>([]);
   let lyricsOptionsLoading = $state(false);
@@ -306,12 +333,55 @@
 
   interface LyricRow {
     t: number | null;
+    end?: number | null;
     text: string;
+    words?: LyricWord[];
+    background?: LyricBackground[];
     music?: boolean;
   }
 
   function singFor(text: string) {
     return Math.min(6, Math.max(3, text.length * 0.18));
+  }
+
+  function wordTokens(text: string): string[] {
+    const trimmed = text.trim();
+    if (!trimmed) return [];
+    const pieces = trimmed.split(/\s+/);
+    if (pieces.length === 1) {
+      const chars = Array.from(trimmed);
+      if (chars.length > 1 && chars.some((ch) => /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uac00-\ud7af]/.test(ch))) {
+        return chars;
+      }
+    }
+    return pieces;
+  }
+
+  function synthesizeWords(
+    text: string,
+    start: number,
+    end: number | null | undefined,
+  ): LyricWord[] | undefined {
+    const tokens = wordTokens(text);
+    if (!tokens.length) return undefined;
+    const tight = tokens.length > 1 && tokens.join("") === text.trim();
+    const natural = Math.max(
+      1.3,
+      Math.min(6.5, tokens.reduce((sum, token) => sum + token.length + 1, 0) * 0.17),
+    );
+    const available = end != null && end > start ? end - start : natural;
+    const span = Math.max(0.45, Math.min(available, natural));
+    const weights = tokens.map((token) => Math.max(1, token.replace(/\s+/g, "").length));
+    const total = weights.reduce((sum, weight) => sum + weight, 0) || 1;
+    let cursor = 0;
+    return tokens.map((token, index) => {
+      const weight = weights[index];
+      const t = start + (cursor / total) * span;
+      cursor += weight;
+      const wordEnd = start + (cursor / total) * span;
+      const suffix = !tight && index < tokens.length - 1 ? " " : "";
+      return { t, end: wordEnd, text: `${token}${suffix}` };
+    });
   }
 
   function buildLyricRows(source: Lyrics | null, durationSec: number): LyricRow[] {
@@ -321,7 +391,9 @@
         .filter((line) => line.text.trim().length > 0)
         .map((line) => ({ t: null as number | null, text: line.text }));
     }
-    const src = source.lines.filter((line) => line.t != null) as { t: number; text: string }[];
+    const src = source.lines.filter(
+      (line): line is LyricLine & { t: number } => line.t != null,
+    );
     const rows: LyricRow[] = [];
     if (src.length && src[0].t >= LYRIC_INTRO_MIN) {
       rows.push({ t: 0, text: "", music: true });
@@ -334,8 +406,27 @@
         }
         continue;
       }
-      rows.push({ t: line.t, text: line.text });
       const nextT = i + 1 < src.length ? src[i + 1].t : durationSec > 0 ? durationSec : null;
+      const fallbackEnd = line.end ?? nextT;
+      const words =
+        line.words && line.words.length
+          ? line.words
+          : synthesizeWords(line.text, line.t, fallbackEnd);
+      const background =
+        line.background && line.background.length
+          ? line.background.map((group) => {
+              if (group.words && group.words.length) return group;
+              const groupWords = synthesizeWords(group.text, group.t, group.end ?? fallbackEnd);
+              return groupWords ? { ...group, words: groupWords } : group;
+            })
+          : undefined;
+      rows.push({
+        t: line.t,
+        end: fallbackEnd,
+        text: line.text,
+        ...(words ? { words } : {}),
+        ...(background ? { background } : {}),
+      });
       if (nextT != null && nextT - line.t >= LYRIC_GAP_MIN) {
         const at = line.t + singFor(line.text);
         if (nextT - at >= LYRIC_GAP_MIN / 2) {
@@ -365,13 +456,14 @@
       lyricsOptionsLoading = false;
       lyricsOptionsLoaded = false;
       const track = currentTrack;
-      const pref = id ? getLyricsPref(id) : { offsetMs: 0 };
+      const pref = id ? getLyricsPref(id) : { offsetMs: DEFAULT_LYRIC_OFFSET_MS };
       lyricProvider = pref.provider;
       lyricOffsetMs = pref.offsetMs;
       const cached = id ? cachedLyrics(id, pref.provider) : undefined;
       lyrics = cached ?? null;
       lyricsLoading = false;
-      if (!track || cached !== undefined) return;
+      if (!track) return;
+      if (cached !== undefined && !(pref.provider && cached === null)) return;
       let alive = true;
       lyricsLoading = true;
       const durationSec = lyricsDurationFor(track);
@@ -393,6 +485,25 @@
       return () => {
         alive = false;
       };
+    });
+  });
+
+  const nextPrefetchTrack = $derived.by(() => {
+    if (!lyricsActiveId || queue.length === 0) return null;
+    if (repeatMode === "one") return null;
+    let idx = queueIndex >= 0 ? queueIndex + 1 : 0;
+    if (idx >= queue.length) idx = repeatMode === "all" ? 0 : -1;
+    if (idx < 0) return null;
+    const track = queue[idx];
+    if (!track || track.id === lyricsActiveId) return null;
+    return track;
+  });
+
+  $effect(() => {
+    const nextTrack = nextPrefetchTrack;
+    if (!nextTrack) return;
+    untrack(() => {
+      prefetchLyrics(nextTrack, (nextTrack.duration_ms ?? 0) / 1000);
     });
   });
 
@@ -427,22 +538,26 @@
     lyricProvider = provider ?? undefined;
     if (!provider) {
       lyricsLoading = true;
-      const result = await fetchLyrics(track, lyricsDurationFor(track));
+      const result = await fetchLyrics(track, lyricsDurationFor(track), undefined, true);
+      if (currentTrack?.id !== track.id) return;
+      storeLyrics(track.id, result);
       lyrics = result;
       lyricProvider = result?.provider;
       lyricsLoading = false;
       lyricLastActive = -1;
+      if (result) requestAnimationFrame(() => scrollToActiveLyric(false));
       return;
     }
     let result = preloaded ?? cachedLyrics(track.id, provider) ?? null;
     if (!result) {
       lyricsLoading = true;
       result = await fetchLyrics(track, lyricsDurationFor(track), provider);
+      if (currentTrack?.id !== track.id) return;
       lyricsLoading = false;
     }
     if (result) {
-      lyrics = result;
       storeLyrics(track.id, result, provider);
+      lyrics = result;
       lyricProvider = provider;
       lyricLastActive = -1;
       requestAnimationFrame(() => scrollToActiveLyric(false));
@@ -461,8 +576,8 @@
 
   function resetLyricOffset() {
     if (!currentTrack) return;
-    lyricOffsetMs = 0;
-    setLyricsOffset(currentTrack.id, 0);
+    lyricOffsetMs = DEFAULT_LYRIC_OFFSET_MS;
+    setLyricsOffset(currentTrack.id, DEFAULT_LYRIC_OFFSET_MS);
     lyricLastActive = -1;
     if (showLyrics || geo.land) {
       requestAnimationFrame(() => scrollToActiveLyric(true));
@@ -583,6 +698,16 @@
     }
   }
 
+  function onLyricsContextMenu(e: MouseEvent) {
+    e.preventDefault();
+    if (lyricsMenuHoldTimer) {
+      clearTimeout(lyricsMenuHoldTimer);
+      lyricsMenuHoldTimer = undefined;
+    }
+    lyricsLongPressed = true;
+    void openLyricsOptions();
+  }
+
   function onLyricsClick(e: MouseEvent) {
     if (lyricsLongPressed) {
       lyricsLongPressed = false;
@@ -603,22 +728,31 @@
     lyricNowMs = currentPlaybackMs();
     const id = window.setInterval(() => {
       lyricNowMs = currentPlaybackMs();
-    }, 80);
+    }, 40);
     return () => window.clearInterval(id);
   });
 
+  const lyricNowSec = $derived(Math.max(0, lyricNowMs / 1000 - lyricOffsetMs / 1000));
+
   const activeLyricIndex = $derived.by(() => {
     if (!lyricsSynced || lyricRows.length === 0) return -1;
-    const sec = Math.max(0, lyricNowMs / 1000 - lyricOffsetMs / 1000);
     let idx = -1;
     for (let i = 0; i < lyricRows.length; i++) {
       const stamp = lyricRows[i].t;
       if (stamp == null) continue;
-      if (stamp <= sec + LYRIC_LEAD) idx = i;
+      if (stamp <= lyricNowSec + LYRIC_LEAD) idx = i;
       else break;
     }
     return idx;
   });
+
+  function wordLit(word: LyricWord) {
+    return lyricNowSec + 0.02 >= word.t;
+  }
+
+  function wordSinging(word: LyricWord) {
+    return lyricNowSec + 0.02 >= word.t && lyricNowSec < word.end;
+  }
 
   function lyricContainer() {
     return geo.land ? landLyricsEl : lyricsBoxEl;
@@ -641,7 +775,7 @@
     });
     lyricProgrammaticTimer = setTimeout(() => {
       lyricScrollSuppress = false;
-    }, 700);
+    }, 1100);
   }
 
   function markLyricBrowse() {
@@ -668,7 +802,7 @@
     const idx = activeLyricIndex;
     if (!(showLyrics || geo.land)) return;
     if (idx < 0) return;
-    const key = `${lyricTrackId}:${geo.land ? "l" : "p"}:${showLyrics ? "open" : "closed"}`;
+    const key = `${lyricsActiveId}:${geo.land ? "l" : "p"}:${showLyrics ? "open" : "closed"}:${lyricRows.length}`;
     const first = key !== lyricLastKey;
     if (idx === lyricLastActive && !first) return;
     lyricLastKey = key;
@@ -1010,7 +1144,14 @@
     durationMs = track.duration_ms ?? 0;
     positionMs = 0;
     showQueue = false;
-    playNow(track).catch(() => {});
+    const queue = appState.queue.slice();
+    const idx = queue.findIndex((t) => t.id === track.id);
+    playNow(
+      track,
+      idx >= 0 ? queue : undefined,
+      idx >= 0 ? idx : 0,
+      appState.queueSource ?? undefined,
+    ).catch(() => {});
   }
 
   function playQueueIndex(i: number) {
@@ -1169,7 +1310,6 @@
     closeAudioSheet();
     showQueue = false;
     lyricsOptionsOpen = false;
-    if (!geo.land) setLyrics(false);
     showEqualizer = true;
   }
 
@@ -1291,7 +1431,6 @@
     sleepOpen = false;
     audioDragY = 0;
     audioDragging = false;
-    if (!geo.land) setLyrics(false);
   }
 
   function toggleOverlay(which: "lyrics" | "queue" | "effects") {
@@ -1305,7 +1444,6 @@
       audioDragging = false;
       setLyrics(!showLyrics);
     } else if (which === "queue") {
-      if (!geo.land) setLyrics(false);
       showEffects = false;
       showEqualizer = false;
       lyricsOptionsOpen = false;
@@ -1313,7 +1451,6 @@
       audioDragY = 0;
       showQueue = !showQueue;
     } else {
-      if (!geo.land) setLyrics(false);
       showQueue = false;
       showEqualizer = false;
       lyricsOptionsOpen = false;
@@ -1322,13 +1459,59 @@
       audioDragY = 0;
     }
   }
+
+  $effect(() => {
+    if (typeof window === "undefined") return;
+    const onSpace = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      if (e.code !== "Space" && e.key !== " ") return;
+      if (e.ctrlKey || e.metaKey || e.altKey || appState.route !== "/player") return;
+      const target = e.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))
+      ) {
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) togglePlayback().catch(() => {});
+    };
+    window.addEventListener("keydown", onSpace, true);
+    return () => window.removeEventListener("keydown", onSpace, true);
+  });
+
+  $effect(() => {
+    if (typeof window === "undefined") return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      if (e.key === "Escape") {
+        if (appState.route !== "/player") return;
+        if (showQueue || showEffects || showEqualizer || lyricsOptionsOpen || sleepOpen) {
+          e.preventDefault();
+          closeOverlays();
+        }
+        return;
+      }
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || appState.route !== "/player") return;
+      const plus = e.key === "+" || e.key === "=" || e.code === "NumpadAdd";
+      const minus = e.key === "-" || e.key === "_" || e.code === "NumpadSubtract";
+      const reset = e.key === "0" || e.code === "Numpad0";
+      if (!plus && !minus && !reset) return;
+      e.preventDefault();
+      if (reset) setLyricScale(1);
+      else setLyricScale(lyricsScale + (plus ? 0.1 : -0.1));
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
 </script>
 
 {#snippet iconButtons()}
   <button
     class="col-btn"
     class:active={showLyrics || lyricsOptionsOpen}
-    aria-label={`${showLyrics ? "Hide lyrics" : "Show lyrics"}. Hold for lyrics sources and timing`}
+    aria-label={`${showLyrics ? "Hide lyrics" : "Show lyrics"}. Right-click or hold for lyrics sources and timing`}
     aria-pressed={showLyrics}
     aria-haspopup="dialog"
     aria-expanded={lyricsOptionsOpen}
@@ -1336,7 +1519,7 @@
     onpointermove={onLyricsPointerMove}
     onpointerup={onLyricsPointerEnd}
     onpointercancel={onLyricsPointerEnd}
-    oncontextmenu={(e) => e.preventDefault()}
+    oncontextmenu={onLyricsContextMenu}
     onclick={onLyricsClick}
   >
     <Icon name="lyrics" size={24} />
@@ -1361,7 +1544,7 @@
 {#snippet toolsPill()}
   <div class="frost pill">
     <button class="pill-cell like-cell" class:on={isLiked} aria-label={isLiked ? "Unlike" : "Like"} aria-pressed={isLiked} onclick={toggleLike}>
-      <Icon name="heart" size={22} filled={isLiked} />
+      <Icon name="heart" size={wide ? 32 : 22} filled={isLiked} />
     </button>
     <span class="pill-sep" aria-hidden="true"></span>
     <button
@@ -1372,7 +1555,7 @@
       aria-expanded={showEffects}
       onclick={() => toggleOverlay("effects")}
     >
-      <Icon name="headset" size={22} filled={fxOn} />
+      <Icon name="headset" size={wide ? 32 : 22} filled={fxOn} />
     </button>
   </div>
 {/snippet}
@@ -1380,16 +1563,16 @@
 {#snippet transport(land: boolean)}
   <div class="frost controls">
     <button class="ctl-btn" aria-label="Previous" onclick={() => stepQueue(-1)}>
-      <Icon name="skip-back" size={land ? 24 : 26} />
+      <Icon name="skip-back" size={wide ? 32 : land ? 24 : 26} />
     </button>
     <button class="ctl-btn play" aria-label={isPlaying ? "Pause" : "Play"} onclick={togglePlay}>
       <span class="play-glyph-wrap" class:playing={isPlaying}>
-        <span class="pg pg-play"><Icon name="play" size={land ? 26 : 28} /></span>
-        <span class="pg pg-pause"><Icon name="pause" size={land ? 26 : 28} /></span>
+        <span class="pg pg-play"><Icon name="play" size={wide ? 40 : land ? 26 : 28} /></span>
+        <span class="pg pg-pause"><Icon name="pause" size={wide ? 40 : land ? 26 : 28} /></span>
       </span>
     </button>
     <button class="ctl-btn" aria-label="Next" onclick={() => stepQueue(1)}>
-      <Icon name="skip-forward" size={land ? 24 : 26} />
+      <Icon name="skip-forward" size={wide ? 32 : land ? 24 : 26} />
     </button>
   </div>
 {/snippet}
@@ -1420,6 +1603,7 @@
       {:else if row.text}
         <button
           class="lyric-row"
+          class:has-words={!!row.words}
           class:active={i === activeLyricIndex}
           class:near={lyricsSynced && activeLyricIndex >= 0 && Math.abs(i - activeLyricIndex) === 1}
           class:browse={lyricBrowse && i !== activeLyricIndex}
@@ -1428,8 +1612,42 @@
           data-lyric-row={i}
           onclick={() => seekLyric(row.t)}
         >
-          <span class="lyric-base">{row.text}</span>
-          <span class="lyric-lit" aria-hidden="true">{row.text}</span>
+          {#if row.words}
+            <span class="lyric-base lyric-words">
+              {#each row.words as word, wi (wi)}
+                <span
+                  class="lyric-word"
+                  class:on={i === activeLyricIndex && wordLit(word)}
+                  class:singing={i === activeLyricIndex && wordSinging(word)}
+                >{word.text}</span>
+              {/each}
+            </span>
+          {:else}
+            <span class="lyric-base">{row.text}</span>
+            <span class="lyric-lit" aria-hidden="true">{row.text}</span>
+          {/if}
+          {#if row.background}
+            <span class="lyric-background" aria-hidden="true">
+              {#each row.background as group, gi (gi)}
+                <span
+                  class="lyric-bg-group"
+                  class:on={i === activeLyricIndex && lyricNowSec + 0.05 >= group.t}
+                >
+                  {#if group.words}
+                    {#each group.words as word, wi (wi)}
+                      <span
+                        class="lyric-bg-word"
+                        class:on={i === activeLyricIndex && lyricNowSec + 0.05 >= word.t}
+                        class:singing={i === activeLyricIndex && lyricNowSec + 0.05 >= word.t && lyricNowSec < word.end}
+                      >{word.text}</span>
+                    {/each}
+                  {:else}
+                    {group.text}
+                  {/if}
+                </span>
+              {/each}
+            </span>
+          {/if}
         </button>
       {:else}
         <div class="lyric-gap" data-lyric-row={i}></div>
@@ -1442,12 +1660,22 @@
 <div
   class="player-view"
   class:landscape={geo.land}
+  class:wide={wide}
+  style="--lyric-scale:{lyricsScale}"
   bind:this={rootEl}
   onpointerdown={onCloseDragDown}
   onpointermove={onCloseDragMove}
   onpointerup={finishCloseDrag}
   onpointercancel={onCloseDragCancel}
 >
+  <DynamicBackground
+    src={currentTrack?.thumbnail ?? null}
+    tint={currentTrack?.color ?? null}
+    active={isPlaying}
+    {visible}
+    {reducedMotion}
+  />
+
   <div class="inset-probe" bind:this={probeEl} aria-hidden="true"></div>
 
   <div class="disc-layer" style="--cx:{anim.cx}px; --cy:{anim.cy}px;" aria-hidden="true">
@@ -1631,7 +1859,7 @@
   {/if}
 
   {#if lyricsOptionsOpen}
-    <div class="overlay-panel lyrics-options-panel" role="dialog" aria-modal="true" aria-label="Lyrics options" onkeydown={(e) => { if (e.key === "Escape") lyricsOptionsOpen = false; }}>
+    <div class="overlay-panel lyrics-options-panel" role="dialog" aria-modal="true" aria-label="Lyrics options" onkeydown={(e) => { if (e.key === "Escape") { e.preventDefault(); lyricsOptionsOpen = false; } }}>
       <div class="sheet-grabber" aria-hidden="true"></div>
       <div class="overlay-header">
         <div>
@@ -1698,7 +1926,7 @@
           <div class="lo-offset-row">
             <button class="lo-offset-btn" aria-label="Shift lyrics 0.5 seconds earlier" onclick={() => nudgeLyricOffset(-500)}>−0.5s</button>
             <button class="lo-offset-btn" aria-label="Shift lyrics 0.25 seconds earlier" onclick={() => nudgeLyricOffset(-250)}>−0.25s</button>
-            <button class="lo-offset-btn reset" class:active={lyricOffsetMs === 0} onclick={resetLyricOffset}>Reset</button>
+            <button class="lo-offset-btn reset" class:active={lyricOffsetMs === DEFAULT_LYRIC_OFFSET_MS} onclick={resetLyricOffset}>Reset</button>
             <button class="lo-offset-btn" aria-label="Shift lyrics 0.25 seconds later" onclick={() => nudgeLyricOffset(250)}>+0.25s</button>
             <button class="lo-offset-btn" aria-label="Shift lyrics 0.5 seconds later" onclick={() => nudgeLyricOffset(500)}>+0.5s</button>
           </div>
@@ -1877,7 +2105,7 @@
         onpointerup={onAudioDragUp}
         onpointercancel={onAudioDragCancel}
       >
-        <span class="audio-icon-well audio-pill-icon"><Icon name="headset" size={22} filled={fxOn} /></span>
+        <span class="audio-icon-well audio-pill-icon"><Icon name="headset" size={wide ? 32 : 22} filled={fxOn} /></span>
         <span class="audio-pill-copy">
           <span class="audio-pill-title">Audio mode</span>
           <span class="audio-pill-sub">{fxSummary}</span>
@@ -2159,10 +2387,6 @@
     outline: none;
   }
 
-  .arc-hit:focus-visible {
-    stroke: rgba(255, 69, 58, 0.32);
-  }
-
   .arc-label {
     position: absolute;
     left: 0;
@@ -2272,15 +2496,6 @@
     transform: scale(0.9);
   }
 
-  .col-btn:focus-visible,
-  .pill-cell:focus-visible,
-  .ctl-btn:focus-visible,
-  .grabber-btn:focus-visible,
-  .vol-sign:focus-visible {
-    outline: none;
-    box-shadow: 0 0 0 2px var(--accent-red, #ff453a);
-  }
-
   .col-btn.active {
     color: var(--accent, #f2f2ee);
   }
@@ -2345,11 +2560,6 @@
     cursor: pointer;
     touch-action: none;
     border-radius: 22px;
-  }
-
-  .vol-track:focus-visible {
-    outline: none;
-    box-shadow: 0 0 0 2px var(--accent-red, #ff453a);
   }
 
   .vol-line {
@@ -2742,8 +2952,8 @@
   }
 
   .land-lyrics .lyric-row {
-    font-size: 21px;
-    line-height: 26px;
+    font-size: calc(21px * var(--lyric-scale, 1));
+    line-height: 1.25;
     padding: 6px 0;
   }
 
@@ -2782,6 +2992,86 @@
   .land-bottom .play-glyph-wrap {
     width: 26px;
     height: 26px;
+  }
+
+  .player-view.wide .land-lyrics .lyric-row {
+    font-size: calc(clamp(28px, 1.85vw, 38px) * var(--lyric-scale, 1));
+    line-height: 1.25;
+    padding: 8px 0;
+  }
+
+  .player-view.wide .land-lyrics .lyric-lit {
+    padding: 8px 0;
+  }
+
+  .player-view.wide .land-lyrics .lyric-gap {
+    height: 16px;
+  }
+
+  .player-view.wide .land-lyrics .music-row {
+    padding: 10px 0;
+  }
+
+  .player-view.wide .land-lyrics .music-notes {
+    height: auto;
+    gap: 14px;
+    font-size: calc(clamp(28px, 1.85vw, 38px) * var(--lyric-scale, 1));
+    line-height: 1.25;
+  }
+
+  .player-view.wide .land-bottom {
+    gap: 18px;
+    margin-top: 10px;
+  }
+
+  .player-view.wide .land-bottom .pill {
+    --r: 34px;
+    height: 68px;
+    padding: 0 12px;
+    border-radius: 34px;
+  }
+
+  .player-view.wide .land-bottom .pill-cell {
+    width: 76px;
+    height: 64px;
+    border-radius: 24px;
+  }
+
+  .player-view.wide .land-bottom .pill-cell :global(svg) {
+    width: 32px;
+    height: 32px;
+  }
+
+  .player-view.wide .land-bottom .pill-sep {
+    height: 30px;
+  }
+
+  .player-view.wide .land-bottom .controls {
+    --r: 34px;
+    gap: 10px;
+    padding: 9px;
+    border-radius: 34px;
+  }
+
+  .player-view.wide .land-bottom .ctl-btn {
+    width: 86px;
+    height: 72px;
+    border-radius: 24px;
+  }
+
+  .player-view.wide .land-bottom .ctl-btn :global(svg) {
+    width: 34px;
+    height: 34px;
+  }
+
+  .player-view.wide .land-bottom .play-glyph-wrap {
+    width: 42px;
+    height: 42px;
+  }
+
+  .player-view.wide .land-bottom .play-glyph-wrap :global(svg) {
+    width: 40px;
+    height: 40px;
   }
 
   /* --- Overlays --- */
@@ -2873,11 +3163,6 @@
     box-shadow: var(--shadow-dn);
   }
 
-  .icon-btn:focus-visible {
-    outline: none;
-    box-shadow: 0 0 0 2px var(--accent-red, #ff453a);
-  }
-
   @media (hover: hover) and (pointer: fine) {
     .icon-btn:hover {
       background: #222222;
@@ -2940,8 +3225,8 @@
     background: transparent;
     color: inherit;
     font-family: inherit;
-    font-size: 30px;
-    line-height: 38px;
+    font-size: calc(30px * var(--lyric-scale, 1));
+    line-height: 1.267;
     font-weight: 800;
     text-align: left;
     cursor: pointer;
@@ -2999,8 +3284,82 @@
     opacity: 0;
   }
 
+  .lyric-row.has-words .lyric-words {
+    color: rgba(255, 255, 255, 0.22);
+    text-shadow: 0 0 9px rgba(255, 255, 255, 0.2);
+    transition: none;
+  }
+
+  .lyric-row.active.has-words .lyric-base {
+    opacity: 1;
+    color: rgba(255, 255, 255, 0.22);
+    text-shadow: 0 0 9px rgba(255, 255, 255, 0.2);
+  }
+
+  .lyric-row.browse.has-words .lyric-base {
+    color: rgba(255, 255, 255, 0.5);
+    text-shadow: none;
+  }
+
+  .lyric-word {
+    color: inherit;
+    transition:
+      color 140ms linear,
+      text-shadow 140ms linear;
+  }
+
+  .lyric-row.active.has-words .lyric-word.on {
+    color: #ffffff;
+    text-shadow: 0 0 12px rgba(255, 255, 255, 0.55);
+  }
+
+  .lyric-row.active.has-words .lyric-word.singing {
+    text-shadow: 0 0 16px rgba(255, 255, 255, 0.78);
+  }
+
   .lyric-row:active .lyric-base {
     color: rgba(255, 255, 255, 0.55);
+  }
+
+  .lyric-background {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.12em 0.85em;
+    margin-top: 0.16em;
+    padding-left: 0.08em;
+    font-size: 0.56em;
+    line-height: 1.28;
+    font-weight: 700;
+    letter-spacing: 0.005em;
+    color: rgba(242, 242, 238, 0.26);
+    text-shadow: 0 0 8px rgba(0, 0, 0, 0.3);
+    transition: color 260ms ease, opacity 260ms ease;
+  }
+
+  .lyric-bg-group {
+    display: inline-block;
+    color: rgba(242, 242, 238, 0.28);
+    transition: color 260ms ease, text-shadow 260ms ease;
+  }
+
+  .lyric-bg-group.on {
+    color: rgba(242, 242, 238, 0.62);
+    text-shadow: 0 0 10px rgba(255, 255, 255, 0.22);
+  }
+
+  .lyric-bg-word {
+    color: inherit;
+    transition: color 160ms linear, text-shadow 160ms linear;
+  }
+
+  .lyric-row.active .lyric-bg-word.on {
+    color: rgba(242, 242, 238, 0.9);
+    text-shadow: 0 0 10px rgba(255, 255, 255, 0.32);
+  }
+
+  .lyric-bg-word.singing {
+    text-shadow: 0 0 14px rgba(255, 255, 255, 0.46);
   }
 
   .lyric-gap {
@@ -3140,14 +3499,6 @@
 
   .text-btn:active {
     transform: scale(0.95);
-  }
-
-  .text-btn:focus-visible,
-  .queue-grip:focus-visible,
-  .queue-main:focus-visible,
-  .queue-remove:focus-visible {
-    outline: none;
-    box-shadow: 0 0 0 2px var(--accent-red, #ff453a);
   }
 
   @media (hover: hover) and (pointer: fine) {
@@ -3359,12 +3710,6 @@
     box-shadow: var(--shadow-dn);
   }
 
-  .chip-btn:focus-visible,
-  .pill-btn:focus-visible {
-    outline: none;
-    box-shadow: 0 0 0 2px var(--accent-red, #ff453a);
-  }
-
   .pill-btn {
     min-height: 44px;
     padding: 0 18px;
@@ -3500,10 +3845,6 @@
     cursor: pointer;
   }
 
-  .eq-slider:focus-visible {
-    box-shadow: 0 0 0 2px var(--accent-red, #ff453a);
-  }
-
   .eq-gain {
     width: 34px;
     flex-shrink: 0;
@@ -3592,11 +3933,6 @@
 
   .audio-grabber-btn:active {
     transform: scale(0.94);
-  }
-
-  .audio-grabber-btn:focus-visible {
-    outline: none;
-    box-shadow: 0 0 0 2px var(--accent-red, #ff453a);
   }
 
   .audio-grabber {
@@ -3706,14 +4042,6 @@
   .audio-tile:active {
     transform: scale(0.97);
     box-shadow: var(--shadow-dn);
-  }
-
-  .audio-tile:focus-visible,
-  .audio-eq-tile:focus-visible,
-  .detent-slider:focus-visible,
-  .sleep-row:focus-visible {
-    outline: none;
-    box-shadow: 0 0 0 2px var(--accent-red, #ff453a);
   }
 
   .audio-tile-top {
@@ -4501,6 +4829,126 @@
     .lo-offset-btn:hover,
     .lo-auto-btn:hover {
       background: #222222;
+    }
+  }
+
+  @media (min-width: 820px) {
+    .overlay-panel.lyrics-options-panel {
+      width: min(760px, calc(100vw - 48px));
+      max-height: min(86dvh, 840px);
+      padding: 16px 26px 26px;
+      border-radius: 28px;
+    }
+
+    .lyrics-options-panel .sheet-grabber {
+      width: 52px;
+      height: 6px;
+      margin-bottom: 14px;
+    }
+
+    .lyrics-options-panel .overlay-header {
+      margin-bottom: 18px;
+    }
+
+    .lyrics-options-panel .eyebrow {
+      font-size: 12px;
+      letter-spacing: 2px;
+    }
+
+    .lyrics-options-panel .overlay-title {
+      font-size: 30px;
+      letter-spacing: -0.01em;
+    }
+
+    .lyrics-options-panel .icon-btn {
+      width: 48px;
+      height: 48px;
+    }
+
+    .lyrics-options-body {
+      gap: 20px;
+    }
+
+    .lo-current {
+      padding: 14px 18px;
+      border-radius: 18px;
+      gap: 4px;
+    }
+
+    .lo-current-title {
+      font-size: 18px;
+    }
+
+    .lo-current-sub {
+      font-size: 14px;
+    }
+
+    .lo-section {
+      gap: 12px;
+    }
+
+    .lo-section-head {
+      font-size: 13px;
+      letter-spacing: 1.4px;
+    }
+
+    .lo-auto-btn {
+      padding: 8px 16px;
+      font-size: 12px;
+    }
+
+    .lo-loading,
+    .lo-empty {
+      min-height: 76px;
+      padding: 16px 18px;
+      border-radius: 18px;
+      font-size: 15px;
+    }
+
+    .lo-options-list {
+      max-height: 340px;
+      gap: 8px;
+    }
+
+    .lo-option {
+      min-height: 68px;
+      padding: 12px 16px;
+      border-radius: 18px;
+      gap: 14px;
+    }
+
+    .lo-option-label {
+      font-size: 17px;
+    }
+
+    .lo-option-sub {
+      font-size: 13px;
+      margin-top: 2px;
+    }
+
+    .lo-badge {
+      padding: 6px 10px;
+      font-size: 11px;
+      letter-spacing: 1px;
+    }
+
+    .lo-offset-value {
+      font-size: 14px;
+    }
+
+    .lo-offset-row {
+      gap: 8px;
+    }
+
+    .lo-offset-btn {
+      min-height: 52px;
+      border-radius: 16px;
+      font-size: 15px;
+    }
+
+    .lo-hint {
+      font-size: 13px;
+      line-height: 1.45;
     }
   }
 

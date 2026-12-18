@@ -2,7 +2,7 @@
   import { appState, onStateChange, setAuthStatus, setLoginError, setShowMiniPlayer } from "../state.ts";
   import {
     getSettings, setSetting, resetSettings, getAuthStatus, logout,
-    syncProviders, getSyncState, getStorageInfo, clearCache,
+    syncProviders, getSyncState, getStorageInfo, clearCache, startProviderSignIn,
   } from "../api.ts";
   import type { DivineSettings, SyncState, StorageInfo } from "../api.ts";
   import { getVersion } from "@tauri-apps/api/app";
@@ -187,17 +187,28 @@
     setLoginError("");
     const native = (window as any).DivineNative;
     const fn = provider === "google" ? native?.loginGoogle : native?.loginSpotify;
-    if (typeof fn !== "function") {
-      authError = "Sign-in is available in the Divine Android app.";
+    if (typeof fn === "function") {
+      authBusy = provider;
+      try {
+        if (provider === "google") {
+          native.loginGoogle();
+        } else {
+          native.loginSpotify();
+        }
+      } catch (e: any) {
+        authError = typeof e === "string" ? e : e?.message ?? "Could not start sign-in.";
+      } finally {
+        authBusy = "";
+      }
+      return;
+    }
+    if (typeof (window as any).__TAURI_INTERNALS__ !== "object") {
+      authError = "Sign-in requires the Divine app.";
       return;
     }
     authBusy = provider;
     try {
-      if (provider === "google") {
-        native.loginGoogle();
-      } else {
-        native.loginSpotify();
-      }
+      await startProviderSignIn(provider);
     } catch (e: any) {
       authError = typeof e === "string" ? e : e?.message ?? "Could not start sign-in.";
     } finally {
@@ -787,11 +798,6 @@
     outline: none;
   }
 
-  .settings-panel:focus-visible {
-    box-shadow: 0 0 0 2px var(--accent-red, #ff453a);
-    border-radius: 16px;
-  }
-
   .banner {
     padding: 11px 14px;
     border-radius: 14px;
@@ -1066,10 +1072,6 @@
     cursor: pointer;
   }
 
-  .range-input:focus-visible {
-    box-shadow: var(--shadow-dn), 0 0 0 2px var(--accent-red, #ff453a);
-  }
-
   .select-input {
     flex-shrink: 0;
     min-height: 44px;
@@ -1083,10 +1085,6 @@
     font-weight: 700;
     outline: none;
     cursor: pointer;
-  }
-
-  .select-input:focus-visible {
-    box-shadow: var(--shadow-dn), 0 0 0 2px var(--accent-red, #ff453a);
   }
 
   @keyframes rise {

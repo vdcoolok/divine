@@ -158,6 +158,10 @@ function rememberRecent(track: DivineTrack) {
 }
 
 function syncQueueForTrack(track: DivineTrack) {
+  const cur = appState.queueIndex;
+  if (cur >= 0 && cur < appState.queue.length && appState.queue[cur]?.id === track.id) {
+    return;
+  }
   const idx = appState.queue.findIndex((t) => t.id === track.id);
   if (idx >= 0) {
     appState.queueIndex = idx;
@@ -168,10 +172,13 @@ function syncQueueForTrack(track: DivineTrack) {
 }
 
 export function setRoute(path: string) {
+  if (appState.route === path) return;
   if (appState.route === "/player" && path !== "/player") {
     appState.previousRoute = path === "/login" ? "/home" : path;
   }
-  if (typeof window !== "undefined") window.history.pushState({}, "", path);
+  if (typeof window !== "undefined") {
+    window.history.pushState({ divineRoute: true, from: appState.route }, "", path);
+  }
   appState.route = path;
   emit();
 }

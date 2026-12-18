@@ -74,7 +74,6 @@
   let sheetEl: HTMLElement | undefined = $state();
   let scrollEl: HTMLElement | undefined = $state();
   let dayPanelEl: HTMLElement | undefined = $state();
-  let entered = $state(false);
   let dragY = $state(0);
   let dragActive = $state(false);
   let touchStartY: number | null = null;
@@ -504,20 +503,15 @@
         dayError = "";
         dragY = 0;
         dragActive = false;
-        entered = false;
         loading = !loadedOnce;
         void loadStats();
         const now = startOfMonth(new Date());
         if (!loadedOnce) monthCursor = now;
-        const raf = requestAnimationFrame(() => {
-          entered = true;
-        });
         if (typeof document !== "undefined") {
           prevOverflow = document.body.style.overflow;
           document.body.style.overflow = "hidden";
         }
         return () => {
-          cancelAnimationFrame(raf);
           if (typeof document !== "undefined") {
             document.body.style.overflow = prevOverflow;
           }
@@ -525,7 +519,6 @@
       }
     } else if (wasOpen) {
       wasOpen = false;
-      entered = false;
       statsToken++;
       dayToken++;
       window.setTimeout(() => {
@@ -554,7 +547,6 @@
     <div class="profile-backdrop" aria-hidden="true"></div>
     <div
       class="profile-sheet"
-      class:entered
       class:dragging={dragActive}
       class:portrait-mobile={portraitMobile}
       class:landscape-mobile={landscapeMobile}
@@ -1033,6 +1025,7 @@
     position: relative;
     z-index: 1;
     width: min(1060px, 100%);
+    max-height: calc(100vh - 48px);
     max-height: calc(100dvh - 48px);
     display: flex;
     flex-direction: column;
@@ -1045,15 +1038,6 @@
     box-shadow:
       0 32px 80px rgba(0, 0, 0, 0.72),
       inset 0 1px 0 rgba(255, 255, 255, 0.07);
-    transform: translateY(-108%);
-    opacity: 0;
-    transition:
-      transform 480ms cubic-bezier(0.22, 1, 0.36, 1),
-      opacity 240ms ease-out;
-    will-change: transform, opacity;
-  }
-
-  .profile-sheet.entered {
     transform: translateY(0);
     opacity: 1;
   }
@@ -2116,11 +2100,6 @@
 
   .line-skeleton.short {
     width: 68%;
-  }
-
-  .profile-overlay button:focus-visible {
-    outline: 2px solid #ff453a;
-    outline-offset: 2px;
   }
 
   .profile-overlay.reduced-motion .profile-sheet,

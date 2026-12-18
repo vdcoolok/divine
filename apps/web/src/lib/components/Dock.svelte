@@ -473,11 +473,6 @@
       color 200ms linear;
   }
 
-  .dock-tab:focus-visible {
-    outline: none;
-    box-shadow: 0 0 0 2px var(--accent-red, #ff453a);
-  }
-
   .dock-tab .tab-glyph {
     display: flex;
     align-items: center;

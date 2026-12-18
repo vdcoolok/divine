@@ -236,7 +236,7 @@ function onLoadedMetadata() {
 }
 
 function onPlaying() {
-  if (!audio) return;
+  if (!audio || switchingTrack || audio.paused) return;
   hasPlayed = true;
   if (allowCors) ensureGraph();
   applySpeed();
@@ -245,7 +245,7 @@ function onPlaying() {
 }
 
 async function onEnded() {
-  if (!audio) return;
+  if (!audio || switchingTrack || !audio.ended) return;
   if (appState.repeat === "one") {
     audio.currentTime = 0;
     try {
@@ -259,8 +259,10 @@ async function onEnded() {
     next = nextQueueIndex(1);
   }
   if (next !== null && appState.queue[next]) {
+    const queue = appState.queue.slice();
+    const source = appState.queueSource ?? null;
     selectQueueIndex(next);
-    await playNow(appState.queue[next]);
+    playNow(queue[next], queue, next, source).catch((e) => console.error("Divine: playback failed", e));
     return;
   }
   switchingTrack = false;
@@ -275,8 +277,8 @@ function attachAudioEvents(el: HTMLAudioElement) {
   el.addEventListener("durationchange", onLoadedMetadata);
   el.addEventListener("playing", onPlaying);
   el.addEventListener("pause", () => {
-    if (!audio || switchingTrack) return;
-    if (!audio.ended) setPlaying(false);
+    if (!audio || switchingTrack || !audio.paused || audio.ended) return;
+    setPlaying(false);
   });
   el.addEventListener("ended", () => {
     onEnded().catch(() => {});
@@ -359,8 +361,18 @@ export async function playNow(
       ? Math.min(index, queue.length - 1)
       : Math.max(0, queue.findIndex((t) => t.id === track.id));
     setQueue(queue, start, source ?? null);
-  } else if (appState.queue.some((t) => t.id === track.id)) {
-    selectQueueIndex(appState.queue.findIndex((t) => t.id === track.id));
+  } else if (appState.queue.length > 0) {
+    const cur = appState.queueIndex;
+    if (cur >= 0 && cur < appState.queue.length && appState.queue[cur]?.id === track.id) {
+      // Already selected by index (duplicate ids may exist in the queue).
+    } else {
+      const idx = appState.queue.findIndex((t) => t.id === track.id);
+      if (idx >= 0) selectQueueIndex(idx);
+      else {
+        const nextQueue = [...appState.queue, track];
+        setQueue(nextQueue, nextQueue.length - 1, appState.queueSource ?? null);
+      }
+    }
   } else {
     setQueue([track], 0);
   }
@@ -395,13 +407,15 @@ export async function playNow(
     if (audioCtx && audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
     await audio.play();
     if (token !== loadToken) return;
-    setPlaying(true);
+    if (!audio.paused) setPlaying(true);
     if (allowCors) ensureGraph();
     updateMediaSession(resolved);
   } catch (e) {
     if (token !== loadToken) return;
+    switchingTrack = false;
     setPlaying(false);
     console.error("Divine: playback failed", e);
+    throw e;
   }
 }
 
@@ -420,12 +434,23 @@ export async function togglePlayback(): Promise<void> {
     try {
       if (audioCtx && audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
       await audio.play();
-      setPlaying(true);
+      if (!audio.paused) setPlaying(true);
       if (allowCors) ensureGraph();
       apiResumeTrack().catch(() => {});
     } catch (e) {
       console.error("Divine: resume failed", e);
+      currentStreamUrl = "";
+      currentStreamId = "";
+      try {
+        audio.removeAttribute("src");
+        audio.load();
+      } catch {}
       setPlaying(false);
+      await playNow(
+        track,
+        appState.queue.length ? appState.queue.slice() : undefined,
+        appState.queueIndex >= 0 ? appState.queueIndex : 0,
+      );
     }
     return;
   }
@@ -447,6 +472,7 @@ export function resumePlayback(): void {
   }
   if (audioCtx && audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
   audio.play().then(() => {
+    if (!audio || audio.paused) return;
     setPlaying(true);
     if (allowCors) ensureGraph();
     apiResumeTrack().catch(() => {});

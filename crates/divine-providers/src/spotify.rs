@@ -1056,6 +1056,16 @@ impl Spotify {
 
 impl Spotify {
     pub fn get_track_stream(&self, track_id: &str) -> Result<crate::TrackStream> {
+        self.get_track_stream_resolved(track_id).map(|(stream, _)| stream)
+    }
+
+    /// Resolve a stream and, when Spotify's preview endpoint is unavailable or
+    /// returns no preview, also return the matched YouTube Music track id so
+    /// callers can persist it and avoid re-searching on every play.
+    pub fn get_track_stream_resolved(
+        &self,
+        track_id: &str,
+    ) -> Result<(crate::TrackStream, Option<String>)> {
         let id = track_id
             .strip_prefix("spotify:")
             .unwrap_or(track_id)
@@ -1069,11 +1079,14 @@ impl Spotify {
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
         {
-            return Ok(crate::TrackStream {
-                url: preview.to_string(),
-                user_agent: None,
-                referer: None,
-            });
+            return Ok((
+                crate::TrackStream {
+                    url: preview.to_string(),
+                    user_agent: None,
+                    referer: None,
+                },
+                None,
+            ));
         }
         let title = track.get("name").and_then(|v| v.as_str()).unwrap_or("");
         let artist = track
@@ -1086,13 +1099,30 @@ impl Spotify {
         if title.is_empty() {
             bail!("Spotify track {id} has no preview and no metadata");
         }
-        let query = format!("{title} {artist}").trim().to_string();
-        let yt = YouTubeMusic::anonymous();
-        let matches = yt.search(&query, 1)?;
-        let first = matches
-            .first()
-            .ok_or_else(|| anyhow!("No playable match found for Spotify track {id}"))?;
-        yt.get_track_stream(&first.id)
+        let artist = track
+            .get("artists")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|a| a.get("name").and_then(|v| v.as_str()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_else(|| artist.to_string());
+        let album = track
+            .pointer("/album/name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let duration_ms = track
+            .get("duration_ms")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0)
+            .min(u32::MAX as u64) as u32;
+        let yt = YouTubeMusic::new(self.auth.clone());
+        let (stream, matched) = yt
+            .resolve_best_match_stream(title, &artist, album, duration_ms)
+            .map_err(|e| anyhow!("No playable match found for Spotify track {id}: {e}"))?;
+        Ok((stream, Some(matched.id)))
     }
 }
 

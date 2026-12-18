@@ -5,7 +5,7 @@ use divine_core::{
         has_complete_youtube_login_cookies, has_youtube_login_cookie, normalize_auth_value,
         normalize_data_sync_id, AuthState, AuthStore,
     },
-    db::Database,
+    db::{Database, PlaylistEdit},
     models::{Album, Artist, PlaybackState, Playlist, Track, TrackSource},
     settings::{Settings, SettingsState},
 };
@@ -86,6 +86,8 @@ pub struct PlaylistDto {
     pub track_count: u32,
     pub source: String,
     pub owner: String,
+    #[serde(default)]
+    pub archived: bool,
 }
 
 impl From<Playlist> for PlaylistDto {
@@ -98,8 +100,20 @@ impl From<Playlist> for PlaylistDto {
             track_count: p.track_count,
             source: p.source.as_str().to_string(),
             owner: p.owner,
+            archived: false,
         }
     }
+}
+
+fn playlist_dto(db: &Database, mut playlist: Playlist) -> Option<PlaylistDto> {
+    let edit = db.get_playlist_edit(&playlist.id).ok().flatten();
+    if edit.as_ref().map(|e| e.deleted).unwrap_or(false) {
+        return None;
+    }
+    let _ = db.apply_playlist_edit(&mut playlist);
+    let mut dto = PlaylistDto::from(playlist);
+    dto.archived = edit.as_ref().map(|e| e.archived).unwrap_or(false);
+    Some(dto)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -393,12 +407,59 @@ pub async fn play_track(
                 (stream.url, stream.user_agent, stream.referer)
             }
             TrackSource::Spotify => {
-                let stream = Spotify::new(auth.clone())
-                    .get_track_stream(&track.id)
-                    .map_err(|e| {
-                        dlog!("DivineRust", "spotify stream failed {}: {}", track.id, e);
-                        format!("Spotify stream failed: {e}")
-                    })?;
+                let yt = YouTubeMusic::new(auth.clone());
+                let mut cached_stream = None;
+                if let Ok(Some(target)) = db.get_stream_match(&track.id) {
+                    match yt.get_track_stream(&target) {
+                        Ok(stream) => {
+                            dlog!("DivineRust", "spotify cached match {} -> {}", track.id, target);
+                            cached_stream = Some(stream);
+                        }
+                        Err(err) => {
+                            dlog!("DivineRust", "spotify cached match {} -> {} failed: {}", track.id, target, err);
+                        }
+                    }
+                }
+                let stream = if let Some(stream) = cached_stream {
+                    stream
+                } else {
+                    match Spotify::new(auth.clone()).get_track_stream_resolved(&track.id) {
+                        Ok((stream, Some(matched_id))) => {
+                            if let Err(save_err) = db.set_stream_match(&track.id, &matched_id) {
+                                dlog!("DivineRust", "failed to persist stream match {} -> {}: {}", track.id, matched_id, save_err);
+                            }
+                            dlog!("DivineRust", "spotify resolved match {} -> {}", track.id, matched_id);
+                            stream
+                        }
+                        Ok((stream, None)) => stream,
+                        Err(err) => {
+                            dlog!("DivineRust", "spotify stream failed {}: {}", track.id, err);
+                            if track.title.trim().is_empty() {
+                                return Err(format!("Spotify stream failed: {err}; track has no title"));
+                            }
+                            let (stream, matched) = yt
+                                .resolve_best_match_stream(
+                                    &track.title,
+                                    &track.artist,
+                                    &track.album,
+                                    track.duration_ms,
+                                )
+                                .map_err(|e| format!("Spotify stream failed: {err}; fallback failed: {e}"))?;
+                            if let Err(save_err) = db.set_stream_match(&track.id, &matched.id) {
+                                dlog!("DivineRust", "failed to persist stream match {} -> {}: {}", track.id, matched.id, save_err);
+                            }
+                            dlog!(
+                                "DivineRust",
+                                "spotify match {} -> {} ({} - {})",
+                                track.id,
+                                matched.id,
+                                matched.title,
+                                matched.artist
+                            );
+                            stream
+                        }
+                    }
+                };
                 (stream.url, stream.user_agent, stream.referer)
             }
         };
@@ -464,6 +525,21 @@ pub fn stop_track(app: AppHandle, player: State<'_, AudioPlayerState>) -> Result
 pub fn get_playback_state(player: State<'_, AudioPlayerState>) -> Result<PlaybackInfo, String> {
     let p = player.player.lock().map_err(|e| e.to_string())?;
     Ok(playback_info(&p))
+}
+
+#[tauri::command]
+pub fn proxy_image_url(
+    stream_proxy: State<'_, crate::stream_proxy::StreamProxy>,
+    url: String,
+) -> Result<String, String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err("missing image url".to_string());
+    }
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return Err("unsupported image url".to_string());
+    }
+    Ok(stream_proxy.register(trimmed, None, None))
 }
 
 #[tauri::command]
@@ -712,7 +788,9 @@ pub async fn get_playlists(
         let mut out: Vec<PlaylistDto> = Vec::new();
         for playlist in playlists {
             if seen.insert(playlist.id.clone()) {
-                out.push(PlaylistDto::from(playlist));
+                if let Some(dto) = playlist_dto(&db, playlist) {
+                    out.push(dto);
+                }
             }
         }
         Ok(out)
@@ -854,6 +932,12 @@ pub async fn import_playlist(
             }
             let _ = db.insert_playlist(&playlist);
             persist_playlist_tracks(&db, &id, &tracks);
+            if let Some(edit) = db.get_playlist_edit(&id).ok().flatten() {
+                if edit.deleted {
+                    return Err("playlist was deleted".to_string());
+                }
+            }
+            let _ = db.apply_playlist_edit(&mut playlist);
             Ok(PlaylistDto::from(playlist))
         } else if id.starts_with("spotify:") {
             let sp = Spotify::new(auth.clone());
@@ -866,6 +950,12 @@ pub async fn import_playlist(
             }
             let _ = db.insert_playlist(&playlist);
             persist_playlist_tracks(&db, &id, &tracks);
+            if let Some(edit) = db.get_playlist_edit(&id).ok().flatten() {
+                if edit.deleted {
+                    return Err("playlist was deleted".to_string());
+                }
+            }
+            let _ = db.apply_playlist_edit(&mut playlist);
             Ok(PlaylistDto::from(playlist))
         } else {
             let cached = db
@@ -878,6 +968,74 @@ pub async fn import_playlist(
     })
     .await
     .map_err(|e| format!("import task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn update_playlist_details(
+    db: State<'_, Database>,
+    playlist_id: String,
+    name: Option<String>,
+    description: Option<String>,
+    thumbnail: Option<String>,
+    archived: Option<bool>,
+) -> Result<PlaylistDto, String> {
+    let id = playlist_id.trim().to_string();
+    if id.is_empty() {
+        return Err("missing playlist id".to_string());
+    }
+    let mut edit = db.get_playlist_edit(&id).map_err(|e| e.to_string())?.unwrap_or_default();
+    if edit.deleted {
+        return Err("playlist was deleted".to_string());
+    }
+    if let Some(name) = name {
+        let trimmed = name.trim().to_string();
+        if trimmed.is_empty() {
+            return Err("Playlist name cannot be empty".to_string());
+        }
+        edit.name = Some(trimmed);
+    }
+    if let Some(description) = description {
+        edit.description = Some(description.trim().to_string());
+    }
+    if let Some(thumbnail) = thumbnail {
+        edit.thumbnail = Some(thumbnail.trim().to_string());
+    }
+    if let Some(archived) = archived {
+        edit.archived = archived;
+    }
+    db.upsert_playlist_edit(&id, &edit).map_err(|e| e.to_string())?;
+    let playlist = db
+        .get_playlist(&id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "playlist not found".to_string())?;
+    let mut dto = PlaylistDto::from(playlist);
+    dto.archived = edit.archived;
+    dto.name = edit.name.unwrap_or(dto.name);
+    if let Some(description) = edit.description {
+        dto.description = if description.is_empty() { None } else { Some(description) };
+    }
+    if let Some(thumbnail) = edit.thumbnail {
+        dto.thumbnail = if thumbnail.is_empty() { None } else { Some(thumbnail) };
+    }
+    Ok(dto)
+}
+
+#[tauri::command]
+pub async fn delete_playlist(
+    db: State<'_, Database>,
+    playlist_id: String,
+) -> Result<(), String> {
+    let id = playlist_id.trim().to_string();
+    if id.is_empty() {
+        return Err("missing playlist id".to_string());
+    }
+    let edit = PlaylistEdit {
+        deleted: true,
+        ..db.get_playlist_edit(&id).map_err(|e| e.to_string())?.unwrap_or_default()
+    };
+    db.upsert_playlist_edit(&id, &edit).map_err(|e| e.to_string())?;
+    db.delete_playlist_local(&id).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[tauri::command]

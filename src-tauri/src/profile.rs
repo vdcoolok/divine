@@ -83,8 +83,15 @@ pub async fn get_playlist_tracks_page(
                 .map_err(|e| e.to_string())?;
             let loaded = db.playlist_track_count(&id).unwrap_or(0);
             let has_more = (offset + tracks.len() as u32) < loaded;
+            let mut playlist = db.get_playlist(&id).ok().flatten();
+            if let Some(p) = playlist.as_mut() {
+                let _ = db.apply_playlist_edit(p);
+            }
+            if db.is_playlist_deleted(&id) {
+                playlist = None;
+            }
             Ok(PlaylistPage {
-                playlist: db.get_playlist(&id).ok().flatten(),
+                playlist,
                 tracks,
                 has_more,
                 loaded,
@@ -154,8 +161,15 @@ fn ytmusic_page(
         .map_err(|e| e.to_string())?;
     let cached_after = db.playlist_track_count(id).unwrap_or(0);
     let has_more = (offset + tracks.len() as u32) < cached_after || load_token(db, id).is_some();
+    let mut playlist = db.get_playlist(id).ok().flatten();
+    if let Some(p) = playlist.as_mut() {
+        let _ = db.apply_playlist_edit(p);
+    }
+    if db.is_playlist_deleted(id) {
+        playlist = None;
+    }
     Ok(PlaylistPage {
-        playlist: db.get_playlist(id).ok().flatten(),
+        playlist,
         tracks,
         has_more,
         loaded: cached_after,
@@ -288,6 +302,12 @@ fn spotify_page(
     }
     let cached_after = db.playlist_track_count(id).unwrap_or(0);
     let has_more = !done || (offset + tracks.len() as u32) < cached_after;
+    if let Some(p) = meta.as_mut() {
+        let _ = db.apply_playlist_edit(p);
+    }
+    if db.is_playlist_deleted(id) {
+        meta = None;
+    }
     Ok(PlaylistPage {
         playlist: meta,
         tracks,

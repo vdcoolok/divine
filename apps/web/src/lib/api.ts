@@ -26,6 +26,7 @@ export interface DivinePlaylist {
   track_count: number;
   source: TrackSource;
   owner: string;
+  archived?: boolean;
 }
 
 export interface DivineArtist {
@@ -144,6 +145,29 @@ export function completeSpotifyLogin(spDc: string, spKey?: string | null): Promi
   });
 }
 
+export type ProviderAuthPayload =
+  | { provider: "google"; cookie: string; visitorData?: string | null; dataSyncId?: string | null }
+  | { provider: "spotify"; spDc: string; spKey?: string | null };
+
+interface ProviderLoginPoll {
+  payload: ProviderAuthPayload | null;
+  done: boolean;
+}
+
+export async function startProviderSignIn(provider: "google" | "spotify"): Promise<void> {
+  await invoke("open_provider_login", { provider });
+  for (;;) {
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    const result = await invoke<ProviderLoginPoll>("poll_provider_login", { provider });
+    if (result.payload) {
+      const handler = (window as any).__divineAuth;
+      if (typeof handler === "function") await handler(result.payload);
+      return;
+    }
+    if (result.done) return;
+  }
+}
+
 export function logout(provider?: "google" | "spotify"): Promise<AuthStatus> {
   return invoke("logout", { provider: provider ?? null });
 }
@@ -201,9 +225,25 @@ export function seek(ms: number): Promise<void> {
 
 // --- Lyrics ---
 
+export interface RustLyricWord {
+  t: number;
+  end: number;
+  text: string;
+}
+
+export interface RustLyricBackground {
+  t: number;
+  end?: number | null;
+  text: string;
+  words?: RustLyricWord[];
+}
+
 export interface RustLyricLine {
   t: number | null;
+  end?: number | null;
   text: string;
+  words?: RustLyricWord[];
+  background?: RustLyricBackground[];
 }
 
 export interface RustLyrics {
@@ -240,6 +280,10 @@ export function fetchLyricsOptionsRust(
   durationSeconds: number,
 ): Promise<RustLyrics[]> {
   return invoke("fetch_lyrics_options", { trackId, title, artist, durationSeconds });
+}
+
+export function proxyImageUrl(url: string): Promise<string> {
+  return invoke("proxy_image_url", { url });
 }
 
 // --- Library / Search ---
@@ -363,6 +407,23 @@ export function getDayPlays(date: string): Promise<DayDetail> {
 
 export function importPlaylist(playlistId: string): Promise<DivinePlaylist> {
   return invoke("import_playlist", { playlistId });
+}
+
+export function updatePlaylistDetails(
+  playlistId: string,
+  changes: { name?: string; description?: string; thumbnail?: string; archived?: boolean },
+): Promise<DivinePlaylist> {
+  return invoke("update_playlist_details", {
+    playlistId,
+    name: changes.name ?? null,
+    description: changes.description ?? null,
+    thumbnail: changes.thumbnail ?? null,
+    archived: changes.archived ?? null,
+  });
+}
+
+export function deletePlaylist(playlistId: string): Promise<void> {
+  return invoke("delete_playlist", { playlistId });
 }
 
 export function getArtists(): Promise<DivineArtist[]> {

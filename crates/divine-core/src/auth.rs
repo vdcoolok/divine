@@ -283,6 +283,14 @@ impl AuthStore {
         }
     }
 
+    /// In-memory auth store that never persists to disk.
+    pub fn memory() -> Self {
+        Self {
+            path: PathBuf::new(),
+            state: Mutex::new(AuthState::default()),
+        }
+    }
+
     pub fn snapshot(&self) -> AuthState {
         self.state.lock().map(|g| g.clone()).unwrap_or_default()
     }
@@ -293,7 +301,9 @@ impl AuthStore {
             f(&mut guard);
             guard.clone()
         };
-        let _ = save_json(&self.path, &next);
+        if !self.path.as_os_str().is_empty() {
+            let _ = save_json(&self.path, &next);
+        }
         next
     }
 

@@ -1,6 +1,7 @@
 // Lyrics lookup with timed-line support across multiple providers. The actual
 // network fetch runs in Rust (no WebView CORS limit); this module caches
-// results per track/provider and persists the per-track source + timing choice.
+// results per track/provider in memory and localStorage and persists the
+// per-track source + timing choice.
 
 import {
   fetchLyricsRust,
@@ -9,9 +10,25 @@ import {
   type RustLyrics,
 } from "./api.ts";
 
+export interface LyricWord {
+  t: number;
+  end: number;
+  text: string;
+}
+
+export interface LyricBackground {
+  t: number;
+  end?: number | null;
+  text: string;
+  words?: LyricWord[];
+}
+
 export interface LyricLine {
   t: number | null;
+  end?: number | null;
   text: string;
+  words?: LyricWord[];
+  background?: LyricBackground[];
 }
 
 export interface Lyrics {
@@ -32,7 +49,20 @@ export interface LyricsPrefPatch {
   offsetMs?: number;
 }
 
+export const DEFAULT_LYRIC_OFFSET_MS = 1250;
 const PREFS_KEY = "divine:lyrics-prefs:v1";
+const CACHE_PREFIX = "divine:lyrics-cache:v4:";
+const PROVIDER_IDS = [
+  "youtube_music",
+  "simpmusic",
+  "lrclib",
+  "zing",
+  "netease",
+  "qqmusic",
+  "kugou",
+  "lyricsovh",
+] as const;
+
 const cache = new Map<string, Lyrics | null>();
 const inflight = new Map<string, Promise<Lyrics | null>>();
 let prefsLoaded = false;
@@ -68,7 +98,9 @@ export function getLyricsPref(trackId: string): LyricsPref {
   const offset = Number(entry?.offsetMs);
   return {
     provider: typeof entry?.provider === "string" && entry.provider ? entry.provider : undefined,
-    offsetMs: Number.isFinite(offset) ? Math.max(-10000, Math.min(10000, offset)) : 0,
+    offsetMs: Number.isFinite(offset)
+      ? Math.max(-10000, Math.min(10000, offset))
+      : DEFAULT_LYRIC_OFFSET_MS,
   };
 }
 
@@ -83,12 +115,13 @@ export function setLyricsPref(trackId: string, patch: LyricsPrefPatch) {
         : current.provider,
     offsetMs: patch.offsetMs !== undefined ? patch.offsetMs : current.offsetMs,
   };
-  if (!next.provider && !next.offsetMs) {
+  const customOffset = next.offsetMs !== DEFAULT_LYRIC_OFFSET_MS;
+  if (!next.provider && !customOffset) {
     delete prefs[trackId];
   } else {
     prefs[trackId] = {
       ...(next.provider ? { provider: next.provider } : {}),
-      ...(next.offsetMs ? { offsetMs: next.offsetMs } : {}),
+      ...(customOffset ? { offsetMs: next.offsetMs } : {}),
     };
   }
   savePrefs();
@@ -99,10 +132,12 @@ export function setLyricsOffset(trackId: string, offsetMs: number) {
   loadPrefs();
   const current = getLyricsPref(trackId);
   const next = Math.max(-10000, Math.min(10000, Math.round(offsetMs / 50) * 50));
-  if (current.provider) {
-    prefs[trackId] = { provider: current.provider, offsetMs: next };
-  } else if (next) {
-    prefs[trackId] = { offsetMs: next };
+  const customOffset = next !== DEFAULT_LYRIC_OFFSET_MS;
+  if (current.provider || customOffset) {
+    prefs[trackId] = {
+      ...(current.provider ? { provider: current.provider } : {}),
+      ...(customOffset ? { offsetMs: next } : {}),
+    };
   } else {
     delete prefs[trackId];
   }
@@ -120,9 +155,60 @@ export function resetLyricsPrefs() {
   savePrefs();
 }
 
+function normalizeWords(raw: unknown): LyricWord[] | undefined {
+  if (!Array.isArray(raw) || !raw.length) return undefined;
+  const words: LyricWord[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const entry = item as Record<string, unknown>;
+    const t = Number(entry.t);
+    const end = Number(entry.end);
+    const text = entry.text;
+    if (!Number.isFinite(t) || typeof text !== "string" || !text.length) continue;
+    words.push({
+      t: Math.max(0, t),
+      end: Number.isFinite(end) ? Math.max(t, end) : Math.max(0, t),
+      text,
+    });
+  }
+  return words.length ? words : undefined;
+}
+
+function normalizeBackgrounds(raw: unknown): LyricBackground[] | undefined {
+  if (!Array.isArray(raw) || !raw.length) return undefined;
+  const groups: LyricBackground[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const entry = item as Record<string, unknown>;
+    const t = Number(entry.t);
+    const text = entry.text;
+    if (!Number.isFinite(t) || typeof text !== "string" || !text.trim()) continue;
+    const end = typeof entry.end === "number" && Number.isFinite(entry.end) ? entry.end : undefined;
+    const words = normalizeWords(entry.words);
+    groups.push({
+      t: Math.max(0, t),
+      ...(end !== undefined ? { end: Math.max(t, end) } : {}),
+      text,
+      ...(words ? { words } : {}),
+    });
+  }
+  return groups.length ? groups : undefined;
+}
+
 function toLyrics(res: RustLyrics | null | undefined): Lyrics | null {
   if (!res || !Array.isArray(res.lines) || !res.lines.length) return null;
-  const lines = res.lines.map((line) => ({ t: line.t ?? null, text: line.text ?? "" }));
+  const lines: LyricLine[] = res.lines.map((line) => {
+    const words = normalizeWords(line.words);
+    const background = normalizeBackgrounds(line.background);
+    const end = typeof line.end === "number" && Number.isFinite(line.end) ? line.end : undefined;
+    return {
+      t: line.t ?? null,
+      ...(end !== undefined ? { end } : {}),
+      text: line.text ?? "",
+      ...(words ? { words } : {}),
+      ...(background ? { background } : {}),
+    };
+  });
   return {
     synced: !!res.synced && lines.some((line) => line.t !== null),
     lines,
@@ -132,22 +218,125 @@ function toLyrics(res: RustLyrics | null | undefined): Lyrics | null {
   };
 }
 
+function normalizeStored(value: unknown): Lyrics | null | undefined {
+  if (value === null) return null;
+  if (!value || typeof value !== "object") return undefined;
+  const raw = value as Record<string, unknown>;
+  if (!Array.isArray(raw.lines)) return undefined;
+  const lines: LyricLine[] = [];
+  for (const item of raw.lines) {
+    if (!item || typeof item !== "object") continue;
+    const entry = item as Record<string, unknown>;
+    const t = entry.t;
+    const text = entry.text;
+    if (typeof text !== "string") continue;
+    if (t !== null && typeof t !== "number") continue;
+    const words = normalizeWords(entry.words);
+    const background = normalizeBackgrounds(entry.background);
+    const end = typeof entry.end === "number" && Number.isFinite(entry.end) ? entry.end : undefined;
+    lines.push({
+      t: t === null ? null : Number(t),
+      ...(end !== undefined ? { end } : {}),
+      text,
+      ...(words ? { words } : {}),
+      ...(background ? { background } : {}),
+    });
+  }
+  if (!lines.length) return null;
+  const synced = !!raw.synced && lines.some((line) => line.t !== null);
+  return {
+    synced,
+    lines,
+    source: typeof raw.source === "string" ? raw.source : undefined,
+    provider: typeof raw.provider === "string" ? raw.provider : undefined,
+    label: typeof raw.label === "string" ? raw.label : undefined,
+  };
+}
+
 function cacheKey(trackId: string, provider?: string) {
   return `${trackId}::${provider || "best"}`;
 }
 
-export function cachedLyrics(trackId: string, provider?: string): Lyrics | null | undefined {
-  if (!provider) {
-    if (cache.has(cacheKey(trackId))) return cache.get(cacheKey(trackId));
-    return cache.get(cacheKey(trackId, "best"));
+function storageKey(trackId: string, provider?: string) {
+  return `${CACHE_PREFIX}${trackId}::${provider || "best"}`;
+}
+
+function readStored(trackId: string, provider?: string): Lyrics | null | undefined {
+  try {
+    if (typeof localStorage === "undefined") return undefined;
+    const raw = localStorage.getItem(storageKey(trackId, provider));
+    if (raw == null) return undefined;
+    return normalizeStored(JSON.parse(raw));
+  } catch {
+    return undefined;
   }
-  return cache.get(cacheKey(trackId, provider));
+}
+
+function writeStored(trackId: string, lyrics: Lyrics | null, provider?: string) {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(storageKey(trackId, provider), JSON.stringify(lyrics));
+  } catch {
+    /* storage unavailable or full: memory cache still serves this session */
+  }
+}
+
+function cachedFor(trackId: string, provider?: string): Lyrics | null | undefined {
+  const key = cacheKey(trackId, provider);
+  if (cache.has(key)) return cache.get(key);
+  const stored = readStored(trackId, provider);
+  if (stored !== undefined) {
+    cache.set(key, stored);
+    return stored;
+  }
+  return undefined;
+}
+
+export function cachedLyrics(trackId: string, provider?: string): Lyrics | null | undefined {
+  if (!trackId) return undefined;
+  if (provider) return cachedFor(trackId, provider);
+  const best = cachedFor(trackId);
+  if (best?.synced) return best;
+  for (const altProvider of PROVIDER_IDS) {
+    if (altProvider === best?.provider) continue;
+    const alt = cachedFor(trackId, altProvider);
+    if (alt?.synced) {
+      cache.set(cacheKey(trackId), alt);
+      writeStored(trackId, alt);
+      return alt;
+    }
+  }
+  return best;
 }
 
 export function storeLyrics(trackId: string, lyrics: Lyrics | null, provider?: string) {
-  const keyProvider = provider ?? lyrics?.provider;
-  if (keyProvider) cache.set(cacheKey(trackId, keyProvider), lyrics);
-  if (!provider) cache.set(cacheKey(trackId), lyrics);
+  if (!trackId) return;
+  const next = lyrics
+    ? {
+        ...lyrics,
+        lines: lyrics.lines.map((line) => ({
+          ...line,
+          ...(line.words ? { words: line.words.map((word) => ({ ...word })) } : {}),
+          ...(line.background
+            ? {
+                background: line.background.map((group) => ({
+                  ...group,
+                  ...(group.words ? { words: group.words.map((word) => ({ ...word })) } : {}),
+                })),
+              }
+            : {}),
+        })),
+      }
+    : null;
+  const keyProvider = provider ?? next?.provider;
+  if (keyProvider) {
+    cache.set(cacheKey(trackId, keyProvider), next);
+    writeStored(trackId, next, keyProvider);
+  }
+  if (!provider) {
+    cache.set(cacheKey(trackId), next);
+    writeStored(trackId, next);
+  }
 }
 
 function lyricDuration(
@@ -161,11 +350,15 @@ export async function fetchLyrics(
   track: { id: string; title: string; artist: string; duration_ms?: number },
   durationSeconds: number,
   provider?: string,
+  force = false,
 ): Promise<Lyrics | null> {
   const key = cacheKey(track.id, provider);
-  const cachedKey = provider ? key : cacheKey(track.id);
-  if (cache.has(cachedKey)) return cache.get(cachedKey) ?? null;
-  let job = inflight.get(key);
+  if (!force) {
+    const existing = cachedFor(track.id, provider);
+    if (existing !== undefined) return existing;
+  }
+  const activeKey = force ? `${key}::refresh` : key;
+  let job = force ? undefined : inflight.get(activeKey);
   if (!job) {
     const seconds = lyricDuration(track, durationSeconds);
     job = (provider
@@ -174,13 +367,31 @@ export async function fetchLyrics(
     )
       .then((res): Lyrics | null => toLyrics(res))
       .catch(() => null)
-      .finally(() => inflight.delete(key));
-    inflight.set(key, job);
+      .finally(() => {
+        if (inflight.get(activeKey) === job) inflight.delete(activeKey);
+      });
+    inflight.set(activeKey, job);
   }
   const result = await job;
-  cache.set(key, result);
-  if (!provider && result) cache.set(cacheKey(track.id), result);
+  if (provider) {
+    storeLyrics(track.id, result, provider);
+  } else {
+    storeLyrics(track.id, result);
+  }
   return result;
+}
+
+export function prefetchLyrics(
+  track: { id: string; title: string; artist: string; duration_ms?: number } | null | undefined,
+  durationSeconds = 0,
+): void {
+  if (!track?.id) return;
+  const pref = getLyricsPref(track.id);
+  const seconds = lyricDuration(track, durationSeconds);
+  const load = pref.provider
+    ? fetchLyrics(track, seconds, pref.provider).then((res) => res ?? fetchLyrics(track, seconds))
+    : fetchLyrics(track, seconds);
+  load.catch(() => {});
 }
 
 export async function fetchLyricsOptions(
@@ -199,9 +410,13 @@ export async function fetchLyricsOptions(
     for (const item of res ?? []) {
       const mapped = toLyrics(item);
       if (!mapped) continue;
-      if (mapped.provider) cache.set(cacheKey(track.id, mapped.provider), mapped);
+      if (mapped.provider) {
+        storeLyrics(track.id, mapped, mapped.provider);
+      }
       out.push(mapped);
     }
+    const best = out.find((item) => item.synced) ?? out[0];
+    if (best) storeLyrics(track.id, best);
     return out;
   } catch {
     return [];

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { rememberGuest, setLoginError } from "../state.ts";
+  import { startProviderSignIn } from "../api.ts";
   import Icon from "./Icon.svelte";
 
   let { onLogin = () => {}, externalError = "" } = $props();
@@ -33,7 +34,18 @@
       }
       return;
     }
-    error = "Sign-in is available in the Divine Android app.";
+    if (typeof (window as any).__TAURI_INTERNALS__ !== "object") {
+      error = "Sign-in requires the Divine app.";
+      return;
+    }
+    loading = true;
+    try {
+      await startProviderSignIn(provider);
+    } catch (e: any) {
+      error = typeof e === "string" ? e : e?.message ?? "Could not start sign-in";
+    } finally {
+      loading = false;
+    }
   }
 
   function continueAsGuest() {
@@ -62,7 +74,7 @@
       </div>
       <div class="hero-copy">
         <p class="eyebrow">Your music, lifted</p>
-        <h1>Welcome to <span>Divine</span></h1>
+        <h1 class="dot-display">Welcome to <span>Divine</span></h1>
         <p class="subtitle">Playlists, songs, and streams — all in one place.</p>
       </div>
     </section>
@@ -406,12 +418,6 @@
   .provider-btn:disabled {
     opacity: 0.5;
     cursor: default;
-  }
-
-  .provider-btn:focus-visible,
-  .guest-btn:focus-visible {
-    outline: 2px solid var(--accent-red, #ff453a);
-    outline-offset: 2px;
   }
 
   @media (hover: hover) and (pointer: fine) {

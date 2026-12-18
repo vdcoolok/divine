@@ -126,6 +126,16 @@
     <path d="m6 6 12 12M18 6 6 18" />
   {:else if name === "reorder-three"}
     <path d="M5 8h14M5 12h14M5 16h14" />
+  {:else if name === "pencil"}
+    <path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0 0-3L17 5a2.1 2.1 0 0 0-3 0L3.5 15.5V20H4Z" />
+    <path d="m13.5 5.5 5 5" />
+  {:else if name === "image"}
+    <rect x="3" y="4" width="18" height="16" rx="3" />
+    <circle cx="8.5" cy="9.5" r="1.6" fill="currentColor" stroke="none" />
+    <path d="m4 17 4.8-4.8 3.4 3.4 3-3L20 17" />
+  {:else if name === "archive"}
+    <rect x="3" y="4" width="18" height="5" rx="1.5" />
+    <path d="M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9M10 13h4" />
   {:else if name === "trash"}
     <path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l1 12.5h9L17.5 7" />
     <path d="M10 10.5v6M14 10.5v6" />

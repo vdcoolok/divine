@@ -751,7 +751,7 @@
     display: flex;
     align-items: center;
     gap: 12px;
-    padding: 4px 0 14px;
+    padding: 2px 0 8px;
   }
 
   .icon-round {
@@ -792,7 +792,10 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
+    align-items: center;
+    gap: 2px;
     line-height: 1.1;
+    text-align: center;
   }
 
   .eyebrow {
@@ -804,8 +807,10 @@
   }
 
   .pl-top-title {
-    font-size: 18px;
-    font-weight: 700;
+    max-width: 100%;
+    font-size: 14px;
+    font-weight: 600;
+    color: rgba(242, 242, 238, 0.72);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -814,20 +819,37 @@
   .pl-hero {
     position: relative;
     display: flex;
-    align-items: flex-end;
-    gap: 16px;
-    padding: 6px 0 20px;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 18px;
+    padding: 18px 4px 26px;
     animation: rise 440ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
   }
 
+  .pl-hero::before {
+    content: "";
+    position: absolute;
+    top: 6px;
+    left: 50%;
+    width: min(74vw, 360px);
+    height: min(74vw, 360px);
+    transform: translateX(-50%);
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(255, 255, 255, 0.09) 0%, rgba(255, 69, 58, 0.06) 45%, transparent 70%);
+    filter: blur(28px);
+    pointer-events: none;
+    z-index: -1;
+  }
+
   .pl-cover {
-    width: clamp(112px, 34vw, 168px);
+    width: clamp(176px, 50vw, 232px);
     aspect-ratio: 1;
     flex-shrink: 0;
-    border-radius: 20px;
+    border-radius: 24px;
     overflow: hidden;
     background: #151515;
-    box-shadow: 0 20px 44px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    box-shadow: 0 26px 54px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(255, 255, 255, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.1);
   }
 
   .pl-cover img {
@@ -850,20 +872,24 @@
   .pl-info {
     flex: 1;
     min-width: 0;
+    width: 100%;
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    align-items: center;
+    gap: 7px;
   }
 
   .pl-title {
     margin: 0;
-    font-size: clamp(23px, 6vw, 34px);
+    max-width: 100%;
+    font-size: clamp(28px, 8vw, 42px);
     font-weight: 800;
-    letter-spacing: -0.4px;
+    letter-spacing: -0.7px;
     line-height: 1.05;
     color: var(--text, #f2f2ee);
+    text-align: center;
     display: -webkit-box;
-    -webkit-line-clamp: 3;
+    -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
   }
@@ -872,30 +898,33 @@
     margin: 2px 0 0;
     display: flex;
     flex-wrap: wrap;
-    gap: 5px;
+    justify-content: center;
+    gap: 6px;
     align-items: center;
   }
 
   .meta-pill {
     display: inline-flex;
     align-items: center;
-    padding: 3px 9px;
-    border-radius: 10px;
+    padding: 4px 10px;
+    border-radius: 12px;
     background: rgba(255, 255, 255, 0.08);
     border: 1px solid rgba(255, 255, 255, 0.05);
     font-size: 12px;
     font-weight: 600;
-    color: rgba(242, 242, 238, 0.8);
+    color: rgba(242, 242, 238, 0.82);
     line-height: 1.25;
   }
 
   .pl-desc {
-    margin: 4px 0 0;
+    margin: 5px 0 0;
+    max-width: 560px;
     font-size: 13px;
-    line-height: 1.35;
+    line-height: 1.4;
+    text-align: center;
     color: rgba(242, 242, 238, 0.56);
     display: -webkit-box;
-    -webkit-line-clamp: 2;
+    -webkit-line-clamp: 3;
     -webkit-box-orient: vertical;
     overflow: hidden;
   }
@@ -903,19 +932,20 @@
   .pl-actions {
     display: flex;
     align-items: center;
+    justify-content: center;
     flex-wrap: wrap;
-    gap: 8px;
-    margin-top: 9px;
+    gap: 10px;
+    margin-top: 12px;
   }
 
   .action-btn {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    min-height: 42px;
-    padding: 0 17px;
+    gap: 7px;
+    min-height: 44px;
+    padding: 0 22px;
     border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 21px;
+    border-radius: 22px;
     background: rgba(255, 255, 255, 0.08);
     color: var(--text, #f2f2ee);
     font-size: 15px;
@@ -925,10 +955,12 @@
   }
 
   .action-btn.primary {
+    min-width: 132px;
+    justify-content: center;
     border-color: transparent;
     background: var(--accent, #f2f2ee);
     color: var(--on-accent, #0a0a0a);
-    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.5);
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.5);
   }
 
   .action-btn:active {
@@ -1308,6 +1340,24 @@
     .playlist-view {
       --pl-pad: 28px;
     }
+
+    .pl-hero {
+      gap: 22px;
+      padding: 28px 4px 34px;
+    }
+
+    .pl-cover {
+      width: 248px;
+      border-radius: 28px;
+    }
+
+    .pl-title {
+      font-size: 44px;
+    }
+
+    .pl-desc {
+      font-size: 14px;
+    }
   }
 
   @media (max-width: 380px) {
@@ -1316,8 +1366,17 @@
     }
 
     .pl-cover {
-      width: 104px;
-      border-radius: 16px;
+      width: 152px;
+      border-radius: 20px;
+    }
+
+    .pl-hero {
+      gap: 14px;
+      padding: 12px 0 20px;
+    }
+
+    .pl-title {
+      font-size: 26px;
     }
 
     .pl-dur {

@@ -1549,8 +1549,7 @@ impl YouTubeMusic {
     }
 
     pub fn anonymous() -> Self {
-        let path = std::env::temp_dir().join("divine-anon-auth.json");
-        Self::new(Arc::new(AuthStore::open(path)))
+        Self::new(Arc::new(AuthStore::memory()))
     }
 
     fn post_inner(
@@ -2025,6 +2024,33 @@ impl YouTubeMusic {
         next
     }
 
+    /// Fetch a fresh anonymous visitor id. Used when the current visitor gets
+    /// a range-capped stream URL from YouTube's player endpoint.
+    fn refresh_visitor_data(&self) -> Option<String> {
+        let snapshot = self.auth.snapshot();
+        let mut ctx = snapshot.youtube_auth_context();
+        ctx.visitor_data = None;
+        let body = json!({
+            "context": context_for_state(&WEB_REMIX, &ctx, false),
+            "browseId": "FEmusic_home",
+        });
+        let visitor = self
+            .post_inner(&WEB_REMIX, "browse", &body, &ctx, false)
+            .ok()
+            .and_then(|resp| {
+                resp.pointer("/responseContext/visitorData")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_string)
+            })?;
+        let stored = visitor.clone();
+        self.auth.update(|s| {
+            s.youtube_visitor_data = Some(stored);
+        });
+        Some(visitor)
+    }
+
     fn player_request(&self, video_id: &str, client: &PlayerClient) -> Result<Value> {
         let snapshot = self.auth.snapshot();
         let ctx = self.ensure_visitor_data(&snapshot.youtube_auth_context());
@@ -2172,7 +2198,12 @@ impl YouTubeMusic {
             .map_err(|e| anyhow!("YouTube Music player JSON error: {e}"))
     }
 
-    fn probe_stream_url(&self, url: &str, client: &PlayerClient) -> Result<()> {
+    fn probe_stream_url(
+        &self,
+        url: &str,
+        client: &PlayerClient,
+        content_length: Option<u64>,
+    ) -> Result<()> {
         let resp = self
             .http
             .get(url)
@@ -2184,22 +2215,29 @@ impl YouTubeMusic {
         if !status.is_success() {
             bail!("stream check returned HTTP {}", status.as_u16());
         }
-        // A start-only probe passes even when googlevideo restricts the URL to
-        // a prefix window (~1 MiB) and rejects every later byte. Confirm that a
-        // mid-file byte is fetchable so playback cannot stall past the prefix.
+        // Some player clients hand out URLs that only serve the first ~1 MiB
+        // and return 403 for every later byte. Verify the tail of the stream so
+        // a capped URL is rejected instead of stalling playback mid-track.
+        let tail_check = match content_length {
+            Some(total) if total > 0 => {
+                let tail_start = total.saturating_sub(1);
+                format!("bytes={tail_start}-{tail_start}")
+            }
+            _ => "bytes=1048576-1114111".to_string(),
+        };
         let later = self
             .http
             .get(url)
             .timeout(PROBE_TIMEOUT)
             .header(USER_AGENT, client.user_agent)
-            .header("Range", "bytes=1048576-1048577")
+            .header("Range", &tail_check)
             .send()?;
         let later_status = later.status();
-        // 416 means the track is shorter than 1 MiB; that is a valid full file.
+        // 416 means the probe range starts past a short file; that is valid.
         if later_status.is_success() || later_status.as_u16() == 416 {
             Ok(())
         } else {
-            bail!("stream mid-file check returned HTTP {}", later_status.as_u16());
+            bail!("stream end check returned HTTP {}", later_status.as_u16());
         }
     }
 
@@ -2227,24 +2265,38 @@ impl YouTubeMusic {
                 continue;
             };
             let result = (|| -> Result<crate::TrackStream> {
-                let resp = self.player_request(id, client)?;
-                let Some(url) = pick_audio_url(&resp) else {
-                    let status = resp
-                        .pointer("/playabilityStatus/status")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("UNKNOWN");
-                    let reason = resp
-                        .pointer("/playabilityStatus/reason")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("no audio stream returned");
-                    bail!("{status}: {reason}");
-                };
-                self.probe_stream_url(&url, client)?;
-                Ok(crate::TrackStream {
-                    url,
-                    user_agent: Some(client.user_agent.to_string()),
-                    referer: Some(client.referer.to_string()),
-                })
+                for attempt in 0..2 {
+                    let resp = self.player_request(id, client)?;
+                    let Some((url, content_length)) = pick_audio_format(&resp) else {
+                        let status = resp
+                            .pointer("/playabilityStatus/status")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("UNKNOWN");
+                        let reason = resp
+                            .pointer("/playabilityStatus/reason")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("no audio stream returned");
+                        bail!("{status}: {reason}");
+                    };
+                    match self.probe_stream_url(&url, client, content_length) {
+                        Ok(()) => {
+                            return Ok(crate::TrackStream {
+                                url,
+                                user_agent: Some(client.user_agent.to_string()),
+                                referer: Some(client.referer.to_string()),
+                            });
+                        }
+                        Err(err) if attempt == 0 => {
+                            // A flagged visitor yields a range-capped URL. Get a
+                            // fresh visitor id and retry once before moving on.
+                            if self.refresh_visitor_data().is_none() {
+                                return Err(err);
+                            }
+                        }
+                        Err(err) => return Err(err),
+                    }
+                }
+                unreachable!("player client attempt loop always returns")
             })();
             match result {
                 Ok(stream) => {
@@ -2266,12 +2318,13 @@ impl YouTubeMusic {
 
 }
 
-/// Pick the best direct audio stream URL from an InnerTube player response.
-pub fn pick_audio_url(player_response: &Value) -> Option<String> {
+/// Pick the best direct audio stream URL and its declared length from an
+/// InnerTube player response.
+pub fn pick_audio_format(player_response: &Value) -> Option<(String, Option<u64>)> {
     let formats = player_response
         .pointer("/streamingData/adaptiveFormats")
         .and_then(|v| v.as_array())?;
-    let mut best: Option<(u8, String)> = None;
+    let mut best: Option<(u8, String, Option<u64>)> = None;
     for fmt in formats {
         let mime = fmt.get("mimeType").and_then(|v| v.as_str()).unwrap_or("");
         if !mime.starts_with("audio/") {
@@ -2294,14 +2347,381 @@ pub fn pick_audio_url(player_response: &Value) -> Option<String> {
             _ => 0,
         };
         let score = (mime_score + itag_score) as u8;
-        if best.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
-            best = Some((score, url.to_string()));
+        let content_length = fmt
+            .get("contentLength")
+            .and_then(|v| v.as_str())
+            .and_then(|v| v.parse::<u64>().ok());
+        if best.as_ref().map(|(s, _, _)| score > *s).unwrap_or(true) {
+            best = Some((score, url.to_string(), content_length));
         }
     }
-    best.map(|(_, u)| u)
+    best.map(|(_, u, len)| (u, len))
+}
+
+/// Pick the best direct audio stream URL from an InnerTube player response.
+pub fn pick_audio_url(player_response: &Value) -> Option<String> {
+    pick_audio_format(player_response).map(|(u, _)| u)
+}
+
+const MATCH_NOISE_TOKENS: &[&str] = &[
+    "official", "audio", "video", "lyrics", "lyric", "visualizer", "visualiser",
+    "hd", "4k", "explicit", "clean", "mv", "topic", "full", "song", "music",
+    "remaster", "remastered", "mono", "stereo",
+];
+
+const MATCH_TAG_KEYWORDS: &[&str] = &[
+    "feat", "ft", "featuring", "with", "prod", "official", "audio", "video",
+    "lyrics", "lyric", "visualizer", "visualiser", "remaster", "remastered",
+    "explicit", "clean", "hd", "4k", "mv", "m/v", "version", "album", "single",
+    "radio", "edit", "bonus", "deluxe", "sped", "slowed", "nightcore", "reverb",
+    "8d", "live", "remix", "cover", "instrumental", "karaoke", "demo", "acoustic",
+    "extended", "mashup", "reaction", "tutorial", "piano", "orchestral", "lofi",
+    "lo-fi", "bootleg", "flip", "remake", "parody",
+];
+
+const MATCH_VARIANTS: &[(&str, &[&str])] = &[
+    ("remix", &["remix", "rmx"]),
+    ("live", &["live"]),
+    ("cover", &["cover"]),
+    ("instrumental", &["instrumental"]),
+    ("karaoke", &["karaoke"]),
+    ("sped", &["sped up", "spedup"]),
+    ("slowed", &["slowed", "reverb"]),
+    ("nightcore", &["nightcore"]),
+    ("8d", &["8d"]),
+    ("acoustic", &["acoustic"]),
+    ("demo", &["demo"]),
+    ("extended", &["extended"]),
+    ("mashup", &["mashup"]),
+    ("reaction", &["reaction"]),
+    ("tutorial", &["tutorial"]),
+    ("piano", &["piano"]),
+    ("orchestral", &["orchestral"]),
+    ("lofi", &["lofi", "lo-fi"]),
+    ("bootleg", &["bootleg"]),
+    ("parody", &["parody"]),
+];
+
+const MIN_MATCH_SCORE: i32 = 135;
+
+fn strip_title_noise_groups(value: &str) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    let mut out = String::with_capacity(value.len());
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
+        let close = match c {
+            '(' => Some(')'),
+            '[' => Some(']'),
+            '（' => Some('）'),
+            '【' => Some('】'),
+            _ => None,
+        };
+        if let Some(close) = close {
+            if let Some(rel) = chars[i + 1..].iter().position(|x| *x == close) {
+                let end = i + 1 + rel;
+                let inner: String = chars[i + 1..end].iter().collect();
+                let lower = inner.to_lowercase();
+                let tagged = MATCH_TAG_KEYWORDS
+                    .iter()
+                    .any(|kw| lower.contains(kw));
+                if tagged {
+                    out.push(' ');
+                    i = end + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+fn match_tokens(value: &str) -> Vec<String> {
+    let cleaned = strip_title_noise_groups(value);
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    for ch in cleaned.to_lowercase().chars() {
+        if ch.is_alphanumeric() {
+            current.push(ch);
+        } else if !current.is_empty() {
+            tokens.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    let mut out = Vec::new();
+    for token in tokens {
+        if matches!(token.as_str(), "feat" | "ft" | "featuring") {
+            break;
+        }
+        if MATCH_NOISE_TOKENS.contains(&token.as_str()) {
+            continue;
+        }
+        out.push(token);
+    }
+    out
+}
+
+fn artist_tokens(value: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    for ch in value.to_lowercase().chars() {
+        if ch.is_alphanumeric() {
+            current.push(ch);
+        } else if !current.is_empty() {
+            tokens.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens.retain(|t| !matches!(t.as_str(), "the" | "and" | "feat" | "ft" | "featuring" | "with" | "vs"));
+    tokens
+}
+
+fn title_variants(value: &str) -> HashSet<&'static str> {
+    let lower = value.to_lowercase();
+    let mut out = HashSet::new();
+    for (name, needles) in MATCH_VARIANTS {
+        if needles.iter().any(|needle| lower.contains(needle)) {
+            out.insert(*name);
+        }
+    }
+    out
+}
+
+fn title_match_score(target_title: &str, candidate_title: &str) -> i32 {
+    let target = match_tokens(target_title);
+    let candidate = match_tokens(candidate_title);
+    if target.is_empty() || candidate.is_empty() {
+        return 0;
+    }
+    if target == candidate {
+        return 120;
+    }
+    let target_joined = target.join("");
+    let candidate_joined = candidate.join("");
+    if candidate_joined.contains(&target_joined) || target_joined.contains(&candidate_joined) {
+        let shortest = target_joined.chars().count().min(candidate_joined.chars().count()) as f64;
+        let longest = target_joined.chars().count().max(candidate_joined.chars().count()).max(1) as f64;
+        let ratio = shortest / longest;
+        return (72.0 + 48.0 * ratio).round() as i32;
+    }
+    let overlap = target
+        .iter()
+        .filter(|token| candidate.contains(token))
+        .count();
+    if overlap == 0 {
+        return 0;
+    }
+    let recall = overlap as f64 / target.len() as f64;
+    if recall < 0.6 {
+        return 15;
+    }
+    let precision = overlap as f64 / candidate.len() as f64;
+    (45.0 + 35.0 * recall + 25.0 * precision).round() as i32
+}
+
+fn artist_match_score(target_artist: &str, candidate_artist: &str) -> i32 {
+    let target = artist_tokens(target_artist);
+    let candidate = artist_tokens(candidate_artist);
+    if target.is_empty() || candidate.is_empty() {
+        return 0;
+    }
+    if target == candidate {
+        return 65;
+    }
+    let overlap = target
+        .iter()
+        .filter(|token| candidate.contains(token))
+        .count();
+    if overlap == 0 {
+        return -45;
+    }
+    let recall = overlap as f64 / target.len() as f64;
+    let precision = overlap as f64 / candidate.len() as f64;
+    (35.0 + 20.0 * recall + 10.0 * precision).round() as i32
+}
+
+fn duration_match_score(target_duration_ms: u32, candidate_duration_ms: u32) -> i32 {
+    if target_duration_ms == 0 || candidate_duration_ms == 0 {
+        return 0;
+    }
+    let diff = (target_duration_ms as f64 - candidate_duration_ms as f64).abs() / 1000.0;
+    if diff <= 1.5 {
+        35
+    } else if diff <= 3.0 {
+        30
+    } else if diff <= 5.0 {
+        22
+    } else if diff <= 10.0 {
+        10
+    } else if diff <= 20.0 {
+        0
+    } else {
+        -(((diff - 20.0) * 1.5).min(40.0).round() as i32)
+    }
+}
+
+fn album_match_score(target_album: &str, candidate_album: &str) -> i32 {
+    let target = match_tokens(target_album);
+    let candidate = match_tokens(candidate_album);
+    if target.is_empty() || candidate.is_empty() {
+        return 0;
+    }
+    let overlap = target
+        .iter()
+        .filter(|token| candidate.contains(token))
+        .count();
+    if overlap == 0 {
+        0
+    } else if target == candidate || overlap * 2 >= target.len().max(candidate.len()) {
+        10
+    } else {
+        4
+    }
+}
+
+fn variant_match_score(target_title: &str, candidate_title: &str) -> i32 {
+    let target = title_variants(target_title);
+    let candidate = title_variants(candidate_title);
+    let mut score = 0;
+    for variant in &candidate {
+        if !target.contains(variant) {
+            score -= 42;
+        }
+    }
+    for variant in &target {
+        if !candidate.contains(variant) {
+            score -= 18;
+        }
+    }
+    score
+}
+
+fn score_candidate(
+    target_title: &str,
+    target_artist: &str,
+    target_album: &str,
+    target_duration_ms: u32,
+    candidate: &Track,
+) -> Option<i32> {
+    let title_score = title_match_score(target_title, &candidate.title);
+    if title_score < 70 {
+        return None;
+    }
+    let artist_score = artist_match_score(target_artist, &candidate.artist);
+    if artist_score < 0 && !candidate.artist.trim().is_empty() {
+        return None;
+    }
+    let score = title_score
+        + artist_score
+        + duration_match_score(target_duration_ms, candidate.duration_ms)
+        + album_match_score(target_album, &candidate.album)
+        + variant_match_score(target_title, &candidate.title);
+    Some(score)
+}
+
+fn rank_match_candidates(
+    target_title: &str,
+    target_artist: &str,
+    target_album: &str,
+    target_duration_ms: u32,
+    candidates: Vec<Track>,
+) -> Vec<(i32, Track)> {
+    let mut ranked: Vec<(i32, Track)> = candidates
+        .into_iter()
+        .filter_map(|candidate| {
+            score_candidate(
+                target_title,
+                target_artist,
+                target_album,
+                target_duration_ms,
+                &candidate,
+            )
+            .map(|score| (score, candidate))
+        })
+        .collect();
+    ranked.sort_by(|a, b| {
+        b.0.cmp(&a.0).then_with(|| {
+            let da = if target_duration_ms > 0 && a.1.duration_ms > 0 {
+                (target_duration_ms as i64 - a.1.duration_ms as i64).abs()
+            } else {
+                i64::MAX
+            };
+            let db = if target_duration_ms > 0 && b.1.duration_ms > 0 {
+                (target_duration_ms as i64 - b.1.duration_ms as i64).abs()
+            } else {
+                i64::MAX
+            };
+            da.cmp(&db)
+        })
+    });
+    let mut seen = HashSet::new();
+    ranked.retain(|(_, track)| seen.insert(track.id.clone()));
+    ranked
 }
 
 impl YouTubeMusic {
+    /// Search for a track by metadata and return the highest scoring playable
+    /// stream together with the selected catalogue entry. Unlike a first-result
+    /// lookup this rejects wrong artists, unrelated titles and strongly
+    /// penalises remixes/live/cover variants, so callers such as the Spotify
+    /// fallback resolve the same intended song every time.
+    pub fn resolve_best_match_stream(
+        &self,
+        title: &str,
+        artist: &str,
+        album: &str,
+        duration_ms: u32,
+    ) -> Result<(crate::TrackStream, Track)> {
+        if title.trim().is_empty() {
+            bail!("cannot resolve a stream without a track title");
+        }
+        let query = format!("{} {}", title.trim(), artist.trim())
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut candidates = self.search(&query, 12)?;
+        let mut ranked = rank_match_candidates(title, artist, album, duration_ms, candidates.clone());
+        if ranked.first().map(|(score, _)| *score < 175).unwrap_or(true) {
+            let alt_query = format!("{} {} audio", title.trim(), artist.trim());
+            if let Ok(extra) = self.search(&alt_query, 12) {
+                candidates.extend(extra);
+                ranked = rank_match_candidates(title, artist, album, duration_ms, candidates);
+            }
+        }
+        let top_score = ranked.first().map(|(score, _)| *score).unwrap_or(0);
+        if top_score < MIN_MATCH_SCORE {
+            bail!(
+                "no confident YouTube Music match for \"{}\" by \"{}\"",
+                title.trim(),
+                artist.trim()
+            );
+        }
+        let floor = MIN_MATCH_SCORE.max(top_score - 25);
+        let mut last_error = String::new();
+        for (score, candidate) in ranked.into_iter().filter(|(score, _)| *score >= floor).take(3) {
+            match self.get_track_stream(&candidate.id) {
+                Ok(stream) => return Ok((stream, candidate)),
+                Err(err) => {
+                    last_error = format!("{} ({}): {}", candidate.id, score, err);
+                }
+            }
+        }
+        bail!(
+            "matched YouTube Music candidates had no playable stream: {}",
+            if last_error.is_empty() {
+                "none".to_string()
+            } else {
+                last_error
+            }
+        )
+    }
+
     pub fn get_track_stream(&self, track_id: &str) -> Result<crate::TrackStream> {
         let id = track_id
             .strip_prefix("ytmusic:")
@@ -2444,6 +2864,54 @@ pub fn preview_audio_url(_response: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_track(title: &str, artist: &str, album: &str, duration_ms: u32, id: &str) -> Track {
+        Track {
+            id: format!("ytmusic:{id}"),
+            title: title.to_string(),
+            artist: artist.to_string(),
+            album: album.to_string(),
+            duration_ms,
+            thumbnail: None,
+            color: None,
+            source: TrackSource::YouTubeMusic,
+            stream_url: None,
+        }
+    }
+
+    #[test]
+    fn match_ranker_prefers_exact_original_over_noisy_results() {
+        let candidates = vec![
+            test_track("Blinding Lights (Remix)", "The Weeknd", "After Hours", 200_000, "remix"),
+            test_track("Blinding Lights", "Some Cover Artist", "Covers", 201_000, "cover"),
+            test_track("Blinding Lights (Official Audio)", "The Weeknd", "After Hours", 200_040, "right"),
+            test_track("Blinding Lights", "The Weeknd", "After Hours", 200_000, "album"),
+        ];
+        let ranked = rank_match_candidates("Blinding Lights", "The Weeknd", "After Hours", 200_040, candidates);
+        assert_eq!(ranked[0].1.id, "ytmusic:right");
+        assert!(ranked.iter().all(|(_, track)| track.id != "ytmusic:cover"));
+        assert!(ranked[0].0 > ranked.iter().find(|(_, t)| t.id == "ytmusic:remix").unwrap().0);
+    }
+
+    #[test]
+    fn match_ranker_rejects_wrong_artist_and_unrelated_title() {
+        let candidates = vec![
+            test_track("Blinding Lights", "Wrong Singer", "Other", 200_000, "wrong-artist"),
+            test_track("Save Your Tears", "The Weeknd", "After Hours", 200_000, "wrong-title"),
+        ];
+        let ranked = rank_match_candidates("Blinding Lights", "The Weeknd", "After Hours", 200_000, candidates);
+        assert!(ranked.is_empty());
+    }
+
+    #[test]
+    fn match_ranker_uses_duration_to_separate_same_title() {
+        let candidates = vec![
+            test_track("Intro", "The xx", "xx", 130_000, "other-song"),
+            test_track("Intro", "The xx", "xx", 127_000, "target"),
+        ];
+        let ranked = rank_match_candidates("Intro", "The xx", "xx", 127_200, candidates);
+        assert_eq!(ranked[0].1.id, "ytmusic:target");
+    }
 
     #[test]
     fn pick_audio_url_prefers_m4a_audio() {

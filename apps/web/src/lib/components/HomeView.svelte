@@ -230,7 +230,7 @@
     <button class="brand-btn" aria-label="Scroll to top" onclick={scrollTop}>
       <img class="brand-logo" src="/cherub.png" alt="" draggable="false" />
       <span class="brand-copy">
-        <span class="brand-title">Divine</span>
+        <span class="brand-title dot-display">Divine</span>
         <span class="brand-sub">{greeting}</span>
       </span>
     </button>

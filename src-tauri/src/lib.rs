@@ -9,6 +9,7 @@ use tauri::Manager;
 
 mod commands;
 mod profile;
+mod provider_login;
 mod stream_proxy;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -45,12 +46,15 @@ pub fn run() {
             commands::get_auth_status,
             commands::complete_google_login,
             commands::complete_spotify_login,
+            provider_login::open_provider_login,
+            provider_login::poll_provider_login,
             commands::logout,
             commands::play_track,
             commands::pause_track,
             commands::resume_track,
             commands::stop_track,
             commands::get_playback_state,
+            commands::proxy_image_url,
             commands::set_volume,
             commands::seek,
             commands::fetch_lyrics,
@@ -62,6 +66,8 @@ pub fn run() {
             commands::browse,
             commands::get_playlist_tracks,
             commands::import_playlist,
+            commands::update_playlist_details,
+            commands::delete_playlist,
             commands::get_artists,
             commands::get_albums,
             commands::get_recent_tracks,

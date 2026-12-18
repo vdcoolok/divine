@@ -18,7 +18,7 @@ const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_HEADERS: usize = 64;
 const BUFFER_SIZE: usize = 32 * 1024;
 const STREAM_CHUNK: u64 = 1_000_000;
-const MAX_ENTRIES: usize = 256;
+const MAX_ENTRIES: usize = 1024;
 const CORS_HEADERS: &str = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, HEAD, OPTIONS\r\nAccess-Control-Allow-Headers: Range, Content-Type\r\nAccess-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges, Content-Type\r\n";
 const FALLBACK_UA: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
 
@@ -32,7 +32,7 @@ struct StreamEntry {
 #[derive(Clone)]
 pub struct StreamProxy {
     base: String,
-    entries: Arc<Mutex<HashMap<String, StreamEntry>>>,
+    entries: Arc<Mutex<HashMap<String, (StreamEntry, u64)>>>,
     counter: Arc<AtomicU64>,
 }
 
@@ -41,7 +41,7 @@ impl StreamProxy {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind stream proxy listener");
         let addr = listener.local_addr().expect("stream proxy address");
         let base = format!("http://127.0.0.1:{}", addr.port());
-        let entries: Arc<Mutex<HashMap<String, StreamEntry>>> =
+        let entries: Arc<Mutex<HashMap<String, (StreamEntry, u64)>>> =
             Arc::new(Mutex::new(HashMap::new()));
         let client = reqwest::blocking::Client::builder()
             .connect_timeout(Duration::from_secs(15))
@@ -85,15 +85,24 @@ impl StreamProxy {
         {
             let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
             if map.len() >= MAX_ENTRIES {
-                map.clear();
+                if let Some(oldest) = map
+                    .iter()
+                    .min_by_key(|(_, (_, order))| *order)
+                    .map(|(key, _)| key.clone())
+                {
+                    map.remove(&oldest);
+                }
             }
             map.insert(
                 token.clone(),
-                StreamEntry {
-                    url: url.to_string(),
-                    user_agent: user_agent.map(|s| s.to_string()),
-                    referer: referer.map(|s| s.to_string()),
-                },
+                (
+                    StreamEntry {
+                        url: url.to_string(),
+                        user_agent: user_agent.map(|s| s.to_string()),
+                        referer: referer.map(|s| s.to_string()),
+                    },
+                    seq,
+                ),
             );
         }
         format!("{}/stream/{}", self.base, token)
@@ -102,7 +111,7 @@ impl StreamProxy {
 
 fn handle_connection(
     stream: TcpStream,
-    entries: Arc<Mutex<HashMap<String, StreamEntry>>>,
+    entries: Arc<Mutex<HashMap<String, (StreamEntry, u64)>>>,
     client: reqwest::blocking::Client,
 ) -> std::io::Result<()> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
@@ -154,7 +163,7 @@ fn handle_connection(
     let token = token.trim_end_matches('/');
     let entry = {
         let map = entries.lock().unwrap_or_else(|e| e.into_inner());
-        map.get(token).cloned()
+        map.get(token).map(|(entry, _)| entry.clone())
     };
     let Some(entry) = entry else {
         write_empty(&mut writer, 404, "Not Found")?;

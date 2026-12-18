@@ -86,6 +86,15 @@ pub struct DayDetail {
     pub events: Vec<DayEvent>,
 }
 
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct PlaylistEdit {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub thumbnail: Option<String>,
+    pub archived: bool,
+    pub deleted: bool,
+}
+
 #[derive(Clone)]
 pub struct Database {
     conn: Arc<Mutex<Connection>>,
@@ -172,6 +181,20 @@ impl Database {
                 track_id TEXT PRIMARY KEY,
                 liked_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS playlist_edits (
+                playlist_id TEXT PRIMARY KEY,
+                name TEXT,
+                description TEXT,
+                thumbnail TEXT,
+                archived INTEGER NOT NULL DEFAULT 0,
+                deleted INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS stream_matches (
+                source_id TEXT PRIMARY KEY,
+                target_id TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
             DROP TABLE IF EXISTS track_search;
             CREATE VIRTUAL TABLE track_search USING fts5(
                 track_id UNINDEXED, title, artist, album
@@ -214,6 +237,26 @@ impl Database {
         conn.execute(
             "INSERT INTO track_search (track_id, title, artist, album) VALUES (?1, ?2, ?3, ?4)",
             params![track.id, track.title, track.artist, track.album],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_stream_match(&self, source_id: &str) -> rusqlite::Result<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT target_id FROM stream_matches WHERE source_id = ?1",
+            params![source_id],
+            |row| row.get(0),
+        )
+        .optional()
+    }
+
+    pub fn set_stream_match(&self, source_id: &str, target_id: &str) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO stream_matches (source_id, target_id, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(source_id) DO UPDATE SET target_id = excluded.target_id, updated_at = excluded.updated_at",
+            params![source_id, target_id, crate::models::now().to_rfc3339()],
         )?;
         Ok(())
     }
@@ -380,6 +423,80 @@ impl Database {
             },
         )
         .optional()
+    }
+
+    pub fn get_playlist_edit(&self, id: &str) -> rusqlite::Result<Option<PlaylistEdit>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT name, description, thumbnail, archived, deleted FROM playlist_edits WHERE playlist_id = ?1",
+            params![id],
+            |row| {
+                Ok(PlaylistEdit {
+                    name: row.get(0)?,
+                    description: row.get(1)?,
+                    thumbnail: row.get(2)?,
+                    archived: row.get::<_, i64>(3)? != 0,
+                    deleted: row.get::<_, i64>(4)? != 0,
+                })
+            },
+        )
+        .optional()
+    }
+
+    pub fn upsert_playlist_edit(&self, id: &str, edit: &PlaylistEdit) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO playlist_edits (playlist_id, name, description, thumbnail, archived, deleted, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, datetime('now'))
+             ON CONFLICT(playlist_id) DO UPDATE SET
+                name = excluded.name,
+                description = excluded.description,
+                thumbnail = excluded.thumbnail,
+                archived = excluded.archived,
+                deleted = excluded.deleted,
+                updated_at = excluded.updated_at",
+            params![
+                id,
+                edit.name,
+                edit.description,
+                edit.thumbnail,
+                if edit.archived { 1 } else { 0 },
+                if edit.deleted { 1 } else { 0 },
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn apply_playlist_edit(&self, playlist: &mut Playlist) -> rusqlite::Result<()> {
+        if let Some(edit) = self.get_playlist_edit(&playlist.id)? {
+            if let Some(name) = edit.name {
+                if !name.trim().is_empty() {
+                    playlist.name = name;
+                }
+            }
+            if let Some(description) = edit.description {
+                playlist.description = if description.is_empty() { None } else { Some(description) };
+            }
+            if let Some(thumbnail) = edit.thumbnail {
+                playlist.thumbnail = if thumbnail.is_empty() { None } else { Some(thumbnail) };
+            }
+        }
+        Ok(())
+    }
+
+    pub fn is_playlist_deleted(&self, id: &str) -> bool {
+        self.get_playlist_edit(id)
+            .ok()
+            .flatten()
+            .map(|e| e.deleted)
+            .unwrap_or(false)
+    }
+
+    pub fn delete_playlist_local(&self, id: &str) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM playlist_tracks WHERE playlist_id = ?1", params![id])?;
+        conn.execute("DELETE FROM playlists WHERE id = ?1", params![id])?;
+        Ok(())
     }
 
     pub fn clear_playlists_by_source(&self, source: TrackSource) -> rusqlite::Result<()> {
