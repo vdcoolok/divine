@@ -1,0 +1,684 @@
+#!/usr/bin/env bash
+# Divine local release builder. Detects what the current host can build, runs
+# selected targets in parallel, caches Rust/Bun work, and collects artifacts
+# into dist/.
+set -Eeuo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$ROOT"
+
+DIST="$ROOT/dist"
+LOGDIR="$ROOT/.build-logs"
+TAURI_OVERRIDE="$LOGDIR/tauri-no-frontend.json"
+CARGO_TARGET="${CARGO_TARGET_DIR:-$ROOT/target}"
+ALL_TARGETS=(android linux ios macos windows)
+MENU_TARGETS=(android linux ios macos windows)
+REASON=""
+TARGET="${TARGET:-}"
+
+usage() {
+  cat <<'EOF'
+Usage: ./build.sh [targets...]
+
+Targets:
+  android   Android arm64 APK (debug-signed, sideloadable)
+  linux     Linux AppImage and .deb
+  ios       Unsigned iOS IPA for AltStore / Sideloadly (macOS host only)
+  macos     macOS .dmg (macOS host only)
+  windows   Windows NSIS installer (Windows host only)
+  all       Every target; unsupported targets are reported and skipped
+
+With no arguments, an interactive menu is shown. In a non-interactive shell,
+every target supported by the current host is built.
+
+Options:
+  --list        Show targets and host support, then exit
+  -j, --jobs N  Maximum concurrent target jobs (default: all selected)
+  --no-parallel Build targets sequentially
+  -h, --help    Show this help
+
+Artifacts are written to dist/. Per-target logs are written to .build-logs/.
+EOF
+}
+
+host_os() {
+  case "$(uname -s)" in
+    Linux*) echo "linux" ;;
+    Darwin*) echo "macos" ;;
+    MINGW*|MSYS*|CYGWIN*) echo "windows" ;;
+    *) uname -s | tr '[:upper:]' '[:lower:]' ;;
+  esac
+}
+
+find_sdkmanager() {
+  local sdk="$1"
+  if [ -n "$sdk" ] && [ -d "$sdk/cmdline-tools" ]; then
+    find "$sdk/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -1
+    return
+  fi
+  command -v sdkmanager 2>/dev/null || true
+}
+
+find_android_sdk() {
+  local candidate
+  for candidate in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" "$HOME/Android/sdk" "$HOME/Library/Android/sdk" "/usr/local/lib/android/sdk" "/opt/android-sdk"; do
+    if [ -n "$candidate" ] && [ -d "$candidate" ]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+find_ndk_bin() {
+  local ndk="$1"
+  if [ -d "$ndk/toolchains/llvm/prebuilt" ]; then
+    find "$ndk/toolchains/llvm/prebuilt" -maxdepth 1 -mindepth 1 -type d | head -1
+  fi
+}
+
+has_linux_deps() {
+  command -v pkg-config >/dev/null 2>&1 || return 1
+  pkg-config --exists webkit2gtk-4.1 gtk+-3.0 javascriptcoregtk-4.1 libsoup-3.0 alsa 2>/dev/null
+}
+
+host_supports() {
+  local target="$1"
+  local os
+  os="$(host_os)"
+  REASON=""
+  case "$target" in
+    android)
+      if [ "$os" != "linux" ] && [ "$os" != "macos" ]; then
+        REASON="requires a Linux or macOS host"
+        return 1
+      fi
+      for tool in bun cargo java; do
+        if ! command -v "$tool" >/dev/null 2>&1; then
+          REASON="missing $tool"
+          return 1
+        fi
+      done
+      local sdk
+      if ! sdk="$(find_android_sdk)"; then
+        REASON="Android SDK not found (set ANDROID_HOME); install cmdline-tools, platform-tools, NDK 27.1.12297006"
+        return 1
+      fi
+      local sdkmanager
+      sdkmanager="$(find_sdkmanager "$sdk")"
+      local missing=0
+      [ -d "$sdk/platforms/android-37.0" ] || missing=1
+      [ -d "$sdk/build-tools/37.0.0" ] || missing=1
+      [ -d "$sdk/ndk/27.1.12297006" ] || [ -n "${ANDROID_NDK_HOME:-}" ] || missing=1
+      [ -d "$sdk/platform-tools" ] || missing=1
+      if [ "$missing" = "1" ] && [ -z "$sdkmanager" ]; then
+        REASON="Android SDK packages missing and sdkmanager not found in $sdk"
+        return 1
+      fi
+      return 0
+      ;;
+    linux)
+      if [ "$os" != "linux" ]; then
+        REASON="requires a Linux host"
+        return 1
+      fi
+      for tool in bun cargo pkg-config; do
+        if ! command -v "$tool" >/dev/null 2>&1; then
+          REASON="missing $tool"
+          return 1
+        fi
+      done
+      if ! has_linux_deps; then
+        REASON="missing Tauri Linux libraries (install libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libssl-dev libxdo-dev patchelf)"
+        return 1
+      fi
+      return 0
+      ;;
+    ios)
+      if [ "$os" != "macos" ]; then
+        REASON="requires a macOS host with Xcode (build on a Mac and sideload the unsigned IPA with AltStore or Sideloadly)"
+        return 1
+      fi
+      for tool in bun cargo xcodebuild; do
+        if ! command -v "$tool" >/dev/null 2>&1; then
+          REASON="missing $tool"
+          return 1
+        fi
+      done
+      if ! command -v pod >/dev/null 2>&1 || ! command -v xcodegen >/dev/null 2>&1; then
+        if ! command -v brew >/dev/null 2>&1; then
+          REASON="missing CocoaPods/xcodegen and Homebrew is not available"
+          return 1
+        fi
+      fi
+      return 0
+      ;;
+    macos)
+      if [ "$os" != "macos" ]; then
+        REASON="requires a macOS host with Xcode"
+        return 1
+      fi
+      for tool in bun cargo xcodebuild; do
+        if ! command -v "$tool" >/dev/null 2>&1; then
+          REASON="missing $tool"
+          return 1
+        fi
+      done
+      return 0
+      ;;
+    windows)
+      if [ "$os" != "windows" ]; then
+        REASON="requires a Windows host with WebView2 and NSIS"
+        return 1
+      fi
+      for tool in bun cargo; do
+        if ! command -v "$tool" >/dev/null 2>&1; then
+          REASON="missing $tool"
+          return 1
+        fi
+      done
+      return 0
+      ;;
+    *)
+      REASON="unknown target"
+      return 1
+      ;;
+  esac
+}
+
+ensure_tauri_cli() {
+  if cargo tauri --version >/dev/null 2>&1; then
+    return 0
+  fi
+  echo "Installing Tauri CLI (cargo-tauri ^2)…"
+  cargo install tauri-cli --version "^2" --locked
+}
+
+prepare_frontend() {
+  ensure_tauri_cli
+  local web="$ROOT/apps/web"
+  if [ ! -d "$web/node_modules" ] || [ "$web/bun.lock" -nt "$web/node_modules/.bin/vite" ]; then
+    (cd "$web" && bun install --frozen-lockfile)
+  fi
+  (cd "$web" && bun run build)
+  mkdir -p "$LOGDIR" "$DIST"
+  printf '{"build":{"beforeBuildCommand":""}}\n' > "$TAURI_OVERRIDE"
+}
+
+prepare_android_sdk() {
+  local sdk="$1"
+  local sdkmanager
+  sdkmanager="$(find_sdkmanager "$sdk")"
+  local missing=0
+  [ -d "$sdk/platforms/android-37.0" ] || missing=1
+  [ -d "$sdk/build-tools/37.0.0" ] || missing=1
+  [ -d "$sdk/ndk/27.1.12297006" ] || [ -n "${ANDROID_NDK_HOME:-}" ] || missing=1
+  [ -d "$sdk/platform-tools" ] || missing=1
+  if [ "$missing" = "1" ]; then
+    if [ -z "$sdkmanager" ]; then
+      echo "Android SDK packages missing and sdkmanager not found in $sdk" >&2
+      return 1
+    fi
+    echo "Installing Android SDK packages…"
+    yes | "$sdkmanager" --licenses >/dev/null 2>&1 || true
+    "$sdkmanager" --install "platforms;android-37.0" "build-tools;37.0.0" "ndk;27.1.12297006" "platform-tools"
+  fi
+}
+
+ensure_rust_target() {
+  local triple="$1"
+  if command -v rustup >/dev/null 2>&1; then
+    if ! rustup target list --installed 2>/dev/null | grep -qx "$triple"; then
+      rustup target add "$triple"
+    fi
+  fi
+}
+
+mark_modified_time_older_than_target() {
+  # Touch helper kept for shells without -nt? All supported bash versions have -nt.
+  true
+}
+
+build_android() {
+  local sdk ndk
+  sdk="$(find_android_sdk)"
+  export ANDROID_HOME="$sdk"
+  export ANDROID_SDK_ROOT="$sdk"
+  prepare_android_sdk "$sdk"
+  ndk="${ANDROID_NDK_HOME:-$sdk/ndk/27.1.12297006}"
+  if [ ! -d "$ndk" ]; then
+    ndk="$sdk/ndk/27.1.12297006"
+  fi
+  export ANDROID_NDK_HOME="$ndk"
+  export NDK_HOME="$ndk"
+  ensure_rust_target "aarch64-linux-android"
+
+  local gen="$ROOT/src-tauri/gen/android"
+  if [ ! -d "$gen" ]; then
+    (cd "$ROOT" && cargo tauri android init --ci --skip-targets-install)
+  fi
+  mkdir -p "$gen/app/src/main/java/com/divine/music" "$gen/app/src/main/res/xml"
+  cp "$ROOT/src-tauri/android/MainActivity.kt" "$gen/app/src/main/java/com/divine/music/MainActivity.kt"
+  cp "$ROOT/src-tauri/android/res/xml/network_security_config.xml" "$gen/app/src/main/res/xml/network_security_config.xml"
+  python3 - "$gen/app/src/main/AndroidManifest.xml" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+manifest = Path(sys.argv[1])
+text = manifest.read_text()
+text = re.sub(r'android:usesCleartextTraffic="[^"]*"', 'android:usesCleartextTraffic="true"', text)
+if "android:networkSecurityConfig" not in text:
+    text = re.sub(
+        r"<application\b",
+        '<application\n        android:networkSecurityConfig="@xml/network_security_config"',
+        text,
+        count=1,
+    )
+manifest.write_text(text)
+PY
+  local icon_tmp="$LOGDIR/divine-icon.png"
+  mkdir -p "$LOGDIR"
+  cp "$ROOT/src-tauri/icons/icon.png" "$icon_tmp"
+  (cd "$ROOT" && cargo tauri icon "$icon_tmp")
+
+  local toolchain
+  toolchain="$(find_ndk_bin "$ndk")"
+  if [ -z "$toolchain" ]; then
+    echo "Android NDK LLVM toolchain not found under $ndk" >&2
+    return 1
+  fi
+  export PATH="$toolchain/bin:$PATH"
+  export CC_aarch64_linux_android=aarch64-linux-android26-clang
+  export CXX_aarch64_linux_android=aarch64-linux-android26-clang++
+  export AR_aarch64_linux_android=llvm-ar
+  export RANLIB_aarch64_linux_android=llvm-ranlib
+  export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=aarch64-linux-android26-clang
+  local sysroot_lib="$toolchain/sysroot/usr/lib/aarch64-linux-android/26"
+  export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-L$sysroot_lib"
+  export CARGO_TARGET_DIR="$CARGO_TARGET"
+
+  (cd "$ROOT" && cargo tauri android build --target aarch64 --apk --ci --config "$TAURI_OVERRIDE")
+
+  local apk
+  apk="$(find "$ROOT/src-tauri/gen/android/app/build/outputs/apk" -name '*-unsigned.apk' -type f | head -1)"
+  if [ -z "$apk" ]; then
+    apk="$(find "$ROOT/src-tauri/gen/android/app/build/outputs/apk" -name '*.apk' -type f | grep -v -- '-unsigned' | head -1 || true)"
+  fi
+  if [ -z "$apk" ]; then
+    echo "No Android APK produced" >&2
+    return 1
+  fi
+  local bt
+  bt="$(ls -d "$sdk"/build-tools/* 2>/dev/null | sort -V | tail -1)"
+  if [ -z "$bt" ]; then
+    echo "Android build-tools not found in $sdk/build-tools" >&2
+    return 1
+  fi
+  local keystore="$HOME/.android/debug.keystore"
+  mkdir -p "$HOME/.android"
+  if [ ! -f "$keystore" ]; then
+    keytool -genkeypair \
+      -keystore "$keystore" \
+      -storepass android \
+      -alias androiddebugkey \
+      -keypass android \
+      -dname "CN=Android Debug,O=Android,C=US" \
+      -keyalg RSA \
+      -keysize 2048 \
+      -validity 10000 >/dev/null 2>&1
+  fi
+  mkdir -p "$DIST"
+  "$bt/zipalign" -f -p 4 "$apk" "$LOGDIR/divine-aligned.apk"
+  "$bt/apksigner" sign \
+    --ks "$keystore" \
+    --ks-pass pass:android \
+    --key-pass pass:android \
+    --out "$DIST/divine-android.apk" \
+    "$LOGDIR/divine-aligned.apk"
+  ls -lh "$DIST/divine-android.apk"
+}
+
+build_linux() {
+  export CARGO_TARGET_DIR="$CARGO_TARGET"
+  (cd "$ROOT" && cargo tauri build --bundles appimage,deb --config "$TAURI_OVERRIDE")
+  mkdir -p "$DIST"
+  local found=0
+  for f in "$CARGO_TARGET"/release/bundle/appimage/*.AppImage "$CARGO_TARGET"/release/bundle/deb/*.deb; do
+    if [ -f "$f" ]; then
+      cp "$f" "$DIST/"
+      found=1
+    fi
+  done
+  if [ "$found" = "0" ]; then
+    echo "No Linux bundles produced under $CARGO_TARGET/release/bundle" >&2
+    return 1
+  fi
+  ls -lh "$DIST"/*.AppImage "$DIST"/*.deb 2>/dev/null || true
+}
+
+build_ios() {
+  if ! command -v pod >/dev/null 2>&1; then
+    HOMEBREW_NO_AUTO_UPDATE=1 brew install cocoapods
+  fi
+  if ! command -v xcodegen >/dev/null 2>&1; then
+    HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+  fi
+  ensure_rust_target "aarch64-apple-ios"
+  local gen="$ROOT/src-tauri/gen/apple"
+  if [ ! -d "$gen" ]; then
+    (cd "$ROOT" && cargo tauri ios init --ci --skip-targets-install)
+  fi
+  export CARGO_TARGET_DIR="$CARGO_TARGET"
+  (cd "$ROOT" && cargo tauri ios build --ci --no-sign --target aarch64 --config "$TAURI_OVERRIDE")
+  local ipa
+  ipa="$(find "$gen" -name '*.ipa' -type f | head -1)"
+  if [ -z "$ipa" ]; then
+    echo "No iOS IPA produced under $gen" >&2
+    return 1
+  fi
+  mkdir -p "$DIST"
+  cp "$ipa" "$DIST/Divine-unsigned.ipa"
+  ls -lh "$DIST/Divine-unsigned.ipa"
+}
+
+build_macos() {
+  export CARGO_TARGET_DIR="$CARGO_TARGET"
+  (cd "$ROOT" && cargo tauri build --bundles dmg --config "$TAURI_OVERRIDE")
+  mkdir -p "$DIST"
+  local found=0
+  for f in "$CARGO_TARGET"/release/bundle/dmg/*.dmg; do
+    if [ -f "$f" ]; then
+      cp "$f" "$DIST/"
+      found=1
+    fi
+  done
+  if [ "$found" = "0" ]; then
+    echo "No macOS DMG produced under $CARGO_TARGET/release/bundle/dmg" >&2
+    return 1
+  fi
+  ls -lh "$DIST"/*.dmg
+}
+
+build_windows() {
+  export CARGO_TARGET_DIR="$CARGO_TARGET"
+  (cd "$ROOT" && cargo tauri build --bundles nsis --config "$TAURI_OVERRIDE")
+  mkdir -p "$DIST"
+  local found=0
+  for f in "$CARGO_TARGET"/release/bundle/nsis/*.exe; do
+    if [ -f "$f" ]; then
+      cp "$f" "$DIST/"
+      found=1
+    fi
+  done
+  if [ "$found" = "0" ]; then
+    echo "No Windows installer produced under $CARGO_TARGET/release/bundle/nsis" >&2
+    return 1
+  fi
+  ls -lh "$DIST"/*.exe
+}
+
+run_target() {
+  local target="$1"
+  case "$target" in
+    android) build_android ;;
+    linux) build_linux ;;
+    ios) build_ios ;;
+    macos) build_macos ;;
+    windows) build_windows ;;
+    *) echo "Unknown target: $target" >&2; return 1 ;;
+  esac
+}
+
+target_number_to_name() {
+  case "$1" in
+    1) echo android ;;
+    2) echo linux ;;
+    3) echo ios ;;
+    4) echo macos ;;
+    5) echo windows ;;
+    *) echo "" ;;
+  esac
+}
+
+show_targets() {
+  local i=1
+  for t in "${MENU_TARGETS[@]}"; do
+    if host_supports "$t"; then
+      printf '  %d) %-8s ready\n' "$i" "$t"
+    else
+      printf '  %d) %-8s unavailable (%s)\n' "$i" "$t" "$REASON"
+    fi
+    i=$((i + 1))
+  done
+}
+
+SELECTED=()
+SEEN_ARGS=0
+JOBS=""
+NO_PARALLEL=0
+
+add_target() {
+  local t="$1"
+  local existing
+  for existing in "${SELECTED[@]:-}"; do
+    [ "$existing" = "$t" ] && return 0
+  done
+  SELECTED+=("$t")
+}
+
+parse_token() {
+  local raw="$1"
+  local token
+  token="$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]' | xargs)"
+  [ -z "$token" ] && return 0
+  case "$token" in
+    all)
+      for t in "${ALL_TARGETS[@]}"; do add_target "$t"; done
+      ;;
+    android|linux|ios|macos|windows)
+      add_target "$token"
+      ;;
+    1|2|3|4|5)
+      add_target "$(target_number_to_name "$token")"
+      ;;
+    *)
+      echo "Unknown target: $raw" >&2
+      exit 2
+      ;;
+  esac
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --list)
+      show_targets
+      exit 0
+      ;;
+    -j|--jobs)
+      shift
+      if [ "$#" -eq 0 ]; then
+        echo "Missing value for --jobs" >&2
+        exit 2
+      fi
+      JOBS="$1"
+      ;;
+    --jobs=*)
+      JOBS="${1#*=}"
+      ;;
+    --no-parallel)
+      NO_PARALLEL=1
+      ;;
+    --*)
+      echo "Unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+    *)
+      SEEN_ARGS=1
+      local_ifs="$IFS"
+      IFS=','
+      for part in $1; do
+        IFS="$local_ifs"
+        parse_token "$part"
+      done
+      IFS="$local_ifs"
+      ;;
+  esac
+  shift
+done
+
+if [ "$SEEN_ARGS" = "0" ] && [ "${#SELECTED[@]}" -eq 0 ]; then
+  if [ -t 0 ]; then
+    echo "Divine local build - choose targets:"
+    show_targets
+    printf 'Select targets (e.g. 1,2 or "all"; Enter = all ready): '
+    read -r selection || selection=""
+    if [ -z "$selection" ]; then
+      for t in "${MENU_TARGETS[@]}"; do
+        if host_supports "$t"; then add_target "$t"; fi
+      done
+    else
+      old_ifs="$IFS"
+      IFS=', '
+      for part in $selection; do
+        IFS="$old_ifs"
+        if [ "$part" = "all" ]; then
+          for t in "${ALL_TARGETS[@]}"; do add_target "$t"; done
+        else
+          parse_token "$part"
+        fi
+      done
+      IFS="$old_ifs"
+    fi
+  else
+    for t in "${MENU_TARGETS[@]}"; do
+      if host_supports "$t"; then add_target "$t"; fi
+    done
+  fi
+fi
+
+if [ "${#SELECTED[@]}" -eq 0 ]; then
+  echo "No targets selected." >&2
+  exit 2
+fi
+
+mkdir -p "$LOGDIR" "$DIST"
+
+READY=()
+SKIPPED=()
+for t in "${SELECTED[@]}"; do
+  if host_supports "$t"; then
+    READY+=("$t")
+  else
+    SKIPPED+=("$t")
+    printf '[skip] %-8s %s\n' "$t" "$REASON"
+  fi
+done
+
+if [ "${#READY[@]}" -eq 0 ]; then
+  echo "None of the selected targets can build on this host." >&2
+  exit 1
+fi
+
+echo "Preparing frontend once for ${READY[*]}…"
+if ! prepare_frontend > "$LOGDIR/frontend.log" 2>&1; then
+  echo "[fail] frontend build (see $LOGDIR/frontend.log)" >&2
+  tail -n 60 "$LOGDIR/frontend.log" >&2
+  exit 1
+fi
+echo "[ok]   frontend"
+
+declare -A PIDS=()
+declare -A LOGS=()
+declare -A STATUS=()
+
+start_target() {
+  local t="$1"
+  local log="$LOGDIR/$t.log"
+  LOGS["$t"]="$log"
+  : > "$log"
+  ( set -o pipefail; run_target "$t" ) > "$log" 2>&1 &
+  PIDS["$t"]=$!
+}
+
+if [ "$NO_PARALLEL" = "1" ] || [ "${#READY[@]}" -eq 1 ]; then
+  for t in "${READY[@]}"; do
+    echo "Building $t…"
+    start_target "$t"
+    if wait "${PIDS[$t]}"; then
+      STATUS["$t"]=0
+      echo "[ok]   $t"
+    else
+      STATUS["$t"]=1
+      echo "[fail] $t (see ${LOGS[$t]})"
+      tail -n 50 "${LOGS[$t]}"
+    fi
+  done
+else
+  echo "Building ${READY[*]} in parallel…"
+  for t in "${READY[@]}"; do
+    start_target "$t"
+  done
+  if [ -n "$JOBS" ]; then
+    # Wait for jobs in batches of $JOBS.
+    index=0
+    for t in "${READY[@]}"; do
+      index=$((index + 1))
+      if [ $((index % JOBS)) -eq 0 ]; then
+        for u in "${READY[@]:$((index - JOBS)):$JOBS}"; do
+          if wait "${PIDS[$u]}"; then STATUS["$u"]=0; else STATUS["$u"]=1; fi
+        done
+      fi
+    done
+    remainder=$((index % JOBS))
+    if [ "$remainder" -ne 0 ]; then
+      for u in "${READY[@]:$((index - remainder)):$remainder}"; do
+        if wait "${PIDS[$u]}"; then STATUS["$u"]=0; else STATUS["$u"]=1; fi
+      done
+    fi
+  else
+    for t in "${READY[@]}"; do
+      if wait "${PIDS[$t]}"; then
+        STATUS["$t"]=0
+      else
+        STATUS["$t"]=1
+      fi
+    done
+  fi
+  for t in "${READY[@]}"; do
+    if [ "${STATUS[$t]}" = "0" ]; then
+      echo "[ok]   $t"
+    else
+      echo "[fail] $t (see ${LOGS[$t]})"
+      tail -n 50 "${LOGS[$t]}"
+    fi
+  done
+fi
+
+echo
+echo "Build summary:"
+FAILED=0
+for t in "${READY[@]}"; do
+  if [ "${STATUS[$t]}" = "0" ]; then
+    printf '  %-8s ok\t%s\n' "$t" "${LOGS[$t]}"
+  else
+    printf '  %-8s failed\t%s\n' "$t" "${LOGS[$t]}"
+    FAILED=1
+  fi
+done
+for t in "${SKIPPED[@]}"; do
+  printf '  %-8s skipped\n' "$t"
+done
+
+if [ -d "$DIST" ]; then
+  echo
+  echo "Artifacts in dist/:"
+  ls -lh "$DIST" | sed '1d' || true
+fi
+
+exit "$FAILED"

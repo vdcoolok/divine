@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { appState, onStateChange, setRoute, toggleLikedTrackId } from "../state.ts";
+  import { appState, onStateChange, setRoute, toggleLikedTrackId, openArtist } from "../state.ts";
   import { getPlaylistTracksPage, getPlaylists, setLiked } from "../api.ts";
+  import { trackMenuAction } from "../trackMenu.svelte.ts";
   import type { DivineTrack, DivinePlaylist } from "../api.ts";
   import { playNow } from "../player.ts";
   import { openPlayer } from "../transition.ts";
@@ -244,6 +245,39 @@
     if (!originEl) openPlayer();
   }
 
+  function viewArtist(e: Event, track: DivineTrack) {
+    e.stopPropagation();
+    e.preventDefault();
+    openArtist(track.artist);
+  }
+
+  function handleRemoved(removed: DivineTrack) {
+    tracks = tracks.filter((t) => t.id !== removed.id);
+    cacheTracks(playlistId, tracks);
+    if (meta) {
+      meta = { ...meta, track_count: Math.max(0, (meta.track_count || 1) - 1) };
+      writePlaylistMeta(meta);
+    }
+    showToast("Removed from playlist");
+  }
+
+  function trackMenuOpts(track: DivineTrack, index: number) {
+    return {
+      track,
+      playlistId,
+      queue: tracks,
+      index,
+      source: {
+        playlistId,
+        total: meta?.track_count ?? tracks.length,
+        loaded: tracks.length,
+        hasMore: hasMore && tracks.length > 0,
+        loading: false,
+      },
+      onRemoved: handleRemoved,
+    };
+  }
+
   function toggleLike(track: DivineTrack) {
     const next = !likedIds.includes(track.id);
     toggleLikedTrackId(track.id, next);
@@ -335,6 +369,7 @@
         <button
           class="pl-row"
           class:active-track={activeTrackId === track.id}
+          use:trackMenuAction={() => trackMenuOpts(track, i)}
           aria-label={`Play ${track.title} by ${track.artist}`}
           onclick={(e) => playTrackItem(track, i, e.currentTarget.querySelector(".pl-art"))}
           style:--i={Math.min(i, 16)}
@@ -359,7 +394,15 @@
           </span>
           <span class="pl-track-info">
             <span class="pl-track-title">{track.title}</span>
-            <span class="pl-track-artist">{track.artist}{track.album ? ` · ${track.album}` : ""}</span>
+            <span class="pl-track-artist">
+              <span
+                class="artist-link"
+                role="link"
+                tabindex="0"
+                onclick={(e) => viewArtist(e, track)}
+                onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") viewArtist(e, track); }}
+              >{track.artist}</span>{track.album ? ` · ${track.album}` : ""}
+            </span>
           </span>
           <span class="pl-dur">{formatTime(track.duration_ms)}</span>
           <span class="pl-row-play" aria-hidden="true">
@@ -399,7 +442,11 @@
   {:else}
     <div class="land-tracks">
       {#each tracks as track, i (track.id + ":" + i)}
-        <div class="land-row" class:active-track={activeTrackId === track.id}>
+        <div
+          class="land-row"
+          class:active-track={activeTrackId === track.id}
+          use:trackMenuAction={() => trackMenuOpts(track, i)}
+        >
           <button
             class="land-row-main"
             aria-label={`Play ${track.title} by ${track.artist}`}
@@ -414,7 +461,15 @@
             </span>
             <span class="pl-track-info">
               <span class="pl-track-title">{track.title}</span>
-              <span class="pl-track-artist">{track.artist}</span>
+              <span class="pl-track-artist">
+                <span
+                  class="artist-link"
+                  role="link"
+                  tabindex="0"
+                  onclick={(e) => viewArtist(e, track)}
+                  onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") viewArtist(e, track); }}
+                >{track.artist}</span>
+              </span>
             </span>
           </button>
           <button
@@ -1081,6 +1136,18 @@
 
   .active-track .pl-track-title {
     color: #ffffff;
+  }
+
+  .artist-link {
+    cursor: pointer;
+    text-decoration: underline;
+    text-decoration-color: rgba(255, 255, 255, 0.22);
+    text-underline-offset: 2px;
+  }
+
+  .artist-link:hover {
+    color: #f2f2ee;
+    text-decoration-color: rgba(255, 255, 255, 0.65);
   }
 
   .pl-track-artist {

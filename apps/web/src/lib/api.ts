@@ -306,6 +306,42 @@ export function searchTracks(query: string, limit = 50): Promise<DivineTrack[]> 
   return invoke("search_tracks", { query, limit });
 }
 
+export interface BandMember {
+  name: string;
+  roles: string[];
+  years: string;
+  current: boolean;
+}
+
+export interface ArtistDetail {
+  artist: DivineArtist;
+  tracks: DivineTrack[];
+  albums: DivineAlbum[];
+  is_band: boolean;
+  members: BandMember[];
+}
+
+export interface AlbumDetail {
+  album: DivineAlbum;
+  tracks: DivineTrack[];
+}
+
+export function searchArtists(query: string, limit = 8): Promise<DivineArtist[]> {
+  return invoke("search_artists", { query, limit });
+}
+
+export function getArtistDetails(name: string, artistId?: string | null): Promise<ArtistDetail> {
+  return invoke("get_artist_details", { name, artistId: artistId || null });
+}
+
+export function getAlbumDetails(title: string, artist?: string | null): Promise<AlbumDetail> {
+  return invoke("get_album_details", { title, artist: artist || null });
+}
+
+export function removeTrackFromPlaylist(playlistId: string, trackId: string): Promise<void> {
+  return invoke("remove_track_from_playlist", { playlistId, trackId });
+}
+
 export function getLibrary(): Promise<DivineTrack[]> {
   return invoke("get_library");
 }

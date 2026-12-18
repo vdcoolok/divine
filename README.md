@@ -103,7 +103,7 @@ Divine is a focused player, and a few edges are still open:
 - **Spotify streams**: use Spotify preview URLs when available and fall back to a matched YouTube Music stream.
 - **Local files**: the provider crate reads local tracks from MP3, FLAC, OGG, WAV, M4A, and AAC files, but the app does not include a folder picker yet.
 - **Offline downloads**: download quality and auto-download settings exist in Storage, but downloading tracks for offline use is not implemented.
-- **Platform builds**: GitHub Actions workflows cover Linux, Windows, macOS, Android, and iOS. Android targets `aarch64`, and the iOS artifact is an unsigned IPA for sideloading and signing with your own Apple ID.
+- **Platform builds**: `./build.sh` builds Linux, Windows, macOS, Android, and iOS locally, running supported targets in parallel and collecting artifacts in `dist/`. Android targets `aarch64`, and the iOS artifact is an unsigned IPA for sideloading and signing with your own Apple ID.
 
 ## Get started
 
@@ -131,28 +131,31 @@ The Tauri CLI starts the Vite dev server from `apps/web` through the `beforeDevC
 
 ### Build for release
 
-Build the frontend, then compile the Rust binary with the custom protocol feature:
+Run the local release builder from the repository root:
+
+```bash
+./build.sh
+```
+
+With no arguments, `./build.sh` detects which targets the current host can build and shows a menu. Pass targets directly to skip the menu, or use `all` to build every supported target:
+
+```bash
+./build.sh android
+./build.sh android linux
+./build.sh all
+./build.sh --list
+```
+
+Supported targets build in parallel, with per-target logs in `.build-logs/` and artifacts copied to `dist/`. Use `-j 1` or `--no-parallel` to run target builds sequentially. Cargo and Bun caches are reused between runs.
+
+Target support depends on the host: Linux builds on Linux, Windows builds on Windows, macOS builds on macOS, Android builds on Linux or macOS, and iOS builds on macOS with Xcode. iOS produces an unsigned IPA that AltStore, Sideloadly, or your own Apple ID signing can install.
+
+For a single manual build, compile the frontend and Rust binary directly:
 
 ```bash
 (cd apps/web && bun run build)
 cargo build --release -p divine --features tauri/custom-protocol
 ```
-
-For Android, initialize the project once and build the `aarch64` target:
-
-```bash
-cargo tauri android init
-cargo tauri android build --target aarch64
-```
-
-For iOS, initialize the Xcode project and export an unsigned IPA on macOS:
-
-```bash
-cargo tauri ios init
-cargo tauri ios build --no-sign --target aarch64
-```
-
-Sideloading tools such as AltStore and Sideloadly sign the IPA with your Apple ID during install.
 
 ### Use it
 
@@ -188,7 +191,7 @@ crates/divine-audio/           Playback state machine and queue metadata
 crates/divine-providers/       Spotify, YouTube Music, local files, lyrics, sync
 src-tauri/                     Tauri entrypoint, commands, login, stream proxy
 docs/screenshots/              Images used in this README
-.github/workflows/             Linux, Windows, macOS, Android, and iOS builds
+build.sh                       Local parallel builder for Linux, Windows, macOS, Android, and iOS
 ```
 
 ## License

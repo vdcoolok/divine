@@ -3,6 +3,7 @@
   import {
     getSettings, setSetting, resetSettings, getAuthStatus, logout,
     syncProviders, getSyncState, getStorageInfo, clearCache, startProviderSignIn,
+    getPlaylists, importPlaylist,
   } from "../api.ts";
   import type { DivineSettings, SyncState, StorageInfo } from "../api.ts";
   import {
@@ -64,6 +65,36 @@
   let authBusy = $state("");
   let authError = $state("");
   let loginError = $state(appState.loginError);
+
+  type SpotifyImportStatus = "idle" | "importing" | "done" | "error";
+  interface SpotifyImportItem {
+    id: string;
+    name: string;
+    track_count: number;
+    status: SpotifyImportStatus;
+    error: string;
+  }
+
+  let spotifyImportOpen = $state(false);
+  let spotifyImportItems = $state<SpotifyImportItem[]>([]);
+  let spotifySelected = $state<string[]>([]);
+  let spotifyImportLoading = $state(false);
+  let spotifyImportRunning = $state(false);
+  let spotifyImportError = $state("");
+  let spotifyImportFinished = $state(false);
+
+  const spotifyImportTotal = $derived(spotifySelected.length);
+  const spotifyImportCompleted = $derived(
+    spotifyImportItems.filter((item) => item.status === "done").length,
+  );
+  const spotifyImportPercent = $derived(
+    spotifyImportTotal > 0
+      ? Math.round((spotifyImportCompleted / spotifyImportTotal) * 100)
+      : 0,
+  );
+  const spotifyImportActive = $derived(
+    spotifyImportItems.find((item) => item.status === "importing") ?? null,
+  );
 
   let syncState = $state<SyncState | null>(null);
   let syncing = $state(false);
@@ -264,6 +295,18 @@
   });
 
   $effect(() => {
+    if (!spotifyImportOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeSpotifyImport();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  $effect(() => {
     prefs = readPreferences();
     return subscribePreferences((next) => {
       prefs = next;
@@ -272,12 +315,18 @@
 
   $effect(() => {
     let alive = true;
+    let wasSpotifyConnected = appState.spotifyConnected;
     const syncAuth = () => {
-      spotifyConnected = appState.spotifyConnected;
+      const nowConnected = appState.spotifyConnected;
+      spotifyConnected = nowConnected;
       youtubeMusicConnected = appState.youtubeMusicConnected;
       youtubeAccountName = appState.youtubeAccountName;
       spotifyAccountName = appState.spotifyAccountName;
       loginError = appState.loginError;
+      if (!wasSpotifyConnected && nowConnected) {
+        openSpotifyImport();
+      }
+      wasSpotifyConnected = nowConnected;
     };
     syncAuth();
     const off = onStateChange(syncAuth);
@@ -387,6 +436,99 @@
       authError = typeof e === "string" ? e : e?.message ?? "Could not start sign-in.";
     } finally {
       authBusy = "";
+    }
+  }
+
+  async function loadSpotifyPlaylists() {
+    spotifyImportLoading = true;
+    spotifyImportError = "";
+    spotifyImportFinished = false;
+    try {
+      const playlists = await getPlaylists();
+      const items = (playlists ?? [])
+        .filter((playlist) => playlist.source === "spotify")
+        .map((playlist) => ({
+          id: playlist.id,
+          name: playlist.name,
+          track_count: playlist.track_count ?? 0,
+          status: "idle" as SpotifyImportStatus,
+          error: "",
+        }));
+      spotifyImportItems = items;
+      spotifySelected = items.map((item) => item.id);
+      if (items.length === 0) {
+        spotifyImportError = "No Spotify playlists found on this account.";
+      }
+    } catch (e: any) {
+      spotifyImportItems = [];
+      spotifySelected = [];
+      spotifyImportError = typeof e === "string" ? e : e?.message ?? "Could not load Spotify playlists.";
+    } finally {
+      spotifyImportLoading = false;
+    }
+  }
+
+  function openSpotifyImport() {
+    if (spotifyImportRunning) return;
+    spotifyImportOpen = true;
+    spotifyImportFinished = false;
+    void loadSpotifyPlaylists();
+  }
+
+  function closeSpotifyImport() {
+    if (spotifyImportRunning) return;
+    spotifyImportOpen = false;
+  }
+
+  function toggleSpotifyPlaylist(id: string) {
+    if (spotifyImportRunning) return;
+    spotifySelected = spotifySelected.includes(id)
+      ? spotifySelected.filter((item) => item !== id)
+      : [...spotifySelected, id];
+  }
+
+  function toggleAllSpotifyPlaylists() {
+    if (spotifyImportRunning) return;
+    if (spotifySelected.length === spotifyImportItems.length) {
+      spotifySelected = [];
+    } else {
+      spotifySelected = spotifyImportItems.map((item) => item.id);
+    }
+  }
+
+  async function runSpotifyImport() {
+    if (spotifyImportRunning || spotifySelected.length === 0) return;
+    spotifyImportRunning = true;
+    spotifyImportFinished = false;
+    spotifyImportError = "";
+    const chosen = spotifyImportItems
+      .filter((item) => spotifySelected.includes(item.id))
+      .map((item) => item.id);
+    spotifyImportItems = spotifyImportItems.map((item) =>
+      chosen.includes(item.id)
+        ? { ...item, status: "idle" as SpotifyImportStatus, error: "" }
+        : item,
+    );
+    try {
+      for (const id of chosen) {
+        spotifyImportItems = spotifyImportItems.map((item) =>
+          item.id === id ? { ...item, status: "importing" as SpotifyImportStatus, error: "" } : item,
+        );
+        try {
+          await importPlaylist(id);
+          spotifyImportItems = spotifyImportItems.map((item) =>
+            item.id === id ? { ...item, status: "done" as SpotifyImportStatus } : item,
+          );
+        } catch (e: any) {
+          const message = typeof e === "string" ? e : e?.message ?? "Import failed.";
+          spotifyImportItems = spotifyImportItems.map((item) =>
+            item.id === id ? { ...item, status: "error" as SpotifyImportStatus, error: message } : item,
+          );
+        }
+      }
+      spotifyImportFinished = true;
+    } finally {
+      spotifyImportRunning = false;
     }
   }
 
@@ -1094,13 +1236,21 @@
                 </span>
               </div>
               {#if spotifyConnected}
-                <button
-                  class="pill-btn danger"
-                  disabled={authBusy === "spotify-out"}
-                  onclick={() => disconnect("spotify")}
-                >
-                  {authBusy === "spotify-out" ? "Working…" : "Disconnect"}
-                </button>
+                <div class="service-actions">
+                  <button
+                    class="pill-btn accent"
+                    onclick={openSpotifyImport}
+                  >
+                    Playlists
+                  </button>
+                  <button
+                    class="pill-btn danger"
+                    disabled={authBusy === "spotify-out"}
+                    onclick={() => disconnect("spotify")}
+                  >
+                    {authBusy === "spotify-out" ? "Working…" : "Disconnect"}
+                  </button>
+                </div>
               {:else}
                 <button
                   class="pill-btn accent"
@@ -1288,6 +1438,139 @@
     </div>
   {/key}
 
+  {#if spotifyImportOpen}
+    <div
+      class="spotify-import-backdrop"
+      role="presentation"
+      onclick={(e) => { if (e.target === e.currentTarget) closeSpotifyImport(); }}
+    >
+      <div class="spotify-import-sheet" role="dialog" aria-modal="true" aria-label="Choose Spotify playlists to import">
+        <div class="si-head">
+          <span class="si-icon" aria-hidden="true"><Icon name="spotify" size={22} /></span>
+          <div class="si-head-copy">
+            <span class="si-eyebrow">Spotify connected</span>
+            <h2>Choose playlists to import</h2>
+            <span class="si-sub">
+              {spotifyAccountName ? spotifyAccountName + " · " : ""}Pick what lands in your Divine library.
+            </span>
+          </div>
+          <button class="si-close" aria-label="Close" disabled={spotifyImportRunning} onclick={closeSpotifyImport}>
+            <Icon name="close" size={18} />
+          </button>
+        </div>
+
+        {#if spotifyImportRunning || (spotifyImportFinished && spotifyImportTotal > 0)}
+          <div class="si-progress">
+            <div class="si-progress-head">
+              <span class="si-progress-label">
+                {spotifyImportRunning
+                  ? spotifyImportActive
+                    ? `Importing ${spotifyImportActive.name}`
+                    : "Importing playlists"
+                  : "Import complete"}
+              </span>
+              <span class="si-progress-count">{spotifyImportCompleted}/{spotifyImportTotal}</span>
+            </div>
+            <div class="si-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={spotifyImportPercent}>
+              <span class="si-bar-fill" style="width:{spotifyImportPercent}%"></span>
+            </div>
+          </div>
+        {/if}
+
+        {#if spotifyImportLoading}
+          <div class="si-loading" aria-live="polite">
+            {#each Array(5) as _, i}
+              <div class="si-skeleton" style="animation-delay:{i * 60}ms">
+                <span class="si-sk-check"></span>
+                <span class="si-sk-copy"><i></i><b></b></span>
+              </div>
+            {/each}
+          </div>
+        {:else if spotifyImportError}
+          <div class="si-state">
+            <span>{spotifyImportError}</span>
+            <button class="pill-btn accent" onclick={() => loadSpotifyPlaylists()}>Try again</button>
+          </div>
+        {:else if spotifyImportItems.length === 0}
+          <div class="si-state">
+            <span>No playlists found on this Spotify account.</span>
+            <button class="pill-btn accent" onclick={() => loadSpotifyPlaylists()}>Refresh</button>
+          </div>
+        {:else}
+          <div class="si-toolbar">
+            <button class="si-select-all" onclick={toggleAllSpotifyPlaylists} disabled={spotifyImportRunning}>
+              {spotifySelected.length === spotifyImportItems.length ? "Deselect all" : "Select all"}
+            </button>
+            <span class="si-selected-count">{spotifySelected.length} selected</span>
+          </div>
+          <div class="si-list">
+            {#each spotifyImportItems as item, i (item.id)}
+              <button
+                class="si-item"
+                class:selected={spotifySelected.includes(item.id)}
+                class:done={item.status === "done"}
+                class:failed={item.status === "error"}
+                aria-pressed={spotifySelected.includes(item.id)}
+                disabled={spotifyImportRunning}
+                onclick={() => toggleSpotifyPlaylist(item.id)}
+                style="--i:{Math.min(i, 12)}"
+              >
+                <span class="si-check" aria-hidden="true">
+                  {#if item.status === "importing"}
+                    <span class="si-spinner"></span>
+                  {:else if item.status === "done"}
+                    <Icon name="checkmark" size={14} strokeWidth={2.6} />
+                  {:else if item.status === "error"}
+                    <Icon name="close" size={13} strokeWidth={2.6} />
+                  {:else if spotifySelected.includes(item.id)}
+                    <Icon name="check" size={14} strokeWidth={2.6} />
+                  {/if}
+                </span>
+                <span class="si-item-copy">
+                  <span class="si-item-name">{item.name}</span>
+                  <span class="si-item-sub">
+                    {item.status === "error"
+                      ? item.error || "Could not import this playlist."
+                      : `${item.track_count} ${item.track_count === 1 ? "track" : "tracks"}`}
+                  </span>
+                </span>
+                {#if item.status === "done"}
+                  <span class="si-badge done">Imported</span>
+                {:else if item.status === "error"}
+                  <span class="si-badge failed">Failed</span>
+                {:else if item.status === "importing"}
+                  <span class="si-badge">Importing</span>
+                {/if}
+              </button>
+            {/each}
+          </div>
+        {/if}
+
+        <div class="si-footer">
+          {#if spotifyImportFinished}
+            <span class="si-footer-note">
+              {spotifyImportCompleted} of {spotifyImportTotal} playlists imported.
+            </span>
+            <button class="pill-btn accent" onclick={closeSpotifyImport}>Done</button>
+          {:else}
+            <button class="pill-btn" disabled={spotifyImportRunning} onclick={closeSpotifyImport}>Skip</button>
+            <button
+              class="pill-btn accent"
+              disabled={spotifyImportLoading || spotifyImportRunning || spotifySelected.length === 0}
+              onclick={runSpotifyImport}
+            >
+              {spotifyImportRunning
+                ? `Importing ${spotifyImportCompleted}/${spotifyImportTotal}…`
+                : spotifySelected.length > 0
+                  ? `Import ${spotifySelected.length} ${spotifySelected.length === 1 ? "playlist" : "playlists"}`
+                  : "Import playlists"}
+            </button>
+          {/if}
+        </div>
+      </div>
+    </div>
+  {/if}
+
   {#if openDropdown}
     <button
       type="button"
@@ -1403,6 +1686,382 @@
       color: var(--text, #f2f2ee);
       background: rgba(255, 255, 255, 0.05);
     }
+  }
+
+  .service-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .spotify-import-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 1250;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    background: rgba(0, 0, 0, 0.6);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+  }
+
+  .spotify-import-sheet {
+    width: min(620px, 100%);
+    max-height: min(84vh, 720px);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 18px;
+    border-radius: 26px;
+    background: var(--surface, #1a1a1a);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    box-shadow: 0 30px 90px rgba(0, 0, 0, 0.6);
+    animation: rise 240ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+  }
+
+  .si-head {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+  }
+
+  .si-icon {
+    width: 44px;
+    height: 44px;
+    flex: 0 0 44px;
+    border-radius: 14px;
+    display: grid;
+    place-items: center;
+    background: rgba(30, 215, 96, 0.14);
+    color: #1ed760;
+  }
+
+  .si-head-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .si-eyebrow {
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 1.4px;
+    text-transform: uppercase;
+    color: var(--text-2, #8c8c87);
+  }
+
+  .si-head-copy h2 {
+    margin: 0;
+    font-size: 20px;
+    line-height: 1.15;
+    font-weight: 750;
+    letter-spacing: -0.01em;
+    color: var(--text, #f2f2ee);
+  }
+
+  .si-sub {
+    font-size: 12.5px;
+    color: var(--text-2, #8c8c87);
+    line-height: 1.35;
+  }
+
+  .si-close {
+    width: 36px;
+    height: 36px;
+    flex: 0 0 36px;
+    display: grid;
+    place-items: center;
+    border: none;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text, #f2f2ee);
+    cursor: pointer;
+  }
+
+  .si-close:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+
+  .si-progress {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+    border-radius: 14px;
+    background: rgba(255, 255, 255, 0.04);
+  }
+
+  .si-progress-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 12px;
+  }
+
+  .si-progress-label {
+    color: var(--text, #f2f2ee);
+    font-weight: 600;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .si-progress-count {
+    color: var(--text-2, #8c8c87);
+    font-variant-numeric: tabular-nums;
+    flex: 0 0 auto;
+  }
+
+  .si-bar {
+    height: 6px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+  }
+
+  .si-bar-fill {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: linear-gradient(90deg, #1ed760, #69f0a0);
+    transition: width 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .si-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 0 2px;
+  }
+
+  .si-select-all {
+    border: none;
+    background: none;
+    padding: 4px 2px;
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 650;
+    color: var(--text, #f2f2ee);
+    cursor: pointer;
+  }
+
+  .si-select-all:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  .si-selected-count {
+    font-size: 12px;
+    color: var(--text-2, #8c8c87);
+  }
+
+  .si-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    overflow-y: auto;
+    min-height: 80px;
+    padding: 2px;
+    margin: 0 -2px;
+  }
+
+  .si-item {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    padding: 10px 10px;
+    border: 1px solid transparent;
+    border-radius: 14px;
+    background: transparent;
+    color: var(--text, #f2f2ee);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    animation: rise 240ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+    animation-delay: calc(var(--i, 0) * 24ms);
+    transition: background 140ms ease, border-color 140ms ease;
+  }
+
+  .si-item:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.05);
+  }
+
+  .si-item.selected {
+    background: rgba(255, 255, 255, 0.055);
+  }
+
+  .si-item.done {
+    background: rgba(30, 215, 96, 0.07);
+  }
+
+  .si-item.failed {
+    background: rgba(255, 69, 58, 0.07);
+  }
+
+  .si-item:disabled {
+    cursor: default;
+  }
+
+  .si-check {
+    width: 24px;
+    height: 24px;
+    flex: 0 0 24px;
+    border-radius: 8px;
+    border: 1.5px solid rgba(255, 255, 255, 0.2);
+    display: grid;
+    place-items: center;
+    color: #121214;
+    background: transparent;
+    transition: background 140ms ease, border-color 140ms ease;
+  }
+
+  .si-item.selected .si-check {
+    background: #f2f2ee;
+    border-color: #f2f2ee;
+  }
+
+  .si-item.done .si-check {
+    background: #1ed760;
+    border-color: #1ed760;
+    color: #0b2414;
+  }
+
+  .si-item.failed .si-check {
+    background: #ff453a;
+    border-color: #ff453a;
+    color: #fff;
+  }
+
+  .si-item-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .si-item-name {
+    font-size: 13.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .si-item-sub {
+    font-size: 11.5px;
+    color: var(--text-2, #8c8c87);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .si-badge {
+    flex: 0 0 auto;
+    padding: 4px 9px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.3px;
+    color: var(--text-2, #c8c8c2);
+  }
+
+  .si-badge.done {
+    background: rgba(30, 215, 96, 0.16);
+    color: #7cf0a8;
+  }
+
+  .si-badge.failed {
+    background: rgba(255, 69, 58, 0.16);
+    color: #ff8a84;
+  }
+
+  .si-spinner {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    border: 2px solid rgba(255, 255, 255, 0.25);
+    border-top-color: #f2f2ee;
+    animation: si-spin 700ms linear infinite;
+  }
+
+  .si-loading {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .si-skeleton {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    padding: 11px 10px;
+    animation: rise 240ms ease both;
+  }
+
+  .si-sk-check {
+    width: 24px;
+    height: 24px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.07);
+  }
+
+  .si-sk-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    flex: 1;
+  }
+
+  .si-sk-copy i,
+  .si-sk-copy b {
+    display: block;
+    height: 10px;
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.07);
+  }
+
+  .si-sk-copy i { width: 42%; }
+  .si-sk-copy b { width: 22%; opacity: 0.7; }
+
+  .si-state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    padding: 34px 12px;
+    text-align: center;
+    font-size: 13px;
+    color: var(--text-2, #8c8c87);
+  }
+
+  .si-footer {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    padding-top: 2px;
+  }
+
+  .si-footer-note {
+    flex: 1;
+    font-size: 12.5px;
+    color: var(--text-2, #8c8c87);
+  }
+
+  @keyframes si-spin {
+    to { transform: rotate(360deg); }
   }
 
   .settings-panel {
@@ -1922,6 +2581,13 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
+    .si-spinner,
+    .si-item,
+    .si-skeleton,
+    .spotify-import-sheet {
+      animation: none;
+    }
+
     .dropdown-panel {
       animation: none;
     }
@@ -1944,6 +2610,22 @@
   }
 
   @media (max-width: 520px) {
+    .spotify-import-backdrop {
+      align-items: flex-end;
+      padding: 10px;
+      padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+    }
+
+    .spotify-import-sheet {
+      max-height: 86vh;
+      border-radius: 22px;
+      padding: 16px 14px;
+    }
+
+    .si-head-copy h2 {
+      font-size: 18px;
+    }
+
     .segmented {
       width: 100%;
     }

@@ -5,7 +5,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import {
-    appState, onStateChange,
+    appState, onStateChange, openArtist,
     toggleLikedTrackId, setQueue,
     selectQueueIndex, setShuffle, cycleRepeat as cycleRepeatState,
     nextQueueIndex, removeQueueIndex, moveQueueIndex, clearUpNext,
@@ -2044,14 +2044,14 @@
       </div>
       <div class="land-top">
         <div class="land-info" aria-hidden={!showLyrics}>
-          <div class="info-artist">{currentTrack?.artist ?? "No track playing"}</div>
+          <button type="button" class="info-artist artist-link-btn" disabled={!currentTrack} onclick={() => { if (currentTrack) openArtist(currentTrack.artist); }}>{currentTrack?.artist ?? "No track playing"}</button>
           <div class="info-title small">{currentTrack?.title ?? "Select a track"}</div>
         </div>
         <div class="icons-row">{@render iconButtons()}</div>
       </div>
       <div class="land-center">
         <div class="land-big" aria-hidden={showLyrics}>
-          <div class="big-artist">{currentTrack?.artist ?? "No track playing"}</div>
+          <button type="button" class="big-artist artist-link-btn" disabled={!currentTrack} tabindex={showLyrics ? -1 : 0} onclick={() => { if (currentTrack) openArtist(currentTrack.artist); }}>{currentTrack?.artist ?? "No track playing"}</button>
           <div class="big-title">{currentTrack?.title ?? "Select a track"}</div>
         </div>
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
@@ -2115,7 +2115,7 @@
       class="info"
       style="left:{64 + insetLeft}px; right:{64 + insetRight}px; bottom:{geo.ctlBottom + 68 + 12 + PILL + 16}px"
     >
-      <div class="info-artist">{currentTrack?.artist ?? "No track playing"}</div>
+      <button type="button" class="info-artist artist-link-btn" disabled={!currentTrack} onclick={() => { if (currentTrack) openArtist(currentTrack.artist); }}>{currentTrack?.artist ?? "No track playing"}</button>
       <div class="info-title">{currentTrack?.title ?? "Select a track"}</div>
     </div>
 
@@ -2947,6 +2947,31 @@
     text-align: center;
     pointer-events: none;
     animation: fadeUp 420ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) 140ms both;
+  }
+
+  .artist-link-btn {
+    display: block;
+    max-width: 100%;
+    border: none;
+    background: none;
+    padding: 0;
+    margin: 0;
+    font: inherit;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+    pointer-events: auto;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .artist-link-btn:hover:not(:disabled) {
+    color: #fff;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .artist-link-btn:disabled {
+    cursor: default;
   }
 
   .info-artist {

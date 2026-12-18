@@ -9,6 +9,8 @@
   import LibraryView from "./lib/components/LibraryView.svelte";
   import SearchView from "./lib/components/SearchView.svelte";
   import PlaylistView from "./lib/components/PlaylistView.svelte";
+  import ArtistView from "./lib/components/ArtistView.svelte";
+  import TrackContextMenu from "./lib/components/TrackContextMenu.svelte";
   import PlayerView from "./lib/components/PlayerView.svelte";
   import SettingsView from "./lib/components/SettingsView.svelte";
   import LoginView from "./lib/components/LoginView.svelte";
@@ -25,6 +27,9 @@
 
   const playlistId = $derived(
     route.startsWith("/playlist/") ? decodeURIComponent(route.slice("/playlist/".length)) : "",
+  );
+  const artistName = $derived(
+    route.startsWith("/artist/") ? route.slice("/artist/".length).split("?")[0] : "",
   );
 
   $effect(() => {
@@ -227,6 +232,8 @@
       <SearchView />
     {:else if route === "/library"}
       <LibraryView />
+    {:else if artistName}
+      <ArtistView {artistName} />
     {:else if playlistId}
       <PlaylistView {playlistId} />
     {:else if route === "/player"}
@@ -256,6 +263,7 @@
 
   {#if route !== "/login"}
     <Dock {route} />
+    <TrackContextMenu />
   {/if}
   {/if}
 </div>

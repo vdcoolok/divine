@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { appState, onStateChange, setRoute } from "../state.ts";
+  import { appState, onStateChange, setRoute, openArtist } from "../state.ts";
+  import { trackMenuAction } from "../trackMenu.svelte.ts";
   import {
     getLibrary, getPlaylists, getArtists, getAlbums, getListeningStats,
     getLikedTracks, importPlaylist, syncProviders, updatePlaylistDetails, deletePlaylist,
@@ -122,6 +123,10 @@
   let suppressClickUntil = 0;
   let suppressClickTarget: HTMLElement | null = null;
   let longPressTimer: ReturnType<typeof setTimeout> | undefined;
+  let menuOpenedAt = 0;
+  let awaitingLongPressRelease = false;
+  let suppressBackdropClick = false;
+  let backdropGuardTimer: ReturnType<typeof setTimeout> | undefined;
   let pressOrigin = { x: 0, y: 0 };
 
   let selected = $state<LibraryEntry | null>(null);
@@ -498,10 +503,25 @@
     playTrackItem(list[index], list, index);
   }
 
+  function viewTrackArtist(e: Event, track: DivineTrack) {
+    e.stopPropagation();
+    e.preventDefault();
+    openArtist(track.artist);
+  }
+
+  function trackMenuOpts(track: DivineTrack, index: number) {
+    return { track, queue: collectionTracks, index };
+  }
+
   async function openEntry(entry: LibraryEntry, force = false) {
     if (entry.kind === "playlist") {
       if (entry.raw) writePlaylistMeta(entry.raw as DivinePlaylist);
       setRoute(`/playlist/${encodeURIComponent(entry.id)}`);
+      return;
+    }
+    if (entry.kind === "artist") {
+      const artist = entry.raw as DivineArtist | null;
+      openArtist(artist?.name ?? entry.title, artist?.id ?? entry.id);
       return;
     }
     if (!force) {
@@ -568,7 +588,23 @@
   }
 
   function closeMenu() {
+    awaitingLongPressRelease = false;
     menuEntry = null;
+  }
+
+  function onBackdropClick(e: MouseEvent) {
+    if (suppressBackdropClick) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    closeMenu();
+  }
+
+  function onBackdropContext(e: MouseEvent) {
+    e.preventDefault();
+    if (Date.now() - menuOpenedAt < 600) return;
+    closeMenu();
   }
 
   function findEntry(id: string): LibraryEntry | null {
@@ -582,6 +618,7 @@
     const x = Math.max(10, Math.min(clientX, window.innerWidth - width - 10));
     const y = Math.max(10, Math.min(clientY, window.innerHeight - height - 10));
     menuPos = { x, y };
+    menuOpenedAt = Date.now();
     menuEntry = entry;
   }
 
@@ -617,11 +654,11 @@
       }
     };
     const onContext = (e: MouseEvent) => {
-      if (e.pointerType === "touch") return;
       const entry = findEntry(entryId);
       if (!entry) return;
       e.preventDefault();
       e.stopPropagation();
+      if (e.pointerType === "touch" || e.pointerType === "pen") return;
       clearTimer();
       openMenuFor(entry, e.clientX, e.clientY);
     };
@@ -635,6 +672,7 @@
         if (!entry) return;
         suppressClickUntil = Date.now() + 900;
         suppressClickTarget = node;
+        awaitingLongPressRelease = true;
         try { navigator.vibrate?.(12); } catch {}
         openMenuFor(entry, pressOrigin.x, pressOrigin.y);
       }, 520);
@@ -876,11 +914,25 @@
         e.stopPropagation();
       }
     };
+    const onRelease = () => {
+      if (!awaitingLongPressRelease) return;
+      awaitingLongPressRelease = false;
+      suppressBackdropClick = true;
+      if (backdropGuardTimer) clearTimeout(backdropGuardTimer);
+      backdropGuardTimer = setTimeout(() => {
+        suppressBackdropClick = false;
+      }, 500);
+    };
     window.addEventListener("keydown", handleGlobalKey);
     window.addEventListener("click", onClickCapture, true);
+    window.addEventListener("pointerup", onRelease, true);
+    window.addEventListener("pointercancel", onRelease, true);
     return () => {
       window.removeEventListener("keydown", handleGlobalKey);
       window.removeEventListener("click", onClickCapture, true);
+      window.removeEventListener("pointerup", onRelease, true);
+      window.removeEventListener("pointercancel", onRelease, true);
+      if (backdropGuardTimer) clearTimeout(backdropGuardTimer);
     };
   });
 </script>
@@ -1211,7 +1263,7 @@
             <button
               class="track-row"
               class:active-track={activeTrackId === track.id}
-             
+              use:trackMenuAction={() => trackMenuOpts(track, i)}
               aria-label={`Play ${track.title} by ${track.artist}`}
               onclick={(e) => playTrackItem(track, collectionTracks, i, e.currentTarget.querySelector('.track-art'))}
             >
@@ -1231,7 +1283,15 @@
               </span>
               <span class="track-info">
                 <span class="track-title">{track.title}</span>
-                <span class="track-artist">{track.artist}{track.album ? ` · ${track.album}` : ""}</span>
+                <span class="track-artist">
+                  <span
+                    class="artist-link"
+                    role="link"
+                    tabindex="0"
+                    onclick={(e) => viewTrackArtist(e, track)}
+                    onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") viewTrackArtist(e, track); }}
+                  >{track.artist}</span>{track.album ? ` · ${track.album}` : ""}
+                </span>
               </span>
               <span class="track-source">{track.source === "youtube_music" ? "YT" : track.source === "spotify" ? "SP" : "LOC"}</span>
               <span class="track-duration">{formatTime(track.duration_ms)}</span>
@@ -1446,7 +1506,7 @@
   {/if}
 
   {#if menuEntry}
-    <div class="ctx-backdrop" role="presentation" onclick={closeMenu} oncontextmenu={(e) => { e.preventDefault(); closeMenu(); }}></div>
+    <div class="ctx-backdrop" role="presentation" onclick={onBackdropClick} oncontextmenu={onBackdropContext}></div>
     <div class="ctx-menu" role="menu" aria-label={`${menuEntry.title} options`} style="left:{menuPos.x}px; top:{menuPos.y}px;">
       <div class="ctx-head">
         <span class="ctx-thumb">
@@ -2646,6 +2706,18 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  .artist-link {
+    cursor: pointer;
+    text-decoration: underline;
+    text-decoration-color: rgba(255, 255, 255, 0.22);
+    text-underline-offset: 2px;
+  }
+
+  .artist-link:hover {
+    color: #f2f2ee;
+    text-decoration-color: rgba(255, 255, 255, 0.65);
   }
 
   .track-artist {

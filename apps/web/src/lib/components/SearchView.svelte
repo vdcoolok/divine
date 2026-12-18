@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { appState, onStateChange } from "../state.ts";
-  import { searchTracks } from "../api.ts";
-  import type { DivineTrack } from "../api.ts";
+  import { appState, onStateChange, openArtist } from "../state.ts";
+  import { searchTracks, searchArtists } from "../api.ts";
+  import type { DivineTrack, DivineArtist } from "../api.ts";
   import { playNow } from "../player.ts";
   import { openPlayer } from "../transition.ts";
+  import { trackMenuAction } from "../trackMenu.svelte.ts";
   import Icon from "./Icon.svelte";
 
   const RECENT_KEY = "divine.search.recent";
@@ -28,6 +29,7 @@
   let query = $state("");
   let submitted = $state("");
   let results = $state<DivineTrack[]>([]);
+  let artists = $state<DivineArtist[]>([]);
   let loading = $state(false);
   let error = $state("");
   let hasSearched = $state(false);
@@ -89,6 +91,7 @@
       loading = false;
       hasSearched = false;
       results = [];
+      artists = [];
       return;
     }
     if (rememberTerm) remember(q);
@@ -96,12 +99,25 @@
     loading = true;
     hasSearched = true;
     try {
-      const found = await searchTracks(q, 50);
+      const [trackRes, artistRes] = await Promise.allSettled([
+        searchTracks(q, 50),
+        searchArtists(q, 8),
+      ]);
       if (token !== searchToken) return;
-      results = found ?? [];
+      const foundArtists = artistRes.status === "fulfilled" ? artistRes.value ?? [] : [];
+      artists = foundArtists;
+      if (trackRes.status === "fulfilled") {
+        results = trackRes.value ?? [];
+      } else {
+        results = [];
+        if (foundArtists.length === 0) {
+          error = errorMessage(trackRes.reason, "Search failed. Try again.");
+        }
+      }
     } catch (e) {
       if (token !== searchToken) return;
       results = [];
+      artists = [];
       error = errorMessage(e, "Search failed. Try again.");
     } finally {
       if (token === searchToken) loading = false;
@@ -116,6 +132,7 @@
       else if (value.trim().length === 0) {
         submitted = "";
         results = [];
+        artists = [];
         hasSearched = false;
         loading = false;
         error = "";
@@ -138,6 +155,7 @@
     query = "";
     submitted = "";
     results = [];
+    artists = [];
     error = "";
     hasSearched = false;
     loading = false;
@@ -169,6 +187,15 @@
 
   function sourceLabel(source: string) {
     return source === "youtube_music" ? "YouTube Music" : source === "spotify" ? "Spotify" : "Local";
+  }
+
+  function viewTrackArtist(e: Event, track: DivineTrack) {
+    e.stopPropagation();
+    openArtist(track.artist);
+  }
+
+  function trackMenuOpts(track: DivineTrack, index: number) {
+    return { track, queue: results, index };
   }
 </script>
 
@@ -246,15 +273,44 @@
       <span>{error}</span>
       <button class="retry-btn" onclick={() => runSearch(submitted || query, false)}>Try again</button>
     </div>
-  {:else if hasSearched && results.length === 0}
+  {:else if hasSearched && results.length === 0 && artists.length === 0}
     <div class="state-box">
       <span>No results for “{submitted}”.</span>
       <span class="state-sub">Check the spelling or connect a music service in Settings.</span>
     </div>
-  {:else if results.length > 0}
+  {:else if results.length > 0 || artists.length > 0}
     <section class="results" aria-label="Search results">
+      {#if artists.length > 0}
+        <div class="artist-results">
+          <div class="results-head">
+            <span class="panel-title">Artists</span>
+            <span class="results-count">{artists.length}</span>
+          </div>
+          <div class="artist-grid">
+            {#each artists as artist, i (artist.id + ":" + i)}
+              <button
+                class="artist-card"
+                aria-label={`Open artist ${artist.name}`}
+                onclick={() => openArtist(artist.name, artist.id)}
+                style="--i:{Math.min(i, 10)}"
+              >
+                <span class="artist-avatar" class:no-art={!artist.thumbnail}>
+                  {#if artist.thumbnail}
+                    <img src={artist.thumbnail} alt="" draggable="false" loading="lazy" />
+                  {:else}
+                    <Icon name="user" size={22} />
+                  {/if}
+                </span>
+                <span class="artist-name">{artist.name}</span>
+                <span class="artist-source">{sourceLabel(artist.source)}</span>
+              </button>
+            {/each}
+          </div>
+        </div>
+      {/if}
+      {#if results.length > 0}
       <div class="results-head">
-        <span class="panel-title">Top results</span>
+        <span class="panel-title">Songs</span>
         <span class="results-count">{results.length} tracks</span>
       </div>
       <div class="result-list">
@@ -262,7 +318,7 @@
           <button
             class="result-row"
             class:active-track={activeTrackId === track.id}
-           
+            use:trackMenuAction={() => trackMenuOpts(track, i)}
             aria-label={`Play ${track.title} by ${track.artist}`}
             onclick={(e) => playTrack(track, i, e.currentTarget.querySelector('.result-cover'))}
             style="--i:{Math.min(i, 14)}"
@@ -279,13 +335,22 @@
             </span>
             <span class="result-copy">
               <span class="result-title">{track.title}</span>
-              <span class="result-sub">{track.artist}{track.album ? ` · ${track.album}` : ""}</span>
+              <span class="result-sub">
+                <span
+                  class="artist-link"
+                  role="link"
+                  tabindex="0"
+                  onclick={(e) => viewTrackArtist(e, track)}
+                  onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); viewTrackArtist(e, track); } }}
+                >{track.artist}</span>{track.album ? ` · ${track.album}` : ""}
+              </span>
             </span>
             <span class="result-source">{sourceLabel(track.source)}</span>
             <span class="result-duration">{formatTime(track.duration_ms)}</span>
           </button>
         {/each}
       </div>
+      {/if}
     </section>
   {/if}
 </div>
@@ -485,6 +550,89 @@
 
   .results {
     margin-top: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .artist-results {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .artist-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+    gap: 10px;
+  }
+
+  .artist-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 7px;
+    padding: 16px 12px 14px;
+    border-radius: 18px;
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    background: rgba(255, 255, 255, 0.045);
+    color: #f2f2ee;
+    font: inherit;
+    text-align: center;
+    cursor: pointer;
+    transition: background 150ms ease, transform 150ms ease;
+  }
+
+  .artist-card:hover {
+    background: rgba(255, 255, 255, 0.09);
+  }
+
+  .artist-card:active {
+    transform: scale(0.97);
+  }
+
+  .artist-avatar {
+    width: 78px;
+    height: 78px;
+    border-radius: 50%;
+    overflow: hidden;
+    background: linear-gradient(145deg, #2a2a2d, #161618);
+    display: grid;
+    place-items: center;
+    color: rgba(255, 255, 255, 0.5);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+  }
+
+  .artist-avatar img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  .artist-name {
+    max-width: 100%;
+    font-size: 13.5px;
+    font-weight: 650;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .artist-source {
+    font-size: 11px;
+    color: rgba(255, 255, 255, 0.48);
+  }
+
+  .artist-link {
+    cursor: pointer;
+    text-decoration: underline;
+    text-decoration-color: rgba(255, 255, 255, 0.25);
+    text-underline-offset: 2px;
+  }
+
+  .artist-link:hover {
+    color: #f2f2ee;
+    text-decoration-color: rgba(255, 255, 255, 0.7);
   }
 
   .results-head {

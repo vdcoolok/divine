@@ -520,6 +520,19 @@ impl Database {
         Ok(())
     }
 
+    pub fn remove_playlist_track(
+        &self,
+        playlist_id: &str,
+        track_id: &str,
+    ) -> rusqlite::Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let changed = conn.execute(
+            "DELETE FROM playlist_tracks WHERE playlist_id = ?1 AND track_id = ?2",
+            params![playlist_id, track_id],
+        )?;
+        Ok(changed > 0)
+    }
+
     pub fn insert_playlist_track(
         &self,
         playlist_id: &str,

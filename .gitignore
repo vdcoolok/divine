@@ -8,6 +8,10 @@ src-tauri/gen/
 *.app
 *.dmg
 
+# Local builds
+dist/
+.build-logs/
+
 # Svelte / Vite
 apps/web/node_modules/
 apps/web/.svelte-kit/

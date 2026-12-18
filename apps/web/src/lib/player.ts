@@ -506,6 +506,25 @@ export async function loadMoreQueue(): Promise<number> {
   }
 }
 
+export function playNextInQueue(track: DivineTrack): void {
+  const idx = appState.queueIndex;
+  if (appState.queue.length === 0 || idx < 0) {
+    if (appState.currentTrack) {
+      setQueue([appState.currentTrack, track], 0, appState.queueSource ?? null);
+    } else {
+      setQueue([track], 0);
+    }
+    return;
+  }
+  const next = appState.queue.slice();
+  next.splice(Math.min(next.length, idx + 1), 0, track);
+  setQueue(next, idx, appState.queueSource ?? null);
+}
+
+export function addTrackToQueue(track: DivineTrack): void {
+  appendQueueTracks([track]);
+}
+
 export async function playNow(
   track: DivineTrack | null | undefined,
   queue?: DivineTrack[],

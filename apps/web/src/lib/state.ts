@@ -183,6 +183,13 @@ export function setRoute(path: string) {
   emit();
 }
 
+export function openArtist(name: string, artistId?: string | null) {
+  const clean = name.trim();
+  if (!clean) return;
+  const query = artistId ? `?id=${encodeURIComponent(artistId)}` : "";
+  setRoute(`/artist/${encodeURIComponent(clean)}${query}`);
+}
+
 export function syncRouteFromHistory(path: string) {
   if (appState.route === "/player" && path !== "/player") {
     appState.previousRoute = path === "/login" ? "/home" : path;

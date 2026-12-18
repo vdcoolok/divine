@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack, onMount } from "svelte";
-  import { appState, onStateChange, setRoute } from "../state.ts";
+  import { appState, onStateChange, setRoute, openArtist } from "../state.ts";
+  import { trackMenuAction } from "../trackMenu.svelte.ts";
   import { browse, getPlaylists, getRecentTracks } from "../api.ts";
   import { playNow, togglePlayback } from "../player.ts";
   import {
@@ -367,6 +368,16 @@
     } finally {
       if (isAlive()) loading = false;
     }
+  }
+
+  function viewArtist(e: Event, name: string) {
+    e.stopPropagation();
+    e.preventDefault();
+    openArtist(name);
+  }
+
+  function trackMenuOpts(track: any, list: any[], index: number) {
+    return { track, queue: list, index };
   }
 
   function playTrackItem(track: any, list: any[] = [], index = 0, originEl?: Element | null) {
@@ -905,7 +916,13 @@
                 <div class="hero-copy">
                   <span class="hero-eyebrow">{heroIsCurrent ? (isPlaying ? "Now playing" : "Paused") : "Pick up where you left off"}</span>
                   <span class="hero-title">{heroTrack.title}</span>
-                  <span class="hero-artist">{heroTrack.artist}</span>
+                  <span
+                    class="hero-artist artist-link"
+                    role="link"
+                    tabindex="0"
+                    onclick={(e) => viewArtist(e, heroTrack.artist)}
+                    onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") viewArtist(e, heroTrack.artist); }}
+                  >{heroTrack.artist}</span>
                 </div>
                 <div class="hero-actions">
                   <button
@@ -1008,6 +1025,7 @@
                     class:active={activeTrackId === track.id}
                     role="button"
                     tabindex="0"
+                    use:trackMenuAction={() => trackMenuOpts(track, recent, i)}
                     aria-label={`Play ${track.title} by ${track.artist}`}
                     onclick={(e) => playTrackItem(track, recent, i, e.currentTarget.querySelector(".recent-cover"))}
                     onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); playTrackItem(track, recent, i, e.currentTarget.querySelector(".recent-cover")); } }}
@@ -1029,7 +1047,15 @@
                     </div>
                     <div class="recent-info">
                       <span class="recent-title">{track.title}</span>
-                      <span class="recent-artist">{track.artist}</span>
+                      <span class="recent-artist">
+                        <span
+                          class="artist-link"
+                          role="link"
+                          tabindex="0"
+                          onclick={(e) => viewArtist(e, track.artist)}
+                          onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") viewArtist(e, track.artist); }}
+                        >{track.artist}</span>
+                      </span>
                     </div>
                   </div>
                 {/each}
@@ -1057,6 +1083,7 @@
                   class:active={activeTrackId === track.id}
                   role="button"
                   tabindex="0"
+                  use:trackMenuAction={() => trackMenuOpts(track, featured, i)}
                   aria-label={`Play ${track.title} by ${track.artist}`}
                   onclick={(e) => playTrackItem(track, featured, i, e.currentTarget.querySelector(".featured-cover"))}
                   onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); playTrackItem(track, featured, i, e.currentTarget.querySelector(".featured-cover")); } }}
@@ -1074,7 +1101,15 @@
                   </div>
                   <div class="featured-info">
                     <span class="featured-title">{track.title}</span>
-                    <span class="featured-artist">{track.artist}</span>
+                    <span class="featured-artist">
+                      <span
+                        class="artist-link"
+                        role="link"
+                        tabindex="0"
+                        onclick={(e) => viewArtist(e, track.artist)}
+                        onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") viewArtist(e, track.artist); }}
+                      >{track.artist}</span>
+                    </span>
                     {#if track.duration_ms}
                       <span class="featured-time">{formatTime(track.duration_ms)}</span>
                     {/if}
@@ -2707,6 +2742,18 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  .artist-link {
+    cursor: pointer;
+    text-decoration: underline;
+    text-decoration-color: rgba(255, 255, 255, 0.22);
+    text-underline-offset: 2px;
+  }
+
+  .artist-link:hover {
+    color: #f2f2ee;
+    text-decoration-color: rgba(255, 255, 255, 0.65);
   }
 
   .hero-artist {

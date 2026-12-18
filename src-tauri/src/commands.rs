@@ -1221,6 +1221,560 @@ pub async fn get_albums(
     .map_err(|e| format!("albums task failed: {e}"))?
 }
 
+fn norm_match_name(value: &str) -> String {
+    value
+        .trim()
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn name_slug(value: &str) -> String {
+    norm_match_name(value).replace([' ', '/', '\\'], "-")
+}
+
+fn artist_name_relevance(name: &str, query: &str) -> Option<u8> {
+    let name_n = norm_match_name(name);
+    let query_n = norm_match_name(query);
+    if name_n.is_empty() || query_n.is_empty() {
+        return None;
+    }
+    if name_n == query_n {
+        Some(0)
+    } else if name_n.starts_with(&query_n) {
+        Some(1)
+    } else if name_n.contains(&query_n) {
+        Some(2)
+    } else if query_n
+        .split_whitespace()
+        .all(|token| name_n.split_whitespace().any(|word| word.starts_with(token)))
+    {
+        Some(3)
+    } else {
+        None
+    }
+}
+
+fn credit_matches_artist(credit: &str, name: &str) -> bool {
+    let credit_n = norm_match_name(credit);
+    let target = norm_match_name(name);
+    if credit_n.is_empty() || target.is_empty() {
+        return false;
+    }
+    if credit_n == target {
+        return true;
+    }
+    let is_boundary = |c: Option<char>| match c {
+        Some(ch) => !ch.is_alphanumeric(),
+        None => true,
+    };
+    let mut offset = 0usize;
+    while let Some(found) = credit_n[offset..].find(&target) {
+        let start = offset + found;
+        let end = start + target.len();
+        let before = credit_n[..start].chars().last();
+        let after = credit_n[end..].chars().next();
+        if is_boundary(before) && is_boundary(after) {
+            return true;
+        }
+        offset = end;
+        if offset >= credit_n.len() {
+            break;
+        }
+    }
+    false
+}
+
+fn album_title_key(value: &str) -> String {
+    norm_match_name(value)
+}
+
+fn album_id_for(title: &str) -> String {
+    format!("album:{}", name_slug(title))
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BandMember {
+    pub name: String,
+    pub roles: Vec<String>,
+    pub years: String,
+    pub current: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ArtistDetail {
+    pub artist: Artist,
+    pub tracks: Vec<Track>,
+    pub albums: Vec<Album>,
+    pub is_band: bool,
+    pub members: Vec<BandMember>,
+}
+
+fn fetch_band_info(name: &str) -> (bool, Vec<BandMember>) {
+    let Ok(client) = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(4))
+        .build()
+    else {
+        return (false, Vec::new());
+    };
+    let ua = "Divine/1.0 (https://github.com/vdcoolok/divine)";
+    let query = format!("artist:\"{}\"", name.replace('"', " "));
+    let Some(search) = client
+        .get("https://musicbrainz.org/ws/2/artist/")
+        .header(reqwest::header::USER_AGENT, ua)
+        .query(&[("query", query.as_str()), ("fmt", "json"), ("limit", "5")])
+        .send()
+        .ok()
+        .and_then(|res| res.json::<serde_json::Value>().ok())
+    else {
+        return (false, Vec::new());
+    };
+    let target = norm_match_name(name);
+    let Some(artist) = search["artists"].as_array().and_then(|items| {
+        items.iter().find(|item| {
+            norm_match_name(item["name"].as_str().unwrap_or("")) == target
+                && item["type"].as_str().is_some()
+        })
+    }) else {
+        return (false, Vec::new());
+    };
+    let artist_type = artist["type"].as_str().unwrap_or("");
+    let is_band = matches!(artist_type, "Group" | "Orchestra" | "Choir");
+    if !is_band {
+        return (false, Vec::new());
+    }
+    let Some(mbid) = artist["id"].as_str().filter(|id| !id.is_empty()) else {
+        return (true, Vec::new());
+    };
+    let Some(detail) = client
+        .get(format!("https://musicbrainz.org/ws/2/artist/{mbid}"))
+        .header(reqwest::header::USER_AGENT, ua)
+        .query(&[("inc", "artist-rels"), ("fmt", "json")])
+        .send()
+        .ok()
+        .and_then(|res| res.json::<serde_json::Value>().ok())
+    else {
+        return (true, Vec::new());
+    };
+    let mut members: Vec<BandMember> = Vec::new();
+    if let Some(relations) = detail["relations"].as_array() {
+        for rel in relations {
+            if rel["type"].as_str() != Some("member of band") {
+                continue;
+            }
+            let member_name = rel["artist"]["name"].as_str().unwrap_or("").trim().to_string();
+            if member_name.is_empty() {
+                continue;
+            }
+            let mut roles: Vec<String> = rel["attributes"]
+                .as_array()
+                .map(|attrs| {
+                    attrs
+                        .iter()
+                        .filter_map(|a| a.as_str().map(|s| s.trim().to_string()))
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if roles.is_empty() {
+                roles.push("Member".to_string());
+            }
+            let begin = rel["begin"].as_str().map(|s| s.chars().take(4).collect::<String>());
+            let end = rel["end"].as_str().map(|s| s.chars().take(4).collect::<String>());
+            let ended = rel["ended"].as_bool().unwrap_or(false);
+            let current = !ended && end.is_none();
+            let years = match (&begin, &end, current) {
+                (Some(b), Some(e), _) => format!("{b}–{e}"),
+                (None, Some(e), _) => format!("–{e}"),
+                (Some(b), None, true) => format!("{b}–present"),
+                (Some(b), None, false) => b.clone(),
+                (None, None, true) => "Current".to_string(),
+                (None, None, false) => String::new(),
+            };
+            if let Some(existing) = members.iter_mut().find(|m| m.name == member_name) {
+                for role in roles {
+                    if !existing.roles.contains(&role) {
+                        existing.roles.push(role);
+                    }
+                }
+                existing.current = existing.current || current;
+                if existing.years.is_empty() {
+                    existing.years = years;
+                }
+            } else {
+                members.push(BandMember {
+                    name: member_name,
+                    roles,
+                    years,
+                    current,
+                });
+            }
+        }
+    }
+    members.sort_by(|a, b| {
+        b.current
+            .cmp(&a.current)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    (true, members)
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AlbumDetail {
+    pub album: Album,
+    pub tracks: Vec<Track>,
+}
+
+#[tauri::command]
+pub async fn search_artists(
+    db: State<'_, Database>,
+    auth: State<'_, Arc<AuthStore>>,
+    query: String,
+    limit: u32,
+) -> Result<Vec<Artist>, String> {
+    let db = db.inner().clone();
+    let auth = auth.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let q = query.trim().to_string();
+        if q.is_empty() {
+            return Ok(Vec::new());
+        }
+        let lim = limit.clamp(1, 50) as usize;
+        let snapshot = auth.snapshot();
+        let mut candidates: HashMap<String, (u8, Artist)> = HashMap::new();
+
+        let mut consider = |artist: Artist, relevance: Option<u8>| {
+            let Some(rank) = relevance else { return };
+            let key = norm_match_name(&artist.name);
+            if key.is_empty() {
+                return;
+            }
+            match candidates.entry(key) {
+                std::collections::hash_map::Entry::Occupied(mut slot) => {
+                    let (existing_rank, existing) = slot.get_mut();
+                    let existing_fallback = existing.id.starts_with("artist:");
+                    let incoming_fallback = artist.id.starts_with("artist:");
+                    let better_rank = rank < *existing_rank;
+                    let better_source = rank == *existing_rank && existing_fallback && !incoming_fallback;
+                    if better_rank || better_source {
+                        *existing_rank = rank;
+                        *existing = artist;
+                    } else if existing.thumbnail.is_none() && artist.thumbnail.is_some() {
+                        existing.thumbnail = artist.thumbnail;
+                    }
+                }
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert((rank, artist));
+                }
+            }
+        };
+
+        if snapshot.youtube_connected() {
+            if let Ok(artists) = YouTubeMusic::new(auth.clone()).library_artists() {
+                for artist in artists {
+                    let rank = artist_name_relevance(&artist.name, &q);
+                    consider(artist, rank);
+                }
+            }
+        }
+        let mut provider_tracks: Vec<Track> = Vec::new();
+        if let Ok(tracks) = YouTubeMusic::new(auth.clone()).search(&q, 40) {
+            cache_tracks(&db, &tracks);
+            provider_tracks.extend(tracks);
+        }
+        if snapshot.spotify_connected() {
+            if let Ok(tracks) = Spotify::new(auth.clone()).search(&q, 30) {
+                cache_tracks(&db, &tracks);
+                provider_tracks.extend(tracks);
+            }
+        }
+        for track in provider_tracks {
+            let name = track.artist.trim().to_string();
+            if name.is_empty() {
+                continue;
+            }
+            if name.contains(',') || name.contains('&') {
+                for part in name.split([',', '&']) {
+                    let part = part.trim();
+                    if part.is_empty() {
+                        continue;
+                    }
+                    let rank = artist_name_relevance(part, &q);
+                    consider(
+                        Artist {
+                            id: format!("artist:{}", name_slug(part)),
+                            name: part.to_string(),
+                            thumbnail: track.thumbnail.clone(),
+                            source: track.source.clone(),
+                        },
+                        rank,
+                    );
+                }
+            }
+            let rank = artist_name_relevance(&name, &q);
+            consider(
+                Artist {
+                    id: format!("artist:{}", name_slug(&name)),
+                    name,
+                    thumbnail: track.thumbnail.clone(),
+                    source: track.source.clone(),
+                },
+                rank,
+            );
+        }
+        let cached = db.get_all_tracks().unwrap_or_default();
+        for track in cached {
+            let name = track.artist.trim().to_string();
+            if name.is_empty() {
+                continue;
+            }
+            let rank = artist_name_relevance(&name, &q);
+            consider(
+                Artist {
+                    id: format!("artist:{}", name_slug(&name)),
+                    name,
+                    thumbnail: track.thumbnail.clone(),
+                    source: track.source.clone(),
+                },
+                rank,
+            );
+        }
+        let mut out: Vec<(u8, Artist)> = candidates.into_values().collect();
+        out.sort_by(|(ra, a), (rb, b)| {
+            ra.cmp(rb)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        Ok(out.into_iter().take(lim).map(|(_, artist)| artist).collect())
+    })
+    .await
+    .map_err(|e| format!("artist search task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn get_artist_details(
+    db: State<'_, Database>,
+    auth: State<'_, Arc<AuthStore>>,
+    name: String,
+    artist_id: Option<String>,
+) -> Result<ArtistDetail, String> {
+    let db = db.inner().clone();
+    let auth = auth.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let display_name = name.trim().to_string();
+        if display_name.is_empty() {
+            return Err("missing artist name".to_string());
+        }
+        let snapshot = auth.snapshot();
+        let mut library_artist: Option<Artist> = None;
+        if snapshot.youtube_connected() {
+            if let Ok(artists) = YouTubeMusic::new(auth.clone()).library_artists() {
+                library_artist = artists
+                    .into_iter()
+                    .find(|a| norm_match_name(&a.name) == norm_match_name(&display_name));
+            }
+        }
+        let mut provider_tracks: Vec<Track> = Vec::new();
+        if let Ok(tracks) = YouTubeMusic::new(auth.clone()).search(&display_name, 50) {
+            let matching: Vec<Track> = tracks
+                .into_iter()
+                .filter(|t| credit_matches_artist(&t.artist, &display_name))
+                .collect();
+            cache_tracks(&db, &matching);
+            provider_tracks.extend(matching);
+        }
+        if snapshot.spotify_connected() {
+            if let Ok(tracks) = Spotify::new(auth.clone()).search(&display_name, 30) {
+                let matching: Vec<Track> = tracks
+                    .into_iter()
+                    .filter(|t| credit_matches_artist(&t.artist, &display_name))
+                    .collect();
+                cache_tracks(&db, &matching);
+                provider_tracks.extend(matching);
+            }
+        }
+        let cached_matching: Vec<Track> = db
+            .get_all_tracks()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|t| credit_matches_artist(&t.artist, &display_name))
+            .collect();
+        let tracks = merge_tracks(vec![provider_tracks, cached_matching], 400);
+
+        let mut library_albums: Vec<Album> = Vec::new();
+        if snapshot.youtube_connected() {
+            if let Ok(albums) = YouTubeMusic::new(auth.clone()).library_albums() {
+                library_albums = albums
+                    .into_iter()
+                    .filter(|a| credit_matches_artist(&a.artist, &display_name))
+                    .collect();
+            }
+        }
+        let mut album_map: HashMap<String, Album> = HashMap::new();
+        for album in library_albums {
+            album_map.insert(album_title_key(&album.title), album);
+        }
+        for track in &tracks {
+            let title = track.album.trim().to_string();
+            if title.is_empty() {
+                continue;
+            }
+            let key = album_title_key(&title);
+            match album_map.get_mut(&key) {
+                Some(existing) => {
+                    if existing.thumbnail.is_none() && track.thumbnail.is_some() {
+                        existing.thumbnail = track.thumbnail.clone();
+                    }
+                }
+                None => {
+                    album_map.insert(
+                        key,
+                        Album {
+                            id: album_id_for(&title),
+                            title,
+                            artist: display_name.clone(),
+                            year: None,
+                            thumbnail: track.thumbnail.clone(),
+                            source: track.source.clone(),
+                        },
+                    );
+                }
+            }
+        }
+        let mut albums: Vec<Album> = album_map.into_values().collect();
+        albums.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+
+        let mut artist = library_artist.unwrap_or_else(|| Artist {
+            id: artist_id
+                .map(|id| id.trim().to_string())
+                .filter(|id| !id.is_empty())
+                .unwrap_or_else(|| format!("artist:{}", name_slug(&display_name))),
+            name: display_name.clone(),
+            thumbnail: None,
+            source: tracks
+                .first()
+                .map(|t| t.source.clone())
+                .unwrap_or(TrackSource::YouTubeMusic),
+        });
+        if artist.thumbnail.is_none() {
+            artist.thumbnail = albums
+                .iter()
+                .find_map(|a| a.thumbnail.clone())
+                .or_else(|| tracks.iter().find_map(|t| t.thumbnail.clone()));
+        }
+        let (is_band, members) = fetch_band_info(&display_name);
+        Ok(ArtistDetail {
+            artist,
+            tracks,
+            albums,
+            is_band,
+            members,
+        })
+    })
+    .await
+    .map_err(|e| format!("artist details task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn get_album_details(
+    db: State<'_, Database>,
+    auth: State<'_, Arc<AuthStore>>,
+    title: String,
+    artist: Option<String>,
+) -> Result<AlbumDetail, String> {
+    let db = db.inner().clone();
+    let auth = auth.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let album_title = title.trim().to_string();
+        if album_title.is_empty() {
+            return Err("missing album title".to_string());
+        }
+        let artist_name = artist.unwrap_or_default().trim().to_string();
+        let title_key = album_title_key(&album_title);
+        let snapshot = auth.snapshot();
+
+        let query = if artist_name.is_empty() {
+            album_title.clone()
+        } else {
+            format!("{album_title} {artist_name}")
+        };
+        let matches_track = |track: &Track| {
+            album_title_key(&track.album) == title_key
+                && (artist_name.is_empty() || credit_matches_artist(&track.artist, &artist_name))
+        };
+        let mut provider_tracks: Vec<Track> = Vec::new();
+        if let Ok(tracks) = YouTubeMusic::new(auth.clone()).search(&query, 40) {
+            let matching: Vec<Track> = tracks.into_iter().filter(|t| matches_track(t)).collect();
+            cache_tracks(&db, &matching);
+            provider_tracks.extend(matching);
+        }
+        if snapshot.spotify_connected() {
+            if let Ok(tracks) = Spotify::new(auth.clone()).search(&query, 30) {
+                let matching: Vec<Track> = tracks.into_iter().filter(|t| matches_track(t)).collect();
+                cache_tracks(&db, &matching);
+                provider_tracks.extend(matching);
+            }
+        }
+        let cached_matching: Vec<Track> = db
+            .get_all_tracks()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|t| matches_track(t))
+            .collect();
+        let tracks = merge_tracks(vec![provider_tracks, cached_matching], 200);
+
+        let mut library_album: Option<Album> = None;
+        if snapshot.youtube_connected() {
+            if let Ok(albums) = YouTubeMusic::new(auth.clone()).library_albums() {
+                library_album = albums.into_iter().find(|a| {
+                    album_title_key(&a.title) == title_key
+                        && (artist_name.is_empty() || credit_matches_artist(&a.artist, &artist_name))
+                });
+            }
+        }
+        let album = library_album.unwrap_or_else(|| Album {
+            id: album_id_for(&album_title),
+            title: album_title.clone(),
+            artist: artist_name.clone(),
+            year: None,
+            thumbnail: tracks.first().and_then(|t| t.thumbnail.clone()),
+            source: tracks
+                .first()
+                .map(|t| t.source.clone())
+                .unwrap_or(TrackSource::YouTubeMusic),
+        });
+        Ok(AlbumDetail { album, tracks })
+    })
+    .await
+    .map_err(|e| format!("album details task failed: {e}"))?
+}
+
+#[tauri::command]
+pub fn remove_track_from_playlist(
+    db: State<'_, Database>,
+    playlist_id: String,
+    track_id: String,
+) -> Result<(), String> {
+    let id = playlist_id.trim().to_string();
+    let tid = track_id.trim().to_string();
+    if id.is_empty() {
+        return Err("missing playlist id".to_string());
+    }
+    if tid.is_empty() {
+        return Err("missing track id".to_string());
+    }
+    let removed = db.remove_playlist_track(&id, &tid).map_err(|e| e.to_string())?;
+    if !removed {
+        return Err("Track is not in this playlist".to_string());
+    }
+    let count = db.playlist_track_count(&id).map_err(|e| e.to_string())?;
+    if let Some(mut playlist) = db.get_playlist(&id).map_err(|e| e.to_string())? {
+        playlist.track_count = playlist.track_count.saturating_sub(1).max(count);
+        let _ = db.insert_playlist(&playlist);
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn get_recent_tracks(db: State<'_, Database>) -> Result<Vec<Track>, String> {
     db.get_recent_tracks(12).map_err(|e| e.to_string())
