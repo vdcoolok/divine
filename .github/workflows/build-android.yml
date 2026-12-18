@@ -70,6 +70,24 @@ jobs:
       - name: Apply Android customizations
         run: |
           cp src-tauri/android/MainActivity.kt src-tauri/gen/android/app/src/main/java/com/divine/music/MainActivity.kt
+          mkdir -p src-tauri/gen/android/app/src/main/res/xml
+          cp src-tauri/android/res/xml/network_security_config.xml src-tauri/gen/android/app/src/main/res/xml/network_security_config.xml
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          manifest = Path("src-tauri/gen/android/app/src/main/AndroidManifest.xml")
+          text = manifest.read_text()
+          text = re.sub(r'android:usesCleartextTraffic="[^"]*"', 'android:usesCleartextTraffic="true"', text)
+          if "android:networkSecurityConfig" not in text:
+              text = re.sub(
+                  r"<application\b",
+                  '<application\n        android:networkSecurityConfig="@xml/network_security_config"',
+                  text,
+                  count=1,
+              )
+          manifest.write_text(text)
+          PY
           cp src-tauri/icons/icon.png /tmp/divine-icon.png
           cargo tauri icon /tmp/divine-icon.png
 

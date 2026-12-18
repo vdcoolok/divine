@@ -11,10 +11,11 @@
   } from "../preferences.ts";
   import { getVersion } from "@tauri-apps/api/app";
   import Icon from "./Icon.svelte";
+  import LogsPanel from "./LogsPanel.svelte";
 
   let { reducedMotion = appState.reducedMotion, onReducedMotionChange = (_v: boolean) => {} } = $props();
 
-  type TabId = "appearance" | "customize" | "playback" | "services" | "storage" | "about";
+  type TabId = "appearance" | "customize" | "playback" | "services" | "storage" | "about" | "logs";
   const tabs: { id: TabId; label: string }[] = [
     { id: "appearance", label: "Appearance" },
     { id: "customize", label: "Customize" },
@@ -22,6 +23,7 @@
     { id: "services", label: "Services" },
     { id: "storage", label: "Storage" },
     { id: "about", label: "About" },
+    { id: "logs", label: "Logs" },
   ];
   let activeTab = $state<TabId>("appearance");
   let tabEls: HTMLButtonElement[] = [];
@@ -566,7 +568,7 @@
   {#key activeTab}
     <div
       class="settings-panel"
-      class:single-group={activeTab === "playback" || activeTab === "storage" || activeTab === "about"}
+      class:single-group={activeTab === "playback" || activeTab === "storage" || activeTab === "about" || activeTab === "logs"}
       id="panel-{activeTab}"
       role="tabpanel"
       aria-labelledby="tab-{activeTab}"
@@ -1257,6 +1259,8 @@
         {#if storageError}
           <div class="banner error" role="alert">{storageError}</div>
         {/if}
+      {:else if activeTab === "logs"}
+        <LogsPanel />
       {:else if activeTab === "about"}
         <section class="settings-group">
           <h3 class="group-title">About</h3>

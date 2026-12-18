@@ -180,6 +180,12 @@
     <path d="m5.5 9 6.5 6.5L18.5 9" />
   {:else if name === "chevron-up"}
     <path d="m5.5 15 6.5-6.5L18.5 15" />
+  {:else if name === "copy"}
+    <rect x="8" y="8" width="12" height="12" rx="2.5" />
+    <path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" />
+  {:else if name === "terminal"}
+    <rect x="3" y="4.5" width="18" height="15" rx="3.5" />
+    <path d="m7.5 9.5 3 2.5-3 2.5M13 14.5h3.5" />
   {:else if name === "google"}
     <path d="M21.4 12.2c0-.7-.1-1.4-.2-2H12v3.9h5.3a4.6 4.6 0 0 1-2 3v2.5h3.2c1.9-1.7 2.9-4.3 2.9-7.4Z" fill="currentColor" stroke="none" />
     <path d="M12 21.8c2.7 0 4.9-.9 6.5-2.4l-3.2-2.5c-.9.6-2 1-3.3 1-2.6 0-4.7-1.7-5.5-4H3.2v2.6A9.8 9.8 0 0 0 12 21.8Z" fill="currentColor" stroke="none" />

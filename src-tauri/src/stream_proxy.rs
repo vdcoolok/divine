@@ -41,6 +41,7 @@ impl StreamProxy {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind stream proxy listener");
         let addr = listener.local_addr().expect("stream proxy address");
         let base = format!("http://127.0.0.1:{}", addr.port());
+        crate::logging::push("info", "DivineStream", format!("loopback proxy listening on {base}"));
         let entries: Arc<Mutex<HashMap<String, (StreamEntry, u64)>>> =
             Arc::new(Mutex::new(HashMap::new()));
         let client = reqwest::blocking::Client::builder()
@@ -166,6 +167,11 @@ fn handle_connection(
         map.get(token).map(|(entry, _)| entry.clone())
     };
     let Some(entry) = entry else {
+        crate::logging::push(
+            "warn",
+            "DivineStream",
+            format!("unknown or expired stream token {}", token.chars().take(10).collect::<String>()),
+        );
         write_empty(&mut writer, 404, "Not Found")?;
         return Ok(());
     };
@@ -182,16 +188,27 @@ fn handle_connection(
             let probe = match request_range(&client, &entry, 0, probe_end) {
                 Ok(resp) => resp,
                 Err(err) => {
+                    crate::logging::push(
+                        "error",
+                        "DivineStream",
+                        format!("upstream probe failed ({}) for {method} stream: {err}", url_host(&entry.url)),
+                    );
                     let body = format!("upstream error: {err}");
                     let _ = write_plain(&mut writer, 502, "Bad Gateway", body.as_bytes());
                     return Ok(());
                 }
             };
             if !probe.status().is_success() {
+                crate::logging::push(
+                    "error",
+                    "DivineStream",
+                    format!("upstream probe returned HTTP {} ({})", probe.status().as_u16(), url_host(&entry.url)),
+                );
                 return write_error_passthrough(&mut writer, probe);
             }
             let total = content_range_total(probe.headers()).or_else(|| probe.content_length());
             let Some(total) = total.filter(|t| *t > 0) else {
+                crate::logging::push("error", "DivineStream", "upstream did not report a valid stream size");
                 let _ = write_plain(&mut writer, 502, "Bad Gateway", b"unknown stream size");
                 return Ok(());
             };
@@ -207,6 +224,11 @@ fn handle_connection(
     let mut upstream = match request_range(&client, &entry, client_start, first_end) {
         Ok(resp) => resp,
         Err(err) => {
+            crate::logging::push(
+                "error",
+                "DivineStream",
+                format!("upstream request failed ({}) bytes {client_start}-{first_end}: {err}", url_host(&entry.url)),
+            );
             let body = format!("upstream error: {err}");
             let _ = write_plain(&mut writer, 502, "Bad Gateway", body.as_bytes());
             return Ok(());
@@ -215,11 +237,17 @@ fn handle_connection(
 
     let status = upstream.status();
     if !status.is_success() {
+        crate::logging::push(
+            "error",
+            "DivineStream",
+            format!("upstream returned HTTP {} ({})", status.as_u16(), url_host(&entry.url)),
+        );
         return write_error_passthrough(&mut writer, upstream);
     }
 
     let (resp_code, resp_reason, length, total) = if status.as_u16() == 206 {
         let Some(total) = content_range_total(upstream.headers()) else {
+            crate::logging::push("error", "DivineStream", "upstream 206 response missing Content-Range total");
             let _ = write_plain(&mut writer, 502, "Bad Gateway", b"missing content-range");
             return Ok(());
         };
@@ -326,13 +354,35 @@ fn handle_connection(
         let next_end = (next_start + STREAM_CHUNK - 1).min(resolved_end);
         let next = match request_range(&client, &entry, next_start, next_end) {
             Ok(resp) => resp,
-            Err(_) => return Ok(()),
+            Err(err) => {
+                crate::logging::push(
+                    "error",
+                    "DivineStream",
+                    format!("upstream chunk failed ({}) bytes {next_start}-{next_end}: {err}", url_host(&entry.url)),
+                );
+                return Ok(());
+            }
         };
         if next.status().as_u16() != 206 {
+            crate::logging::push(
+                "error",
+                "DivineStream",
+                format!("upstream chunk returned HTTP {} ({})", next.status().as_u16(), url_host(&entry.url)),
+            );
             return Ok(());
         }
         upstream = next;
     }
+}
+
+fn url_host(url: &str) -> String {
+    url.split("://")
+        .nth(1)
+        .unwrap_or(url)
+        .split('/')
+        .next()
+        .unwrap_or("unknown")
+        .to_string()
 }
 
 fn write_error_passthrough(

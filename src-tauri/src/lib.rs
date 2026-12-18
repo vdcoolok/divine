@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use tauri::Manager;
 
 mod commands;
+mod logging;
 mod profile;
 mod provider_login;
 mod stream_proxy;
@@ -20,6 +21,19 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_shell::init())
         .setup(|app| {
+            logging::init(app.handle().clone());
+            logging::push(
+                "info",
+                "Divine",
+                format!(
+                    "App started · v{} · {} {} · {}",
+                    app.package_info().version,
+                    std::env::consts::OS,
+                    std::env::consts::ARCH,
+                    std::env::consts::FAMILY
+                ),
+            );
+
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
 
@@ -81,6 +95,8 @@ pub fn run() {
             profile::get_listening_stats,
             profile::get_day_plays,
             profile::get_playlist_tracks_page,
+            logging::get_native_logs,
+            logging::clear_native_logs,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

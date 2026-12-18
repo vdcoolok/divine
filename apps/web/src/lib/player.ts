@@ -29,6 +29,7 @@ import { getPlaylistTracksPage } from "./api.ts";
 import { readPlaylistTracks, writePlaylistTracks } from "./cache.ts";
 import type { DivineTrack, PlaybackInfo } from "./api.ts";
 import type { QueueSource, SpeedId } from "./state.ts";
+import { log, logError, errorMessage, errorDetail } from "./logger.ts";
 
 export const SPEED_RATES: Record<SpeedId, number> = {
   slowed: 0.85,
@@ -38,6 +39,53 @@ export const SPEED_RATES: Record<SpeedId, number> = {
 };
 
 export const EQ_FREQUENCIES = [60, 170, 310, 600, 1000, 3000, 6000, 12000, 14000, 16000];
+
+const READY_STATE_NAMES = [
+  "HAVE_NOTHING",
+  "HAVE_METADATA",
+  "HAVE_CURRENT_DATA",
+  "HAVE_FUTURE_DATA",
+  "HAVE_ENOUGH_DATA",
+];
+const NETWORK_STATE_NAMES = ["NETWORK_EMPTY", "NETWORK_IDLE", "NETWORK_LOADING", "NETWORK_NO_SOURCE"];
+const MEDIA_ERROR_NAMES: Record<number, string> = {
+  1: "MEDIA_ERR_ABORTED",
+  2: "MEDIA_ERR_NETWORK",
+  3: "MEDIA_ERR_DECODE",
+  4: "MEDIA_ERR_SRC_NOT_SUPPORTED",
+};
+
+function safeUrl(url: string): string {
+  if (!url) return "(none)";
+  try {
+    const base = typeof window !== "undefined" ? window.location.href : undefined;
+    const parsed = new URL(url, base);
+    if (parsed.pathname.startsWith("/stream/")) {
+      return `${parsed.protocol}//${parsed.host}/stream/<redacted>`;
+    }
+    return `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
+  } catch {
+    return url.slice(0, 160);
+  }
+}
+
+function describeMediaError(error: MediaError | null): string {
+  if (!error) return "none";
+  const name = MEDIA_ERROR_NAMES[error.code] ?? `UNKNOWN_${error.code}`;
+  return error.message ? `${name} (${error.code}): ${error.message}` : `${name} (${error.code})`;
+}
+
+function describeAudioElement(el: HTMLAudioElement | null): string {
+  if (!el) return "audio=missing";
+  return [
+    `src=${safeUrl(el.currentSrc || el.src)}`,
+    `readyState=${READY_STATE_NAMES[el.readyState] ?? el.readyState}`,
+    `networkState=${NETWORK_STATE_NAMES[el.networkState] ?? el.networkState}`,
+    `paused=${el.paused}`,
+    `error=${describeMediaError(el.error)}`,
+    `crossorigin=${el.getAttribute("crossorigin") ?? "none"}`,
+  ].join(" · ");
+}
 
 let audio: HTMLAudioElement | null = null;
 let audioCtx: AudioContext | null = null;
@@ -266,18 +314,26 @@ function audioErrorFallback(): void {
     corsFallbackUsed = true;
     allowCors = false;
     const token = loadToken;
+    log("warn", "Player", "audio load failed with CORS mode; retrying without crossorigin", describeAudioElement(audio));
     try {
       audio.removeAttribute("crossorigin");
       audio.src = currentStreamUrl;
       audio.load();
       audio.play().then(() => {
-        if (token === loadToken) setPlaying(true);
-      }).catch(() => {});
-    } catch {}
+        if (token !== loadToken) return;
+        log("info", "Player", "retry without crossorigin succeeded");
+        setPlaying(true);
+      }).catch((err) => {
+        log("error", "Player", "retry without crossorigin failed", errorDetail(err));
+      });
+    } catch (err) {
+      logError("Player", "retry without crossorigin threw", err);
+    }
     return;
   }
   // Fatal stream error: drop the broken source so pressing play resolves a
   // fresh URL instead of replaying the same failed buffer from zero.
+  log("error", "Player", "stream failed; clearing audio source", describeAudioElement(audio));
   currentStreamUrl = "";
   currentStreamId = "";
   hasPlayed = false;
@@ -352,15 +408,39 @@ function attachAudioEvents(el: HTMLAudioElement) {
   el.addEventListener("loadedmetadata", onLoadedMetadata);
   el.addEventListener("durationchange", onLoadedMetadata);
   el.addEventListener("playing", onPlaying);
+  el.addEventListener("loadstart", () => {
+    log("debug", "Player", "audio loadstart", describeAudioElement(el));
+  });
+  el.addEventListener("loadedmetadata", () => {
+    log(
+      "info",
+      "Player",
+      `metadata loaded · ${Number.isFinite(el.duration) ? `${el.duration.toFixed(1)}s` : "unknown duration"}`,
+      describeAudioElement(el),
+    );
+  });
+  el.addEventListener("playing", () => {
+    log("info", "Player", `playback started · ${appState.currentTrack?.title ?? "unknown track"}`, describeAudioElement(el));
+  });
   el.addEventListener("pause", () => {
+    log("debug", "Player", "audio paused", describeAudioElement(el));
     if (!audio || switchingTrack || !audio.paused || audio.ended) return;
     setPlaying(false);
   });
   el.addEventListener("ended", () => {
-    onEnded().catch(() => {});
+    log("info", "Player", `playback ended · ${appState.currentTrack?.title ?? "unknown track"}`);
+    onEnded().catch((err) => logError("Player", "queue advance failed after ended", err));
+  });
+  el.addEventListener("waiting", () => {
+    log("warn", "Player", "audio waiting / buffering", describeAudioElement(el));
+  });
+  el.addEventListener("stalled", () => {
+    log("warn", "Player", "audio stalled", describeAudioElement(el));
+  });
+  el.addEventListener("error", () => {
+    log("error", "Player", `audio element error · ${describeMediaError(el.error)}`, describeAudioElement(el));
   });
   el.addEventListener("error", audioErrorFallback);
-  el.addEventListener("waiting", () => {});
 }
 
 export function initPlayer(): void {
@@ -372,6 +452,7 @@ export function initPlayer(): void {
   attachAudioEvents(audio);
   applySpeed();
   applyVolume();
+  log("info", "Player", "audio element initialized");
   getPlaybackState()
     .then((info) => {
       if (!info?.track) return;
@@ -462,6 +543,7 @@ export async function playNow(
   try {
     const cachedUrl = cachedStreamFor(track.id);
     const requestTrack = cachedUrl && !track.stream_url ? { ...track, stream_url: cachedUrl } : track;
+    log("info", "Player", `play requested · ${track.title} — ${track.artist}`, `id=${track.id} source=${track.source} cached=${!!cachedUrl}`);
     const info: PlaybackInfo = await apiPlayTrack(requestTrack);
     if (token !== loadToken) return;
     const resolved: DivineTrack = info.track ?? requestTrack;
@@ -480,6 +562,7 @@ export async function playNow(
     } else {
       audio.removeAttribute("crossorigin");
     }
+    log("info", "Player", "stream resolved", `url=${safeUrl(url)} mode=${allowCors ? "cors-anonymous" : "no-cors"} id=${resolved.id}`);
     audio.src = url;
     audio.load();
     applySpeed();
@@ -488,6 +571,7 @@ export async function playNow(
     if (audioCtx && audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
     await audio.play();
     if (token !== loadToken) return;
+    log("debug", "Player", "audio.play() resolved", describeAudioElement(audio));
     if (!audio.paused) setPlaying(true);
     if (allowCors) ensureGraph();
     updateMediaSession(resolved);
@@ -495,7 +579,12 @@ export async function playNow(
     if (token !== loadToken) return;
     switchingTrack = false;
     setPlaying(false);
-    console.error("Divine: playback failed", e);
+    log(
+      "error",
+      "Player",
+      `playback failed: ${errorMessage(e)}`,
+      [errorDetail(e), describeAudioElement(audio), `stream=${safeUrl(currentStreamUrl)}`].join("\n"),
+    );
     throw e;
   }
 }
@@ -519,7 +608,7 @@ export async function togglePlayback(): Promise<void> {
       if (allowCors) ensureGraph();
       apiResumeTrack().catch(() => {});
     } catch (e) {
-      console.error("Divine: resume failed", e);
+      log("error", "Player", `resume failed; reloading stream: ${errorMessage(e)}`, [errorDetail(e), describeAudioElement(audio)].join("\n"));
       currentStreamUrl = "";
       currentStreamId = "";
       try {
@@ -557,7 +646,9 @@ export function resumePlayback(): void {
     setPlaying(true);
     if (allowCors) ensureGraph();
     apiResumeTrack().catch(() => {});
-  }).catch(() => {});
+  }).catch((e) => {
+    logError("Player", "resume playback failed", e);
+  });
 }
 
 export function stopPlaybackNow(): void {
@@ -645,3 +736,52 @@ export function getAudioElement(): HTMLAudioElement | null {
 export function getStreamUrl(): string {
   return currentStreamUrl;
 }
+
+export interface PlaybackDiagnostics {
+  track: string;
+  stream: string;
+  audio: string;
+  playback: string;
+  graph: string;
+  volume: string;
+  codecs: string[];
+  environment: string;
+}
+
+function canPlayAudioTypes(): string[] {
+  try {
+    const probe = document.createElement("audio");
+    return [
+      'audio/mp4; codecs="mp4a.40.2"',
+      'audio/webm; codecs="opus"',
+      "audio/mpeg",
+      "audio/aac",
+    ].map((type) => `${type} = ${probe.canPlayType(type) || "no"}`);
+  } catch {
+    return [];
+  }
+}
+
+export function getPlaybackDiagnostics(): PlaybackDiagnostics {
+  const track = appState.currentTrack;
+  const graph = graphReady
+    ? "connected"
+    : graphFailed
+      ? "failed"
+      : corsFallbackUsed || !allowCors
+        ? "bypassed (no-cors fallback)"
+        : "idle";
+  return {
+    track: track ? `${track.title} — ${track.artist} (${track.id}, ${track.source})` : "none",
+    stream: safeUrl(currentStreamUrl || audio?.currentSrc || ""),
+    audio: describeAudioElement(audio),
+    playback: `state=${appState.playbackState} isPlaying=${appState.isPlaying} position=${Math.round(appState.positionMs)}ms duration=${Math.round(appState.durationMs)}ms switching=${switchingTrack}`,
+    graph,
+    volume: `${Math.round(appState.volume * 100)}%`,
+    codecs: canPlayAudioTypes(),
+    environment: typeof navigator !== "undefined"
+      ? `${navigator.platform || "unknown"} · ${window.screen.width}x${window.screen.height}@${window.devicePixelRatio}x · ${navigator.userAgent}`
+      : "unknown",
+  };
+}
+

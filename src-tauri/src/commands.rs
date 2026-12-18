@@ -20,7 +20,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, State};
 
-fn dlog(tag: &str, msg: &str) {
+fn write_sink(tag: &str, msg: &str) {
     #[cfg(target_os = "android")]
     {
         use std::ffi::CString;
@@ -39,9 +39,25 @@ fn dlog(tag: &str, msg: &str) {
     }
 }
 
+fn dlog(tag: &str, msg: &str) {
+    crate::logging::push("info", tag, msg);
+    write_sink(tag, msg);
+}
+
+fn derr(tag: &str, msg: &str) {
+    crate::logging::push("error", tag, msg);
+    write_sink(tag, msg);
+}
+
 macro_rules! dlog {
     ($tag:expr, $($arg:tt)*) => {
         dlog($tag, &format!($($arg)*))
+    };
+}
+
+macro_rules! derr {
+    ($tag:expr, $($arg:tt)*) => {
+        derr($tag, &format!($($arg)*))
     };
 }
 
@@ -378,7 +394,7 @@ fn resolve_track_stream(
             let stream = YouTubeMusic::new(auth.clone())
                 .get_track_stream(&track.id)
                 .map_err(|e| {
-                    dlog!("DivineRust", "yt stream failed {}: {}", track.id, e);
+                    derr!("DivineRust", "yt stream failed {}: {}", track.id, e);
                     format!("YouTube Music stream failed: {e}")
                 })?;
             Ok((stream.url, stream.user_agent, stream.referer))
@@ -393,7 +409,7 @@ fn resolve_track_stream(
                         cached_stream = Some(stream);
                     }
                     Err(err) => {
-                        dlog!("DivineRust", "spotify cached match {} -> {} failed: {}", track.id, target, err);
+                        derr!("DivineRust", "spotify cached match {} -> {} failed: {}", track.id, target, err);
                     }
                 }
             }
@@ -403,14 +419,14 @@ fn resolve_track_stream(
                 match Spotify::new(auth.clone()).get_track_stream_resolved(&track.id) {
                     Ok((stream, Some(matched_id))) => {
                         if let Err(save_err) = db.set_stream_match(&track.id, &matched_id) {
-                            dlog!("DivineRust", "failed to persist stream match {} -> {}: {}", track.id, matched_id, save_err);
+                            derr!("DivineRust", "failed to persist stream match {} -> {}: {}", track.id, matched_id, save_err);
                         }
                         dlog!("DivineRust", "spotify resolved match {} -> {}", track.id, matched_id);
                         stream
                     }
                     Ok((stream, None)) => stream,
                     Err(err) => {
-                        dlog!("DivineRust", "spotify stream failed {}: {}", track.id, err);
+                        derr!("DivineRust", "spotify stream failed {}: {}", track.id, err);
                         if track.title.trim().is_empty() {
                             return Err(format!("Spotify stream failed: {err}; track has no title"));
                         }
@@ -423,7 +439,7 @@ fn resolve_track_stream(
                             )
                             .map_err(|e| format!("Spotify stream failed: {err}; fallback failed: {e}"))?;
                         if let Err(save_err) = db.set_stream_match(&track.id, &matched.id) {
-                            dlog!("DivineRust", "failed to persist stream match {} -> {}: {}", track.id, matched.id, save_err);
+                            derr!("DivineRust", "failed to persist stream match {} -> {}: {}", track.id, matched.id, save_err);
                         }
                         dlog!(
                             "DivineRust",
@@ -818,7 +834,7 @@ pub async fn get_playlists(
                     fetched.extend(pls);
                 }
                 Err(e) => {
-                    dlog!("DivineRust", "get_playlists spotify err: {}", e);
+                    derr!("DivineRust", "get_playlists spotify err: {}", e);
                     spotify_failed = true;
                     errors.push(format!("Spotify playlists: {e}"));
                 }
@@ -915,7 +931,7 @@ pub async fn get_playlist_tracks(
                     Ok(tracks)
                 }
                 Err(e) => {
-                    dlog!("DivineRust", "get_playlist_tracks yt {} err: {}", id, e);
+                    derr!("DivineRust", "get_playlist_tracks yt {} err: {}", id, e);
                     let cached = db.get_playlist_tracks(&id).unwrap_or_default();
                     if !cached.is_empty() {
                         Ok(cached)
@@ -941,7 +957,7 @@ pub async fn get_playlist_tracks(
                     Ok(tracks)
                 }
                 Err(e) => {
-                    dlog!("DivineRust", "get_playlist_tracks spotify {} err: {}", id, e);
+                    derr!("DivineRust", "get_playlist_tracks spotify {} err: {}", id, e);
                     let cached = db.get_playlist_tracks(&id).unwrap_or_default();
                     if !cached.is_empty() {
                         Ok(cached)

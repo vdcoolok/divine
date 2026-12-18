@@ -3,6 +3,9 @@
 
 import { mount } from "svelte";
 import App from "./App.svelte";
+import { installLogging } from "./lib/logger.ts";
+
+installLogging();
 
 const isAndroidNative =
   typeof (window as any).DivineNative === "object" || /Android/i.test(navigator.userAgent);
