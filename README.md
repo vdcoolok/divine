@@ -146,7 +146,9 @@ With no arguments, `./build.sh` detects which targets the current host can build
 ./build.sh --list
 ```
 
-Supported targets build in parallel, with per-target logs in `.build-logs/` and artifacts copied to `dist/`. Use `-j 1` or `--no-parallel` to run target builds sequentially. Cargo and Bun caches are reused between runs.
+Supported targets build in parallel, with per-target logs in `.build-logs/` and artifacts copied to `dist/`. Use `-j 1` or `--no-parallel` to run target builds sequentially.
+
+To keep local builds quick, `./build.sh` skips the frontend build and each target when their inputs are unchanged, reuses the Cargo and Bun caches, uses lld for Linux linking, and compiles with thin LTO and 16 codegen units by default. Pass `--force` to disregard cached stamps or `--full-opt` to use the slower full-LTO release profile.
 
 Target support depends on the host: Linux builds on Linux, Windows builds on Windows, macOS builds on macOS, Android builds on Linux or macOS, and iOS builds on macOS with Xcode. iOS produces an unsigned IPA that AltStore, Sideloadly, or your own Apple ID signing can install.
 

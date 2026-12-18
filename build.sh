@@ -9,12 +9,29 @@ cd "$ROOT"
 
 DIST="$ROOT/dist"
 LOGDIR="$ROOT/.build-logs"
+STAMPDIR="$LOGDIR/stamps"
 TAURI_OVERRIDE="$LOGDIR/tauri-no-frontend.json"
 CARGO_TARGET="${CARGO_TARGET_DIR:-$ROOT/target}"
 ALL_TARGETS=(android linux ios macos windows)
 MENU_TARGETS=(android linux ios macos windows)
 REASON=""
 TARGET="${TARGET:-}"
+FORCE=0
+FULL_OPT=0
+
+if [ -n "${RUSTC_WRAPPER:-}" ]; then
+  :
+elif command -v sccache >/dev/null 2>&1; then
+  export RUSTC_WRAPPER="sccache"
+fi
+
+if command -v sha256sum >/dev/null 2>&1; then
+  HASH_KIND="sha256sum"
+elif command -v shasum >/dev/null 2>&1; then
+  HASH_KIND="shasum"
+else
+  HASH_KIND="cksum"
+fi
 
 usage() {
   cat <<'EOF'
@@ -35,9 +52,13 @@ Options:
   --list        Show targets and host support, then exit
   -j, --jobs N  Maximum concurrent target jobs (default: all selected)
   --no-parallel Build targets sequentially
+  --force       Ignore cached build stamps and rebuild selected targets
+  --full-opt    Use the full LTO release profile (slower builds, maximum optimization)
   -h, --help    Show this help
 
 Artifacts are written to dist/. Per-target logs are written to .build-logs/.
+Unchanged targets and frontend assets are skipped automatically. Local builds use
+thin LTO and parallel codegen for faster compiling; lld is used when available.
 EOF
 }
 
@@ -186,6 +207,131 @@ host_supports() {
   esac
 }
 
+hash_stream() {
+  case "$HASH_KIND" in
+    sha256sum) sha256sum | awk '{print $1}' ;;
+    shasum) shasum -a 256 | awk '{print $1}' ;;
+    *) cksum | awk '{print $1 "-" $2}' ;;
+  esac
+}
+
+file_hash() {
+  case "$HASH_KIND" in
+    sha256sum) sha256sum "$1" | awk '{print $1}' ;;
+    shasum) shasum -a 256 "$1" | awk '{print $1}' ;;
+    *) cksum "$1" | awk '{print $1 "-" $2}' ;;
+  esac
+}
+
+hash_string() {
+  printf '%s' "$1" | hash_stream
+}
+
+inputs_fingerprint() {
+  local existing=()
+  local path
+  for path in "$@"; do
+    [ -e "$path" ] && existing+=("$path")
+  done
+  if [ "${#existing[@]}" -eq 0 ]; then
+    hash_string ""
+    return
+  fi
+  find "${existing[@]}" -type f 2>/dev/null | LC_ALL=C sort | while IFS= read -r file; do
+    printf '%s\n' "${file#$ROOT/}"
+    file_hash "$file"
+  done | hash_stream
+}
+
+frontend_paths() {
+  printf '%s\n' \
+    "$ROOT/apps/web/src" \
+    "$ROOT/apps/web/public" \
+    "$ROOT/apps/web/index.html" \
+    "$ROOT/apps/web/package.json" \
+    "$ROOT/apps/web/bun.lock" \
+    "$ROOT/apps/web/vite.config.js" \
+    "$ROOT/apps/web/vite.config.ts" \
+    "$ROOT/apps/web/svelte.config.js"
+}
+
+source_paths() {
+  printf '%s\n' \
+    "$ROOT/Cargo.toml" \
+    "$ROOT/Cargo.lock" \
+    "$ROOT/crates" \
+    "$ROOT/src-tauri/Cargo.toml" \
+    "$ROOT/src-tauri/build.rs" \
+    "$ROOT/src-tauri/tauri.conf.json" \
+    "$ROOT/src-tauri/src" \
+    "$ROOT/src-tauri/icons" \
+    "$ROOT/src-tauri/android" \
+    "$ROOT/src-tauri/capabilities" \
+    "$ROOT/src-tauri/gen/android/app/build.gradle.kts" \
+    "$ROOT/src-tauri/gen/android/build.gradle.kts" \
+    "$ROOT/build.sh" \
+    "$ROOT/apps/web/src" \
+    "$ROOT/apps/web/public" \
+    "$ROOT/apps/web/index.html" \
+    "$ROOT/apps/web/package.json" \
+    "$ROOT/apps/web/bun.lock" \
+    "$ROOT/apps/web/vite.config.js" \
+    "$ROOT/apps/web/vite.config.ts" \
+    "$ROOT/apps/web/svelte.config.js"
+}
+
+compute_source_hash() {
+  local paths=()
+  local path
+  while IFS= read -r path; do
+    paths+=("$path")
+  done < <(source_paths)
+  inputs_fingerprint "${paths[@]}"
+}
+
+compute_frontend_hash() {
+  local paths=()
+  local path
+  while IFS= read -r path; do
+    paths+=("$path")
+  done < <(frontend_paths)
+  inputs_fingerprint "${paths[@]}"
+}
+
+target_cache_hash() {
+  local target="$1"
+  hash_string "${BASE_HASH}:${target}:opt${FULL_OPT}"
+}
+
+artifact_exists() {
+  local target="$1"
+  case "$target" in
+    android)
+      [ -f "$DIST/divine-android.apk" ] && [ -f "$ROOT/src-tauri/gen/android/app/build.gradle.kts" ]
+      ;;
+    linux)
+      local has_appimage=0 has_deb=0 f
+      for f in "$DIST"/*.AppImage; do [ -f "$f" ] && has_appimage=1; done
+      for f in "$DIST"/*.deb; do [ -f "$f" ] && has_deb=1; done
+      [ "$has_appimage" = "1" ] && [ "$has_deb" = "1" ]
+      ;;
+    ios)
+      [ -f "$DIST/Divine-unsigned.ipa" ]
+      ;;
+    macos)
+      local f found=0
+      for f in "$DIST"/*.dmg; do [ -f "$f" ] && found=1; done
+      [ "$found" = "1" ]
+      ;;
+    windows)
+      local f found=0
+      for f in "$DIST"/*.exe; do [ -f "$f" ] && found=1; done
+      [ "$found" = "1" ]
+      ;;
+    *) return 1 ;;
+  esac
+}
+
 ensure_tauri_cli() {
   if cargo tauri --version >/dev/null 2>&1; then
     return 0
@@ -197,11 +343,19 @@ ensure_tauri_cli() {
 prepare_frontend() {
   ensure_tauri_cli
   local web="$ROOT/apps/web"
+  local stamp="$LOGDIR/frontend.sha"
+  local frontend_hash
+  frontend_hash="$(compute_frontend_hash)"
+  mkdir -p "$LOGDIR" "$DIST" "$STAMPDIR"
   if [ ! -d "$web/node_modules" ] || [ "$web/bun.lock" -nt "$web/node_modules/.bin/vite" ]; then
     (cd "$web" && bun install --frozen-lockfile)
   fi
-  (cd "$web" && bun run build)
-  mkdir -p "$LOGDIR" "$DIST"
+  if [ "$FORCE" != "1" ] && [ -f "$web/build/index.html" ] && [ -f "$stamp" ] && [ "$(cat "$stamp" 2>/dev/null)" = "$frontend_hash" ]; then
+    echo "Frontend unchanged; skipping build."
+  else
+    (cd "$web" && bun run build)
+    printf '%s\n' "$frontend_hash" > "$stamp"
+  fi
   printf '{"build":{"beforeBuildCommand":""}}\n' > "$TAURI_OVERRIDE"
 }
 
@@ -258,8 +412,12 @@ build_android() {
     (cd "$ROOT" && cargo tauri android init --ci --skip-targets-install)
   fi
   mkdir -p "$gen/app/src/main/java/com/divine/music" "$gen/app/src/main/res/xml"
-  cp "$ROOT/src-tauri/android/MainActivity.kt" "$gen/app/src/main/java/com/divine/music/MainActivity.kt"
-  cp "$ROOT/src-tauri/android/res/xml/network_security_config.xml" "$gen/app/src/main/res/xml/network_security_config.xml"
+  if [ ! -f "$gen/app/src/main/java/com/divine/music/MainActivity.kt" ] || ! cmp -s "$ROOT/src-tauri/android/MainActivity.kt" "$gen/app/src/main/java/com/divine/music/MainActivity.kt"; then
+    cp "$ROOT/src-tauri/android/MainActivity.kt" "$gen/app/src/main/java/com/divine/music/MainActivity.kt"
+  fi
+  if [ ! -f "$gen/app/src/main/res/xml/network_security_config.xml" ] || ! cmp -s "$ROOT/src-tauri/android/res/xml/network_security_config.xml" "$gen/app/src/main/res/xml/network_security_config.xml"; then
+    cp "$ROOT/src-tauri/android/res/xml/network_security_config.xml" "$gen/app/src/main/res/xml/network_security_config.xml"
+  fi
   python3 - "$gen/app/src/main/AndroidManifest.xml" <<'PY'
 from pathlib import Path
 import re
@@ -267,6 +425,7 @@ import sys
 
 manifest = Path(sys.argv[1])
 text = manifest.read_text()
+original = text
 text = re.sub(r'android:usesCleartextTraffic="[^"]*"', 'android:usesCleartextTraffic="true"', text)
 if "android:networkSecurityConfig" not in text:
     text = re.sub(
@@ -275,12 +434,28 @@ if "android:networkSecurityConfig" not in text:
         text,
         count=1,
     )
-manifest.write_text(text)
+if text != original:
+    manifest.write_text(text)
 PY
-  local icon_tmp="$LOGDIR/divine-icon.png"
+  local gradle_props="$gen/gradle.properties"
+  if [ -f "$gradle_props" ]; then
+    local prop
+    for prop in "org.gradle.parallel=true" "org.gradle.caching=true" "org.gradle.daemon=true"; do
+      if ! grep -q "^${prop%%=*}=" "$gradle_props" 2>/dev/null; then
+        printf '%s\n' "$prop" >> "$gradle_props"
+      fi
+    done
+  fi
   mkdir -p "$LOGDIR"
-  cp "$ROOT/src-tauri/icons/icon.png" "$icon_tmp"
-  (cd "$ROOT" && cargo tauri icon "$icon_tmp")
+  local icon_tmp="$LOGDIR/divine-icon.png"
+  local icon_stamp="$LOGDIR/android-icon.sha"
+  local icon_hash
+  icon_hash="$(file_hash "$ROOT/src-tauri/icons/icon.png")"
+  if [ "$FORCE" = "1" ] || [ ! -f "$icon_stamp" ] || [ "$(cat "$icon_stamp" 2>/dev/null)" != "$icon_hash" ] || [ ! -f "$gen/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" ]; then
+    cp "$ROOT/src-tauri/icons/icon.png" "$icon_tmp"
+    (cd "$ROOT" && cargo tauri icon "$icon_tmp")
+    printf '%s\n' "$icon_hash" > "$icon_stamp"
+  fi
 
   local toolchain
   toolchain="$(find_ndk_bin "$ndk")"
@@ -341,6 +516,9 @@ PY
 
 build_linux() {
   export CARGO_TARGET_DIR="$CARGO_TARGET"
+  if command -v ld.lld >/dev/null 2>&1 && [[ "${RUSTFLAGS:-}" != *fuse-ld=lld* ]]; then
+    export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-fuse-ld=lld"
+  fi
   (cd "$ROOT" && cargo tauri build --bundles appimage,deb --config "$TAURI_OVERRIDE")
   mkdir -p "$DIST"
   local found=0
@@ -513,6 +691,12 @@ while [ "$#" -gt 0 ]; do
     --no-parallel)
       NO_PARALLEL=1
       ;;
+    --force)
+      FORCE=1
+      ;;
+    --full-opt)
+      FULL_OPT=1
+      ;;
     --*)
       echo "Unknown option: $1" >&2
       usage >&2
@@ -567,7 +751,12 @@ if [ "${#SELECTED[@]}" -eq 0 ]; then
   exit 2
 fi
 
-mkdir -p "$LOGDIR" "$DIST"
+if [ "$FULL_OPT" != "1" ]; then
+  export CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-thin}"
+  export CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-16}"
+fi
+
+mkdir -p "$LOGDIR" "$DIST" "$STAMPDIR"
 
 READY=()
 SKIPPED=()
@@ -585,17 +774,38 @@ if [ "${#READY[@]}" -eq 0 ]; then
   exit 1
 fi
 
-echo "Preparing frontend once for ${READY[*]}…"
-if ! prepare_frontend > "$LOGDIR/frontend.log" 2>&1; then
-  echo "[fail] frontend build (see $LOGDIR/frontend.log)" >&2
-  tail -n 60 "$LOGDIR/frontend.log" >&2
-  exit 1
+BASE_HASH="$(compute_source_hash)"
+declare -A TARGET_HASH=()
+declare -A STATUS=()
+declare -A LOGS=()
+PENDING=()
+CACHED=()
+
+for t in "${READY[@]}"; do
+  cache_hash="$(target_cache_hash "$t")"
+  TARGET_HASH["$t"]="$cache_hash"
+  stamp="$STAMPDIR/$t.sha"
+  if [ "$FORCE" != "1" ] && [ -f "$stamp" ] && [ "$(cat "$stamp" 2>/dev/null)" = "$cache_hash" ] && artifact_exists "$t"; then
+    CACHED+=("$t")
+    STATUS["$t"]="cached"
+    LOGS["$t"]="$LOGDIR/$t.log"
+    printf '[cached] %-8s up to date\n' "$t"
+  else
+    PENDING+=("$t")
+  fi
+done
+
+if [ "${#PENDING[@]}" -gt 0 ]; then
+  echo "Preparing frontend once for ${PENDING[*]}…"
+  if ! prepare_frontend > "$LOGDIR/frontend.log" 2>&1; then
+    echo "[fail] frontend build (see $LOGDIR/frontend.log)" >&2
+    tail -n 60 "$LOGDIR/frontend.log" >&2
+    exit 1
+  fi
+  echo "[ok]   frontend"
 fi
-echo "[ok]   frontend"
 
 declare -A PIDS=()
-declare -A LOGS=()
-declare -A STATUS=()
 
 start_target() {
   local t="$1"
@@ -606,56 +816,62 @@ start_target() {
   PIDS["$t"]=$!
 }
 
-if [ "$NO_PARALLEL" = "1" ] || [ "${#READY[@]}" -eq 1 ]; then
-  for t in "${READY[@]}"; do
-    echo "Building $t…"
-    start_target "$t"
-    if wait "${PIDS[$t]}"; then
-      STATUS["$t"]=0
-      echo "[ok]   $t"
-    else
-      STATUS["$t"]=1
-      echo "[fail] $t (see ${LOGS[$t]})"
-      tail -n 50 "${LOGS[$t]}"
-    fi
-  done
-else
-  echo "Building ${READY[*]} in parallel…"
-  for t in "${READY[@]}"; do
-    start_target "$t"
-  done
-  if [ -n "$JOBS" ]; then
-    # Wait for jobs in batches of $JOBS.
-    index=0
-    for t in "${READY[@]}"; do
-      index=$((index + 1))
-      if [ $((index % JOBS)) -eq 0 ]; then
-        for u in "${READY[@]:$((index - JOBS)):$JOBS}"; do
+if [ "${#PENDING[@]}" -gt 0 ]; then
+  if [ "$NO_PARALLEL" = "1" ] || [ "${#PENDING[@]}" -eq 1 ]; then
+    for t in "${PENDING[@]}"; do
+      echo "Building $t…"
+      start_target "$t"
+      if wait "${PIDS[$t]}"; then
+        STATUS["$t"]=0
+        echo "[ok]   $t"
+      else
+        STATUS["$t"]=1
+        echo "[fail] $t (see ${LOGS[$t]})"
+        tail -n 50 "${LOGS[$t]}"
+      fi
+    done
+  else
+    echo "Building ${PENDING[*]} in parallel…"
+    for t in "${PENDING[@]}"; do
+      start_target "$t"
+    done
+    if [ -n "$JOBS" ]; then
+      index=0
+      for t in "${PENDING[@]}"; do
+        index=$((index + 1))
+        if [ $((index % JOBS)) -eq 0 ]; then
+          for u in "${PENDING[@]:$((index - JOBS)):$JOBS}"; do
+            if wait "${PIDS[$u]}"; then STATUS["$u"]=0; else STATUS["$u"]=1; fi
+          done
+        fi
+      done
+      remainder=$((index % JOBS))
+      if [ "$remainder" -ne 0 ]; then
+        for u in "${PENDING[@]:$((index - remainder)):$remainder}"; do
           if wait "${PIDS[$u]}"; then STATUS["$u"]=0; else STATUS["$u"]=1; fi
         done
       fi
-    done
-    remainder=$((index % JOBS))
-    if [ "$remainder" -ne 0 ]; then
-      for u in "${READY[@]:$((index - remainder)):$remainder}"; do
-        if wait "${PIDS[$u]}"; then STATUS["$u"]=0; else STATUS["$u"]=1; fi
+    else
+      for t in "${PENDING[@]}"; do
+        if wait "${PIDS[$t]}"; then
+          STATUS["$t"]=0
+        else
+          STATUS["$t"]=1
+        fi
       done
     fi
-  else
-    for t in "${READY[@]}"; do
-      if wait "${PIDS[$t]}"; then
-        STATUS["$t"]=0
+    for t in "${PENDING[@]}"; do
+      if [ "${STATUS[$t]}" = "0" ]; then
+        echo "[ok]   $t"
       else
-        STATUS["$t"]=1
+        echo "[fail] $t (see ${LOGS[$t]})"
+        tail -n 50 "${LOGS[$t]}"
       fi
     done
   fi
-  for t in "${READY[@]}"; do
+  for t in "${PENDING[@]}"; do
     if [ "${STATUS[$t]}" = "0" ]; then
-      echo "[ok]   $t"
-    else
-      echo "[fail] $t (see ${LOGS[$t]})"
-      tail -n 50 "${LOGS[$t]}"
+      printf '%s\n' "${TARGET_HASH[$t]}" > "$STAMPDIR/$t.sha"
     fi
   done
 fi
@@ -664,12 +880,18 @@ echo
 echo "Build summary:"
 FAILED=0
 for t in "${READY[@]}"; do
-  if [ "${STATUS[$t]}" = "0" ]; then
-    printf '  %-8s ok\t%s\n' "$t" "${LOGS[$t]}"
-  else
-    printf '  %-8s failed\t%s\n' "$t" "${LOGS[$t]}"
-    FAILED=1
-  fi
+  case "${STATUS[$t]:-1}" in
+    0)
+      printf '  %-8s ok\t%s\n' "$t" "${LOGS[$t]}"
+      ;;
+    cached)
+      printf '  %-8s cached\n' "$t"
+      ;;
+    *)
+      printf '  %-8s failed\t%s\n' "$t" "${LOGS[$t]:-}"
+      FAILED=1
+      ;;
+  esac
 done
 for t in "${SKIPPED[@]}"; do
   printf '  %-8s skipped\n' "$t"
