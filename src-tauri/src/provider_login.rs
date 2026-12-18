@@ -126,7 +126,7 @@ pub fn open_provider_login(provider: String, app: AppHandle) -> Result<(), Strin
     let builder = WebviewWindowBuilder::new(&app, AUTH_WINDOW, WebviewUrl::External(url))
         .title(AUTH_WINDOW_TITLE)
         .inner_size(520.0, 760.0);
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder.center();
     builder.build().map_err(|e| e.to_string())?;
     Ok(())
