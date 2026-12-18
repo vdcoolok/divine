@@ -67,6 +67,12 @@ jobs:
       - name: Initialize Android project
         run: cargo tauri android init --ci --skip-targets-install
 
+      - name: Apply Android customizations
+        run: |
+          cp src-tauri/android/MainActivity.kt src-tauri/gen/android/app/src/main/java/com/divine/music/MainActivity.kt
+          cp src-tauri/icons/icon.png /tmp/divine-icon.png
+          cargo tauri icon /tmp/divine-icon.png
+
       - name: Build Android APK
         run: |
           NDK="$ANDROID_NDK_HOME"
