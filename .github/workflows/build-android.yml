@@ -57,8 +57,8 @@ jobs:
         id: tauri-cli
         uses: actions/cache@v4
         with:
-          path: ~/.cargo/bin/tauri
-          key: tauri-cli-${{ runner.os }}-${{ runner.arch }}-v1
+          path: ~/.cargo/bin/cargo-tauri
+          key: tauri-cli-${{ runner.os }}-${{ runner.arch }}-v2
 
       - name: Install Tauri CLI
         if: steps.tauri-cli.outputs.cache-hit != 'true'
