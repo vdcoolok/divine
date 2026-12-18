@@ -32,14 +32,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/Library/Caches/Homebrew
-          key: brew-${{ runner.os }}-${{ runner.arch }}-xcodegen-libimobiledevice-v1
+          key: brew-${{ runner.os }}-${{ runner.arch }}-xcodegen-v2
 
       - name: Install iOS build dependencies
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
         run: |
           command -v pod >/dev/null || brew install cocoapods
-          brew install xcodegen libimobiledevice
+          command -v xcodegen >/dev/null || brew install xcodegen
 
       - name: Cache Tauri CLI
         id: tauri-cli
