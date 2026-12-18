@@ -27,6 +27,9 @@ jobs:
           distribution: temurin
           java-version: 21
 
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
       - name: Install Android SDK packages
         run: |
           SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
@@ -50,7 +53,15 @@ jobs:
         working-directory: ./apps/web
         run: bun install --frozen-lockfile
 
+      - name: Cache Tauri CLI
+        id: tauri-cli
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/tauri
+          key: tauri-cli-${{ runner.os }}-${{ runner.arch }}-v1
+
       - name: Install Tauri CLI
+        if: steps.tauri-cli.outputs.cache-hit != 'true'
         run: cargo install tauri-cli --version "^2" --locked
 
       - name: Initialize Android project

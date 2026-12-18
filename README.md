@@ -11,13 +11,17 @@
   <img src="https://img.shields.io/badge/Tauri-2-24C8D8?style=flat-square&logo=tauri&logoColor=white" alt="Tauri 2" />
   <img src="https://img.shields.io/badge/Svelte-5-FF3E00?style=flat-square&logo=svelte&logoColor=white" alt="Svelte 5" />
   <img src="https://img.shields.io/badge/Rust-2024-000000?style=flat-square&logo=rust&logoColor=white" alt="Rust 2024" />
-  <img src="https://img.shields.io/badge/version-0.1.0-6D28D9?style=flat-square" alt="Version 0.1.0" />
+  <img src="https://img.shields.io/badge/version-1.0.0-6D28D9?style=flat-square" alt="Version 1.0.0" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-LGPL--3.0-2563EB?style=flat-square" alt="LGPL-3.0 license" /></a>
 </p>
 
 ## What it is
 
-Divine is a cross-platform music player for Linux, Windows, macOS, Android, and iOS. It brings Spotify and YouTube Music together with local tracks in one interface, with synced lyrics, queue prefetching, a 10-band equalizer, and a background palette sampled from album art. A Svelte 5 and Vite frontend talks to a Rust workspace over Tauri 2 commands, so desktop and mobile share the same library, player, and lyric engine.
+**One library, wherever you listen.** Divine pulls Spotify, YouTube Music, and local files into a single music player for Linux, Windows, macOS, Android, and iOS. A playlist can move from a studio track to a live cut without leaving the app.
+
+**The player does the quiet work.** Lyrics stay in step with offset control and word-level timing when you want it. The queue prefetches the next track before the current one ends. A 10-band equalizer, playback speed, 8D audio, and a background palette sampled from the current album art sit one tap away.
+
+**Built on a lean stack.** A Svelte 5 and Vite frontend talks to a Rust workspace over Tauri 2 commands, so desktop and mobile share the same library, player, and lyric engine.
 
 ## Screenshots
 
