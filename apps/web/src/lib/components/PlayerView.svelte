@@ -152,6 +152,7 @@
   let queueDragPointer: number | null = null;
 
   let rootEl: HTMLDivElement | undefined = $state();
+  let arcSvgEl: SVGSVGElement | undefined = $state();
   let probeEl: HTMLDivElement | undefined = $state();
   let discLayerEl: HTMLDivElement | undefined = $state();
   let labelEl: HTMLDivElement | undefined = $state();
@@ -1282,52 +1283,68 @@
   }
 
   function progressFromPointer(e: PointerEvent): number | null {
-    if (!rootEl) return null;
-    const rect = rootEl.getBoundingClientRect();
+    const svg = arcSvgEl;
+    if (!svg) return null;
+    const rect = svg.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
     const sx = ((e.clientX - rect.left) / rect.width) * geo.W;
     const sy = ((e.clientY - rect.top) / rect.height) * geo.H;
-    let ang = Math.atan2(sy - geo.cy, sx - geo.cx);
-    const mid = (geo.a0 + geo.a1) / 2;
+    let ang = Math.atan2(sy - anim.cy, sx - anim.cx);
+    const mid = (anim.a0 + anim.a1) / 2;
     let diff = ang - mid;
     while (diff > Math.PI) diff -= 2 * Math.PI;
     while (diff < -Math.PI) diff += 2 * Math.PI;
     ang = mid + diff;
-    const lo = Math.min(geo.a0, geo.a1);
-    const hi = Math.max(geo.a0, geo.a1);
+    const lo = Math.min(anim.a0, anim.a1);
+    const hi = Math.max(anim.a0, anim.a1);
     const clamped = Math.max(lo, Math.min(hi, ang));
-    const raw = (clamped - geo.a0) / (geo.a1 - geo.a0);
+    const span = anim.a1 - anim.a0;
+    if (Math.abs(span) < 1e-6) return 0;
+    const raw = (clamped - anim.a0) / span;
     return Math.max(0, Math.min(1, raw));
   }
 
   function onArcPointerDown(e: PointerEvent) {
     if (!durMs) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
     const p = progressFromPointer(e);
     if (p === null) return;
     scrubPointer = e.pointerId;
-    (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
     scrubbing = true;
     scrubMs = p * durMs;
+    e.stopPropagation();
     e.preventDefault();
+    try {
+      (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
+    } catch {
+      // Window-level move/up handlers still track the drag without capture.
+    }
   }
 
   function onArcPointerMove(e: PointerEvent) {
     if (!scrubbing || e.pointerId !== scrubPointer) return;
     const p = progressFromPointer(e);
     if (p !== null) scrubMs = p * durMs;
+    if (e.cancelable) e.preventDefault();
   }
 
   function onArcPointerUp(e: PointerEvent) {
     if (!scrubbing || e.pointerId !== scrubPointer) return;
     scrubPointer = null;
-    (e.currentTarget as Element).releasePointerCapture?.(e.pointerId);
     const target = scrubMs;
     scrubbing = false;
     seekTo(target);
+    if (e.cancelable) e.preventDefault();
   }
 
   function onArcPointerCancel(e: PointerEvent) {
     if (e.pointerId !== scrubPointer) return;
+    scrubPointer = null;
+    scrubbing = false;
+  }
+
+  function onArcWindowBlur() {
+    if (!scrubbing) return;
     scrubPointer = null;
     scrubbing = false;
   }
@@ -1904,6 +1921,13 @@
   </div>
 {/snippet}
 
+<svelte:window
+  onpointermove={onArcPointerMove}
+  onpointerup={onArcPointerUp}
+  onpointercancel={onArcPointerCancel}
+  onblur={onArcWindowBlur}
+/>
+
 <div
   class="player-view lyric-align-{playerPrefs.lyricAlign} lyric-weight-{playerPrefs.lyricWeight}"
   class:landscape={geo.land}
@@ -1979,17 +2003,17 @@
   {/if}
 
   {#if playerPrefs.showProgressArc}
-    <svg class="arc-svg" viewBox="0 0 {geo.W} {geo.H}" width={geo.W} height={geo.H}>
-      <path d={arcTrack} stroke="rgba(255,255,255,0.18)" stroke-width="3" stroke-linecap="round" fill="none" />
+    <svg class="arc-svg" bind:this={arcSvgEl} viewBox="0 0 {geo.W} {geo.H}" width={geo.W} height={geo.H}>
+      <path d={arcTrack} stroke="rgba(255,255,255,0.18)" stroke-width="4" stroke-linecap="round" fill="none" />
       {#if progress > 0.001}
-        <path d={arcFill} stroke="#F2F2EE" stroke-width="3" stroke-linecap="round" fill="none" />
+        <path d={arcFill} stroke="#F2F2EE" stroke-width="4" stroke-linecap="round" fill="none" />
       {/if}
-      <circle cx={knobX} cy={knobY} r={scrubbing ? 9 : 6.5} fill="#FFFFFF" />
+      <circle cx={knobX} cy={knobY} r={scrubbing ? 10 : 7.5} fill="#FFFFFF" />
       <path
         class="arc-hit"
         d={arcTrack}
         stroke="transparent"
-        stroke-width="44"
+        stroke-width="68"
         stroke-linecap="round"
         fill="none"
         role="slider"
@@ -2000,9 +2024,6 @@
         aria-valuenow={Math.round(shownMs)}
         aria-valuetext={`${formatTime(shownMs)} of ${formatTime(durMs)}`}
         onpointerdown={onArcPointerDown}
-        onpointermove={onArcPointerMove}
-        onpointerup={onArcPointerUp}
-        onpointercancel={onArcPointerCancel}
         onkeydown={onArcKeyDown}
       />
     </svg>
