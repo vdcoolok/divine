@@ -95,6 +95,7 @@
   let scrubbing = $state(false);
   let scrubMs = $state(0);
   let scrubPointer: number | null = null;
+  let scrubTouchId: number | null = null;
 
   let portLyrics = $state(portLyricsSaved ?? readPreferences().player.showLyricsByDefault);
   let landLyrics = $state(true);
@@ -153,6 +154,7 @@
 
   let rootEl: HTMLDivElement | undefined = $state();
   let arcSvgEl: SVGSVGElement | undefined = $state();
+  let arcHitEl: SVGPathElement | undefined = $state();
   let probeEl: HTMLDivElement | undefined = $state();
   let discLayerEl: HTMLDivElement | undefined = $state();
   let labelEl: HTMLDivElement | undefined = $state();
@@ -902,25 +904,55 @@
   const anyOverlay = $derived(showEffects || showEqualizer);
 
   $effect(() => {
+    const root = rootEl;
+    const probe = probeEl;
+    let raf = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
     const update = () => {
-      winW = window.innerWidth;
-      winH = window.innerHeight;
-      if (probeEl) {
-        const cs = getComputedStyle(probeEl);
+      const rect = root?.getBoundingClientRect();
+      const w = rect && rect.width > 0 ? rect.width : window.innerWidth;
+      const h = rect && rect.height > 0 ? rect.height : window.innerHeight;
+      if (Number.isFinite(w) && w > 0) winW = w;
+      if (Number.isFinite(h) && h > 0) winH = h;
+      if (probe) {
+        const cs = getComputedStyle(probe);
         insetTop = parseFloat(cs.paddingTop) || 0;
         insetBottom = parseFloat(cs.paddingBottom) || 0;
         insetLeft = parseFloat(cs.paddingLeft) || 0;
         insetRight = parseFloat(cs.paddingRight) || 0;
       }
     };
-    update();
-    const raf = requestAnimationFrame(update);
-    window.addEventListener("resize", update);
-    window.addEventListener("orientationchange", update);
-    return () => {
+    const schedule = () => {
+      update();
       cancelAnimationFrame(raf);
-      window.removeEventListener("resize", update);
-      window.removeEventListener("orientationchange", update);
+      raf = requestAnimationFrame(update);
+      if (timer !== undefined) clearTimeout(timer);
+      timer = setTimeout(update, 260);
+    };
+
+    update();
+    const initial = requestAnimationFrame(update);
+    let observer: ResizeObserver | undefined;
+    if (root && typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(schedule);
+      observer.observe(root);
+    }
+    const viewport = window.visualViewport;
+    const orientation = window.screen?.orientation;
+    window.addEventListener("resize", schedule);
+    window.addEventListener("orientationchange", schedule);
+    viewport?.addEventListener("resize", schedule);
+    orientation?.addEventListener?.("change", schedule);
+    return () => {
+      cancelAnimationFrame(initial);
+      cancelAnimationFrame(raf);
+      if (timer !== undefined) clearTimeout(timer);
+      observer?.disconnect();
+      window.removeEventListener("resize", schedule);
+      window.removeEventListener("orientationchange", schedule);
+      viewport?.removeEventListener("resize", schedule);
+      orientation?.removeEventListener?.("change", schedule);
     };
   });
 
@@ -1278,17 +1310,19 @@
     const clamped = Math.max(0, Math.min(durMs || 0, ms));
     positionMs = clamped;
     scrubbing = false;
+    scrubPointer = null;
+    scrubTouchId = null;
     scrubMs = clamped;
     seekToMs(clamped);
   }
 
-  function progressFromPointer(e: PointerEvent): number | null {
+  function progressFromClient(clientX: number, clientY: number): number | null {
     const svg = arcSvgEl;
     if (!svg) return null;
     const rect = svg.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
-    const sx = ((e.clientX - rect.left) / rect.width) * geo.W;
-    const sy = ((e.clientY - rect.top) / rect.height) * geo.H;
+    const sx = ((clientX - rect.left) / rect.width) * geo.W;
+    const sy = ((clientY - rect.top) / rect.height) * geo.H;
     let ang = Math.atan2(sy - anim.cy, sx - anim.cx);
     const mid = (anim.a0 + anim.a1) / 2;
     let diff = ang - mid;
@@ -1304,50 +1338,142 @@
     return Math.max(0, Math.min(1, raw));
   }
 
+  function updateScrubAt(clientX: number, clientY: number): number | null {
+    const p = progressFromClient(clientX, clientY);
+    if (p !== null) scrubMs = p * durMs;
+    return p;
+  }
+
+  function releaseScrubCapture() {
+    if (scrubPointer === null) return;
+    try {
+      arcHitEl?.releasePointerCapture?.(scrubPointer);
+    } catch {
+      // Capture is released automatically when the pointer ends.
+    }
+  }
+
+  function finishScrub() {
+    if (!scrubbing && scrubPointer === null && scrubTouchId === null) return;
+    const target = scrubMs;
+    releaseScrubCapture();
+    seekTo(target);
+  }
+
+  function cancelScrub() {
+    releaseScrubCapture();
+    scrubPointer = null;
+    scrubTouchId = null;
+    scrubbing = false;
+  }
+
   function onArcPointerDown(e: PointerEvent) {
     if (!durMs) return;
+    if (e.pointerType === "touch") return;
     if (e.pointerType === "mouse" && e.button !== 0) return;
-    const p = progressFromPointer(e);
+    const p = progressFromClient(e.clientX, e.clientY);
     if (p === null) return;
     scrubPointer = e.pointerId;
+    scrubTouchId = null;
     scrubbing = true;
     scrubMs = p * durMs;
     e.stopPropagation();
-    e.preventDefault();
+    if (e.cancelable) e.preventDefault();
     try {
-      (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
+      arcHitEl?.setPointerCapture?.(e.pointerId);
     } catch {
       // Window-level move/up handlers still track the drag without capture.
     }
   }
 
   function onArcPointerMove(e: PointerEvent) {
-    if (!scrubbing || e.pointerId !== scrubPointer) return;
-    const p = progressFromPointer(e);
-    if (p !== null) scrubMs = p * durMs;
+    if (scrubPointer === null || e.pointerId !== scrubPointer) return;
+    updateScrubAt(e.clientX, e.clientY);
     if (e.cancelable) e.preventDefault();
   }
 
   function onArcPointerUp(e: PointerEvent) {
-    if (!scrubbing || e.pointerId !== scrubPointer) return;
-    scrubPointer = null;
-    const target = scrubMs;
-    scrubbing = false;
-    seekTo(target);
+    if (scrubPointer === null || e.pointerId !== scrubPointer) return;
+    updateScrubAt(e.clientX, e.clientY);
+    finishScrub();
     if (e.cancelable) e.preventDefault();
   }
 
   function onArcPointerCancel(e: PointerEvent) {
-    if (e.pointerId !== scrubPointer) return;
-    scrubPointer = null;
-    scrubbing = false;
+    if (scrubPointer === null || e.pointerId !== scrubPointer) return;
+    finishScrub();
   }
 
   function onArcWindowBlur() {
     if (!scrubbing) return;
-    scrubPointer = null;
-    scrubbing = false;
+    cancelScrub();
   }
+
+  function findScrubTouch(list: TouchList, id: number): Touch | null {
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].identifier === id) return list[i];
+    }
+    return null;
+  }
+
+  function onArcTouchStart(e: TouchEvent) {
+    if (!durMs) return;
+    if (scrubTouchId !== null) return;
+    const touch = e.changedTouches[0];
+    if (!touch) return;
+    const p = progressFromClient(touch.clientX, touch.clientY);
+    if (p === null) return;
+    scrubTouchId = touch.identifier;
+    scrubPointer = null;
+    scrubbing = true;
+    scrubMs = p * durMs;
+    e.stopPropagation();
+    if (e.cancelable) e.preventDefault();
+  }
+
+  function onArcTouchMove(e: TouchEvent) {
+    if (scrubTouchId === null) return;
+    if (e.cancelable) e.preventDefault();
+    const touch =
+      findScrubTouch(e.touches, scrubTouchId) ?? findScrubTouch(e.changedTouches, scrubTouchId);
+    if (!touch) return;
+    updateScrubAt(touch.clientX, touch.clientY);
+  }
+
+  function onArcTouchEnd(e: TouchEvent) {
+    if (scrubTouchId === null) return;
+    const ended = findScrubTouch(e.changedTouches, scrubTouchId);
+    if (!ended) return;
+    if (e.cancelable) e.preventDefault();
+    updateScrubAt(ended.clientX, ended.clientY);
+    finishScrub();
+  }
+
+  $effect(() => {
+    const hit = arcHitEl;
+    if (!hit) return;
+    hit.addEventListener("pointerdown", onArcPointerDown, { passive: false });
+    hit.addEventListener("touchstart", onArcTouchStart, { passive: false });
+    window.addEventListener("pointermove", onArcPointerMove, { passive: false });
+    window.addEventListener("pointerup", onArcPointerUp, { passive: false });
+    window.addEventListener("pointercancel", onArcPointerCancel);
+    window.addEventListener("touchmove", onArcTouchMove, { passive: false });
+    window.addEventListener("touchend", onArcTouchEnd, { passive: false });
+    window.addEventListener("touchcancel", onArcTouchEnd, { passive: false });
+    window.addEventListener("blur", onArcWindowBlur);
+    return () => {
+      hit.removeEventListener("pointerdown", onArcPointerDown);
+      hit.removeEventListener("touchstart", onArcTouchStart);
+      window.removeEventListener("pointermove", onArcPointerMove);
+      window.removeEventListener("pointerup", onArcPointerUp);
+      window.removeEventListener("pointercancel", onArcPointerCancel);
+      window.removeEventListener("touchmove", onArcTouchMove);
+      window.removeEventListener("touchend", onArcTouchEnd);
+      window.removeEventListener("touchcancel", onArcTouchEnd);
+      window.removeEventListener("blur", onArcWindowBlur);
+      cancelScrub();
+    };
+  });
 
   function onArcKeyDown(e: KeyboardEvent) {
     if (!durMs) return;
@@ -1921,13 +2047,6 @@
   </div>
 {/snippet}
 
-<svelte:window
-  onpointermove={onArcPointerMove}
-  onpointerup={onArcPointerUp}
-  onpointercancel={onArcPointerCancel}
-  onblur={onArcWindowBlur}
-/>
-
 <div
   class="player-view lyric-align-{playerPrefs.lyricAlign} lyric-weight-{playerPrefs.lyricWeight}"
   class:landscape={geo.land}
@@ -2011,9 +2130,10 @@
       <circle cx={knobX} cy={knobY} r={scrubbing ? 10 : 7.5} fill="#FFFFFF" />
       <path
         class="arc-hit"
+        bind:this={arcHitEl}
         d={arcTrack}
         stroke="transparent"
-        stroke-width="68"
+        stroke-width="72"
         stroke-linecap="round"
         fill="none"
         role="slider"
@@ -2023,7 +2143,6 @@
         aria-valuemax={Math.round(durMs)}
         aria-valuenow={Math.round(shownMs)}
         aria-valuetext={`${formatTime(shownMs)} of ${formatTime(durMs)}`}
-        onpointerdown={onArcPointerDown}
         onkeydown={onArcKeyDown}
       />
     </svg>
@@ -2713,6 +2832,7 @@
     inset: 0;
     z-index: 3;
     pointer-events: none;
+    touch-action: none;
     overflow: visible;
     animation: fadeIn 520ms ease-out both;
   }
@@ -2721,6 +2841,7 @@
     pointer-events: stroke;
     cursor: pointer;
     touch-action: none;
+    -webkit-touch-callout: none;
     outline: none;
   }
 
@@ -2951,6 +3072,7 @@
 
   .artist-link-btn {
     display: block;
+    width: 100%;
     max-width: 100%;
     border: none;
     background: none;
@@ -2958,7 +3080,7 @@
     margin: 0;
     font: inherit;
     color: inherit;
-    text-align: left;
+    text-align: inherit;
     cursor: pointer;
     pointer-events: auto;
     -webkit-tap-highlight-color: transparent;

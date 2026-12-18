@@ -149,6 +149,10 @@ host_supports() {
           return 1
         fi
       done
+      if ! command -v patchelf >/dev/null 2>&1; then
+        REASON="missing patchelf (needed to bundle GStreamer plugins into the AppImage)"
+        return 1
+      fi
       if ! has_linux_deps; then
         REASON="missing Tauri Linux libraries (install libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libssl-dev libxdo-dev patchelf)"
         return 1
@@ -518,6 +522,68 @@ build_linux() {
   export CARGO_TARGET_DIR="$CARGO_TARGET"
   if command -v ld.lld >/dev/null 2>&1 && [[ "${RUSTFLAGS:-}" != *fuse-ld=lld* ]]; then
     export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-fuse-ld=lld"
+  fi
+  local arch gst_dir gst_real_dir helper_dir helper_real_dir
+  arch="$(uname -m)"
+  gst_real_dir="${GSTREAMER_PLUGINS_DIR:-}"
+  if [ -z "$gst_real_dir" ]; then
+    for gst_dir in "/usr/lib/${arch}-linux-gnu/gstreamer-1.0" "/usr/lib64/gstreamer-1.0" "/usr/lib/gstreamer-1.0"; do
+      if [ -d "$gst_dir" ]; then
+        gst_real_dir="$gst_dir"
+        break
+      fi
+    done
+  fi
+  helper_real_dir="${GSTREAMER_HELPERS_DIR:-}"
+  if [ -z "$helper_real_dir" ]; then
+    for helper_dir in "/usr/lib/${arch}-linux-gnu/gstreamer1.0/gstreamer-1.0" "/usr/lib64/gstreamer1.0/gstreamer-1.0" "/usr/lib/gstreamer1.0/gstreamer-1.0" "${gst_real_dir:-/nonexistent}"; do
+      if [ -f "$helper_dir/gst-plugin-scanner" ]; then
+        helper_real_dir="$helper_dir"
+        break
+      fi
+    done
+  fi
+  if [ -n "$gst_real_dir" ] && [ -d "$gst_real_dir" ]; then
+    local stage_plugins="$LOGDIR/gst-plugins"
+    rm -rf "$stage_plugins"
+    mkdir -p "$stage_plugins"
+    local name copied=0
+    for name in \
+      libgstcoreelements.so libgstplayback.so libgsttypefindfunctions.so \
+      libgstautodetect.so libgstautoconvert.so libgstaudioconvert.so \
+      libgstaudioresample.so libgstaudiorate.so libgstaudiobuffersplit.so \
+      libgstaudioparsers.so libgstrawparse.so libgstvolume.so libgstapp.so \
+      libgstaudiofx.so \
+      libgstpulseaudio.so libgstpipewire.so libgstalsa.so \
+      libgstisomp4.so libgstmatroska.so libgstogg.so libgstopus.so \
+      libgstopusparse.so libgstvorbis.so libgstmpg123.so libgstwavparse.so \
+      libgstflac.so libgstlibav.so libgstsoup.so libgstgio.so \
+      libgstid3demux.so libgstid3tag.so libgsttaglib.so libgstpbtypes.so; do
+      if [ -f "$gst_real_dir/$name" ]; then
+        ln -sf "$gst_real_dir/$name" "$stage_plugins/$name"
+        copied=$((copied + 1))
+      fi
+    done
+    if [ "$copied" -gt 0 ]; then
+      export GSTREAMER_PLUGINS_DIR="$stage_plugins"
+    else
+      export GSTREAMER_PLUGINS_DIR="$gst_real_dir"
+    fi
+  fi
+  if [ -n "$helper_real_dir" ] && [ -d "$helper_real_dir" ]; then
+    local stage_helpers="$LOGDIR/gst-helpers"
+    rm -rf "$stage_helpers"
+    mkdir -p "$stage_helpers"
+    local helper copied_helpers=0
+    for helper in gst-plugin-scanner gst-ptp-helper; do
+      if [ -f "$helper_real_dir/$helper" ]; then
+        ln -sf "$helper_real_dir/$helper" "$stage_helpers/$helper"
+        copied_helpers=$((copied_helpers + 1))
+      fi
+    done
+    if [ "$copied_helpers" -gt 0 ]; then
+      export GSTREAMER_HELPERS_DIR="$stage_helpers"
+    fi
   fi
   (cd "$ROOT" && cargo tauri build --bundles appimage,deb --config "$TAURI_OVERRIDE")
   mkdir -p "$DIST"

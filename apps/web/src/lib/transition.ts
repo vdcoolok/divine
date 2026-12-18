@@ -27,6 +27,7 @@ let p = 0;
 let rafId = 0;
 let activeToken = 0;
 let openAnim = false;
+let closingAnim = false;
 let playerSettled = false;
 let prewarmHook: (() => void) | null = null;
 let lastAppliedOrigin: PlayerOrigin | null = null;
@@ -39,6 +40,10 @@ const progressListeners = new Set<ProgressListener>();
 
 export function isPlayerSettled(): boolean {
   return playerSettled;
+}
+
+export function isPlayerClosing(): boolean {
+  return closingAnim;
 }
 
 export function getPlayerProgress(): number {
@@ -312,8 +317,8 @@ function normalizeFullStage(els: StageEls) {
   els.frame.style.height = "100%";
   els.frame.style.transform = "translate3d(0px, 0px, 0)";
   els.frame.style.borderRadius = "0px";
-  els.inner.style.width = `${window.innerWidth}px`;
-  els.inner.style.height = `${window.innerHeight}px`;
+  els.inner.style.width = "100%";
+  els.inner.style.height = "100%";
   els.inner.style.transform = "none";
   els.screen.style.opacity = "1";
   els.veil.style.opacity = "0";
@@ -333,6 +338,7 @@ function hideStage(els: StageEls) {
 
 function cancelAnim() {
   activeToken += 1;
+  closingAnim = false;
   if (rafId) {
     cancelAnimationFrame(rafId);
     rafId = 0;
@@ -396,6 +402,7 @@ function animateClose(els: StageEls, o: PlayerOrigin) {
   cancelAnim();
   const token = activeToken;
   openAnim = false;
+  closingAnim = true;
   setPlayerSettled(false);
   p = 1;
   showStage(els);
@@ -436,6 +443,7 @@ function animateClose(els: StageEls, o: PlayerOrigin) {
     if (t >= 1) {
       rafId = 0;
       p = 0;
+      closingAnim = false;
       hideStage(els);
       setPlayerSettled(false);
       notifyProgress(0);
@@ -566,10 +574,12 @@ export function endPlayerDrag(dy: number): void {
     setRoute(target);
     springStage(els, o, 0, startP, v0, 520, () => {
       p = 0;
+      closingAnim = false;
       hideStage(els);
       setPlayerSettled(false);
       notifyProgress(0);
     });
+    closingAnim = true;
   } else {
     const startP = p;
     const H = window.innerHeight;
@@ -718,14 +728,12 @@ export function syncStageViewport(): void {
   const els = getEls();
   if (!els) return;
   if (appState.route !== "/player" || els.stage.style.display !== "block") return;
-  const W = window.innerWidth;
-  const H = window.innerHeight;
   els.frame.style.width = "100%";
   els.frame.style.height = "100%";
   els.frame.style.transform = "translate3d(0px, 0px, 0)";
   els.frame.style.borderRadius = "0px";
-  els.inner.style.width = `${W}px`;
-  els.inner.style.height = `${H}px`;
+  els.inner.style.width = "100%";
+  els.inner.style.height = "100%";
   els.inner.style.transform = "none";
 }
 

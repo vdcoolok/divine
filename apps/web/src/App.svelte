@@ -3,7 +3,7 @@
   import { getSettings, getAuthStatus, completeGoogleLogin, completeSpotifyLogin, getLikedTracks } from "./lib/api.ts";
   import { initPlayer, setVolumeLevel } from "./lib/player.ts";
   import { applyTheme } from "./lib/theme.ts";
-  import { setPrewarmHook, warmPlayerStage, syncPlayerStage, syncStageViewport, closePlayer } from "./lib/transition.ts";
+  import { setPrewarmHook, warmPlayerStage, syncPlayerStage, syncStageViewport, closePlayer, isPlayerClosing } from "./lib/transition.ts";
 
   import HomeView from "./lib/components/HomeView.svelte";
   import LibraryView from "./lib/components/LibraryView.svelte";
@@ -77,15 +77,37 @@
       syncPlayerStage();
       sync();
     };
+    let viewportRaf = 0;
+    let viewportTimer: ReturnType<typeof setTimeout> | undefined;
+    const readViewportSoon = () => {
+      readViewport();
+      cancelAnimationFrame(viewportRaf);
+      viewportRaf = requestAnimationFrame(readViewport);
+      if (viewportTimer !== undefined) clearTimeout(viewportTimer);
+      viewportTimer = setTimeout(readViewport, 260);
+    };
+    const orientation = window.screen?.orientation;
     window.addEventListener("popstate", onPop);
-    window.addEventListener("resize", readViewport);
-    window.addEventListener("orientationchange", readViewport);
+    window.addEventListener("resize", readViewportSoon);
+    window.addEventListener("orientationchange", readViewportSoon);
+    window.visualViewport?.addEventListener("resize", readViewportSoon);
+    orientation?.addEventListener?.("change", readViewportSoon);
     return () => {
       off();
+      cancelAnimationFrame(viewportRaf);
+      if (viewportTimer !== undefined) clearTimeout(viewportTimer);
       window.removeEventListener("popstate", onPop);
-      window.removeEventListener("resize", readViewport);
-      window.removeEventListener("orientationchange", readViewport);
+      window.removeEventListener("resize", readViewportSoon);
+      window.removeEventListener("orientationchange", readViewportSoon);
+      window.visualViewport?.removeEventListener("resize", readViewportSoon);
+      orientation?.removeEventListener?.("change", readViewportSoon);
     };
+  });
+
+  $effect(() => {
+    if (route === "/player") return;
+    if (isPlayerClosing()) return;
+    syncPlayerStage();
   });
 
 

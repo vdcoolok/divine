@@ -114,6 +114,7 @@ Install these tools before building from source:
 - **Bun**: installs and runs the Svelte frontend.
 - **Rust**: a stable toolchain with edition 2024 support.
 - **Tauri 2 system dependencies**: the platform packages listed in the Tauri documentation for Linux, Windows, or macOS.
+- **Linux AppImage bundling**: `patchelf` on `PATH` so the GStreamer plugins and helpers needed for in-app audio playback are bundled.
 - **Android builds**: the Android SDK, NDK, and the `aarch64-linux-android` Rust target.
 - **iOS builds**: a macOS host with Xcode, CocoaPods, and the `aarch64-apple-ios` Rust target.
 
