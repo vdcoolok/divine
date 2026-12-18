@@ -1383,4 +1383,62 @@
       display: none;
     }
   }
+
+  /* Desktop / fullscreen landscape */
+  @media (orientation: landscape) and (min-width: 1000px) {
+    .playlist-view.landscape {
+      background: linear-gradient(180deg, #0b0b0b 0%, #0a0a0a 100%);
+    }
+
+    .playlist-view.landscape .pl-left {
+      width: clamp(290px, 24vw, 360px);
+      border-right: 1px solid rgba(255, 255, 255, 0.06);
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.03), rgba(255, 255, 255, 0));
+    }
+
+    .playlist-view.landscape .pl-left-inner {
+      padding: calc(20px + env(safe-area-inset-top, 0px)) 22px calc(32px + env(safe-area-inset-bottom, 0px));
+    }
+
+    .playlist-view.landscape .pl-cover {
+      width: clamp(150px, min(17vw, 28vh), 240px);
+      margin-top: 18px;
+      border-radius: 20px;
+    }
+
+    .playlist-view.landscape .pl-title {
+      font-size: 30px;
+    }
+
+    .playlist-view.landscape .pl-right-inner {
+      max-width: 1240px;
+      margin: 0 auto;
+      padding: calc(18px + env(safe-area-inset-top, 0px)) 36px calc(80px + env(safe-area-inset-bottom, 0px));
+    }
+
+    .playlist-view.landscape .land-tracks {
+      gap: 2px;
+    }
+
+    .playlist-view.landscape .land-row {
+      padding: 8px 12px;
+      border-bottom: none;
+      border-radius: 14px;
+      transition: background-color 140ms linear;
+    }
+
+    .playlist-view.landscape .land-row:hover {
+      background: rgba(255, 255, 255, 0.04);
+    }
+
+    .playlist-view.landscape .land-row .land-art {
+      width: 50px;
+      height: 50px;
+      border-radius: 11px;
+    }
+
+    .playlist-view.landscape .land-row .pl-track-title {
+      font-size: 16px;
+    }
+  }
 </style>

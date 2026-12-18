@@ -661,4 +661,10 @@
       color: var(--text, #f2f2ee);
     }
   }
+
+  @media (orientation: landscape) and (min-width: 1100px) {
+    .land-dock {
+      right: calc(18px + env(safe-area-inset-right, 0px));
+    }
+  }
 </style>

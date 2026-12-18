@@ -351,6 +351,97 @@ fn merge_tracks(lists: Vec<Vec<Track>>, limit: usize) -> Vec<Track> {
     out
 }
 
+fn resolve_track_stream(
+    source: &TrackSource,
+    track: &Track,
+    db: &Database,
+    auth: &Arc<AuthStore>,
+) -> Result<(String, Option<String>, Option<String>), String> {
+    match source {
+        TrackSource::Local => {
+            let local = if let Some(url) = track.stream_url.clone().filter(|u| !u.is_empty()) {
+                url
+            } else if let Some(existing) = db
+                .get_track(&track.id)
+                .ok()
+                .flatten()
+                .and_then(|t| t.stream_url)
+            {
+                existing
+            } else {
+                let path = track.id.strip_prefix("local:").unwrap_or(&track.id);
+                format!("file://{path}")
+            };
+            Ok((local, None, None))
+        }
+        TrackSource::YouTubeMusic => {
+            let stream = YouTubeMusic::new(auth.clone())
+                .get_track_stream(&track.id)
+                .map_err(|e| {
+                    dlog!("DivineRust", "yt stream failed {}: {}", track.id, e);
+                    format!("YouTube Music stream failed: {e}")
+                })?;
+            Ok((stream.url, stream.user_agent, stream.referer))
+        }
+        TrackSource::Spotify => {
+            let yt = YouTubeMusic::new(auth.clone());
+            let mut cached_stream = None;
+            if let Ok(Some(target)) = db.get_stream_match(&track.id) {
+                match yt.get_track_stream(&target) {
+                    Ok(stream) => {
+                        dlog!("DivineRust", "spotify cached match {} -> {}", track.id, target);
+                        cached_stream = Some(stream);
+                    }
+                    Err(err) => {
+                        dlog!("DivineRust", "spotify cached match {} -> {} failed: {}", track.id, target, err);
+                    }
+                }
+            }
+            let stream = if let Some(stream) = cached_stream {
+                stream
+            } else {
+                match Spotify::new(auth.clone()).get_track_stream_resolved(&track.id) {
+                    Ok((stream, Some(matched_id))) => {
+                        if let Err(save_err) = db.set_stream_match(&track.id, &matched_id) {
+                            dlog!("DivineRust", "failed to persist stream match {} -> {}: {}", track.id, matched_id, save_err);
+                        }
+                        dlog!("DivineRust", "spotify resolved match {} -> {}", track.id, matched_id);
+                        stream
+                    }
+                    Ok((stream, None)) => stream,
+                    Err(err) => {
+                        dlog!("DivineRust", "spotify stream failed {}: {}", track.id, err);
+                        if track.title.trim().is_empty() {
+                            return Err(format!("Spotify stream failed: {err}; track has no title"));
+                        }
+                        let (stream, matched) = yt
+                            .resolve_best_match_stream(
+                                &track.title,
+                                &track.artist,
+                                &track.album,
+                                track.duration_ms,
+                            )
+                            .map_err(|e| format!("Spotify stream failed: {err}; fallback failed: {e}"))?;
+                        if let Err(save_err) = db.set_stream_match(&track.id, &matched.id) {
+                            dlog!("DivineRust", "failed to persist stream match {} -> {}: {}", track.id, matched.id, save_err);
+                        }
+                        dlog!(
+                            "DivineRust",
+                            "spotify match {} -> {} ({} - {})",
+                            track.id,
+                            matched.id,
+                            matched.title,
+                            matched.artist
+                        );
+                        stream
+                    }
+                }
+            };
+            Ok((stream.url, stream.user_agent, stream.referer))
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn play_track(
     app: AppHandle,
@@ -380,98 +471,26 @@ pub async fn play_track(
         if track.id.trim().is_empty() {
             return Err("cannot play a track without an id".to_string());
         }
-        let (url, user_agent, referer) = match source {
-            TrackSource::Local => {
-                let local = if let Some(url) = payload.stream_url.clone().filter(|u| !u.is_empty()) {
-                    url
-                } else if let Some(existing) = db
-                    .get_track(&track.id)
-                    .ok()
-                    .flatten()
-                    .and_then(|t| t.stream_url)
-                {
-                    existing
-                } else {
-                    let path = track.id.strip_prefix("local:").unwrap_or(&track.id);
-                    format!("file://{path}")
-                };
-                (local, None, None)
-            }
-            TrackSource::YouTubeMusic => {
-                let stream = YouTubeMusic::new(auth.clone())
-                    .get_track_stream(&track.id)
-                    .map_err(|e| {
-                        dlog!("DivineRust", "yt stream failed {}: {}", track.id, e);
-                        format!("YouTube Music stream failed: {e}")
-                    })?;
-                (stream.url, stream.user_agent, stream.referer)
-            }
-            TrackSource::Spotify => {
-                let yt = YouTubeMusic::new(auth.clone());
-                let mut cached_stream = None;
-                if let Ok(Some(target)) = db.get_stream_match(&track.id) {
-                    match yt.get_track_stream(&target) {
-                        Ok(stream) => {
-                            dlog!("DivineRust", "spotify cached match {} -> {}", track.id, target);
-                            cached_stream = Some(stream);
-                        }
-                        Err(err) => {
-                            dlog!("DivineRust", "spotify cached match {} -> {} failed: {}", track.id, target, err);
-                        }
-                    }
-                }
-                let stream = if let Some(stream) = cached_stream {
-                    stream
-                } else {
-                    match Spotify::new(auth.clone()).get_track_stream_resolved(&track.id) {
-                        Ok((stream, Some(matched_id))) => {
-                            if let Err(save_err) = db.set_stream_match(&track.id, &matched_id) {
-                                dlog!("DivineRust", "failed to persist stream match {} -> {}: {}", track.id, matched_id, save_err);
-                            }
-                            dlog!("DivineRust", "spotify resolved match {} -> {}", track.id, matched_id);
-                            stream
-                        }
-                        Ok((stream, None)) => stream,
-                        Err(err) => {
-                            dlog!("DivineRust", "spotify stream failed {}: {}", track.id, err);
-                            if track.title.trim().is_empty() {
-                                return Err(format!("Spotify stream failed: {err}; track has no title"));
-                            }
-                            let (stream, matched) = yt
-                                .resolve_best_match_stream(
-                                    &track.title,
-                                    &track.artist,
-                                    &track.album,
-                                    track.duration_ms,
-                                )
-                                .map_err(|e| format!("Spotify stream failed: {err}; fallback failed: {e}"))?;
-                            if let Err(save_err) = db.set_stream_match(&track.id, &matched.id) {
-                                dlog!("DivineRust", "failed to persist stream match {} -> {}: {}", track.id, matched.id, save_err);
-                            }
-                            dlog!(
-                                "DivineRust",
-                                "spotify match {} -> {} ({} - {})",
-                                track.id,
-                                matched.id,
-                                matched.title,
-                                matched.artist
-                            );
-                            stream
-                        }
-                    }
-                };
-                (stream.url, stream.user_agent, stream.referer)
-            }
+        let cached_proxy = payload
+            .stream_url
+            .clone()
+            .filter(|u| u.starts_with("http://127.0.0.1:"));
+        let (url, user_agent, referer) = if let Some(proxied) = cached_proxy.clone() {
+            (proxied, None, None)
+        } else {
+            resolve_track_stream(&source, &track, &db, &auth)?
         };
         dlog!("DivineRust", "play_track {} src={} url={}", track.id, track.source.as_str(), &url.chars().take(90).collect::<String>());
-        let playable_url = if url.starts_with("http://") || url.starts_with("https://") {
+        let playable_url = if cached_proxy.is_some() {
+            url.clone()
+        } else if url.starts_with("http://") || url.starts_with("https://") {
             let proxied = proxy.register(&url, user_agent.as_deref(), referer.as_deref());
             dlog!("DivineRust", "play_track {} proxy={}", track.id, proxied);
             proxied
         } else {
             url.clone()
         };
-        track.stream_url = Some(url);
+        track.stream_url = if cached_proxy.is_some() { None } else { Some(url) };
         let _ = db.insert_track(&track);
         let _ = db.record_play(&track.id);
         let mut playable = track;
@@ -486,6 +505,48 @@ pub async fn play_track(
     })
     .await
     .map_err(|e| format!("playback task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn prefetch_track_stream(
+    db: State<'_, Database>,
+    auth: State<'_, Arc<AuthStore>>,
+    stream_proxy: State<'_, crate::stream_proxy::StreamProxy>,
+    payload: PlayTrackPayload,
+) -> Result<Option<String>, String> {
+    let db = db.inner().clone();
+    let auth = auth.inner().clone();
+    let proxy = stream_proxy.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let source = TrackSource::from_str_loose(&payload.source);
+        let track = Track {
+            id: payload.track_id,
+            title: payload.title,
+            artist: payload.artist,
+            album: payload.album,
+            duration_ms: payload.duration_ms,
+            thumbnail: payload.thumbnail,
+            color: None,
+            source: source.clone(),
+            stream_url: payload.stream_url.clone(),
+        };
+        if track.id.trim().is_empty() {
+            return Ok(None);
+        }
+        if source == TrackSource::Local {
+            return Ok(payload.stream_url.filter(|u| !u.is_empty()));
+        }
+        let (url, user_agent, referer) = resolve_track_stream(&source, &track, &db, &auth)?;
+        let playable = if url.starts_with("http://") || url.starts_with("https://") {
+            proxy.register(&url, user_agent.as_deref(), referer.as_deref())
+        } else {
+            url
+        };
+        dlog!("DivineRust", "prefetch_track {} ready", track.id);
+        Ok(Some(playable))
+    })
+    .await
+    .map_err(|e| format!("prefetch task failed: {e}"))?
 }
 
 #[tauri::command]

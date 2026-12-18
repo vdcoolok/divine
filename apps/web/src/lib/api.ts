@@ -199,6 +199,20 @@ export function playTrack(track: Partial<DivineTrack>): Promise<PlaybackInfo> {
   return invoke("play_track", { payload });
 }
 
+export function prefetchTrackStream(track: Partial<DivineTrack>): Promise<string | null> {
+  const payload: PlayTrackPayload = {
+    track_id: track.id ?? "",
+    title: track.title ?? "",
+    artist: track.artist ?? "",
+    album: track.album ?? "",
+    duration_ms: track.duration_ms ?? 0,
+    thumbnail: track.thumbnail ?? null,
+    source: track.source ?? "youtube_music",
+    stream_url: track.stream_url ?? null,
+  };
+  return invoke("prefetch_track_stream", { payload });
+}
+
 export function pauseTrack(): Promise<PlaybackInfo> {
   return invoke("pause_track");
 }
@@ -339,6 +353,7 @@ export interface ArtistPlayStat {
   name: string;
   plays: number;
   listened_ms: number;
+  thumbnail: string | null;
 }
 
 export interface DailyPlayStat {

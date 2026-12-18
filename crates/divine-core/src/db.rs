@@ -22,6 +22,7 @@ pub struct ArtistPlayStat {
     pub name: String,
     pub plays: u64,
     pub listened_ms: i64,
+    pub thumbnail: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -647,15 +648,40 @@ impl Database {
                  ORDER BY plays DESC
                  LIMIT 15",
             )?;
-            let rows = stmt.query_map([], |r| {
-                Ok(ArtistPlayStat {
-                    name: r.get(0)?,
-                    plays: r.get(1)?,
-                    listened_ms: r.get(2)?,
-                })
-            })?;
-            for row in rows {
-                top_artists.push(row?);
+            let base_artists = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, u64>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            drop(stmt);
+
+            let mut thumb_stmt = conn.prepare(
+                "SELECT COALESCE(
+                            (SELECT thumbnail FROM artists
+                             WHERE name = ?1 COLLATE NOCASE
+                               AND thumbnail IS NOT NULL AND thumbnail != ''
+                             LIMIT 1),
+                            (SELECT thumbnail FROM tracks
+                             WHERE artist = ?1 COLLATE NOCASE
+                               AND thumbnail IS NOT NULL AND thumbnail != ''
+                             LIMIT 1)
+                        )",
+            )?;
+            for (name, plays, listened_ms) in base_artists {
+                let thumbnail: Option<String> = thumb_stmt
+                    .query_row(params![&name], |r| r.get(0))
+                    .optional()?
+                    .flatten();
+                top_artists.push(ArtistPlayStat {
+                    name,
+                    plays,
+                    listened_ms,
+                    thumbnail,
+                });
             }
         }
 

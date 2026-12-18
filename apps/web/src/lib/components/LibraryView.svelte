@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { appState, onStateChange, setRoute } from "../state.ts";
   import {
     getLibrary, getPlaylists, getArtists, getAlbums, getListeningStats,
@@ -10,6 +11,12 @@
   import { playNow } from "../player.ts";
   import { openPlayer } from "../transition.ts";
   import { readLibraryCache, writeLibraryCache, writePlaylistMeta } from "../cache.ts";
+  import {
+    readPreferences,
+    subscribePreferences,
+    updatePreferences,
+    type LibraryPrefs,
+  } from "../preferences.ts";
   import Icon from "./Icon.svelte";
   import ProfileOverlay from "./ProfileOverlay.svelte";
 
@@ -113,6 +120,7 @@
   let deleteBusy = $state(false);
   let coverInput: HTMLInputElement | undefined = $state();
   let suppressClickUntil = 0;
+  let suppressClickTarget: HTMLElement | null = null;
   let longPressTimer: ReturnType<typeof setTimeout> | undefined;
   let pressOrigin = { x: 0, y: 0 };
 
@@ -124,9 +132,20 @@
 
   let rootEl: HTMLElement | null = null;
   let segmentEls: HTMLButtonElement[] = [];
+  let libraryPrefs = $state<LibraryPrefs>(readPreferences().library);
 
   const likedSet = $derived(new Set(likedIds));
   const likedTracks = $derived(tracks.filter((t) => likedSet.has(t.id)));
+  const pinnedIds = $derived(new Set(libraryPrefs.pinnedPlaylistIds));
+  const cardScale = $derived(libraryPrefs.cardScale);
+
+  function isPinnedPlaylist(entry: LibraryEntry) {
+    return entry.kind === "playlist" && pinnedIds.has(entry.id);
+  }
+
+  function scaledPx(base: number) {
+    return Math.round(base * cardScale);
+  }
 
   const accountName = $derived(youtubeName || spotifyName || "Guest");
   const accountHandle = $derived(
@@ -238,6 +257,11 @@
         list = [...list].sort((a, b) => rank[a.kind] - rank[b.kind]);
       }
     }
+    if (sort !== "alpha") {
+      const pinned = list.filter((entry) => isPinnedPlaylist(entry));
+      const rest = list.filter((entry) => !isPinnedPlaylist(entry));
+      return [...pinned, ...rest];
+    }
     return list;
   });
 
@@ -267,11 +291,17 @@
     };
     sync();
     const off = onStateChange(sync);
-    loadAll(() => alive);
-    void loadListeningStats();
+    const offPrefs = subscribePreferences((prefs) => {
+      libraryPrefs = prefs.library;
+    });
+    untrack(() => {
+      void loadAll(() => alive);
+      void loadListeningStats();
+    });
     return () => {
       alive = false;
       off();
+      offPrefs();
       if (toastTimer) clearTimeout(toastTimer);
     };
   });
@@ -548,11 +578,29 @@
   function openMenuFor(entry: LibraryEntry, clientX: number, clientY: number) {
     if (entry.kind !== "playlist") return;
     const width = 246;
-    const height = 268;
+    const height = 322;
     const x = Math.max(10, Math.min(clientX, window.innerWidth - width - 10));
     const y = Math.max(10, Math.min(clientY, window.innerHeight - height - 10));
     menuPos = { x, y };
     menuEntry = entry;
+  }
+
+  function togglePin(entry: LibraryEntry) {
+    if (entry.kind !== "playlist") return;
+    const id = entry.id;
+    const willUnpin = pinnedIds.has(id);
+    const next = updatePreferences((current) => ({
+      ...current,
+      library: {
+        ...current.library,
+        pinnedPlaylistIds: willUnpin
+          ? current.library.pinnedPlaylistIds.filter((pid) => pid !== id)
+          : [...current.library.pinnedPlaylistIds, id],
+      },
+    }));
+    libraryPrefs = next.library;
+    closeMenu();
+    showToast(willUnpin ? "Playlist unpinned" : "Playlist pinned");
   }
 
   function openMenuById(id: string, clientX: number, clientY: number) {
@@ -575,7 +623,6 @@
       e.preventDefault();
       e.stopPropagation();
       clearTimer();
-      suppressClickUntil = Date.now() + 450;
       openMenuFor(entry, e.clientX, e.clientY);
     };
     const onDown = (e: PointerEvent) => {
@@ -587,6 +634,7 @@
         const entry = findEntry(entryId);
         if (!entry) return;
         suppressClickUntil = Date.now() + 900;
+        suppressClickTarget = node;
         try { navigator.vibrate?.(12); } catch {}
         openMenuFor(entry, pressOrigin.x, pressOrigin.y);
       }, 520);
@@ -819,8 +867,11 @@
 
   $effect(() => {
     const onClickCapture = (e: MouseEvent) => {
-      if (Date.now() < suppressClickUntil) {
+      const target = e.target as Node | null;
+      const onSuppressedEntry = suppressClickTarget && target && (target === suppressClickTarget || suppressClickTarget.contains(target));
+      if (Date.now() < suppressClickUntil && onSuppressedEntry) {
         suppressClickUntil = 0;
+        suppressClickTarget = null;
         e.preventDefault();
         e.stopPropagation();
       }
@@ -834,34 +885,61 @@
   });
 </script>
 
-{#snippet heroCard()}
-  <div class="hero-card">
-    <button class="hero-open" type="button" onclick={openProfile} aria-label={`${accountName} listening stats`}>
-      <span class="hero-top">
-        <span class="hero-avatar">
-          {#if accountThumb}
-            <img src={accountThumb} alt="" draggable="false" />
-          {:else}
-            <span class="hero-initial">{accountInitial}</span>
-          {/if}
-        </span>
-        <span class="hero-meta">
-          <span class="hero-name">{accountName}</span>
-          <span class="hero-sub">{accountHandle || "Your collection"}</span>
-        </span>
+{#snippet pinGlyph(size: number, filled = false)}
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill={filled ? "currentColor" : "none"}
+    stroke="currentColor"
+    stroke-width="2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    aria-hidden="true"
+    class="pin-glyph"
+  >
+    <path d="M9 3h6l-1 6 3.5 3.5v1.5h-11v-1.5L10 9Z" />
+    <path d="M12 14v7" fill="none" />
+  </svg>
+{/snippet}
+
+{#snippet profileBanner()}
+  <button class="profile-banner" type="button" onclick={openProfile} aria-label={`${accountName} listening stats`}>
+    <span class="banner-top">
+      <span class="banner-avatar">
+        {#if accountThumb}
+          <img src={accountThumb} alt="" draggable="false" />
+        {:else}
+          <span class="banner-initial">{accountInitial}</span>
+        {/if}
       </span>
-      <span class="hero-stats">
-        <span class="hero-stat"><span class="stat-value">{librarySongs}</span><span class="stat-label">Songs</span></span>
-        <span class="hero-stat"><span class="stat-value">{repeatPlays}</span><span class="stat-label">Repeat plays</span></span>
-        <span class="hero-stat"><span class="stat-value">{listeningTime}</span><span class="stat-label">Listening</span></span>
-        <span class="hero-stat"><span class="stat-value">{libraryPlaylists}</span><span class="stat-label">Playlists</span></span>
+      <span class="banner-copy">
+        <span class="banner-name">{accountName}</span>
+        <span class="banner-handle">{accountHandle || "Local library"}</span>
       </span>
-      <span class="hero-cta">View listening stats <span class="hero-cta-arrow" aria-hidden="true"><Icon name="chevron-right" size={15} /></span></span>
-    </button>
-    <button class="hero-menu" type="button" aria-label="Account menu" onclick={(e) => { e.stopPropagation(); accountOpen = true; }}>
-      <Icon name="user" size={17} />
-    </button>
-  </div>
+      <span class="banner-chevron" aria-hidden="true">
+        <Icon name="chevron-right" size={18} />
+      </span>
+    </span>
+    <span class="banner-stats">
+      <span class="banner-stat">
+        <span class="banner-stat-value">{librarySongs}</span>
+        <span class="banner-stat-label">Songs</span>
+      </span>
+      <span class="banner-stat">
+        <span class="banner-stat-value">{libraryPlaylists}</span>
+        <span class="banner-stat-label">Playlists</span>
+      </span>
+      <span class="banner-stat">
+        <span class="banner-stat-value">{repeatPlays}</span>
+        <span class="banner-stat-label">Repeat plays</span>
+      </span>
+      <span class="banner-stat">
+        <span class="banner-stat-value">{listeningTime}</span>
+        <span class="banner-stat-label">Listening</span>
+      </span>
+    </span>
+  </button>
 {/snippet}
 
 {#snippet segmented()}
@@ -936,6 +1014,7 @@
 
 {#snippet profilePanel()}
   <div class="profile-panel">
+    {@render profileBanner()}
     <section class="panel-card" aria-label="Connected accounts">
       <div class="panel-title">Connected services</div>
       <div class="service-row">
@@ -953,19 +1032,6 @@
           <span class="service-sub">{spotifyConnected ? "Library and playlists synced" : "Not connected"}</span>
         </div>
         <span class="service-status" class:on={spotifyConnected}>{spotifyConnected ? "Connected" : "Off"}</span>
-      </div>
-    </section>
-    <section class="panel-card" aria-label="Library summary">
-      <div class="panel-title">Overview</div>
-      <div class="panel-stats">
-        <div class="panel-stat"><span class="stat-value">{librarySongs}</span><span class="stat-label">Songs</span></div>
-        <div class="panel-stat"><span class="stat-value">{playlists.length}</span><span class="stat-label">Playlists</span></div>
-        <div class="panel-stat"><span class="stat-value">{artists.length}</span><span class="stat-label">Artists</span></div>
-        <div class="panel-stat"><span class="stat-value">{albums.length}</span><span class="stat-label">Albums</span></div>
-        <div class="panel-stat"><span class="stat-value">{totalPlays}</span><span class="stat-label">Total plays</span></div>
-        <div class="panel-stat"><span class="stat-value">{listeningTime}</span><span class="stat-label">Listening</span></div>
-        <div class="panel-stat"><span class="stat-value">{repeatPlays}</span><span class="stat-label">Repeat plays</span></div>
-        <div class="panel-stat"><span class="stat-value">{uniquePlayed}</span><span class="stat-label">Unique songs</span></div>
       </div>
     </section>
     <div class="profile-actions">
@@ -1005,9 +1071,17 @@
     {#if layout === "list"}
       {#each entries as entry, i (entry.key)}
         <button class="entry-row" use:entryMenu={entry.id} onclick={() => openEntry(entry)} style="--i:{Math.min(i, 12)}">
-          {@render coverBox(entry, 56)}
+          {@render coverBox(entry, scaledPx(56))}
           <span class="entry-copy">
-            <span class="entry-title">{entry.title}</span>
+            <span class="entry-title-line">
+              <span class="entry-title">{entry.title}</span>
+              {#if libraryPrefs.showPinnedLabel && isPinnedPlaylist(entry)}
+                <span class="pin-badge" role="img" aria-label="Pinned playlist" title="Pinned playlist">
+                  {@render pinGlyph(12, true)}
+                  <span class="pin-badge-label">Pinned</span>
+                </span>
+              {/if}
+            </span>
             <span class="entry-sub">{entry.subtitle}{entry.kind === "playlist" && (entry.raw as DivinePlaylist | null)?.archived ? " · Archived" : ""}</span>
           </span>
           <span class="entry-chevron" aria-hidden="true"><Icon name="chevron-right" size={17} /></span>
@@ -1025,8 +1099,13 @@
     {:else if layout === "columns"}
       {#each entries as entry, i (entry.key)}
         <button class="entry-chip" use:entryMenu={entry.id} onclick={() => openEntry(entry)} style="--i:{Math.min(i, 12)}">
-          {@render coverBox(entry, 46)}
+          {@render coverBox(entry, scaledPx(46))}
           <span class="chip-title">{entry.title}</span>
+          {#if libraryPrefs.showPinnedLabel && isPinnedPlaylist(entry)}
+            <span class="pin-badge icon-only" role="img" aria-label="Pinned playlist" title="Pinned playlist">
+              {@render pinGlyph(14, true)}
+            </span>
+          {/if}
         </button>
       {/each}
       {#if showNewTile}
@@ -1038,7 +1117,14 @@
     {:else}
       {#each entries as entry, i (entry.key)}
         <button class="entry-tile" class:artist-tile={entry.kind === "artist"} use:entryMenu={entry.id} onclick={() => openEntry(entry)} style="--i:{Math.min(i, 12)}">
-          {@render coverBox(entry, 200)}
+          <span class="tile-cover-wrap">
+            {@render coverBox(entry, scaledPx(200))}
+            {#if libraryPrefs.showPinnedLabel && isPinnedPlaylist(entry)}
+              <span class="tile-pin" role="img" aria-label="Pinned playlist" title="Pinned playlist">
+                {@render pinGlyph(14, true)}
+              </span>
+            {/if}
+          </span>
           <span class="tile-title">{entry.title}</span>
           <span class="tile-sub">{shortSubtitle(entry)}</span>
         </button>
@@ -1157,14 +1243,15 @@
   {/if}
 {/snippet}
 
-<div class="library-root" class:landscape={isLandscape} bind:this={rootEl}>
+<div
+  class="library-root"
+  class:landscape={isLandscape}
+  class:density-compact={libraryPrefs.density === "compact"}
+  class:hide-subtitles={!libraryPrefs.showSubtitles}
+  style="--lib-scale:{cardScale}; --tile-cover-w:{Math.round(Math.min(1.04, cardScale) * 100)}%"
+  bind:this={rootEl}
+>
   {#if isLandscape}
-    <aside class="land-left">
-      <div class="land-left-inner">
-        {@render heroCard()}
-        <div class="land-segment">{@render segmented()}</div>
-      </div>
-    </aside>
     <section class="land-right">
       <div class="land-right-inner">
         <header class="lib-header">
@@ -1187,6 +1274,7 @@
             </button>
           </div>
         </header>
+        <div class="land-subnav">{@render segmented()}</div>
         {#if filter === "profile"}
           {@render profilePanel()}
         {:else if selected}
@@ -1229,8 +1317,6 @@
     </header>
 
     <div class="portrait-body">
-      {@render heroCard()}
-
       <div class="portrait-segment">{@render segmented()}</div>
 
       {#if filter === "profile"}
@@ -1375,6 +1461,16 @@
           <span class="ctx-sub">{menuEntry.count} songs</span>
         </span>
       </div>
+      <button
+        class="ctx-item"
+        class:pin-active={pinnedIds.has(menuEntry.id)}
+        role="menuitem"
+        aria-label={pinnedIds.has(menuEntry.id) ? "Unpin playlist" : "Pin playlist"}
+        onclick={() => togglePin(menuEntry!)}
+      >
+        {@render pinGlyph(18, pinnedIds.has(menuEntry.id))}
+        <span>{pinnedIds.has(menuEntry.id) ? "Unpin playlist" : "Pin playlist"}</span>
+      </button>
       <button class="ctx-item" role="menuitem" onclick={() => openEdit(menuEntry!)}>
         <Icon name="pencil" size={18} /><span>Edit name &amp; details</span>
       </button>
@@ -1466,7 +1562,6 @@
     padding: calc(6px + env(safe-area-inset-top, 0px)) 16px 220px;
     max-width: 1100px;
     margin: 0 auto;
-    --hero-radius: 22px;
   }
 
   .lib-header {
@@ -1561,83 +1656,57 @@
     flex-direction: column;
   }
 
-  .hero-card {
-    position: relative;
-    margin-top: 4px;
-    border-radius: var(--hero-radius);
-    background: linear-gradient(145deg, #1d1d1d 0%, #171717 52%, #131313 100%);
-    border: 1px solid rgba(255, 255, 255, 0.06);
-    box-shadow:
-      -6px -6px 14px rgba(255, 255, 255, 0.045),
-      9px 9px 20px rgba(0, 0, 0, 0.72),
-      inset 0 1px 0 rgba(255, 255, 255, 0.07),
-      inset 0 -1px 0 rgba(0, 0, 0, 0.55);
-    overflow: hidden;
-  }
-
-  .hero-open {
+  .profile-banner {
     width: 100%;
     display: flex;
     flex-direction: column;
     gap: 16px;
-    padding: 18px 18px 16px;
-    border: none;
-    border-radius: var(--hero-radius);
-    background: transparent;
+    padding: 18px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 22px;
+    background: rgba(255, 255, 255, 0.045);
     color: var(--text, #f2f2ee);
+    font: inherit;
     text-align: left;
     cursor: pointer;
-    transition: transform 140ms cubic-bezier(0.2, 0, 0, 1);
+    transition:
+      background-color 180ms ease,
+      border-color 180ms ease,
+      transform 120ms cubic-bezier(0.2, 0, 0, 1);
   }
 
-  .hero-open:active {
-    transform: scale(0.985);
-  }
-
-  .hero-top {
+  .banner-top {
     display: flex;
     align-items: center;
     gap: 14px;
     min-width: 0;
-    padding-right: 34px;
   }
 
-  .hero-avatar {
-    width: 62px;
-    height: 62px;
-    padding: 4px;
+  .banner-avatar {
+    width: 60px;
+    height: 60px;
     flex-shrink: 0;
-    border-radius: 50%;
-    background: linear-gradient(145deg, #1f1f1f, #131313);
-    box-shadow:
-      inset 2px 2px 5px rgba(0, 0, 0, 0.8),
-      inset -2px -2px 5px rgba(255, 255, 255, 0.05),
-      3px 3px 8px rgba(0, 0, 0, 0.65);
-    display: flex;
-    align-items: center;
-    justify-content: center;
+    border-radius: 18px;
+    overflow: hidden;
+    display: grid;
+    place-items: center;
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text, #f2f2ee);
   }
 
-  .hero-avatar img,
-  .hero-initial {
+  .banner-avatar img {
     width: 100%;
     height: 100%;
-    border-radius: 50%;
     object-fit: cover;
-    display: flex;
-    align-items: center;
-    justify-content: center;
+    display: block;
   }
 
-  .hero-initial {
-    background: linear-gradient(145deg, #2a2a2a, #1d1d1d);
-    color: var(--text, #f2f2ee);
+  .banner-initial {
     font-size: 24px;
-    font-weight: 800;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    font-weight: 700;
   }
 
-  .hero-meta {
+  .banner-copy {
     flex: 1;
     min-width: 0;
     display: flex;
@@ -1645,16 +1714,17 @@
     gap: 2px;
   }
 
-  .hero-name {
+  .banner-name {
     font-size: 21px;
-    line-height: 1.1;
+    line-height: 1.15;
     font-weight: 700;
+    letter-spacing: -0.02em;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
-  .hero-sub {
+  .banner-handle {
     font-size: 13px;
     color: var(--text-2, #8c8c87);
     white-space: nowrap;
@@ -1662,64 +1732,69 @@
     text-overflow: ellipsis;
   }
 
-  .hero-stats {
+  .banner-chevron {
+    display: flex;
+    flex-shrink: 0;
+    color: var(--text-2, #8c8c87);
+  }
+
+  .banner-stats {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 8px;
+    gap: 12px;
   }
 
-  .hero-stat {
+  .banner-stat {
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 2px;
     min-width: 0;
-    padding: 11px 10px;
-    border-radius: 16px;
-    background: linear-gradient(145deg, #151515, #1b1b1b);
-    box-shadow:
-      inset 2px 2px 5px rgba(0, 0, 0, 0.65),
-      inset -1px -1px 3px rgba(255, 255, 255, 0.04);
   }
 
-  .hero-cta {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    font-size: 12.5px;
+  .banner-stat-value {
+    font-size: clamp(20px, 3.2vw, 23px);
+    line-height: 1.1;
     font-weight: 700;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .banner-stat-label {
+    font-size: 12px;
+    font-weight: 500;
     color: var(--text-2, #8c8c87);
-    transition: color 150ms ease;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
-  .hero-cta-arrow {
-    display: flex;
-    align-items: center;
+  .profile-banner:active {
+    transform: scale(0.99);
   }
 
-  .hero-menu {
-    position: absolute;
-    top: 12px;
-    right: 12px;
-    width: 32px;
-    height: 32px;
-    padding: 0;
-    border: 1px solid rgba(255, 255, 255, 0.06);
-    border-radius: 50%;
-    background: linear-gradient(145deg, #1d1d1d, #141414);
-    box-shadow:
-      3px 3px 7px rgba(0, 0, 0, 0.6),
-      inset 0 1px 0 rgba(255, 255, 255, 0.07);
-    color: var(--text-2, #8c8c87);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    cursor: pointer;
-    transition: transform 120ms cubic-bezier(0.2, 0, 0, 1), color 150ms ease;
+  @media (hover: hover) and (pointer: fine) {
+    .profile-banner:hover {
+      background: rgba(255, 255, 255, 0.07);
+      border-color: rgba(255, 255, 255, 0.14);
+    }
   }
 
-  .hero-menu:active {
-    transform: scale(0.92);
-    color: var(--accent-red, #ff453a);
+  @media (max-width: 520px) {
+    .profile-banner {
+      padding: 16px;
+    }
+    .banner-avatar {
+      width: 54px;
+      height: 54px;
+      border-radius: 16px;
+    }
+    .banner-stats {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      row-gap: 12px;
+    }
   }
 
   .stat-value {
@@ -1741,7 +1816,7 @@
   }
 
   .portrait-segment {
-    margin-top: 22px;
+    margin-top: 14px;
   }
 
   .segment {
@@ -1941,6 +2016,13 @@
     gap: 2px;
   }
 
+  .entry-title-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
   .entry-title {
     font-size: 16px;
     font-weight: 600;
@@ -1948,6 +2030,33 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    min-width: 0;
+  }
+
+  .pin-glyph {
+    display: block;
+    flex-shrink: 0;
+  }
+
+  .pin-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    padding: 2px 6px;
+    border-radius: 8px;
+    background: rgba(242, 242, 238, 0.08);
+    color: var(--accent-red, #ff453a);
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: 0.4px;
+    text-transform: uppercase;
+  }
+
+  .pin-badge.icon-only {
+    padding: 4px;
+    border-radius: 9px;
   }
 
   .entry-sub {
@@ -2020,7 +2129,7 @@
   .entries-columns {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
+    gap: calc(8px * var(--lib-scale, 1));
   }
 
   .entry-chip {
@@ -2069,7 +2178,7 @@
   .entries-covers2,
   .entries-covers3 {
     display: grid;
-    gap: 16px 14px;
+    gap: calc(16px * var(--lib-scale, 1)) calc(14px * var(--lib-scale, 1));
   }
 
   .entries-covers2 {
@@ -2100,11 +2209,35 @@
     transform: scale(0.96);
   }
 
+  .tile-cover-wrap {
+    position: relative;
+    display: block;
+    width: var(--tile-cover-w, 100%);
+    margin-inline: auto;
+  }
+
   .entry-tile .cover-box {
     width: 100% !important;
     height: auto !important;
     aspect-ratio: 1;
     border-radius: 16px;
+  }
+
+  .tile-pin {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(10, 10, 10, 0.78);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    color: var(--accent-red, #ff453a);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
   }
 
   .entry-tile .cover-box.round {
@@ -2157,7 +2290,7 @@
     display: flex;
     flex-direction: column;
     gap: 12px;
-    margin-top: 16px;
+    margin-top: 14px;
   }
 
   .panel-card {
@@ -2243,29 +2376,6 @@
 
   .service-status.on {
     color: #1ed760;
-  }
-
-  .panel-stats {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 8px;
-  }
-
-  .panel-stat {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 3px;
-    min-width: 0;
-    padding: 10px 4px;
-    border-radius: 12px;
-    background: var(--recessed, #030303);
-    box-shadow: var(--shadow-dn);
-    text-align: center;
-  }
-
-  .panel-stat .stat-value {
-    font-size: 16px;
   }
 
   .profile-actions {
@@ -2925,6 +3035,62 @@
     color: var(--accent-red, #ff453a);
   }
 
+  .ctx-item.pin-active,
+  .ctx-item.pin-active :global(svg) {
+    color: var(--accent-red, #ff453a);
+  }
+
+  .library-root.density-compact .entries {
+    margin-top: 10px;
+  }
+
+  .library-root.density-compact .entries-list {
+    gap: 2px;
+  }
+
+  .library-root.density-compact .entry-row {
+    padding: 3px 8px;
+    gap: 10px;
+  }
+
+  .library-root.density-compact .entry-title {
+    font-size: 15px;
+  }
+
+  .library-root.density-compact .entry-sub {
+    font-size: 12px;
+  }
+
+  .library-root.density-compact .entries-columns {
+    gap: calc(6px * var(--lib-scale, 1));
+  }
+
+  .library-root.density-compact .entry-chip {
+    height: 50px;
+    padding: 4px 8px 4px 4px;
+    gap: 8px;
+  }
+
+  .library-root.density-compact .entries-covers2,
+  .library-root.density-compact .entries-covers3 {
+    gap: calc(10px * var(--lib-scale, 1)) calc(10px * var(--lib-scale, 1));
+  }
+
+  .library-root.density-compact .tile-title {
+    margin-top: 6px;
+    font-size: 13px;
+  }
+
+  .library-root.density-compact .tile-sub {
+    font-size: 11px;
+  }
+
+  .library-root.hide-subtitles .entry-sub,
+  .library-root.hide-subtitles .tile-sub,
+  .library-root.hide-subtitles .chip-sub {
+    display: none;
+  }
+
   .edit-form {
     display: flex;
     flex-direction: column;
@@ -3133,7 +3299,7 @@
     animation: rise 200ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
   }
 
-  /* Landscape two-column layout, matching the reference split: profile column left, list right */
+  /* Landscape single-column layout with inline section tabs */
   .library-root.landscape {
     height: 100%;
     min-height: 0;
@@ -3145,59 +3311,31 @@
     overflow: hidden;
   }
 
-  .land-left {
-    width: clamp(240px, 33vw, 300px);
-    flex: 0 0 auto;
-    overflow-y: auto;
-    scrollbar-width: none;
-  }
-
-  .land-left::-webkit-scrollbar,
-  .land-right::-webkit-scrollbar {
-    display: none;
-  }
-
-  .land-left-inner {
-    padding: calc(10px + env(safe-area-inset-top, 0px)) 14px 24px;
-  }
-
-  .library-root.landscape .hero-open {
-    gap: 14px;
-    padding: 16px 14px 14px;
-  }
-
-  .library-root.landscape .hero-avatar {
-    width: 52px;
-    height: 52px;
-  }
-
-  .library-root.landscape .hero-name {
-    font-size: 19px;
-  }
-
-  .library-root.landscape .hero-stats {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .library-root.landscape .hero-stat {
-    padding: 9px 10px;
-  }
-
-  .land-segment {
-    margin-top: 14px;
-  }
-
   .land-right {
     flex: 1;
     min-width: 0;
     overflow-y: auto;
+    overflow-x: hidden;
     scrollbar-width: none;
+  }
+
+  .land-right::-webkit-scrollbar {
+    display: none;
   }
 
   .land-right-inner {
     padding: 0 18px 120px;
-    max-width: 980px;
+    max-width: 1120px;
     margin: 0 auto;
+  }
+
+  .land-subnav {
+    display: flex;
+    margin-top: 14px;
+  }
+
+  .land-subnav .segment {
+    width: min(340px, 100%);
   }
 
   .land-right .lib-header {
@@ -3304,6 +3442,118 @@
     }
     .segment-thumb {
       transition: none;
+    }
+  }
+
+  /* Desktop / fullscreen landscape */
+  @media (orientation: landscape) and (min-width: 1000px) {
+    .library-root.landscape {
+      background: linear-gradient(180deg, #0b0b0b 0%, #0a0a0a 100%);
+    }
+
+    .land-right-inner {
+      max-width: 1560px;
+      margin: 0 auto;
+      padding: 0 36px 96px 32px;
+    }
+
+    .land-right .lib-header {
+      margin: 0 -36px 0 -32px;
+      padding: 14px 36px 14px 32px;
+    }
+
+    .land-subnav {
+      margin-top: 18px;
+    }
+
+    .land-subnav .segment {
+      width: 320px;
+    }
+
+    .library-root.landscape .profile-panel {
+      max-width: 1120px;
+      margin-top: 18px;
+    }
+
+    .library-root.landscape .profile-banner {
+      padding: 22px;
+      border-radius: 24px;
+    }
+
+    .library-root.landscape .banner-avatar {
+      width: 68px;
+      height: 68px;
+      border-radius: 20px;
+    }
+
+    .library-root.landscape .banner-name {
+      font-size: 24px;
+    }
+
+    .land-right .lib-header h1 {
+      font-size: 38px;
+      letter-spacing: 0;
+    }
+
+    .library-root.landscape .list-controls {
+      margin-top: 20px;
+      gap: 8px;
+    }
+
+    .library-root.landscape .search-field {
+      height: 48px;
+      border-radius: 24px;
+      padding-left: 17px;
+    }
+
+    .library-root.landscape .search-field input {
+      font-size: 16px;
+    }
+
+    .library-root.landscape .round-btn {
+      width: 48px;
+      height: 48px;
+    }
+
+    .library-root.landscape .entries {
+      margin-top: 20px;
+    }
+
+    .library-root.landscape .entries-columns {
+      grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+      gap: 10px;
+    }
+
+    .library-root.landscape .entries-covers2 {
+      grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
+      gap: 24px 18px;
+    }
+
+    .library-root.landscape .entries-covers3 {
+      grid-template-columns: repeat(auto-fill, minmax(142px, 1fr));
+      gap: 22px 16px;
+    }
+
+    .library-root.landscape .entry-row {
+      padding: 8px 10px;
+      gap: 14px;
+    }
+
+    .library-root.landscape .entry-chip {
+      height: 64px;
+    }
+
+    .library-root.density-compact .entries-list {
+      gap: 2px;
+    }
+  }
+
+  @media (orientation: landscape) and (min-width: 1500px) {
+    .library-root.landscape .entries-list {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 4px 24px;
+      align-content: start;
     }
   }
 </style>

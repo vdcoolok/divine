@@ -5,13 +5,19 @@
     syncProviders, getSyncState, getStorageInfo, clearCache, startProviderSignIn,
   } from "../api.ts";
   import type { DivineSettings, SyncState, StorageInfo } from "../api.ts";
+  import {
+    readPreferences, updatePreferences, resetPreferences, subscribePreferences,
+    type DivinePreferences, type PlayerPrefs, type HomePrefs, type LibraryPrefs, type HomeSectionId,
+  } from "../preferences.ts";
   import { getVersion } from "@tauri-apps/api/app";
+  import Icon from "./Icon.svelte";
 
   let { reducedMotion = appState.reducedMotion, onReducedMotionChange = (_v: boolean) => {} } = $props();
 
-  type TabId = "appearance" | "playback" | "services" | "storage" | "about";
+  type TabId = "appearance" | "customize" | "playback" | "services" | "storage" | "about";
   const tabs: { id: TabId; label: string }[] = [
     { id: "appearance", label: "Appearance" },
+    { id: "customize", label: "Customize" },
     { id: "playback", label: "Playback" },
     { id: "services", label: "Services" },
     { id: "storage", label: "Storage" },
@@ -71,6 +77,165 @@
   let settingsError = $state("");
   let statusNote = $state("");
 
+  type SegmentedOption = { value: string; label: string };
+
+  let prefs = $state<DivinePreferences>(readPreferences());
+  type OpenDropdown = {
+    id: string;
+    label: string;
+    current: string;
+    options: SegmentedOption[];
+    onPick: (value: string) => void;
+    top: number;
+    right: number;
+  };
+  let openDropdown = $state<OpenDropdown | null>(null);
+
+  $effect(() => {
+    if (typeof window === "undefined") return;
+    const close = () => { openDropdown = null; };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+    };
+  });
+  let customizeNote = $state("");
+
+  const sectionLabels: Record<HomeSectionId, string> = {
+    hero: "Hero",
+    playlists: "Playlists",
+    recent: "Recently Played",
+    featured: "Featured",
+  };
+  const discSizeOptions: SegmentedOption[] = [
+    { value: "small", label: "Small" },
+    { value: "medium", label: "Medium" },
+    { value: "large", label: "Large" },
+  ];
+  const lyricAlignOptions: SegmentedOption[] = [
+    { value: "left", label: "Left" },
+    { value: "center", label: "Center" },
+  ];
+  const lyricWeightOptions: SegmentedOption[] = [
+    { value: "regular", label: "Regular" },
+    { value: "bold", label: "Bold" },
+  ];
+  const playlistStyleOptions: SegmentedOption[] = [
+    { value: "grid", label: "Grid" },
+    { value: "list", label: "List" },
+  ];
+  const cardSizeOptions: SegmentedOption[] = [
+    { value: "compact", label: "Compact" },
+    { value: "cozy", label: "Cozy" },
+    { value: "spacious", label: "Spacious" },
+  ];
+  const heroSizeOptions: SegmentedOption[] = [
+    { value: "compact", label: "Compact" },
+    { value: "default", label: "Default" },
+    { value: "large", label: "Large" },
+  ];
+  const densityOptions: SegmentedOption[] = [
+    { value: "compact", label: "Compact" },
+    { value: "comfortable", label: "Comfortable" },
+  ];
+  const blurOptions: SegmentedOption[] = [
+    { value: "off", label: "Off" },
+    { value: "light", label: "Light" },
+    { value: "medium", label: "Medium" },
+    { value: "heavy", label: "Heavy" },
+  ];
+  const qualityOptions: SegmentedOption[] = [
+    { value: "High (320kbps)", label: "High · 320kbps" },
+    { value: "Medium (160kbps)", label: "Medium · 160kbps" },
+    { value: "Low (96kbps)", label: "Low · 96kbps" },
+  ];
+
+  function fillPercent(value: number, min: number, max: number): number {
+    if (!Number.isFinite(value) || max <= min) return 0;
+    return Math.min(100, Math.max(0, ((value - min) / (max - min)) * 100));
+  }
+
+  function setLyricScale(which: "portrait" | "landscape", value: number) {
+    customizeNote = "";
+    prefs = updatePreferences((p) => ({
+      ...p,
+      lyricScale: { ...p.lyricScale, [which]: value },
+    }));
+  }
+
+  function resetLyricScale(which: "portrait" | "landscape") {
+    setLyricScale(which, 1);
+    customizeNote = `${which === "portrait" ? "Portrait" : "Landscape"} lyric size reset to 1.0×.`;
+  }
+
+  function patchPlayer(patch: Partial<PlayerPrefs>) {
+    customizeNote = "";
+    prefs = updatePreferences((p) => ({
+      ...p,
+      player: { ...p.player, ...patch },
+    }));
+  }
+
+  function patchHome(patch: Partial<HomePrefs>) {
+    customizeNote = "";
+    prefs = updatePreferences((p) => ({
+      ...p,
+      home: { ...p.home, ...patch },
+    }));
+  }
+
+  function patchLibrary(patch: Partial<LibraryPrefs>) {
+    customizeNote = "";
+    prefs = updatePreferences((p) => ({
+      ...p,
+      library: { ...p.library, ...patch },
+    }));
+  }
+
+  function toggleHomeSection(section: HomeSectionId) {
+    customizeNote = "";
+    prefs = updatePreferences((p) => {
+      const hidden = p.home.hiddenSections.includes(section)
+        ? p.home.hiddenSections.filter((s) => s !== section)
+        : [...p.home.hiddenSections, section];
+      return { ...p, home: { ...p.home, hiddenSections: hidden } };
+    });
+  }
+
+  function moveHomeSection(section: HomeSectionId, delta: -1 | 1) {
+    customizeNote = "";
+    prefs = updatePreferences((p) => {
+      const order = [...p.home.sectionOrder];
+      const from = order.indexOf(section);
+      const to = from + delta;
+      if (from < 0 || to < 0 || to >= order.length) return p;
+      order[from] = order[to];
+      order[to] = section;
+      return { ...p, home: { ...p.home, sectionOrder: order } };
+    });
+  }
+
+  function clearPinnedPlaylists() {
+    const count = prefs.library.pinnedPlaylistIds.length;
+    prefs = updatePreferences((p) => ({
+      ...p,
+      library: { ...p.library, pinnedPlaylistIds: [] },
+    }));
+    customizeNote = count > 0
+      ? `Cleared ${count} pinned ${count === 1 ? "playlist" : "playlists"}.`
+      : "No pinned playlists to clear.";
+  }
+
+  function resetCustomization() {
+    prefs = resetPreferences();
+    customizeNote = "Customization reset to defaults.";
+  }
+
   function applySettings(s: DivineSettings | null | undefined) {
     if (!s) return;
     theme = s.theme || "dot";
@@ -94,6 +259,13 @@
 
   $effect(() => {
     reducedMotionLocal = reducedMotion;
+  });
+
+  $effect(() => {
+    prefs = readPreferences();
+    return subscribePreferences((next) => {
+      prefs = next;
+    });
   });
 
   $effect(() => {
@@ -295,6 +467,72 @@
 </script>
 
 <div class="settings-view">
+  {#snippet segmented(ariaLabel: string, current: string, options: SegmentedOption[], onPick: (value: string) => void)}
+    <div class="segmented" role="group" aria-label={ariaLabel}>
+      {#each options as option (option.value)}
+        <button
+          type="button"
+          class="segment"
+          class:active={current === option.value}
+          aria-pressed={current === option.value}
+          onclick={() => onPick(option.value)}
+        >
+          {option.label}
+        </button>
+      {/each}
+    </div>
+  {/snippet}
+
+  {#snippet dropdown(id: string, ariaLabel: string, current: string, options: SegmentedOption[], onPick: (value: string) => void)}
+    {@const currentLabel = options.find((option) => option.value === current)?.label ?? current}
+    <button
+      type="button"
+      class="dropdown-trigger"
+      aria-haspopup="listbox"
+      aria-expanded={openDropdown?.id === id}
+      aria-label={ariaLabel}
+      onclick={(e) => {
+        if (openDropdown?.id === id) {
+          openDropdown = null;
+          return;
+        }
+        const rect = e.currentTarget.getBoundingClientRect();
+        openDropdown = {
+          id,
+          label: ariaLabel,
+          current,
+          options,
+          onPick,
+          top: rect.bottom + 8,
+          right: Math.max(12, window.innerWidth - rect.right),
+        };
+      }}
+    >
+      <span>{currentLabel}</span>
+      <Icon name="chevron-down" size={15} strokeWidth={2.4} />
+    </button>
+  {/snippet}
+
+  {#snippet switchRow(id: string, label: string, hint: string, checked: boolean, onToggle: (next: boolean) => void)}
+    <div class="row">
+      <div class="body">
+        <span class="label" id={id}>{label}</span>
+        <span class="hint">{hint}</span>
+      </div>
+      <button
+        type="button"
+        class="switch"
+        class:on={checked}
+        role="switch"
+        aria-checked={checked}
+        aria-labelledby={id}
+        onclick={() => onToggle(!checked)}
+      >
+        <span class="knob"></span>
+      </button>
+    </div>
+  {/snippet}
+
   <header class="settings-header">
     <h1>Settings</h1>
     <p>Sound, services, and storage.</p>
@@ -326,394 +564,767 @@
   {/if}
 
   {#key activeTab}
-    <div class="settings-panel" id="panel-{activeTab}" role="tabpanel" aria-labelledby="tab-{activeTab}" tabindex="0">
+    <div
+      class="settings-panel"
+      class:single-group={activeTab === "playback" || activeTab === "storage" || activeTab === "about"}
+      id="panel-{activeTab}"
+      role="tabpanel"
+      aria-labelledby="tab-{activeTab}"
+      tabindex="0"
+    >
       {#if activeTab === "appearance"}
-        <h3 class="group-title">Look</h3>
-        <div class="group">
-          <div class="row">
-            <div class="body">
-              <span class="label">Theme</span>
-              <span class="hint">Dark surface palette</span>
+        <section class="settings-group">
+          <h3 class="group-title">Look</h3>
+          <div class="group">
+            <div class="row">
+              <div class="body">
+                <span class="label">Theme</span>
+                <span class="hint">Dark surface palette</span>
+              </div>
+              <span class="value-chip">{themeLabel}</span>
             </div>
-            <span class="value-chip">{themeLabel}</span>
+  
+            <div class="row">
+              <div class="body">
+                <span class="label">Backdrop Blur</span>
+                <span class="hint">Intensity of blurred surfaces</span>
+              </div>
+              {@render dropdown("bgBlur", "Backdrop blur", bgBlur, blurOptions, (value) => {
+                bgBlur = value;
+                save("bgBlur", value);
+              })}
+            </div>
           </div>
+        </section>
 
-          <div class="row">
-            <div class="body">
-              <span class="label">Backdrop Blur</span>
-              <span class="hint">Intensity of blurred surfaces</span>
+        <section class="settings-group">
+          <h3 class="group-title">Interface</h3>
+          <div class="group">
+            <div class="row">
+              <div class="body">
+                <span class="label" id="lbl-reduced">Reduced Motion</span>
+                <span class="hint">Disable animations for better performance</span>
+              </div>
+              <button
+                class="switch"
+                class:on={reducedMotionLocal}
+                role="switch"
+                aria-checked={reducedMotionLocal}
+                aria-labelledby="lbl-reduced"
+                onclick={() => setReducedMotion(!reducedMotionLocal)}
+              >
+                <span class="knob"></span>
+              </button>
             </div>
-            <select
-              aria-label="Backdrop blur"
-              bind:value={bgBlur}
-              onchange={() => save("bgBlur", bgBlur)}
-              class="select-input"
-            >
-              <option value="off">Off</option>
-              <option value="light">Light</option>
-              <option value="medium">Medium</option>
-              <option value="heavy">Heavy</option>
-            </select>
+  
+            <div class="row">
+              <div class="body">
+                <span class="label" id="lbl-lyrics">Show Lyrics Panel</span>
+                <span class="hint">Display lyrics in the player</span>
+              </div>
+              <button
+                class="switch"
+                class:on={showLyrics}
+                role="switch"
+                aria-checked={showLyrics}
+                aria-labelledby="lbl-lyrics"
+                onclick={() => setLyricsSetting(!showLyrics)}
+              >
+                <span class="knob"></span>
+              </button>
+            </div>
+  
+            <div class="row">
+              <div class="body">
+                <span class="label" id="lbl-mini">Mini Player</span>
+                <span class="hint">Show compact player pill</span>
+              </div>
+              <button
+                class="switch"
+                class:on={showMiniPlayer}
+                role="switch"
+                aria-checked={showMiniPlayer}
+                aria-labelledby="lbl-mini"
+                onclick={() => setMiniSetting(!showMiniPlayer)}
+              >
+                <span class="knob"></span>
+              </button>
+            </div>
+  
+            <div class="row">
+              <div class="body">
+                <span class="label" id="lbl-compact">Compact Mode</span>
+                <span class="hint">Denser list layouts</span>
+              </div>
+              <button
+                class="switch"
+                class:on={compactMode}
+                role="switch"
+                aria-checked={compactMode}
+                aria-labelledby="lbl-compact"
+                onclick={() => { compactMode = !compactMode; save("compactMode", compactMode); }}
+              >
+                <span class="knob"></span>
+              </button>
+            </div>
           </div>
-        </div>
+        </section>
+      {:else if activeTab === "customize"}
+        {#if customizeNote}
+          <div class="banner" role="status">{customizeNote}</div>
+        {/if}
 
-        <h3 class="group-title">Interface</h3>
-        <div class="group">
-          <div class="row">
-            <div class="body">
-              <span class="label" id="lbl-reduced">Reduced Motion</span>
-              <span class="hint">Disable animations for better performance</span>
+        <section class="settings-group">
+          <h3 class="group-title">Lyric Size</h3>
+          <div class="group">
+            <div class="row slider-row">
+              <div class="body row">
+                <div>
+                  <span class="label">Portrait Lyrics</span>
+                  <span class="hint">Lyric text scale in portrait player</span>
+                </div>
+                <div class="slider-meta">
+                  <span class="value-chip">{prefs.lyricScale.portrait.toFixed(1)}×</span>
+                  <button
+                    type="button"
+                    class="mini-btn"
+                    disabled={prefs.lyricScale.portrait === 1}
+                    aria-label="Reset portrait lyric size to 1.0"
+                    onclick={() => resetLyricScale("portrait")}
+                  >
+                    Reset
+                  </button>
+                </div>
+              </div>
+              <input
+                type="range"
+                min="0.7"
+                max="2"
+                step="0.1"
+                aria-label="Portrait lyric size"
+                value={prefs.lyricScale.portrait}
+                oninput={(e) => setLyricScale("portrait", Number(e.currentTarget.value))}
+                class="range-input"
+                style="--fill:{fillPercent(prefs.lyricScale.portrait, 0.7, 2)}%"
+              />
             </div>
-            <button
-              class="switch"
-              class:on={reducedMotionLocal}
-              role="switch"
-              aria-checked={reducedMotionLocal}
-              aria-labelledby="lbl-reduced"
-              onclick={() => setReducedMotion(!reducedMotionLocal)}
-            >
-              <span class="knob"></span>
-            </button>
+  
+            <div class="row slider-row">
+              <div class="body row">
+                <div>
+                  <span class="label">Landscape / Fullscreen Lyrics</span>
+                  <span class="hint">Lyric text scale in landscape and fullscreen player</span>
+                </div>
+                <div class="slider-meta">
+                  <span class="value-chip">{prefs.lyricScale.landscape.toFixed(1)}×</span>
+                  <button
+                    type="button"
+                    class="mini-btn"
+                    disabled={prefs.lyricScale.landscape === 1}
+                    aria-label="Reset landscape lyric size to 1.0"
+                    onclick={() => resetLyricScale("landscape")}
+                  >
+                    Reset
+                  </button>
+                </div>
+              </div>
+              <input
+                type="range"
+                min="0.7"
+                max="2"
+                step="0.1"
+                aria-label="Landscape lyric size"
+                value={prefs.lyricScale.landscape}
+                oninput={(e) => setLyricScale("landscape", Number(e.currentTarget.value))}
+                class="range-input"
+                style="--fill:{fillPercent(prefs.lyricScale.landscape, 0.7, 2)}%"
+              />
+            </div>
           </div>
+        </section>
 
-          <div class="row">
-            <div class="body">
-              <span class="label" id="lbl-lyrics">Show Lyrics Panel</span>
-              <span class="hint">Display lyrics in the player</span>
+        <section class="settings-group">
+          <h3 class="group-title">Player</h3>
+          <div class="group">
+            <div class="row">
+              <div class="body">
+                <span class="label">Disc Size</span>
+                <span class="hint">Album art scale in the player</span>
+              </div>
+              {@render segmented("Disc size", prefs.player.discSize, discSizeOptions, (v) => patchPlayer({ discSize: v as PlayerPrefs["discSize"] }))}
             </div>
-            <button
-              class="switch"
-              class:on={showLyrics}
-              role="switch"
-              aria-checked={showLyrics}
-              aria-labelledby="lbl-lyrics"
-              onclick={() => setLyricsSetting(!showLyrics)}
-            >
-              <span class="knob"></span>
-            </button>
+  
+            {@render switchRow("lbl-arc", "Progress Arc", "Show playback progress ring around the disc", prefs.player.showProgressArc, (next) => patchPlayer({ showProgressArc: next }))}
+            {@render switchRow("lbl-tools", "Tools Pill", "Show the quick tools pill in the player", prefs.player.showTools, (next) => patchPlayer({ showTools: next }))}
+            {@render switchRow("lbl-vol-rail", "Volume Rail", "Show the vertical volume rail", prefs.player.showVolRail, (next) => patchPlayer({ showVolRail: next }))}
+            {@render switchRow("lbl-lyrics-default", "Lyrics By Default", "Open the lyrics view when a track starts", prefs.player.showLyricsByDefault, (next) => patchPlayer({ showLyricsByDefault: next }))}
+            {@render switchRow("lbl-word-lyrics", "Word-by-Word Lyrics", "Highlights each timed word. May be inaccurate on some songs.", prefs.player.wordByWordLyrics, (next) => patchPlayer({ wordByWordLyrics: next }))}
+  
+            <div class="row">
+              <div class="body">
+                <span class="label">Lyric Alignment</span>
+                <span class="hint">Horizontal alignment for lyric lines</span>
+              </div>
+              {@render segmented("Lyric alignment", prefs.player.lyricAlign, lyricAlignOptions, (v) => patchPlayer({ lyricAlign: v as PlayerPrefs["lyricAlign"] }))}
+            </div>
+  
+            <div class="row">
+              <div class="body">
+                <span class="label">Lyric Weight</span>
+                <span class="hint">Font weight for active lyrics</span>
+              </div>
+              {@render segmented("Lyric weight", prefs.player.lyricWeight, lyricWeightOptions, (v) => patchPlayer({ lyricWeight: v as PlayerPrefs["lyricWeight"] }))}
+            </div>
+  
+            <div class="row slider-row">
+              <div class="body row">
+                <div>
+                  <span class="label">Background Opacity</span>
+                  <span class="hint">Darkness of the player backdrop</span>
+                </div>
+                <div class="slider-meta">
+                  <span class="value-chip">{Math.round(prefs.player.backgroundOpacity * 100)}%</span>
+                </div>
+              </div>
+              <input
+                type="range"
+                min="0.3"
+                max="1"
+                step="0.01"
+                aria-label="Player background opacity"
+                value={prefs.player.backgroundOpacity}
+                oninput={(e) => patchPlayer({ backgroundOpacity: Number(e.currentTarget.value) })}
+                class="range-input"
+                style="--fill:{fillPercent(prefs.player.backgroundOpacity, 0.3, 1)}%"
+              />
+            </div>
+  
+            <div class="row slider-row">
+              <div class="body row">
+                <div>
+                  <span class="label">Lyric Line Gap</span>
+                  <span class="hint">Spacing between lyric lines</span>
+                </div>
+                <div class="slider-meta">
+                  <span class="value-chip">{prefs.player.lyricLineGap.toFixed(2)}×</span>
+                </div>
+              </div>
+              <input
+                type="range"
+                min="0.8"
+                max="1.4"
+                step="0.05"
+                aria-label="Lyric line gap"
+                value={prefs.player.lyricLineGap}
+                oninput={(e) => patchPlayer({ lyricLineGap: Number(e.currentTarget.value) })}
+                class="range-input"
+                style="--fill:{fillPercent(prefs.player.lyricLineGap, 0.8, 1.4)}%"
+              />
+            </div>
+  
+            {@render switchRow("lbl-spin", "Spin Disc", "Rotate album art while playing", prefs.player.spinDisc, (next) => patchPlayer({ spinDisc: next }))}
           </div>
+        </section>
 
-          <div class="row">
-            <div class="body">
-              <span class="label" id="lbl-mini">Mini Player</span>
-              <span class="hint">Show compact player pill</span>
-            </div>
-            <button
-              class="switch"
-              class:on={showMiniPlayer}
-              role="switch"
-              aria-checked={showMiniPlayer}
-              aria-labelledby="lbl-mini"
-              onclick={() => setMiniSetting(!showMiniPlayer)}
-            >
-              <span class="knob"></span>
-            </button>
+        <section class="settings-group">
+          <h3 class="group-title">Home Sections</h3>
+          <div class="group">
+            {#each prefs.home.sectionOrder as section, index (section)}
+              {@const visible = !prefs.home.hiddenSections.includes(section)}
+              <div class="row">
+                <div class="body">
+                  <span class="label" id="home-sec-{section}">{sectionLabels[section]}</span>
+                  <span class="hint">{visible ? "Visible on Home" : "Hidden from Home"}</span>
+                </div>
+                <div class="row-actions">
+                  <button
+                    type="button"
+                    class="mini-btn icon-btn"
+                    disabled={index === 0}
+                    aria-label="Move {sectionLabels[section]} up"
+                    onclick={() => moveHomeSection(section, -1)}
+                  >
+                    <span aria-hidden="true">↑</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="mini-btn icon-btn"
+                    disabled={index === prefs.home.sectionOrder.length - 1}
+                    aria-label="Move {sectionLabels[section]} down"
+                    onclick={() => moveHomeSection(section, 1)}
+                  >
+                    <span aria-hidden="true">↓</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="switch"
+                    class:on={visible}
+                    role="switch"
+                    aria-checked={visible}
+                    aria-labelledby="home-sec-{section}"
+                    onclick={() => toggleHomeSection(section)}
+                  >
+                    <span class="knob"></span>
+                  </button>
+                </div>
+              </div>
+            {/each}
           </div>
+        </section>
 
-          <div class="row">
-            <div class="body">
-              <span class="label" id="lbl-compact">Compact Mode</span>
-              <span class="hint">Denser list layouts</span>
+        <section class="settings-group">
+          <h3 class="group-title">Home Layout</h3>
+          <div class="group">
+            <div class="row">
+              <div class="body">
+                <span class="label">Playlist Style</span>
+                <span class="hint">How playlists are arranged on Home</span>
+              </div>
+              {@render segmented("Home playlist style", prefs.home.playlistStyle, playlistStyleOptions, (v) => patchHome({ playlistStyle: v as HomePrefs["playlistStyle"] }))}
             </div>
-            <button
-              class="switch"
-              class:on={compactMode}
-              role="switch"
-              aria-checked={compactMode}
-              aria-labelledby="lbl-compact"
-              onclick={() => { compactMode = !compactMode; save("compactMode", compactMode); }}
-            >
-              <span class="knob"></span>
-            </button>
+  
+            <div class="row slider-row">
+              <div class="body row">
+                <div>
+                  <span class="label">Columns</span>
+                  <span class="hint">Playlist columns in the Home grid</span>
+                </div>
+                <div class="slider-meta">
+                  <span class="value-chip">{prefs.home.columns} {prefs.home.columns === 1 ? "col" : "cols"}</span>
+                </div>
+              </div>
+              <input
+                type="range"
+                min="1"
+                max="4"
+                step="1"
+                aria-label="Home playlist columns"
+                value={prefs.home.columns}
+                oninput={(e) => patchHome({ columns: Number(e.currentTarget.value) })}
+                class="range-input"
+                style="--fill:{fillPercent(prefs.home.columns, 1, 4)}%"
+              />
+            </div>
+  
+            <div class="row">
+              <div class="body">
+                <span class="label">Card Size</span>
+                <span class="hint">Size of Home playlist cards</span>
+              </div>
+              {@render segmented("Home card size", prefs.home.cardSize, cardSizeOptions, (v) => patchHome({ cardSize: v as HomePrefs["cardSize"] }))}
+            </div>
+  
+            <div class="row">
+              <div class="body">
+                <span class="label">Hero Size</span>
+                <span class="hint">Height of the Home hero banner</span>
+              </div>
+              {@render segmented("Home hero size", prefs.home.heroSize, heroSizeOptions, (v) => patchHome({ heroSize: v as HomePrefs["heroSize"] }))}
+            </div>
+  
+            {@render switchRow("lbl-quick-actions", "Quick Actions", "Show quick action buttons on Home", prefs.home.showQuickActions, (next) => patchHome({ showQuickActions: next }))}
+            {@render switchRow("lbl-round-art", "Round Album Art", "Use circular artwork on Home cards", prefs.home.roundArt, (next) => patchHome({ roundArt: next }))}
           </div>
-        </div>
+        </section>
+
+        <section class="settings-group">
+          <h3 class="group-title">Library</h3>
+          <div class="group">
+            <div class="row slider-row">
+              <div class="body row">
+                <div>
+                  <span class="label">Card Scale</span>
+                  <span class="hint">Scale of library playlist cards</span>
+                </div>
+                <div class="slider-meta">
+                  <span class="value-chip">{prefs.library.cardScale.toFixed(2)}×</span>
+                </div>
+              </div>
+              <input
+                type="range"
+                min="0.85"
+                max="1.25"
+                step="0.05"
+                aria-label="Library card scale"
+                value={prefs.library.cardScale}
+                oninput={(e) => patchLibrary({ cardScale: Number(e.currentTarget.value) })}
+                class="range-input"
+                style="--fill:{fillPercent(prefs.library.cardScale, 0.85, 1.25)}%"
+              />
+            </div>
+  
+            <div class="row">
+              <div class="body">
+                <span class="label">Density</span>
+                <span class="hint">Vertical spacing in the library</span>
+              </div>
+              {@render segmented("Library density", prefs.library.density, densityOptions, (v) => patchLibrary({ density: v as LibraryPrefs["density"] }))}
+            </div>
+  
+            {@render switchRow("lbl-pinned-label", "Pinned Label", "Show the pinned label on pinned items", prefs.library.showPinnedLabel, (next) => patchLibrary({ showPinnedLabel: next }))}
+            {@render switchRow("lbl-subtitles", "Subtitles", "Show artist and track subtitles on cards", prefs.library.showSubtitles, (next) => patchLibrary({ showSubtitles: next }))}
+  
+            <div class="row">
+              <div class="body">
+                <span class="label">Pinned Playlists</span>
+                <span class="hint">Remove every pinned playlist from your library</span>
+              </div>
+              <span class="value-chip">{prefs.library.pinnedPlaylistIds.length}</span>
+              <button
+                type="button"
+                class="pill-btn danger"
+                disabled={prefs.library.pinnedPlaylistIds.length === 0}
+                aria-label="Clear all pinned playlists"
+                onclick={clearPinnedPlaylists}
+              >
+                Clear All
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <section class="settings-group">
+          <h3 class="group-title">Reset</h3>
+          <div class="group">
+            <div class="row">
+              <div class="body">
+                <span class="label">Reset Customization</span>
+                <span class="hint">Restore lyric, player, home, and library preferences</span>
+              </div>
+              <button type="button" class="pill-btn danger" onclick={resetCustomization}>
+                Reset Customization
+              </button>
+            </div>
+          </div>
+        </section>
       {:else if activeTab === "playback"}
-        <h3 class="group-title">Playback</h3>
-        <div class="group">
-          <div class="row slider-row">
-            <div class="body row">
-              <div>
-                <span class="label">Crossfade</span>
-                <span class="hint">Crossfade duration between tracks (seconds)</span>
+        <section class="settings-group">
+          <h3 class="group-title">Playback</h3>
+          <div class="group">
+            <div class="row slider-row">
+              <div class="body row">
+                <div>
+                  <span class="label">Crossfade</span>
+                  <span class="hint">Crossfade duration between tracks (seconds)</span>
+                </div>
+                <span class="value-chip">{crossfade}s</span>
               </div>
-              <span class="value-chip">{crossfade}s</span>
+              <input
+                type="range" min="0" max="12" step="1"
+                aria-label="Crossfade seconds"
+                bind:value={crossfade}
+                onchange={() => save("crossfade", Number(crossfade))}
+                class="range-input"
+                style="--fill:{(crossfade / 12) * 100}%"
+              />
             </div>
-            <input
-              type="range" min="0" max="12" step="1"
-              aria-label="Crossfade seconds"
-              bind:value={crossfade}
-              onchange={() => save("crossfade", Number(crossfade))}
-              class="range-input"
-              style="--fill:{(crossfade / 12) * 100}%"
-            />
-          </div>
-
-          <div class="row">
-            <div class="body">
-              <span class="label" id="lbl-gapless">Gapless Playback</span>
-              <span class="hint">Play tracks without gaps</span>
-            </div>
-            <button
-              class="switch"
-              class:on={gapless}
-              role="switch"
-              aria-checked={gapless}
-              aria-labelledby="lbl-gapless"
-              onclick={() => { gapless = !gapless; save("gapless", gapless); }}
-            >
-              <span class="knob"></span>
-            </button>
-          </div>
-
-          <div class="row">
-            <div class="body">
-              <span class="label" id="lbl-norm">Volume Normalization</span>
-              <span class="hint">Normalize volume across tracks</span>
-            </div>
-            <button
-              class="switch"
-              class:on={normalizeVolume}
-              role="switch"
-              aria-checked={normalizeVolume}
-              aria-labelledby="lbl-norm"
-              onclick={() => { normalizeVolume = !normalizeVolume; save("normalizeVolume", normalizeVolume); }}
-            >
-              <span class="knob"></span>
-            </button>
-          </div>
-
-          <div class="row slider-row">
-            <div class="body row">
-              <div>
-                <span class="label">Default Volume</span>
-                <span class="hint">Volume on app start</span>
+  
+            <div class="row">
+              <div class="body">
+                <span class="label" id="lbl-gapless">Gapless Playback</span>
+                <span class="hint">Play tracks without gaps</span>
               </div>
-              <span class="value-chip">{defaultVolume}%</span>
+              <button
+                class="switch"
+                class:on={gapless}
+                role="switch"
+                aria-checked={gapless}
+                aria-labelledby="lbl-gapless"
+                onclick={() => { gapless = !gapless; save("gapless", gapless); }}
+              >
+                <span class="knob"></span>
+              </button>
             </div>
-            <input
-              type="range" min="0" max="100" step="5"
-              aria-label="Default volume percent"
-              bind:value={defaultVolume}
-              onchange={() => save("defaultVolume", Number(defaultVolume))}
-              class="range-input"
-              style="--fill:{defaultVolume}%"
-            />
+  
+            <div class="row">
+              <div class="body">
+                <span class="label" id="lbl-norm">Volume Normalization</span>
+                <span class="hint">Normalize volume across tracks</span>
+              </div>
+              <button
+                class="switch"
+                class:on={normalizeVolume}
+                role="switch"
+                aria-checked={normalizeVolume}
+                aria-labelledby="lbl-norm"
+                onclick={() => { normalizeVolume = !normalizeVolume; save("normalizeVolume", normalizeVolume); }}
+              >
+                <span class="knob"></span>
+              </button>
+            </div>
+  
+            <div class="row slider-row">
+              <div class="body row">
+                <div>
+                  <span class="label">Default Volume</span>
+                  <span class="hint">Volume on app start</span>
+                </div>
+                <span class="value-chip">{defaultVolume}%</span>
+              </div>
+              <input
+                type="range" min="0" max="100" step="5"
+                aria-label="Default volume percent"
+                bind:value={defaultVolume}
+                onchange={() => save("defaultVolume", Number(defaultVolume))}
+                class="range-input"
+                style="--fill:{defaultVolume}%"
+              />
+            </div>
           </div>
-        </div>
+        </section>
       {:else if activeTab === "services"}
-        <h3 class="group-title">Music Services</h3>
-        <div class="group">
-          <div class="row">
-            <div class="body">
-              <div class="service-head">
-                <span class="label">Spotify</span>
-                <span class="status">
-                  <span class="status-dot" class:on={spotifyConnected}></span>
-                  <span class="hint">{spotifyConnected ? "Connected" : "Not connected"}</span>
+        <section class="settings-group">
+          <h3 class="group-title">Music Services</h3>
+          <div class="group">
+            <div class="row">
+              <div class="body">
+                <div class="service-head">
+                  <span class="label">Spotify</span>
+                  <span class="status">
+                    <span class="status-dot" class:on={spotifyConnected}></span>
+                    <span class="hint">{spotifyConnected ? "Connected" : "Not connected"}</span>
+                  </span>
+                </div>
+                <span class="hint">
+                  {spotifyConnected && spotifyAccountName
+                    ? spotifyAccountName
+                    : "Import your liked songs and playlists"}
                 </span>
               </div>
-              <span class="hint">
-                {spotifyConnected && spotifyAccountName
-                  ? spotifyAccountName
-                  : "Import your liked songs and playlists"}
-              </span>
+              {#if spotifyConnected}
+                <button
+                  class="pill-btn danger"
+                  disabled={authBusy === "spotify-out"}
+                  onclick={() => disconnect("spotify")}
+                >
+                  {authBusy === "spotify-out" ? "Working…" : "Disconnect"}
+                </button>
+              {:else}
+                <button
+                  class="pill-btn accent"
+                  disabled={authBusy === "spotify"}
+                  onclick={() => connect("spotify")}
+                >
+                  Connect
+                </button>
+              {/if}
             </div>
-            {#if spotifyConnected}
-              <button
-                class="pill-btn danger"
-                disabled={authBusy === "spotify-out"}
-                onclick={() => disconnect("spotify")}
-              >
-                {authBusy === "spotify-out" ? "Working…" : "Disconnect"}
-              </button>
-            {:else}
-              <button
-                class="pill-btn accent"
-                disabled={authBusy === "spotify"}
-                onclick={() => connect("spotify")}
-              >
-                Connect
-              </button>
-            {/if}
-          </div>
-
-          <div class="row">
-            <div class="body">
-              <div class="service-head">
-                <span class="label">YouTube Music</span>
-                <span class="status">
-                  <span class="status-dot" class:on={youtubeMusicConnected}></span>
-                  <span class="hint">{youtubeMusicConnected ? "Connected" : "Not connected"}</span>
+  
+            <div class="row">
+              <div class="body">
+                <div class="service-head">
+                  <span class="label">YouTube Music</span>
+                  <span class="status">
+                    <span class="status-dot" class:on={youtubeMusicConnected}></span>
+                    <span class="hint">{youtubeMusicConnected ? "Connected" : "Not connected"}</span>
+                  </span>
+                </div>
+                <span class="hint">
+                  {youtubeMusicConnected && youtubeAccountName
+                    ? youtubeAccountName
+                    : "Import your library and playlists"}
                 </span>
               </div>
-              <span class="hint">
-                {youtubeMusicConnected && youtubeAccountName
-                  ? youtubeAccountName
-                  : "Import your library and playlists"}
-              </span>
+              {#if youtubeMusicConnected}
+                <button
+                  class="pill-btn danger"
+                  disabled={authBusy === "google-out"}
+                  onclick={() => disconnect("google")}
+                >
+                  {authBusy === "google-out" ? "Working…" : "Disconnect"}
+                </button>
+              {:else}
+                <button
+                  class="pill-btn accent"
+                  disabled={authBusy === "google"}
+                  onclick={() => connect("google")}
+                >
+                  Connect
+                </button>
+              {/if}
             </div>
-            {#if youtubeMusicConnected}
-              <button
-                class="pill-btn danger"
-                disabled={authBusy === "google-out"}
-                onclick={() => disconnect("google")}
-              >
-                {authBusy === "google-out" ? "Working…" : "Disconnect"}
-              </button>
-            {:else}
-              <button
-                class="pill-btn accent"
-                disabled={authBusy === "google"}
-                onclick={() => connect("google")}
-              >
-                Connect
-              </button>
-            {/if}
           </div>
-        </div>
+        </section>
 
         {#if authError || loginError}
           <div class="banner error" role="alert">{authError || loginError}</div>
         {/if}
 
-        <h3 class="group-title">Sync</h3>
-        <div class="group">
-          <div class="row">
-            <div class="body">
-              <span class="label" id="lbl-sync">Auto Sync</span>
-              <span class="hint">Auto-sync providers every 30 minutes</span>
+        <section class="settings-group">
+          <h3 class="group-title">Sync</h3>
+          <div class="group">
+            <div class="row">
+              <div class="body">
+                <span class="label" id="lbl-sync">Auto Sync</span>
+                <span class="hint">Auto-sync providers every 30 minutes</span>
+              </div>
+              <button
+                class="switch"
+                class:on={autoSync}
+                role="switch"
+                aria-checked={autoSync}
+                aria-labelledby="lbl-sync"
+                onclick={() => { autoSync = !autoSync; save("autoSync", autoSync); }}
+              >
+                <span class="knob"></span>
+              </button>
             </div>
-            <button
-              class="switch"
-              class:on={autoSync}
-              role="switch"
-              aria-checked={autoSync}
-              aria-labelledby="lbl-sync"
-              onclick={() => { autoSync = !autoSync; save("autoSync", autoSync); }}
-            >
-              <span class="knob"></span>
-            </button>
-          </div>
-
-          <div class="row">
-            <div class="body">
-              <span class="label" id="lbl-import">Import Playlists</span>
-              <span class="hint">Import provider playlists into library</span>
+  
+            <div class="row">
+              <div class="body">
+                <span class="label" id="lbl-import">Import Playlists</span>
+                <span class="hint">Import provider playlists into library</span>
+              </div>
+              <button
+                class="switch"
+                class:on={importPlaylists}
+                role="switch"
+                aria-checked={importPlaylists}
+                aria-labelledby="lbl-import"
+                onclick={() => { importPlaylists = !importPlaylists; save("importPlaylists", importPlaylists); }}
+              >
+                <span class="knob"></span>
+              </button>
             </div>
-            <button
-              class="switch"
-              class:on={importPlaylists}
-              role="switch"
-              aria-checked={importPlaylists}
-              aria-labelledby="lbl-import"
-              onclick={() => { importPlaylists = !importPlaylists; save("importPlaylists", importPlaylists); }}
-            >
-              <span class="knob"></span>
-            </button>
-          </div>
-
-          <div class="row">
-            <div class="body">
-              <span class="label">Last Sync</span>
-              <span class="hint">
-                {lastSyncLabel ? formatTimestamp(lastSyncLabel) : "Never synced"}
-                {#if syncState && syncState.spotify_tracks + syncState.youtube_music_tracks > 0}
-                  · {syncState.spotify_tracks + syncState.youtube_music_tracks} tracks
-                {/if}
-              </span>
+  
+            <div class="row">
+              <div class="body">
+                <span class="label">Last Sync</span>
+                <span class="hint">
+                  {lastSyncLabel ? formatTimestamp(lastSyncLabel) : "Never synced"}
+                  {#if syncState && syncState.spotify_tracks + syncState.youtube_music_tracks > 0}
+                    · {syncState.spotify_tracks + syncState.youtube_music_tracks} tracks
+                  {/if}
+                </span>
+              </div>
+              <button class="pill-btn accent" disabled={syncing} onclick={runSync}>
+                {syncing ? "Syncing…" : "Sync Now"}
+              </button>
             </div>
-            <button class="pill-btn accent" disabled={syncing} onclick={runSync}>
-              {syncing ? "Syncing…" : "Sync Now"}
-            </button>
           </div>
-        </div>
+        </section>
         {#if syncMessage}
           <div class="banner" class:error={syncError} role={syncError ? "alert" : "status"}>{syncMessage}</div>
         {/if}
       {:else if activeTab === "storage"}
-        <h3 class="group-title">Storage</h3>
-        <div class="group">
-          <div class="row">
-            <div class="body">
-              <span class="label">Download Quality</span>
-              <span class="hint">Quality for downloaded tracks</span>
+        <section class="settings-group">
+          <h3 class="group-title">Storage</h3>
+          <div class="group">
+            <div class="row">
+              <div class="body">
+                <span class="label">Download Quality</span>
+                <span class="hint">Quality for downloaded tracks</span>
+              </div>
+              {@render dropdown("downloadQuality", "Download quality", downloadQuality, qualityOptions, (value) => {
+                downloadQuality = value;
+                save("downloadQuality", value);
+              })}
             </div>
-            <select
-              aria-label="Download quality"
-              bind:value={downloadQuality}
-              onchange={() => save("downloadQuality", downloadQuality)}
-              class="select-input"
-            >
-              <option value="High (320kbps)">High (320kbps)</option>
-              <option value="Medium (160kbps)">Medium (160kbps)</option>
-              <option value="Low (96kbps)">Low (96kbps)</option>
-            </select>
-          </div>
-
-          <div class="row">
-            <div class="body">
-              <span class="label">Cache Size</span>
-              <span class="hint">
-                {storage
-                  ? `${storage.track_count} ${storage.track_count === 1 ? "track" : "tracks"} cached`
-                  : "Offline cache storage"}
-              </span>
+  
+            <div class="row">
+              <div class="body">
+                <span class="label">Cache Size</span>
+                <span class="hint">
+                  {storage
+                    ? `${storage.track_count} ${storage.track_count === 1 ? "track" : "tracks"} cached`
+                    : "Offline cache storage"}
+                </span>
+              </div>
+              <span class="value-chip">{storage ? formatBytes(storage.bytes) : "—"}</span>
+              <button class="pill-btn" disabled={clearing} onclick={clearCacheNow}>
+                {clearing ? "Clearing…" : "Clear Cache"}
+              </button>
             </div>
-            <span class="value-chip">{storage ? formatBytes(storage.bytes) : "—"}</span>
-            <button class="pill-btn" disabled={clearing} onclick={clearCacheNow}>
-              {clearing ? "Clearing…" : "Clear Cache"}
-            </button>
-          </div>
-
-          <div class="row">
-            <div class="body">
-              <span class="label" id="lbl-dl">Auto Download</span>
-              <span class="hint">Download tracks for offline listening</span>
+  
+            <div class="row">
+              <div class="body">
+                <span class="label" id="lbl-dl">Auto Download</span>
+                <span class="hint">Download tracks for offline listening</span>
+              </div>
+              <button
+                class="switch"
+                class:on={autoDownload}
+                role="switch"
+                aria-checked={autoDownload}
+                aria-labelledby="lbl-dl"
+                onclick={() => { autoDownload = !autoDownload; save("autoDownload", autoDownload); }}
+              >
+                <span class="knob"></span>
+              </button>
             </div>
-            <button
-              class="switch"
-              class:on={autoDownload}
-              role="switch"
-              aria-checked={autoDownload}
-              aria-labelledby="lbl-dl"
-              onclick={() => { autoDownload = !autoDownload; save("autoDownload", autoDownload); }}
-            >
-              <span class="knob"></span>
-            </button>
           </div>
-        </div>
+        </section>
         {#if storageError}
           <div class="banner error" role="alert">{storageError}</div>
         {/if}
       {:else if activeTab === "about"}
-        <h3 class="group-title">About</h3>
-        <div class="group">
-          <div class="row">
-            <div class="body">
-              <span class="label">Version</span>
-              <span class="hint">Divine music player</span>
+        <section class="settings-group">
+          <h3 class="group-title">About</h3>
+          <div class="group">
+            <div class="row">
+              <div class="body">
+                <span class="label">Version</span>
+                <span class="hint">Divine music player</span>
+              </div>
+              <span class="value-chip">{appVersion}</span>
             </div>
-            <span class="value-chip">{appVersion}</span>
-          </div>
-
-          <div class="row">
-            <div class="body">
-              <span class="label">Reset Settings</span>
-              <span class="hint">Restore all settings to defaults</span>
+  
+            <div class="row">
+              <div class="body">
+                <span class="label">Reset Settings</span>
+                <span class="hint">Restore all settings to defaults</span>
+              </div>
+              <button class="pill-btn danger" disabled={resetting} onclick={resetAll}>
+                {resetting ? "Resetting…" : "Reset All"}
+              </button>
             </div>
-            <button class="pill-btn danger" disabled={resetting} onclick={resetAll}>
-              {resetting ? "Resetting…" : "Reset All"}
-            </button>
           </div>
-        </div>
+        </section>
       {/if}
     </div>
   {/key}
+
+  {#if openDropdown}
+    <button
+      type="button"
+      class="dropdown-scrim"
+      tabindex="-1"
+      aria-label="Close menu"
+      onclick={() => (openDropdown = null)}
+    ></button>
+    <div
+      class="dropdown-panel"
+      role="listbox"
+      aria-label={openDropdown.label}
+      style="top: {openDropdown.top}px; right: {openDropdown.right}px;"
+    >
+      {#each openDropdown.options as option (option.value)}
+        <button
+          type="button"
+          class="dropdown-option"
+          class:active={openDropdown.current === option.value}
+          role="option"
+          aria-selected={openDropdown.current === option.value}
+          onclick={() => {
+            const pick = openDropdown.onPick;
+            const value = option.value;
+            openDropdown = null;
+            pick(value);
+          }}
+        >
+          <span>{option.label}</span>
+          {#if openDropdown.current === option.value}
+            <Icon name="check" size={14} strokeWidth={2.6} />
+          {/if}
+        </button>
+      {/each}
+    </div>
+  {/if}
 </div>
 
 <style>
   .settings-view {
-    padding: 4px 16px 220px;
+    padding: calc(18px + env(safe-area-inset-top, 0px)) 16px 220px;
     max-width: 760px;
     margin: 0 auto;
   }
@@ -1072,19 +1683,249 @@
     cursor: pointer;
   }
 
-  .select-input {
+  .dropdown-trigger {
     flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
     min-height: 44px;
-    padding: 0 12px;
+    padding: 0 12px 0 14px;
     border: none;
     border-radius: 12px;
     background: var(--recessed, #030303);
     box-shadow: var(--shadow-dn);
     color: var(--text, #f2f2ee);
-    font-size: 15px;
+    font-size: 14px;
     font-weight: 700;
-    outline: none;
+    white-space: nowrap;
     cursor: pointer;
+    transition:
+      color 140ms ease,
+      transform 120ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .dropdown-trigger svg {
+    color: var(--text-2, #8c8c87);
+    transition: transform 200ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .dropdown-trigger[aria-expanded="true"] svg {
+    transform: rotate(180deg);
+  }
+
+  .dropdown-trigger:active {
+    transform: scale(0.97);
+  }
+
+  .dropdown-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 1199;
+    padding: 0;
+    border: none;
+    background: transparent;
+    cursor: default;
+  }
+
+  .dropdown-panel {
+    position: fixed;
+    z-index: 1200;
+    min-width: 208px;
+    max-width: min(300px, calc(100vw - 24px));
+    display: grid;
+    gap: 2px;
+    padding: 6px;
+    border-radius: 16px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(24, 24, 24, 0.94);
+    -webkit-backdrop-filter: blur(26px) saturate(170%);
+    backdrop-filter: blur(26px) saturate(170%);
+    box-shadow:
+      0 26px 60px rgba(0, 0, 0, 0.6),
+      0 1px 0 rgba(255, 255, 255, 0.05) inset;
+    transform-origin: top right;
+    animation: dropdown-in 160ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .dropdown-option {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 40px;
+    padding: 0 12px;
+    border: none;
+    border-radius: 11px;
+    background: transparent;
+    color: var(--text-2, #8c8c87);
+    font-size: 14px;
+    font-weight: 700;
+    text-align: left;
+    cursor: pointer;
+    transition:
+      background-color 140ms ease,
+      color 140ms ease;
+  }
+
+  .dropdown-option svg {
+    flex-shrink: 0;
+    color: var(--accent-red, #ff453a);
+  }
+
+  .dropdown-option.active {
+    color: var(--text, #f2f2ee);
+    background: rgba(255, 255, 255, 0.07);
+  }
+
+  @keyframes dropdown-in {
+    from {
+      opacity: 0;
+      transform: translateY(-6px) scale(0.97);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+
+  .slider-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .body.row > .slider-meta {
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .segmented {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+    max-width: 100%;
+    padding: 3px;
+    border-radius: 14px;
+    background: var(--recessed, #030303);
+    box-shadow: var(--shadow-dn);
+  }
+
+  .segment {
+    min-height: 38px;
+    padding: 0 12px;
+    border: none;
+    border-radius: 11px;
+    background: transparent;
+    color: var(--text-2, #8c8c87);
+    font-size: 13px;
+    font-weight: 700;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      background-color 160ms ease,
+      color 160ms ease,
+      box-shadow 160ms ease,
+      transform 120ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .segment.active {
+    background: var(--accent, #f2f2ee);
+    color: var(--on-accent, #0a0a0a);
+    box-shadow: var(--shadow-knob);
+  }
+
+  .segment:active {
+    transform: scale(0.95);
+  }
+
+  .mini-btn {
+    flex-shrink: 0;
+    min-height: 36px;
+    padding: 0 10px;
+    border: none;
+    border-radius: 10px;
+    background: var(--recessed, #030303);
+    box-shadow: var(--shadow-dn);
+    color: var(--text-2, #8c8c87);
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    transition:
+      color 140ms ease,
+      transform 120ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .mini-btn.icon-btn {
+    width: 36px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 16px;
+    line-height: 1;
+  }
+
+  .mini-btn:active {
+    transform: scale(0.94);
+  }
+
+  .mini-btn:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+
+  .row-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .segment:focus-visible,
+  .mini-btn:focus-visible,
+  .switch:focus-visible,
+  .pill-btn:focus-visible,
+  .dropdown-trigger:focus-visible,
+  .dropdown-option:focus-visible {
+    outline: 2px solid var(--accent, #f2f2ee);
+    outline-offset: 2px;
+  }
+
+  .range-input:focus-visible {
+    outline: 2px solid var(--accent, #f2f2ee);
+    outline-offset: 4px;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .segment:not(.active):hover {
+      color: var(--text, #f2f2ee);
+      background: rgba(255, 255, 255, 0.05);
+    }
+    .mini-btn:not(:disabled):hover {
+      color: var(--accent-red, #ff453a);
+    }
+    .dropdown-trigger:hover {
+      color: var(--accent, #f2f2ee);
+    }
+    .dropdown-option:not(.active):hover {
+      color: var(--text, #f2f2ee);
+      background: rgba(255, 255, 255, 0.05);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .dropdown-panel {
+      animation: none;
+    }
+    .dropdown-trigger,
+    .dropdown-trigger svg,
+    .dropdown-option {
+      transition: none;
+    }
   }
 
   @keyframes rise {
@@ -1098,12 +1939,110 @@
     }
   }
 
+  @media (max-width: 520px) {
+    .segmented {
+      width: 100%;
+    }
+    .segment {
+      flex: 1 1 0;
+      padding: 0 8px;
+    }
+    .dropdown-panel {
+      min-width: 188px;
+      max-width: calc(100vw - 48px);
+    }
+  }
+
   @media (min-width: 720px) {
     .settings-view {
-      padding: 10px 28px 220px;
+      padding: calc(20px + env(safe-area-inset-top, 0px)) 28px 220px;
     }
     .settings-tab {
       padding: 0 18px;
+    }
+  }
+
+  /* Desktop / fullscreen landscape */
+  @media (orientation: landscape) and (min-width: 1000px) {
+    .settings-view {
+      max-width: 1480px;
+      padding: calc(24px + env(safe-area-inset-top, 0px)) 36px 96px;
+    }
+
+    .settings-header h1 {
+      font-size: 40px;
+      letter-spacing: -0.01em;
+    }
+
+    .settings-tabs {
+      width: fit-content;
+      max-width: 100%;
+      margin-bottom: 20px;
+    }
+
+    .settings-tab {
+      flex: 0 0 auto;
+      padding: 0 18px;
+    }
+
+    .settings-panel {
+      display: block;
+      columns: 2;
+      column-gap: 24px;
+      margin-top: 20px;
+    }
+
+    .settings-panel.single-group {
+      columns: 1;
+      max-width: 860px;
+    }
+
+    .settings-group {
+      break-inside: avoid;
+      margin-bottom: 22px;
+    }
+
+    .settings-group .group-title {
+      margin: 0 4px 8px;
+    }
+
+    .settings-group .group {
+      margin-bottom: 0;
+      border: 1px solid rgba(255, 255, 255, 0.04);
+    }
+  }
+
+  @media (orientation: landscape) and (min-width: 1280px) {
+    .settings-view {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      column-gap: 28px;
+    }
+
+    .settings-header {
+      grid-column: 1;
+      grid-row: 1;
+      margin-bottom: 0;
+    }
+
+    .settings-tabs {
+      grid-column: 2;
+      grid-row: 1;
+      justify-self: end;
+      width: auto;
+      margin-bottom: 0;
+    }
+
+    .banner {
+      grid-column: 1 / -1;
+      margin-top: 16px;
+      margin-bottom: 0;
+    }
+
+    .settings-panel {
+      grid-column: 1 / -1;
+      margin-top: 22px;
     }
   }
 </style>

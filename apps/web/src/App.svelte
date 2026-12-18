@@ -387,6 +387,12 @@
     padding-right: calc(72px + env(safe-area-inset-right, 0px));
   }
 
+  @media (orientation: landscape) and (min-width: 1100px) {
+    .content-land {
+      padding-right: calc(92px + env(safe-area-inset-right, 0px));
+    }
+  }
+
   .player-stage {
     position: fixed;
     inset: 0;

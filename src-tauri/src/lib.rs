@@ -50,6 +50,7 @@ pub fn run() {
             provider_login::poll_provider_login,
             commands::logout,
             commands::play_track,
+            commands::prefetch_track_stream,
             commands::pause_track,
             commands::resume_track,
             commands::stop_track,

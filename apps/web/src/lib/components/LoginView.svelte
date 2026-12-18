@@ -647,4 +647,62 @@
       transition: none;
     }
   }
+
+  /* Desktop / fullscreen landscape split */
+  @media (orientation: landscape) and (min-width: 820px) and (min-height: 540px) {
+    .login-view {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 32px 48px;
+    }
+
+    .login-inner {
+      width: 100%;
+      max-width: 940px;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 380px);
+      column-gap: clamp(36px, 5vw, 80px);
+      align-items: center;
+    }
+
+    .hero {
+      padding: 0;
+      gap: 20px;
+      align-items: flex-start;
+      text-align: left;
+      justify-content: center;
+    }
+
+    .hero-stage {
+      width: clamp(200px, 34vh, 320px);
+    }
+
+    .hero-copy {
+      align-items: flex-start;
+    }
+
+    .eyebrow {
+      margin-bottom: 10px;
+    }
+
+    h1 {
+      font-size: clamp(42px, 4.6vw, 64px);
+      line-height: 1;
+      letter-spacing: 0.5px;
+    }
+
+    .subtitle {
+      max-width: 360px;
+      margin-top: 12px;
+      font-size: 16px;
+      line-height: 1.45;
+    }
+
+    .auth-panel {
+      padding: 14px;
+      border-radius: 30px;
+    }
+  }
 </style>

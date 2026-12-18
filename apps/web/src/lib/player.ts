@@ -23,6 +23,7 @@ import {
   setVolume as apiSetVolume,
   seek as apiSeek,
   getPlaybackState,
+  prefetchTrackStream,
 } from "./api.ts";
 import { getPlaylistTracksPage } from "./api.ts";
 import { readPlaylistTracks, writePlaylistTracks } from "./cache.ts";
@@ -57,6 +58,81 @@ let initialized = false;
 let switchingTrack = false;
 let pendingSeekMs: number | null = null;
 let hasPlayed = false;
+
+const STREAM_CACHE_TTL_MS = 8 * 60 * 1000;
+const PREFETCH_DEPTH = 4;
+const streamCache = new Map<string, { url: string; at: number }>();
+const prefetching = new Set<string>();
+const preloadAudio = new Map<string, HTMLAudioElement>();
+
+function cachedStreamFor(trackId: string): string | null {
+  const entry = streamCache.get(trackId);
+  if (!entry) return null;
+  if (Date.now() - entry.at > STREAM_CACHE_TTL_MS) {
+    streamCache.delete(trackId);
+    return null;
+  }
+  return entry.url;
+}
+
+function releasePreload(trackId: string): void {
+  const el = preloadAudio.get(trackId);
+  if (!el) return;
+  try {
+    el.pause();
+    el.removeAttribute("src");
+    el.load();
+  } catch {}
+  preloadAudio.delete(trackId);
+}
+
+function preloadStream(trackId: string, url: string): void {
+  if (typeof Audio === "undefined" || preloadAudio.has(trackId)) return;
+  if (!url.startsWith("http://") && !url.startsWith("https://")) return;
+  try {
+    const el = new Audio();
+    el.preload = "auto";
+    el.muted = true;
+    el.src = url;
+    el.load();
+    preloadAudio.set(trackId, el);
+    while (preloadAudio.size > PREFETCH_DEPTH + 2) {
+      const oldest = preloadAudio.keys().next().value as string | undefined;
+      if (!oldest) break;
+      releasePreload(oldest);
+    }
+  } catch {}
+}
+
+function prefetchTrack(track: DivineTrack): void {
+  if (!track?.id || prefetching.has(track.id) || cachedStreamFor(track.id)) return;
+  const currentId = appState.currentTrack?.id ?? "";
+  if (track.id === currentId) return;
+  prefetching.add(track.id);
+  prefetchTrackStream(track)
+    .then((url) => {
+      if (!url) return;
+      streamCache.set(track.id, { url, at: Date.now() });
+      preloadStream(track.id, url);
+    })
+    .catch(() => {})
+    .finally(() => {
+      prefetching.delete(track.id);
+    });
+}
+
+export function prefetchQueueTracks(): void {
+  const queue = appState.queue;
+  if (!queue || queue.length === 0) return;
+  const currentId = appState.currentTrack?.id ?? "";
+  const start = Math.max(0, appState.queueIndex);
+  for (let offset = 1; offset <= PREFETCH_DEPTH; offset += 1) {
+    const next = queue[start + offset];
+    if (!next) break;
+    if (next.id === currentId) continue;
+    prefetchTrack(next);
+  }
+}
 
 function clamp01(v: number) {
   return Math.max(0, Math.min(1, v));
@@ -341,6 +417,7 @@ export async function loadMoreQueue(): Promise<number> {
     const loaded = src.loaded + incoming.length;
     const hasMore = !!page.has_more && incoming.length > 0;
     setQueueSource({ ...src, loaded, hasMore, loading: false });
+    prefetchQueueTracks();
     return incoming.length;
   } catch {
     if (appState.queueSource?.playlistId === playlistId) setQueueSource({ ...src, loading: false });
@@ -383,16 +460,20 @@ export async function playNow(
   setPlaying(false);
 
   try {
-    const info: PlaybackInfo = await apiPlayTrack(track);
+    const cachedUrl = cachedStreamFor(track.id);
+    const requestTrack = cachedUrl && !track.stream_url ? { ...track, stream_url: cachedUrl } : track;
+    const info: PlaybackInfo = await apiPlayTrack(requestTrack);
     if (token !== loadToken) return;
-    const resolved: DivineTrack = info.track ?? track;
-    const url = resolved.stream_url ?? track.stream_url ?? "";
+    const resolved: DivineTrack = info.track ?? requestTrack;
+    const url = resolved.stream_url ?? requestTrack.stream_url ?? "";
     if (!url) throw new Error("No stream URL resolved for track");
     currentStreamUrl = url;
     currentStreamId = resolved.id;
     hasPlayed = false;
     corsFallbackUsed = false;
     setCurrentTrack(resolved);
+    releasePreload(resolved.id);
+    prefetchQueueTracks();
 
     if (allowCors) {
       audio.setAttribute("crossorigin", "anonymous");

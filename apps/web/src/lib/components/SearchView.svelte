@@ -172,7 +172,7 @@
   }
 </script>
 
-<div class="search-root" class:landscape={isLandscape}>
+<div class="search-root" class:landscape={isLandscape} class:has-results={hasSearched || loading || !!error}>
   <header class="search-head">
     <h1>Search</h1>
     <div class="provider-dots" aria-hidden="true">
@@ -739,6 +739,159 @@
     .skeleton-art,
     .skeleton-line {
       animation: none !important;
+    }
+  }
+
+  /* Desktop / fullscreen landscape */
+  @media (orientation: landscape) and (min-width: 1000px) {
+    .search-root.landscape {
+      max-width: 1680px;
+      padding: 22px 36px 96px;
+    }
+
+    .search-root.landscape:not(.has-results) {
+      max-width: 920px;
+      min-height: 100%;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      padding-bottom: 128px;
+    }
+
+    .search-root.landscape:not(.has-results) .search-head {
+      padding: 0 0 16px;
+    }
+
+    .search-root.landscape:not(.has-results) .search-head h1 {
+      font-size: 48px;
+      letter-spacing: -0.01em;
+    }
+
+    .search-root.landscape:not(.has-results) .search-field {
+      height: 64px;
+      padding: 0 16px 0 22px;
+      gap: 12px;
+      border-radius: 32px;
+    }
+
+    .search-root.landscape:not(.has-results) .search-glyph :global(svg) {
+      width: 22px;
+      height: 22px;
+    }
+
+    .search-root.landscape:not(.has-results) .search-field input {
+      font-size: 20px;
+    }
+
+    .search-root.landscape:not(.has-results) .panel {
+      margin-top: 24px;
+      padding: 22px;
+      border-radius: 26px;
+    }
+
+    .search-root.landscape:not(.has-results) .panel > .chips:first-of-type {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+      margin-top: 12px;
+    }
+
+    .search-root.landscape:not(.has-results) .panel > .chips:first-of-type .chip {
+      justify-content: center;
+      min-height: 66px;
+      border-radius: 18px;
+      background: linear-gradient(150deg, #1f1f1f 0%, #141414 100%);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 8px 18px rgba(0, 0, 0, 0.3);
+      font-size: 16px;
+    }
+
+    .search-root.landscape:not(.has-results) .chip {
+      min-height: 42px;
+      padding: 0 16px;
+      font-size: 15px;
+    }
+
+    .search-root.landscape.has-results {
+      display: grid;
+      grid-template-columns: minmax(280px, 360px) minmax(0, 1fr);
+      grid-template-rows: auto auto minmax(0, 1fr);
+      column-gap: 44px;
+      align-items: start;
+    }
+
+    .search-root.landscape.has-results .search-head {
+      grid-column: 1;
+      grid-row: 1;
+      padding: 0 0 8px;
+    }
+
+    .search-root.landscape.has-results .search-head h1 {
+      font-size: 40px;
+    }
+
+    .search-root.landscape.has-results .search-form {
+      grid-column: 1;
+      grid-row: 2 / span 2;
+      align-self: start;
+      position: sticky;
+      top: 18px;
+    }
+
+    .search-root.landscape.has-results .search-field {
+      height: 54px;
+      padding: 0 12px 0 18px;
+      border-radius: 27px;
+    }
+
+    .search-root.landscape.has-results .search-field input {
+      font-size: 17px;
+    }
+
+    .search-root.landscape.has-results > .results,
+    .search-root.landscape.has-results > .skeleton-panel,
+    .search-root.landscape.has-results > .state-box {
+      grid-column: 2;
+      grid-row: 1 / span 3;
+      margin-top: 0;
+      align-self: start;
+    }
+
+    .search-root.landscape.has-results .results-head {
+      padding: 6px 4px 12px;
+      margin-bottom: 10px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    }
+
+    .search-root.landscape.has-results .result-list {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 4px 14px;
+    }
+
+    .search-root.landscape.has-results .result-row {
+      min-height: 64px;
+      padding: 7px 10px 7px 8px;
+      border-radius: 16px;
+      border: 1px solid rgba(255, 255, 255, 0.035);
+      background: rgba(255, 255, 255, 0.018);
+    }
+
+    .search-root.landscape.has-results .result-row:hover {
+      background: rgba(255, 255, 255, 0.055);
+    }
+
+    .search-root.landscape.has-results .result-row.active-track {
+      background: var(--surface, #1a1a1a);
+      border-color: rgba(255, 255, 255, 0.08);
+    }
+
+    .search-root.landscape.has-results .skeleton-panel {
+      padding: 22px;
+      border-radius: 22px;
+    }
+
+    .search-root.landscape.has-results .state-box {
+      border-radius: 22px;
     }
   }
 </style>

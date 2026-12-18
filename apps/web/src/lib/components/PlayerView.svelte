@@ -1,5 +1,5 @@
 <script module lang="ts">
-  let portLyricsSaved = false;
+  let portLyricsSaved: boolean | null = null;
 </script>
 
 <script lang="ts">
@@ -27,37 +27,44 @@
   import type { Lyrics, LyricBackground, LyricLine, LyricWord } from "../lyrics.ts";
   import Icon from "./Icon.svelte";
   import DynamicBackground from "./DynamicBackground.svelte";
+  import {
+    readPreferences,
+    updatePreferences,
+    subscribePreferences,
+    playerDiscScale,
+    type DivinePreferences,
+  } from "../preferences.ts";
 
   let { reducedMotion = appState.reducedMotion, visible = true } = $props();
 
-  const LYRIC_SCALE_KEY = "divine.lyrics.scale";
+  let prefs: DivinePreferences = $state(readPreferences());
+  const playerPrefs = $derived(prefs.player);
+  const discScale = $derived(playerDiscScale(playerPrefs.discSize));
 
-  function readLyricScale(): number {
-    try {
-      if (typeof window === "undefined") return 1;
-      const n = Number(window.localStorage.getItem(LYRIC_SCALE_KEY));
-      if (!Number.isFinite(n)) return 1;
-      return Math.round(Math.min(2, Math.max(0.7, n)) * 10) / 10;
-    } catch {
-      return 1;
-    }
-  }
-
-  let lyricsScale = $state(readLyricScale());
-
-  function setLyricScale(value: number) {
-    const next = Math.round(Math.min(2, Math.max(0.7, value)) * 10) / 10;
-    lyricsScale = next;
-    try {
-      if (typeof window !== "undefined") window.localStorage.setItem(LYRIC_SCALE_KEY, String(next));
-    } catch {}
-  }
+  $effect(() => {
+    return subscribePreferences((next) => {
+      prefs = next;
+    });
+  });
 
   const M = 14;
   const PILL = 46;
   const SHORT = 0.125;
   const RPM = 3;
-  const LABEL_RATIO = 0.84;
+  const LABEL_RATIO = 0.92;
+  const RTL_CHAR_RE = /[\u0590-\u05FF\u0600-\u06FF\u0700-\u074F\u0750-\u077F\u08A0-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u{1E800}-\u{1E8DF}\u{1EE00}-\u{1EEFF}]/u;
+  const LTR_STRONG_RE = /[A-Za-z\u00C0-\u024F\u0370-\u03FF\u0400-\u052F]/;
+
+  function isRtlText(text: string) {
+    for (const ch of text) {
+      if (RTL_CHAR_RE.test(ch)) return true;
+      if (LTR_STRONG_RE.test(ch)) return false;
+    }
+    return false;
+  }
+  const SKIP_DURATION = 560;
+  const SKIP_EXIT_DURATION = 220;
+  const SKIP_ENTER_DURATION = SKIP_DURATION - SKIP_EXIT_DURATION;
 
   const SPEED_STOPS = [
     { id: "slowed", label: "Slowed" },
@@ -89,9 +96,10 @@
   let scrubMs = $state(0);
   let scrubPointer: number | null = null;
 
-  let portLyrics = $state(portLyricsSaved);
+  let portLyrics = $state(portLyricsSaved ?? readPreferences().player.showLyricsByDefault);
   let landLyrics = $state(true);
   const showLyrics = $derived(geo.land ? landLyrics : portLyrics);
+  let lastLyricsDefault = readPreferences().player.showLyricsByDefault;
 
   function setLyrics(open: boolean) {
     if (geo.land) {
@@ -101,6 +109,14 @@
     portLyrics = open;
     portLyricsSaved = open;
   }
+
+  $effect(() => {
+    const next = prefs.player.showLyricsByDefault;
+    if (next === lastLyricsDefault) return;
+    lastLyricsDefault = next;
+    portLyricsSaved = next;
+    portLyrics = next;
+  });
 
   let showQueue = $state(false);
   let showEffects = $state(false);
@@ -137,10 +153,27 @@
 
   let rootEl: HTMLDivElement | undefined = $state();
   let probeEl: HTMLDivElement | undefined = $state();
+  let discLayerEl: HTMLDivElement | undefined = $state();
   let labelEl: HTMLDivElement | undefined = $state();
   let volTrackEl: HTMLDivElement | undefined = $state();
   let volPointer: number | null = null;
   let lastTrackId: string | null = null;
+  let lastTrack: any = null;
+  let prevTrackIndex = appState.queueIndex;
+  let prevTrackQueueLen = appState.queue.length;
+  let pendingSkip: { id: string; dir: 1 | -1 } | null = null;
+  let discAnim: Animation | null = null;
+  let skipTimer: ReturnType<typeof setTimeout> | undefined;
+  let ghostNonce = 0;
+  interface SkipGhost {
+    track: any;
+    nonce: number;
+    x0: number;
+    y0: number;
+    x1: number;
+    y1: number;
+  }
+  let ghost: SkipGhost | null = $state(null);
 
   let winW = $state(typeof window !== "undefined" ? window.innerWidth : 390);
   let winH = $state(typeof window !== "undefined" ? window.innerHeight : 844);
@@ -161,7 +194,7 @@
     const W = winW;
     const H = winH;
     if (W > H) {
-      const R = Math.round(Math.min(H * 0.74, W * 0.36));
+      const R = Math.round(Math.min(H * 0.74, W * 0.36) * discScale);
       const r = R + 18;
       const rt = r + 14;
       const cx = Math.round(W * 0.4 - R);
@@ -178,7 +211,7 @@
         panelL, iconsTop: 0, ctlBottom, yLeft: 0,
       };
     }
-    const R = Math.max(80, Math.round(Math.min(W * 1.46, H - 270 - insetBottom * 0.5)));
+    const R = Math.max(80, Math.round(Math.min(W * 1.46, H - 270 - insetBottom * 0.5) * discScale));
     const r = R + 18;
     const rt = r + 14;
     const A0 = Math.acos(clamp1(M / r));
@@ -194,12 +227,33 @@
     const [b0, b1] = cut(Math.PI / 2 + half(r), Math.PI / 2 - half(r));
     const [tb0, tb1] = cut(Math.PI / 2 + half(rt), Math.PI / 2 - half(rt));
     const yLeft = r * Math.sin(A0);
+    const iconsTop = Math.max(0, Math.min(yLeft + 38, H - insetBottom - 212));
     return {
       land: false, W, H, R, r, rt, cx: 0, cy: 0, a0, a1, ta0, ta1,
       cx1: W / 2, cy1, b0, b1, tb0, tb1, rimY, yLow1: cy1 + r,
-      panelL: 0, iconsTop: yLeft + 38, ctlBottom: insetBottom + 12, yLeft,
+      panelL: 0, iconsTop, ctlBottom: insetBottom + 12, yLeft,
     };
   });
+
+  const lyricsScale = $derived(geo.land ? prefs.lyricScale.landscape : prefs.lyricScale.portrait);
+
+  function setLyricScale(value: number) {
+    const next = Math.round(Math.min(2, Math.max(0.7, value)) * 10) / 10;
+    const landscape = geo.land;
+    prefs = updatePreferences((current) => ({
+      ...current,
+      lyricScale: landscape
+        ? { ...current.lyricScale, landscape: next }
+        : { ...current.lyricScale, portrait: next },
+    }));
+  }
+
+  function setWordByWord(next: boolean) {
+    prefs = updatePreferences((current) => ({
+      ...current,
+      player: { ...current.player, wordByWordLyrics: next },
+    }));
+  }
 
   const wide = $derived(geo.land && winW >= 1200 && winW >= winH * 1.35);
 
@@ -601,7 +655,7 @@
   function canStartCloseDrag(target: EventTarget | null) {
     if (!(target instanceof Element)) return true;
     if (target.closest(".grabber-btn")) return true;
-    if (target.closest("button, a, input, textarea, select, [role='slider'], svg, .lyrics-inline, .land-lyrics, .queue-sheet, .queue-list, .overlay-panel, .audio-stack, .land-bottom, .icons-col, .ctl-wrap, .info, .vol-rail, .land-top")) {
+    if (target.closest("button, a, input, textarea, select, [role='slider'], svg, .lyrics-inline, .land-lyrics, .queue-panel, .queue-list, .lyrics-options-panel, .overlay-panel, .audio-stack, .land-bottom, .icons-col, .ctl-wrap, .info, .vol-rail, .land-top")) {
       return false;
     }
     if (geo.land && !target.closest(".disc-layer, .player-view, .land-panel")) return false;
@@ -719,6 +773,7 @@
   }
 
   const lyricRows = $derived.by<LyricRow[]>(() => buildLyricRows(lyrics, durMs / 1000));
+  const wordByWord = $derived(playerPrefs.wordByWordLyrics === true);
   const lyricsSynced = $derived(!!lyrics?.synced);
   const lyricWaiting = $derived(lyricsLoading && !lyrics);
 
@@ -726,10 +781,16 @@
     const enabled = (showLyrics || geo.land) && !!currentTrack;
     if (!enabled) return;
     lyricNowMs = currentPlaybackMs();
-    const id = window.setInterval(() => {
+    let raf = 0;
+    let lastTick = 0;
+    const tick = (ts: number) => {
+      raf = requestAnimationFrame(tick);
+      if (reducedMotion && ts - lastTick < 50) return;
+      lastTick = ts;
       lyricNowMs = currentPlaybackMs();
-    }, 40);
-    return () => window.clearInterval(id);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
   });
 
   const lyricNowSec = $derived(Math.max(0, lyricNowMs / 1000 - lyricOffsetMs / 1000));
@@ -752,6 +813,24 @@
 
   function wordSinging(word: LyricWord) {
     return lyricNowSec + 0.02 >= word.t && lyricNowSec < word.end;
+  }
+
+  function wordProgress(word: LyricWord, next?: LyricWord) {
+    if (reducedMotion) return lyricNowSec + 0.02 >= word.t ? 1 : 0;
+    let end = word.end;
+    if (!(end > word.t)) {
+      if (next && next.t > word.t) end = next.t;
+      else end = word.t + Math.max(0.18, word.text.trim().length * 0.05);
+    }
+    const span = Math.max(0.05, end - word.t);
+    const p = (lyricNowSec - word.t) / span;
+    return p <= 0 ? 0 : p >= 1 ? 1 : p;
+  }
+
+  function wordFillPct(active: boolean, word: LyricWord, next?: LyricWord) {
+    if (!active) return "0.00";
+    if (reducedMotion) return lyricNowSec + 0.02 >= word.t ? "100.00" : "0.00";
+    return (wordProgress(word, next) * 100).toFixed(2);
   }
 
   function lyricContainer() {
@@ -819,7 +898,7 @@
       if (lyricsMenuHoldTimer) clearTimeout(lyricsMenuHoldTimer);
     };
   });
-  const anyOverlay = $derived(showQueue || showEffects || showEqualizer || lyricsOptionsOpen);
+  const anyOverlay = $derived(showEffects || showEqualizer);
 
   $effect(() => {
     const update = () => {
@@ -874,20 +953,150 @@
     return off;
   });
 
+  function startSkipTransition(from: any, _dir: 1 | -1) {
+    if (reducedMotion || !discLayerEl || !from) return;
+    const cx = anim.cx;
+    const cy = anim.cy;
+    const margin = 24;
+    const offX = -geo.R - margin;
+    const offY = -geo.R - margin;
+    let x1: number;
+    let y1: number;
+    let inX: number;
+    let inY: number;
+    if (geo.land) {
+      x1 = offX;
+      y1 = cy;
+      inX = offX;
+      inY = cy;
+    } else if (showLyrics) {
+      x1 = cx;
+      y1 = offY;
+      inX = cx;
+      inY = offY;
+    } else {
+      x1 = offX;
+      y1 = offY;
+      inX = offX;
+      inY = offY;
+    }
+
+    discAnim?.cancel();
+    discAnim = null;
+    const incoming = discLayerEl.animate(
+      [
+        { opacity: 0, transform: `translate(${inX}px, ${inY}px)` },
+        { opacity: 1, transform: `translate(${cx}px, ${cy}px)` },
+      ],
+      {
+        duration: SKIP_ENTER_DURATION,
+        delay: SKIP_EXIT_DURATION,
+        easing: "cubic-bezier(0.16, 1, 0.3, 1)",
+        fill: "both",
+      },
+    );
+    discAnim = incoming;
+    incoming.onfinish = () => {
+      if (discAnim === incoming) {
+        discAnim = null;
+        incoming.cancel();
+      }
+    };
+
+    ghostNonce += 1;
+    ghost = { track: from, nonce: ghostNonce, x0: cx, y0: cy, x1, y1 };
+    if (skipTimer) clearTimeout(skipTimer);
+    skipTimer = setTimeout(() => {
+      skipTimer = undefined;
+      ghost = null;
+    }, SKIP_EXIT_DURATION + 30);
+  }
+
+  function ghostMotion(node: HTMLElement, g: SkipGhost) {
+    const animation = node.animate(
+      [
+        { opacity: 1, transform: `translate(${g.x0}px, ${g.y0}px)` },
+        { opacity: 0, transform: `translate(${g.x1}px, ${g.y1}px)` },
+      ],
+      {
+        duration: SKIP_EXIT_DURATION,
+        easing: "cubic-bezier(0.4, 0, 0.2, 1)",
+        fill: "both",
+      },
+    );
+    return {
+      destroy() {
+        animation.cancel();
+      },
+    };
+  }
+
+  function resolveSkipDir(nextId: string): 1 | -1 {
+    if (pendingSkip && pendingSkip.id === nextId) {
+      const dir = pendingSkip.dir;
+      pendingSkip = null;
+      return dir;
+    }
+    pendingSkip = null;
+    const idx = queueIndex;
+    const prev = prevTrackIndex;
+    const prevLen = prevTrackQueueLen;
+    if (idx >= 0 && prev >= 0 && idx !== prev) {
+      if (idx === prev + 1) return 1;
+      if (idx === prev - 1) return -1;
+      if (prev === prevLen - 1 && idx === 0) return 1;
+      if (prev === 0 && idx === prevLen - 1) return -1;
+      return idx > prev ? 1 : -1;
+    }
+    return 1;
+  }
+
   $effect(() => {
     const t = currentTrack;
     const id = t?.id ?? null;
     if (id !== lastTrackId) {
-      if (lastTrackId !== null && sleepKind === "end") {
+      const prevTrack = lastTrack;
+      const prevId = lastTrackId;
+      if (prevId !== null && sleepKind === "end") {
         stopPlaybackNow();
         stopSleepTimer();
       }
       lastTrackId = id;
+      lastTrack = t ?? null;
       durationMs = t?.duration_ms ?? 0;
       positionMs = 0;
       scrubbing = false;
       scrubMs = 0;
+      if (prevId !== null && id !== null) {
+        const dir = untrack(() => resolveSkipDir(String(id)));
+        untrack(() => startSkipTransition(prevTrack, dir));
+      } else {
+        pendingSkip = null;
+      }
+      prevTrackIndex = untrack(() => queueIndex);
+      prevTrackQueueLen = untrack(() => queue.length);
     }
+  });
+
+  $effect(() => {
+    if (reducedMotion) {
+      discAnim?.cancel();
+      discAnim = null;
+      if (skipTimer) {
+        clearTimeout(skipTimer);
+        skipTimer = undefined;
+      }
+      ghost = null;
+    }
+  });
+
+  $effect(() => {
+    return () => {
+      if (skipTimer) clearTimeout(skipTimer);
+      skipTimer = undefined;
+      discAnim?.cancel();
+      discAnim = null;
+    };
   });
 
   $effect(() => {
@@ -969,12 +1178,13 @@
   }
 
   $effect(() => {
-    const desired = isPlaying && playerSettled && foreground && !reducedMotion;
+    const allowSpin = playerPrefs.spinDisc;
+    const desired = allowSpin && isPlaying && playerSettled && foreground && !reducedMotion;
     if (desired) {
       if (!spinning && !spinStartTimer) {
         spinStartTimer = setTimeout(() => {
           spinStartTimer = undefined;
-          if (isPlaying && playerSettled && foreground && !reducedMotion) startSpin();
+          if (playerPrefs.spinDisc && isPlaying && playerSettled && foreground && !reducedMotion) startSpin();
         }, 120);
       }
     } else {
@@ -982,7 +1192,7 @@
         clearTimeout(spinStartTimer);
         spinStartTimer = undefined;
       }
-      if (reducedMotion) {
+      if (reducedMotion || !allowSpin) {
         spinning = false;
         cancelAnimationFrame(rafId);
         cancelAnimationFrame(coastRaf);
@@ -1140,6 +1350,7 @@
 
   function playTrackItem(track: any) {
     if (!track) return;
+    pendingSkip = { id: String(track.id), dir: 1 };
     currentTrack = track;
     durationMs = track.duration_ms ?? 0;
     positionMs = 0;
@@ -1157,6 +1368,8 @@
   function playQueueIndex(i: number) {
     const track = appState.queue[i] ?? queue[i];
     if (!track) return;
+    const dir: 1 | -1 = appState.queueIndex >= 0 && i < appState.queueIndex ? -1 : 1;
+    pendingSkip = { id: String(track.id), dir };
     if (appState.queueIndex !== i) selectQueueIndex(i);
     currentTrack = track;
     durationMs = track.duration_ms ?? 0;
@@ -1187,6 +1400,7 @@
     if (idx < 0 || idx >= n) return;
     const track = appState.queue[idx];
     if (!track) return;
+    pendingSkip = { id: String(track.id), dir };
     if (appState.queueIndex !== idx) selectQueueIndex(idx);
     currentTrack = track;
     durationMs = track.duration_ms ?? 0;
@@ -1527,12 +1741,13 @@
   <button class="col-btn" class:active={showQueue} aria-label="Queue" aria-pressed={showQueue} onclick={() => toggleOverlay("queue")}>
     <Icon name="queue" size={24} />
   </button>
-  <button class="col-btn" class:active={shuffleOn} aria-label="Shuffle" aria-pressed={shuffleOn} onclick={toggleShuffle}>
+  <button class="col-btn" class:active={shuffleOn} class:toggle-on={shuffleOn} aria-label="Shuffle" aria-pressed={shuffleOn} onclick={toggleShuffle}>
     <Icon name="shuffle" size={24} />
   </button>
   <button
     class="col-btn"
     class:active={repeatMode !== "off"}
+    class:toggle-on={repeatMode !== "off"}
     aria-label={repeatMode === "one" ? "Repeat one" : repeatMode === "all" ? "Repeat all" : "Repeat off"}
     aria-pressed={repeatMode !== "off"}
     onclick={cycleRepeat}
@@ -1603,42 +1818,49 @@
       {:else if row.text}
         <button
           class="lyric-row"
-          class:has-words={!!row.words}
+          class:has-words={wordByWord && !!row.words}
           class:active={i === activeLyricIndex}
           class:near={lyricsSynced && activeLyricIndex >= 0 && Math.abs(i - activeLyricIndex) === 1}
           class:browse={lyricBrowse && i !== activeLyricIndex}
           class:unsynced={!lyricsSynced}
+          class:rtl={isRtlText(row.text)}
+          dir="auto"
           disabled={row.t == null}
           data-lyric-row={i}
           onclick={() => seekLyric(row.t)}
         >
-          {#if row.words}
-            <span class="lyric-base lyric-words">
+          {#if wordByWord && row.words}
+            <span class="lyric-base lyric-words" dir="auto">
               {#each row.words as word, wi (wi)}
                 <span
                   class="lyric-word"
                   class:on={i === activeLyricIndex && wordLit(word)}
                   class:singing={i === activeLyricIndex && wordSinging(word)}
+                  dir="auto"
+                  style="--lyric-fill:{wordFillPct(i === activeLyricIndex, word, row.words[wi + 1])}%; --lyric-angle:{isRtlText(word.text) ? '270deg' : '90deg'}"
                 >{word.text}</span>
               {/each}
             </span>
           {:else}
-            <span class="lyric-base">{row.text}</span>
-            <span class="lyric-lit" aria-hidden="true">{row.text}</span>
+            <span class="lyric-base" dir="auto">{row.text}</span>
+            <span class="lyric-lit" aria-hidden="true" dir="auto">{row.text}</span>
           {/if}
           {#if row.background}
-            <span class="lyric-background" aria-hidden="true">
+            <span class="lyric-background" aria-hidden="true" dir="auto">
               {#each row.background as group, gi (gi)}
                 <span
                   class="lyric-bg-group"
                   class:on={i === activeLyricIndex && lyricNowSec + 0.05 >= group.t}
+                  dir="auto"
                 >
-                  {#if group.words}
+                  {#if wordByWord && group.words}
                     {#each group.words as word, wi (wi)}
                       <span
                         class="lyric-bg-word"
                         class:on={i === activeLyricIndex && lyricNowSec + 0.05 >= word.t}
                         class:singing={i === activeLyricIndex && lyricNowSec + 0.05 >= word.t && lyricNowSec < word.end}
+                        dir="auto"
+                        style="--lyric-fill:{wordFillPct(i === activeLyricIndex, word, group.words[wi + 1])}%; --lyric-angle:{isRtlText(word.text) ? '270deg' : '90deg'}"
                       >{word.text}</span>
                     {/each}
                   {:else}
@@ -1657,32 +1879,57 @@
   {/if}
 {/snippet}
 
+{#snippet discUnder()}
+  <div
+    class="disc-under"
+    style="left:{-geo.R}px; top:{-geo.R}px; width:{geo.R * 2}px; height:{geo.R * 2}px; border-radius:50%"
+  ></div>
+{/snippet}
+
+{#snippet discOver()}
+  <div class="disc-over">
+    <div
+      class="ring"
+      style="left:{-labelR - 3}px; top:{-labelR - 3}px; width:{labelR * 2 + 6}px; height:{labelR * 2 + 6}px; border:3.5px solid #0b0b0b"
+    ></div>
+    <div
+      class="ring"
+      style="left:{-labelR - 4}px; top:{-labelR - 4}px; width:{labelR * 2 + 8}px; height:{labelR * 2 + 8}px; border:1px solid rgba(255,255,255,0.08)"
+    ></div>
+    <div class="spindle" style:opacity={spindleVisible ? 1 : 0}>
+      <div class="ring" style="left:-11px; top:-11px; width:22px; height:22px; background:#6d6862"></div>
+      <div class="ring" style="left:-7.5px; top:-7.5px; width:15px; height:15px; background:#c9c3bb"></div>
+      <div class="ring" style="left:-5px; top:-5px; width:10px; height:10px; background:#050505"></div>
+    </div>
+  </div>
+{/snippet}
+
 <div
-  class="player-view"
+  class="player-view lyric-align-{playerPrefs.lyricAlign} lyric-weight-{playerPrefs.lyricWeight}"
   class:landscape={geo.land}
   class:wide={wide}
-  style="--lyric-scale:{lyricsScale}"
+  class:reduce-motion={reducedMotion}
+  style="--lyric-scale:{lyricsScale}; --disc-scale:{discScale}; --lyric-gap:{playerPrefs.lyricLineGap}"
   bind:this={rootEl}
   onpointerdown={onCloseDragDown}
   onpointermove={onCloseDragMove}
   onpointerup={finishCloseDrag}
   onpointercancel={onCloseDragCancel}
 >
-  <DynamicBackground
-    src={currentTrack?.thumbnail ?? null}
-    tint={currentTrack?.color ?? null}
-    active={isPlaying}
-    {visible}
-    {reducedMotion}
-  />
+  <div class="bg-wrap" style="opacity:{playerPrefs.backgroundOpacity}">
+    <DynamicBackground
+      src={currentTrack?.thumbnail ?? null}
+      tint={currentTrack?.color ?? null}
+      active={isPlaying}
+      {visible}
+      {reducedMotion}
+    />
+  </div>
 
   <div class="inset-probe" bind:this={probeEl} aria-hidden="true"></div>
 
-  <div class="disc-layer" style="--cx:{anim.cx}px; --cy:{anim.cy}px;" aria-hidden="true">
-    <div
-      class="disc-under"
-      style="left:{-geo.R}px; top:{-geo.R}px; width:{geo.R * 2}px; height:{geo.R * 2}px; border-radius:50%"
-    ></div>
+  <div class="disc-layer" bind:this={discLayerEl} style="--cx:{anim.cx}px; --cy:{anim.cy}px;" aria-hidden="true">
+    {@render discUnder()}
     <div
       class="disc-label"
       bind:this={labelEl}
@@ -1700,52 +1947,68 @@
         </div>
       {/key}
     </div>
-    <div class="disc-over">
-      <div
-        class="ring"
-        style="left:{-labelR - 3}px; top:{-labelR - 3}px; width:{labelR * 2 + 6}px; height:{labelR * 2 + 6}px; border:3.5px solid #0b0b0b"
-      ></div>
-      <div
-        class="ring"
-        style="left:{-labelR - 4}px; top:{-labelR - 4}px; width:{labelR * 2 + 8}px; height:{labelR * 2 + 8}px; border:1px solid rgba(255,255,255,0.08)"
-      ></div>
-      <div class="spindle" style:opacity={spindleVisible ? 1 : 0}>
-        <div class="ring" style="left:-11px; top:-11px; width:22px; height:22px; background:#6d6862"></div>
-        <div class="ring" style="left:-7.5px; top:-7.5px; width:15px; height:15px; background:#c9c3bb"></div>
-        <div class="ring" style="left:-5px; top:-5px; width:10px; height:10px; background:#050505"></div>
-      </div>
-    </div>
+    {@render discOver()}
   </div>
 
-  <svg class="arc-svg" viewBox="0 0 {geo.W} {geo.H}" width={geo.W} height={geo.H}>
-    <path d={arcTrack} stroke="rgba(255,255,255,0.18)" stroke-width="3" stroke-linecap="round" fill="none" />
-    {#if progress > 0.001}
-      <path d={arcFill} stroke="#F2F2EE" stroke-width="3" stroke-linecap="round" fill="none" />
-    {/if}
-    <circle cx={knobX} cy={knobY} r={scrubbing ? 9 : 6.5} fill="#FFFFFF" />
-    <path
-      class="arc-hit"
-      d={arcTrack}
-      stroke="transparent"
-      stroke-width="44"
-      stroke-linecap="round"
-      fill="none"
-      role="slider"
-      tabindex="0"
-      aria-label="Seek"
-      aria-valuemin={0}
-      aria-valuemax={Math.round(durMs)}
-      aria-valuenow={Math.round(shownMs)}
-      aria-valuetext={`${formatTime(shownMs)} of ${formatTime(durMs)}`}
-      onpointerdown={onArcPointerDown}
-      onpointermove={onArcPointerMove}
-      onpointerup={onArcPointerUp}
-      onpointercancel={onArcPointerCancel}
-      onkeydown={onArcKeyDown}
-    />
-  </svg>
-  <div class="arc-label start" style="transform:{leftLabelStyle}" aria-hidden="true"><span>{formatTime(shownMs)}</span></div>
-  <div class="arc-label end" style="transform:{rightLabelStyle}" aria-hidden="true"><span>{formatTime(durMs)}</span></div>
+  {#if ghost && !reducedMotion}
+    {#key ghost.nonce}
+      <div
+        class="disc-layer disc-ghost"
+        style="--cx:{ghost.x0}px; --cy:{ghost.y0}px;"
+        use:ghostMotion={ghost}
+        aria-hidden="true"
+      >
+        {@render discUnder()}
+        <div
+          class="disc-label"
+          style:left={`${-labelR}px`}
+          style:top={`${-labelR}px`}
+          style:width={`${labelR * 2}px`}
+          style:height={`${labelR * 2}px`}
+          style:border-radius="50%"
+        >
+          <div class="label-content" style:background-color={ghost.track?.color ?? "#333333"}>
+            {#if ghost.track?.thumbnail}
+              <img src={ghost.track.thumbnail} alt="" draggable="false" />
+            {/if}
+          </div>
+        </div>
+        {@render discOver()}
+      </div>
+    {/key}
+  {/if}
+
+  {#if playerPrefs.showProgressArc}
+    <svg class="arc-svg" viewBox="0 0 {geo.W} {geo.H}" width={geo.W} height={geo.H}>
+      <path d={arcTrack} stroke="rgba(255,255,255,0.18)" stroke-width="3" stroke-linecap="round" fill="none" />
+      {#if progress > 0.001}
+        <path d={arcFill} stroke="#F2F2EE" stroke-width="3" stroke-linecap="round" fill="none" />
+      {/if}
+      <circle cx={knobX} cy={knobY} r={scrubbing ? 9 : 6.5} fill="#FFFFFF" />
+      <path
+        class="arc-hit"
+        d={arcTrack}
+        stroke="transparent"
+        stroke-width="44"
+        stroke-linecap="round"
+        fill="none"
+        role="slider"
+        tabindex="0"
+        aria-label="Seek"
+        aria-valuemin={0}
+        aria-valuemax={Math.round(durMs)}
+        aria-valuenow={Math.round(shownMs)}
+        aria-valuetext={`${formatTime(shownMs)} of ${formatTime(durMs)}`}
+        onpointerdown={onArcPointerDown}
+        onpointermove={onArcPointerMove}
+        onpointerup={onArcPointerUp}
+        onpointercancel={onArcPointerCancel}
+        onkeydown={onArcKeyDown}
+      />
+    </svg>
+    <div class="arc-label start" style="transform:{leftLabelStyle}" aria-hidden="true"><span>{formatTime(shownMs)}</span></div>
+    <div class="arc-label end" style="transform:{rightLabelStyle}" aria-hidden="true"><span>{formatTime(durMs)}</span></div>
+  {/if}
 
   {#if geo.land}
     <div
@@ -1784,7 +2047,9 @@
         </div>
       </div>
       <div class="land-bottom">
-        {@render toolsPill()}
+        {#if playerPrefs.showTools}
+          {@render toolsPill()}
+        {/if}
         {@render transport(true)}
       </div>
     </div>
@@ -1799,29 +2064,31 @@
       {@render iconButtons()}
     </div>
 
-    <div class="vol-rail" style="right:{18 + insetRight}px; bottom:{geo.ctlBottom}px">
-      <button class="vol-sign" aria-label="Volume up" onclick={() => setVol(volume + 0.1)}>+</button>
-      <div
-        class="vol-track"
-        bind:this={volTrackEl}
-        role="slider"
-        tabindex="0"
-        aria-label="Volume"
-        aria-orientation="vertical"
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={Math.round(volume * 100)}
-        onpointerdown={onVolDown}
-        onpointermove={onVolMove}
-        onpointerup={onVolUp}
-        onpointercancel={onVolUp}
-        onkeydown={onVolKey}
-      >
-        <span class="vol-line"></span>
-        <span class="vol-fill" style="height:{volume * 100}%"></span>
+    {#if playerPrefs.showVolRail}
+      <div class="vol-rail" style="right:{18 + insetRight}px; bottom:{geo.ctlBottom}px">
+        <button class="vol-sign" aria-label="Volume up" onclick={() => setVol(volume + 0.1)}>+</button>
+        <div
+          class="vol-track"
+          bind:this={volTrackEl}
+          role="slider"
+          tabindex="0"
+          aria-label="Volume"
+          aria-orientation="vertical"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(volume * 100)}
+          onpointerdown={onVolDown}
+          onpointermove={onVolMove}
+          onpointerup={onVolUp}
+          onpointercancel={onVolUp}
+          onkeydown={onVolKey}
+        >
+          <span class="vol-line"></span>
+          <span class="vol-fill" style="height:{volume * 100}%"></span>
+        </div>
+        <button class="vol-sign" aria-label="Volume down" onclick={() => setVol(volume - 0.1)}>−</button>
       </div>
-      <button class="vol-sign" aria-label="Volume down" onclick={() => setVol(volume - 0.1)}>−</button>
-    </div>
+    {/if}
 
     <div
       class="info"
@@ -1832,7 +2099,9 @@
     </div>
 
     <div class="ctl-wrap" style="bottom:{geo.ctlBottom + 68 + 12}px">
-      {@render toolsPill()}
+      {#if playerPrefs.showTools}
+        {@render toolsPill()}
+      {/if}
     </div>
 
     <div class="ctl-wrap" style="bottom:{geo.ctlBottom}px">
@@ -1859,7 +2128,7 @@
   {/if}
 
   {#if lyricsOptionsOpen}
-    <div class="overlay-panel lyrics-options-panel" role="dialog" aria-modal="true" aria-label="Lyrics options" onkeydown={(e) => { if (e.key === "Escape") { e.preventDefault(); lyricsOptionsOpen = false; } }}>
+    <div class="lyrics-options-panel" role="dialog" aria-modal="true" aria-label="Lyrics options" tabindex="-1" onkeydown={(e) => { if (e.key === "Escape") { e.preventDefault(); lyricsOptionsOpen = false; } }}>
       <div class="sheet-grabber" aria-hidden="true"></div>
       <div class="overlay-header">
         <div>
@@ -1879,6 +2148,26 @@
               · {(lyrics?.label ?? lyricsOptions.find((o) => o.provider === lyricProvider)?.label ?? lyricProvider)}
             {/if}
           </span>
+        </div>
+
+        <div class="lo-section lo-word-section">
+          <div class="lo-toggle-row">
+            <div class="lo-toggle-copy">
+              <span class="lo-toggle-title" id="lbl-word-by-word">Word-by-word lyrics</span>
+              <span class="lo-toggle-hint">Highlights each timed word as it is sung. Word-by-word highlighting may be inaccurate for some songs.</span>
+            </div>
+            <button
+              type="button"
+              class="lo-switch"
+              class:on={playerPrefs.wordByWordLyrics}
+              role="switch"
+              aria-checked={playerPrefs.wordByWordLyrics}
+              aria-labelledby="lbl-word-by-word"
+              onclick={() => setWordByWord(!playerPrefs.wordByWordLyrics)}
+            >
+              <span class="lo-switch-knob"></span>
+            </button>
+          </div>
         </div>
 
         <div class="lo-section">
@@ -1937,16 +2226,21 @@
   {/if}
 
   {#if showQueue}
-    <div class="overlay-panel queue-panel" role="dialog" aria-modal="true" aria-label="Queue">
+    <div class="queue-panel" role="dialog" aria-modal="true" aria-label="Queue">
       <div class="sheet-grabber" aria-hidden="true"></div>
-      <div class="overlay-header">
-        <div>
+      <div class="overlay-header queue-header">
+        <div class="queue-head-copy">
           <span class="eyebrow red">UP NEXT</span>
-          <h2 class="overlay-title">Queue</h2>
+          <div class="queue-title-row">
+            <h2 class="overlay-title">Queue</h2>
+            {#if queue.length > 0}
+              <span class="queue-count">{queue.length} {queue.length === 1 ? "track" : "tracks"}</span>
+            {/if}
+          </div>
         </div>
         <div class="queue-head-actions">
           {#if queue.length > 1}
-            <button class="text-btn" onclick={clearQueueUpNext}>Clear up next</button>
+            <button class="text-btn queue-clear" onclick={clearQueueUpNext}>Clear up next</button>
           {/if}
           <button class="icon-btn" aria-label="Close queue" onclick={() => showQueue = false}>
             <Icon name="close" size={18} />
@@ -1956,6 +2250,7 @@
       <div class="queue-list" role="list" onscroll={onQueueScroll}>
         {#if queue.length === 0}
           <div class="queue-empty">
+            <span class="queue-empty-icon" aria-hidden="true"><Icon name="queue" size={24} /></span>
             <span class="queue-empty-title">Queue is empty</span>
             <span class="queue-empty-hint">Play a track from Home or Library to start a queue.</span>
           </div>
@@ -1984,11 +2279,16 @@
                 aria-label={`Play ${track.title} by ${track.artist}`}
                 onclick={() => playQueueIndex(i)}
               >
-                <span class="queue-num">
-                  {#if i === queueIndex}
-                    <Icon name="play" size={12} />
+                <span class="queue-art">
+                  {#if track.thumbnail}
+                    <img src={track.thumbnail} alt="" draggable="false" loading="lazy" />
                   {:else}
-                    {String(i + 1).padStart(2, "0")}
+                    <span class="queue-art-fallback" aria-hidden="true"><Icon name="music" size={20} /></span>
+                  {/if}
+                  {#if i === queueIndex}
+                    <span class="queue-art-playing" aria-hidden="true">
+                      <span class="queue-art-play-dot"><Icon name="play" size={12} /></span>
+                    </span>
                   {/if}
                 </span>
                 <span class="queue-info">
@@ -2004,7 +2304,7 @@
           {/each}
           {#if queueSource?.hasMore || queueSource?.loading}
             <div class="queue-more">
-              <button class="text-btn" disabled={queueSource.loading} onclick={() => void loadMoreQueue()}>
+              <button class="text-btn queue-more-btn" disabled={queueSource.loading} onclick={() => void loadMoreQueue()}>
                 {queueSource.loading ? "Loading more songs…" : "Load more songs"}
               </button>
             </div>
@@ -2254,6 +2554,14 @@
     height: 100%;
   }
 
+  .bg-wrap {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    transition: opacity 220ms ease;
+  }
+
   .inset-probe {
     position: fixed;
     top: 0;
@@ -2280,6 +2588,17 @@
     animation: discIn 560ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)) both;
   }
 
+  .disc-ghost {
+    z-index: 2;
+    pointer-events: none;
+    animation: none;
+    will-change: transform, opacity;
+  }
+
+  .disc-ghost .label-content {
+    animation: none;
+  }
+
   .disc-under {
     position: absolute;
     background: radial-gradient(circle closest-side at 50% 50%, #1b1b1d 0%, #0d0d0e 70%, #050505 100%);
@@ -2293,19 +2612,19 @@
     border-radius: 50%;
     background: repeating-radial-gradient(
       circle closest-side at 50% 50%,
-      transparent 0 2px,
-      rgba(255, 255, 255, 0.045) 2px 3px
+      transparent 0 4px,
+      rgba(255, 255, 255, 0.032) 4px 5px
     );
     -webkit-mask: radial-gradient(
       circle closest-side,
-      transparent 0 calc(84% + 4px),
-      #000 calc(84% + 5px) calc(100% - 1px),
+      transparent 0 calc(92% + 4px),
+      #000 calc(92% + 5px) calc(100% - 1px),
       transparent 100%
     );
     mask: radial-gradient(
       circle closest-side,
-      transparent 0 calc(84% + 4px),
-      #000 calc(84% + 5px) calc(100% - 1px),
+      transparent 0 calc(92% + 4px),
+      #000 calc(92% + 5px) calc(100% - 1px),
       transparent 100%
     );
   }
@@ -2315,11 +2634,8 @@
     position: absolute;
     inset: 0;
     border-radius: 50%;
-    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
-    background:
-      radial-gradient(circle closest-side, transparent 0 87.2%, rgba(255, 255, 255, 0.05) 87.3% 87.9%, transparent 88%),
-      radial-gradient(circle closest-side, transparent 0 93.1%, rgba(255, 255, 255, 0.04) 93.2% 93.8%, transparent 93.9%),
-      radial-gradient(circle closest-side, transparent 0 97.4%, rgba(255, 255, 255, 0.03) 97.5% 99%, transparent 99.1%);
+    background: transparent;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05);
   }
 
   .spindle {
@@ -2500,10 +2816,24 @@
     color: var(--accent, #f2f2ee);
   }
 
+  .col-btn.toggle-on {
+    color: #ffffff;
+    background: var(--accent-red, #ff453a);
+    box-shadow:
+      0 0 0 2px rgba(255, 255, 255, 0.18),
+      0 6px 18px rgba(255, 69, 58, 0.42),
+      inset 0 1px 0 rgba(255, 255, 255, 0.3);
+  }
+
   @media (hover: hover) and (pointer: fine) {
     .col-btn:hover {
       color: var(--text, #f2f2ee);
       background: rgba(255, 255, 255, 0.08);
+    }
+
+    .col-btn.toggle-on:hover {
+      color: #ffffff;
+      background: var(--accent-red, #ff453a);
     }
   }
 
@@ -2908,7 +3238,8 @@
     position: absolute;
     inset: 0;
     overflow-y: auto;
-    padding: 0 6px;
+    overflow-x: hidden;
+    padding: 0 clamp(20px, 4%, 44px);
     opacity: 0;
     transform: translateY(18px);
     pointer-events: none;
@@ -2954,15 +3285,15 @@
   .land-lyrics .lyric-row {
     font-size: calc(21px * var(--lyric-scale, 1));
     line-height: 1.25;
-    padding: 6px 0;
+    padding: calc(6px * var(--lyric-gap, 1)) 0;
   }
 
   .land-lyrics .lyric-lit {
-    padding: 6px 0;
+    padding: calc(6px * var(--lyric-gap, 1)) 0;
   }
 
   .land-lyrics .lyric-gap {
-    height: 12px;
+    height: calc(12px * var(--lyric-gap, 1));
   }
 
   .land-lyrics .lyrics-loading,
@@ -2997,19 +3328,19 @@
   .player-view.wide .land-lyrics .lyric-row {
     font-size: calc(clamp(28px, 1.85vw, 38px) * var(--lyric-scale, 1));
     line-height: 1.25;
-    padding: 8px 0;
+    padding: calc(8px * var(--lyric-gap, 1)) 0;
   }
 
   .player-view.wide .land-lyrics .lyric-lit {
-    padding: 8px 0;
+    padding: calc(8px * var(--lyric-gap, 1)) 0;
   }
 
   .player-view.wide .land-lyrics .lyric-gap {
-    height: 16px;
+    height: calc(16px * var(--lyric-gap, 1));
   }
 
   .player-view.wide .land-lyrics .music-row {
-    padding: 10px 0;
+    padding: calc(10px * var(--lyric-gap, 1)) 0;
   }
 
   .player-view.wide .land-lyrics .music-notes {
@@ -3176,6 +3507,8 @@
     right: 20px;
     z-index: 4;
     overflow-y: auto;
+    overflow-x: hidden;
+    padding: 0 clamp(20px, 4%, 44px);
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
     overscroll-behavior: contain;
@@ -3220,7 +3553,7 @@
     display: block;
     width: 100%;
     margin: 0;
-    padding: 6px 0;
+    padding: calc(6px * var(--lyric-gap, 1)) 0;
     border: none;
     background: transparent;
     color: inherit;
@@ -3231,6 +3564,104 @@
     text-align: left;
     cursor: pointer;
     -webkit-tap-highlight-color: transparent;
+    transform: scale(1);
+    transform-origin: left center;
+    opacity: 0.86;
+    will-change: transform;
+    transition:
+      transform 480ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 420ms ease;
+  }
+
+  .player-view.lyric-align-left .lyric-row {
+    text-align: left;
+    transform-origin: left center;
+  }
+
+  .player-view.lyric-align-center .lyric-row {
+    text-align: center;
+    transform-origin: center center;
+  }
+
+  .lyric-row.near {
+    transform: scale(0.97);
+    opacity: 0.94;
+  }
+
+  .lyric-row.active {
+    transform: scale(1.05);
+    opacity: 1;
+  }
+
+  .lyric-row.unsynced {
+    transform: scale(1);
+    opacity: 1;
+  }
+
+  .lyric-row.music-row {
+    transform-origin: left center;
+  }
+
+  .player-view.lyric-align-center .lyric-row.music-row {
+    transform-origin: center center;
+  }
+
+  .player-view.reduce-motion .lyric-row {
+    transition: none;
+    transform: none;
+    opacity: 1;
+    will-change: auto;
+  }
+
+  .player-view.reduce-motion .queue-panel,
+  .player-view.reduce-motion .lyrics-options-panel {
+    animation: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .lyric-row {
+      transition: none;
+      transform: none;
+      opacity: 1;
+      will-change: auto;
+    }
+
+    .player-view .queue-panel,
+    .player-view .lyrics-options-panel {
+      animation: none;
+    }
+  }
+
+  .player-view.lyric-align-center .lyric-background {
+    justify-content: center;
+  }
+
+  .player-view.lyric-align-left .lyric-background {
+    justify-content: flex-start;
+  }
+
+  .player-view.lyric-weight-regular .lyric-row {
+    font-weight: 400;
+  }
+
+  .player-view.lyric-weight-bold .lyric-row {
+    font-weight: 800;
+  }
+
+  .player-view.lyric-weight-regular .lyric-background {
+    font-weight: 400;
+  }
+
+  .player-view.lyric-weight-bold .lyric-background {
+    font-weight: 700;
+  }
+
+  .player-view.lyric-weight-regular .music-notes {
+    font-weight: 400;
+  }
+
+  .player-view.lyric-weight-bold .music-notes {
+    font-weight: 800;
   }
 
   .lyric-row:disabled {
@@ -3268,7 +3699,7 @@
   .lyric-lit {
     position: absolute;
     inset: 0;
-    padding: 6px 0;
+    padding: calc(6px * var(--lyric-gap, 1)) 0;
     color: #ffffff;
     text-shadow: 0 0 12px rgba(255, 255, 255, 0.55);
     opacity: 0;
@@ -3286,7 +3717,7 @@
 
   .lyric-row.has-words .lyric-words {
     color: rgba(255, 255, 255, 0.22);
-    text-shadow: 0 0 9px rgba(255, 255, 255, 0.2);
+    text-shadow: none;
     transition: none;
   }
 
@@ -3302,19 +3733,44 @@
   }
 
   .lyric-word {
-    color: inherit;
-    transition:
-      color 140ms linear,
-      text-shadow 140ms linear;
+    --lyric-fill: 0%;
+    --lyric-angle: 90deg;
+    --lyric-ink: rgba(255, 255, 255, 0.24);
+    --lyric-hot: #ffffff;
+    color: transparent;
+    background-image: linear-gradient(
+      var(--lyric-angle, 90deg),
+      var(--lyric-hot) 0%,
+      var(--lyric-hot) var(--lyric-fill),
+      var(--lyric-ink) var(--lyric-fill),
+      var(--lyric-ink) 100%
+    );
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    text-shadow: none;
+    transition: none;
+  }
+
+  .lyric-row.rtl .lyric-word,
+  .lyric-row.rtl .lyric-bg-word {
+    --lyric-angle: 270deg;
+  }
+
+  .lyric-row.browse .lyric-word {
+    --lyric-ink: rgba(255, 255, 255, 0.5);
+  }
+
+  .lyric-row:active .lyric-word {
+    --lyric-ink: rgba(255, 255, 255, 0.55);
   }
 
   .lyric-row.active.has-words .lyric-word.on {
-    color: #ffffff;
-    text-shadow: 0 0 12px rgba(255, 255, 255, 0.55);
+    filter: drop-shadow(0 0 9px rgba(255, 255, 255, 0.22));
   }
 
   .lyric-row.active.has-words .lyric-word.singing {
-    text-shadow: 0 0 16px rgba(255, 255, 255, 0.78);
+    filter: drop-shadow(0 0 14px rgba(255, 255, 255, 0.34));
   }
 
   .lyric-row:active .lyric-base {
@@ -3327,7 +3783,7 @@
     align-items: baseline;
     gap: 0.12em 0.85em;
     margin-top: 0.16em;
-    padding-left: 0.08em;
+    padding-inline-start: 0.08em;
     font-size: 0.56em;
     line-height: 1.28;
     font-weight: 700;
@@ -3349,25 +3805,39 @@
   }
 
   .lyric-bg-word {
-    color: inherit;
-    transition: color 160ms linear, text-shadow 160ms linear;
+    --lyric-fill: 0%;
+    --lyric-angle: 90deg;
+    --lyric-ink: rgba(242, 242, 238, 0.28);
+    --lyric-hot: rgba(242, 242, 238, 0.94);
+    color: transparent;
+    background-image: linear-gradient(
+      var(--lyric-angle, 90deg),
+      var(--lyric-hot) 0%,
+      var(--lyric-hot) var(--lyric-fill),
+      var(--lyric-ink) var(--lyric-fill),
+      var(--lyric-ink) 100%
+    );
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    text-shadow: none;
+    transition: none;
   }
 
   .lyric-row.active .lyric-bg-word.on {
-    color: rgba(242, 242, 238, 0.9);
-    text-shadow: 0 0 10px rgba(255, 255, 255, 0.32);
+    filter: drop-shadow(0 0 8px rgba(255, 255, 255, 0.24));
   }
 
   .lyric-bg-word.singing {
-    text-shadow: 0 0 14px rgba(255, 255, 255, 0.46);
+    filter: drop-shadow(0 0 12px rgba(255, 255, 255, 0.34));
   }
 
   .lyric-gap {
-    height: 18px;
+    height: calc(18px * var(--lyric-gap, 1));
   }
 
   .music-row {
-    padding: 8px 0;
+    padding: calc(8px * var(--lyric-gap, 1)) 0;
   }
 
   .music-notes {
@@ -3478,10 +3948,83 @@
 
 
   /* Queue */
+  .queue-panel {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 56;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    max-height: 72dvh;
+    padding: 10px calc(16px + env(safe-area-inset-right, 0px)) calc(18px + env(safe-area-inset-bottom, 0px))
+      calc(16px + env(safe-area-inset-left, 0px));
+    border-radius: 24px 24px 0 0;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-bottom: none;
+    background: rgba(16, 16, 21, 0.62);
+    -webkit-backdrop-filter: blur(32px) saturate(160%);
+    backdrop-filter: blur(32px) saturate(160%);
+    box-shadow:
+      0 -12px 48px rgba(0, 0, 0, 0.52),
+      inset 0 1px 0 rgba(255, 255, 255, 0.16);
+    animation: queueDrawerUp 300ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+  }
+
+  .queue-panel .sheet-grabber {
+    background: rgba(255, 255, 255, 0.28);
+  }
+
+  .queue-header {
+    margin-bottom: 10px;
+  }
+
+  .queue-head-copy {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .queue-title-row {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .queue-count {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.4px;
+    color: rgba(255, 255, 255, 0.5);
+    white-space: nowrap;
+  }
+
   .queue-head-actions {
     display: flex;
     align-items: center;
     gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .queue-panel .icon-btn {
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  }
+
+  .queue-panel .text-btn {
+    min-height: 40px;
+    padding: 0 14px;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.05);
+    color: rgba(242, 242, 238, 0.68);
+    font-size: 12px;
+    letter-spacing: 0.2px;
+    white-space: nowrap;
   }
 
   .text-btn {
@@ -3511,75 +4054,137 @@
   .queue-more {
     display: flex;
     justify-content: center;
-    padding: 14px 0 8px;
+    flex-shrink: 0;
+    padding: 6px 0 4px;
+  }
+
+  .queue-panel .queue-more-btn {
+    min-height: 40px;
+    padding: 0 18px;
   }
 
   .queue-more .text-btn:disabled {
-    opacity: 0.6;
+    opacity: 0.55;
+    cursor: default;
   }
 
   .queue-list {
+    flex: 1;
+    min-height: 0;
     overflow-y: auto;
-    border-radius: 18px;
-    background: var(--panel-dark, #161616);
-    border: 1px solid var(--border, #262626);
-    padding: 4px;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 6px;
+    border-radius: 20px;
+    background: rgba(0, 0, 0, 0.22);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  }
+
+  .queue-list::-webkit-scrollbar {
+    width: 6px;
+  }
+
+  .queue-list::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.18);
+    border-radius: 999px;
+  }
+
+  .queue-list::-webkit-scrollbar-track {
+    background: transparent;
   }
 
   .queue-item {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 2px;
-    min-height: 58px;
-    padding: 3px 4px 3px 0;
-    border-radius: 14px;
-    transition: background-color 140ms linear;
+    flex-shrink: 0;
+    min-height: 62px;
+    padding: 4px 4px 4px 0;
+    border-radius: 16px;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    background: rgba(255, 255, 255, 0.045);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+    transition: background-color 160ms ease, border-color 160ms ease, box-shadow 180ms ease;
+  }
+
+  .queue-item:focus-within {
+    border-color: rgba(255, 255, 255, 0.18);
+    background: rgba(255, 255, 255, 0.075);
   }
 
   .queue-item:active {
-    background: var(--recessed, #030303);
+    background: rgba(255, 255, 255, 0.08);
   }
 
   .queue-item.current {
-    background: var(--recessed, #030303);
-    box-shadow: var(--shadow-dn);
+    border-color: rgba(255, 69, 58, 0.32);
+    background: linear-gradient(
+      100deg,
+      rgba(255, 69, 58, 0.16),
+      rgba(255, 255, 255, 0.06) 58%,
+      rgba(255, 255, 255, 0.035)
+    );
+    box-shadow:
+      0 8px 22px rgba(0, 0, 0, 0.28),
+      inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  }
+
+  .queue-item.current::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 14px;
+    bottom: 14px;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: var(--accent-red, #ff453a);
+    box-shadow: 0 0 12px rgba(255, 69, 58, 0.55);
   }
 
   @media (hover: hover) and (pointer: fine) {
     .queue-item:not(.current):hover {
-      background: #202020;
+      background: rgba(255, 255, 255, 0.085);
+      border-color: rgba(255, 255, 255, 0.13);
     }
   }
 
   .queue-grip {
-    width: 44px;
+    width: 40px;
     height: 44px;
     flex-shrink: 0;
     border: none;
     border-radius: 12px;
     background: transparent;
-    color: var(--text-2, #8c8c87);
+    color: rgba(255, 255, 255, 0.32);
     display: flex;
     align-items: center;
     justify-content: center;
     cursor: grab;
     touch-action: none;
-    transition: color 140ms ease;
+    transition: color 140ms ease, background-color 140ms ease;
   }
 
   .queue-grip:active {
     cursor: grabbing;
-    color: var(--text, #f2f2ee);
+    color: rgba(255, 255, 255, 0.9);
+    background: rgba(255, 255, 255, 0.06);
   }
 
   .queue-main {
     flex: 1;
     min-width: 0;
-    min-height: 44px;
+    min-height: 48px;
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 4px 4px;
+    gap: 12px;
+    padding: 2px 6px 2px 2px;
     border: none;
     border-radius: 12px;
     background: transparent;
@@ -3588,18 +4193,64 @@
     cursor: pointer;
   }
 
-  .queue-num {
-    width: 24px;
-    flex-shrink: 0;
-    font-size: 13px;
-    color: var(--text-2, #8c8c87);
-    display: flex;
-    justify-content: center;
-    font-variant-numeric: tabular-nums;
+  .queue-grip:focus-visible,
+  .queue-main:focus-visible,
+  .queue-remove:focus-visible,
+  .queue-panel .text-btn:focus-visible,
+  .queue-panel .icon-btn:focus-visible {
+    outline: 2px solid rgba(255, 69, 58, 0.7);
+    outline-offset: 2px;
   }
 
-  .queue-item.current .queue-num {
-    color: var(--accent-red, #ff453a);
+  .queue-art {
+    position: relative;
+    width: 48px;
+    height: 48px;
+    flex-shrink: 0;
+    border-radius: 13px;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: linear-gradient(145deg, #2a2a31, #141418);
+    box-shadow:
+      0 8px 18px rgba(0, 0, 0, 0.35),
+      inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  }
+
+  .queue-art img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .queue-art-fallback {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: rgba(255, 255, 255, 0.34);
+  }
+
+  .queue-art-playing {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(8, 8, 12, 0.48);
+  }
+
+  .queue-art-play-dot {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(255, 255, 255, 0.92);
+    color: #0b0b0d;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
   }
 
   .queue-info {
@@ -3607,67 +4258,90 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 3px;
   }
 
   .queue-title {
-    font-size: 16px;
+    font-size: 15px;
     font-weight: 700;
-    line-height: 1.12;
+    line-height: 1.18;
+    color: rgba(248, 248, 244, 0.94);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
   .queue-item.current .queue-title {
-    color: var(--accent-red, #ff453a);
+    color: #ffffff;
   }
 
   .queue-artist {
     font-size: 13px;
-    color: var(--text-2, #8c8c87);
+    color: rgba(242, 242, 238, 0.56);
     line-height: 1.2;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
+  .queue-item.current .queue-artist {
+    color: rgba(255, 255, 255, 0.68);
+  }
+
   .queue-dur {
-    font-size: 12px;
-    color: var(--text-2, #8c8c87);
-    font-variant-numeric: tabular-nums;
+    min-width: 34px;
     flex-shrink: 0;
+    text-align: right;
+    font-size: 12px;
+    font-weight: 600;
+    color: rgba(242, 242, 238, 0.44);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .queue-item.current .queue-dur {
+    color: rgba(255, 255, 255, 0.66);
   }
 
   .queue-remove {
-    width: 44px;
-    height: 44px;
+    width: 42px;
+    height: 42px;
     flex-shrink: 0;
     border: none;
     border-radius: 12px;
     background: transparent;
-    color: var(--text-2, #8c8c87);
+    color: rgba(255, 255, 255, 0.36);
     display: flex;
     align-items: center;
     justify-content: center;
     cursor: pointer;
-    transition: transform 120ms cubic-bezier(0.2, 0, 0, 1), color 150ms ease;
+    transition: transform 120ms cubic-bezier(0.2, 0, 0, 1), color 150ms ease, background-color 150ms ease;
   }
 
   .queue-remove:active {
     transform: scale(0.9);
     color: var(--accent-red, #ff453a);
+    background: rgba(255, 69, 58, 0.12);
   }
 
   @media (hover: hover) and (pointer: fine) {
+    .queue-grip:hover {
+      color: rgba(255, 255, 255, 0.75);
+      background: rgba(255, 255, 255, 0.06);
+    }
+
     .queue-remove:hover {
       color: var(--accent-red, #ff453a);
-      background: rgba(255, 255, 255, 0.05);
+      background: rgba(255, 69, 58, 0.12);
+    }
+
+    .queue-panel .text-btn:hover {
+      color: var(--text, #f2f2ee);
+      background: rgba(255, 255, 255, 0.1);
     }
   }
 
   .queue-empty {
-    padding: 28px 16px;
+    padding: 36px 16px 32px;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -3675,15 +4349,201 @@
     text-align: center;
   }
 
+  .queue-empty-icon {
+    width: 52px;
+    height: 52px;
+    margin-bottom: 4px;
+    border-radius: 16px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: rgba(255, 255, 255, 0.5);
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
   .queue-empty-title {
-    font-size: 16px;
+    font-size: 15px;
     font-weight: 700;
-    color: var(--text, #f2f2ee);
+    color: rgba(248, 248, 244, 0.92);
   }
 
   .queue-empty-hint {
-    font-size: 13px;
-    color: var(--text-2, #8c8c87);
+    max-width: 240px;
+    font-size: 12.5px;
+    line-height: 1.4;
+    color: rgba(242, 242, 238, 0.5);
+  }
+
+  @media (pointer: coarse) {
+    .queue-grip,
+    .queue-remove {
+      width: 44px;
+      height: 44px;
+    }
+
+    .queue-panel .text-btn,
+    .queue-panel .queue-more-btn {
+      min-height: 44px;
+    }
+  }
+
+  @keyframes queueDrawerUp {
+    from {
+      opacity: 0;
+      transform: translateY(100%);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  @keyframes queueDrawerRight {
+    from {
+      opacity: 0;
+      transform: translateX(100%);
+    }
+    to {
+      opacity: 1;
+      transform: translateX(0);
+    }
+  }
+
+  @media (orientation: landscape) {
+    .queue-panel {
+      left: auto;
+      right: 0;
+      top: 0;
+      bottom: 0;
+      width: clamp(320px, 34vw, 430px);
+      height: 100dvh;
+      max-height: 100dvh;
+      padding: calc(12px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px))
+        calc(18px + env(safe-area-inset-bottom, 0px)) 16px;
+      border-radius: 24px 0 0 24px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-right: none;
+      box-shadow:
+        -16px 0 56px rgba(0, 0, 0, 0.52),
+        inset 1px 0 0 rgba(255, 255, 255, 0.16);
+      animation: queueDrawerRight 320ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+    }
+
+    .queue-panel .sheet-grabber {
+      display: none;
+    }
+  }
+
+  @media (min-width: 820px) {
+    .queue-list {
+      gap: 6px;
+      padding: 8px;
+      border-radius: 22px;
+    }
+
+    .queue-item {
+      min-height: 66px;
+      padding: 5px 6px 5px 0;
+      gap: 4px;
+    }
+
+    .queue-grip {
+      width: 40px;
+    }
+
+    .queue-main {
+      gap: 14px;
+      padding: 2px 8px 2px 4px;
+    }
+
+    .queue-art {
+      width: 52px;
+      height: 52px;
+      border-radius: 14px;
+    }
+
+    .queue-title {
+      font-size: 16px;
+    }
+
+    .queue-artist {
+      font-size: 13px;
+    }
+
+    .queue-remove {
+      width: 44px;
+      height: 44px;
+    }
+
+    .queue-panel .text-btn {
+      min-height: 40px;
+    }
+  }
+
+  @media (orientation: landscape) and (max-height: 520px) {
+    .queue-panel {
+      padding: calc(8px + env(safe-area-inset-top, 0px)) calc(14px + env(safe-area-inset-right, 0px))
+        calc(12px + env(safe-area-inset-bottom, 0px)) 14px;
+    }
+
+    .queue-header {
+      margin-bottom: 6px;
+    }
+
+    .queue-panel .overlay-title {
+      font-size: 20px;
+    }
+
+    .queue-list {
+      gap: 4px;
+      padding: 5px;
+      border-radius: 18px;
+    }
+
+    .queue-item {
+      min-height: 54px;
+      padding: 3px 4px 3px 0;
+      border-radius: 14px;
+    }
+
+    .queue-art {
+      width: 42px;
+      height: 42px;
+      border-radius: 11px;
+    }
+
+    .queue-main {
+      min-height: 42px;
+      gap: 10px;
+    }
+
+    .queue-title {
+      font-size: 14px;
+    }
+
+    .queue-artist {
+      font-size: 12px;
+    }
+
+    .queue-grip {
+      height: 42px;
+    }
+
+    .queue-remove {
+      width: 40px;
+      height: 40px;
+    }
+
+    .queue-panel .text-btn,
+    .queue-panel .queue-more-btn {
+      min-height: 36px;
+      font-size: 12px;
+    }
+
+    .queue-more {
+      padding: 4px 0 2px;
+    }
   }
 
   /* Buttons shared by sheets */
@@ -4584,10 +5444,55 @@
     }
   }
 
-  /* --- Lyrics sources + timing sheet --- */
-  .overlay-panel.lyrics-options-panel {
-    max-height: min(88dvh, 660px);
-    padding-bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+  /* --- Lyrics sources + timing drawer --- */
+  .lyrics-options-panel {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 57;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    max-height: 78dvh;
+    padding: 10px 18px calc(20px + env(safe-area-inset-bottom, 0px));
+    border-radius: 24px 24px 0 0;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-bottom: none;
+    background: rgba(18, 18, 22, 0.56);
+    -webkit-backdrop-filter: blur(36px) saturate(160%);
+    backdrop-filter: blur(36px) saturate(160%);
+    box-shadow:
+      0 -14px 56px rgba(0, 0, 0, 0.56),
+      inset 0 1px 0 rgba(255, 255, 255, 0.16);
+    animation: queueDrawerUp 300ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+    overflow: hidden;
+  }
+
+  @media (orientation: landscape) {
+    .lyrics-options-panel {
+      left: auto;
+      right: 0;
+      top: 0;
+      bottom: 0;
+      width: clamp(340px, 38vw, 470px);
+      height: 100dvh;
+      max-height: 100dvh;
+      padding: calc(12px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px))
+        calc(18px + env(safe-area-inset-bottom, 0px)) 16px;
+      border-radius: 24px 0 0 24px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-right: none;
+      box-shadow:
+        -16px 0 56px rgba(0, 0, 0, 0.56),
+        inset 1px 0 0 rgba(255, 255, 255, 0.16);
+      animation: queueDrawerRight 320ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+    }
+
+    .lyrics-options-panel .sheet-grabber {
+      display: none;
+    }
   }
 
   .lyrics-options-body {
@@ -4633,6 +5538,98 @@
   .lo-current-sub {
     font-size: 12px;
     color: var(--text-2, #8c8c87);
+  }
+
+  .lo-word-section {
+    padding: 12px 14px;
+    border-radius: 16px;
+    background: var(--surface, #1a1a1a);
+    box-shadow: var(--shadow-dn);
+  }
+
+  .lo-toggle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    min-width: 0;
+  }
+
+  .lo-toggle-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }
+
+  .lo-toggle-title {
+    font-size: 14px;
+    font-weight: 700;
+    line-height: 1.2;
+    color: var(--text, #f2f2ee);
+  }
+
+  .lo-toggle-hint {
+    font-size: 11px;
+    line-height: 1.35;
+    color: var(--text-2, #8c8c87);
+  }
+
+  .lo-switch {
+    position: relative;
+    width: 58px;
+    height: 32px;
+    flex-shrink: 0;
+    padding: 0;
+    border: none;
+    border-radius: 16px;
+    background: var(--recessed, #030303);
+    box-shadow: var(--shadow-dn);
+    cursor: pointer;
+    transition:
+      background-color 200ms cubic-bezier(0.23, 1, 0.32, 1),
+      box-shadow 200ms ease;
+  }
+
+  .lo-switch-knob {
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 26px;
+    height: 26px;
+    border-radius: 13px;
+    background: var(--knob, #242424);
+    box-shadow: var(--shadow-knob);
+    transition:
+      transform 260ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
+      background-color 200ms ease,
+      box-shadow 200ms ease;
+  }
+
+  .lo-switch.on {
+    background: var(--accent-red, #ff453a);
+    box-shadow:
+      inset 0px 1px 0px rgba(255, 255, 255, 0.35),
+      0px 3px 10px rgba(0, 0, 0, 0.55);
+  }
+
+  .lo-switch.on .lo-switch-knob {
+    transform: translateX(26px);
+    background: #0a0a0a;
+    box-shadow: 0 2px 5px rgba(0, 0, 0, 0.4);
+  }
+
+  .lo-switch:active .lo-switch-knob {
+    transform: scale(0.92);
+  }
+
+  .lo-switch.on:active .lo-switch-knob {
+    transform: translateX(26px) scale(0.92);
+  }
+
+  .lo-switch:focus-visible {
+    outline: 2px solid rgba(255, 69, 58, 0.7);
+    outline-offset: 3px;
   }
 
   .lo-section {
@@ -4833,137 +5830,134 @@
   }
 
   @media (min-width: 820px) {
-    .overlay-panel.lyrics-options-panel {
-      width: min(760px, calc(100vw - 48px));
-      max-height: min(86dvh, 840px);
-      padding: 16px 26px 26px;
-      border-radius: 28px;
-    }
-
     .lyrics-options-panel .sheet-grabber {
       width: 52px;
       height: 6px;
-      margin-bottom: 14px;
     }
 
     .lyrics-options-panel .overlay-header {
-      margin-bottom: 18px;
+      margin-bottom: 14px;
     }
 
     .lyrics-options-panel .eyebrow {
-      font-size: 12px;
-      letter-spacing: 2px;
+      font-size: 11px;
+      letter-spacing: 1.8px;
     }
 
     .lyrics-options-panel .overlay-title {
-      font-size: 30px;
+      font-size: 22px;
       letter-spacing: -0.01em;
     }
 
     .lyrics-options-panel .icon-btn {
-      width: 48px;
-      height: 48px;
+      width: 42px;
+      height: 42px;
     }
 
     .lyrics-options-body {
-      gap: 20px;
+      gap: 16px;
     }
 
     .lo-current {
-      padding: 14px 18px;
+      padding: 12px 16px;
       border-radius: 18px;
-      gap: 4px;
+      gap: 3px;
     }
 
     .lo-current-title {
-      font-size: 18px;
+      font-size: 15px;
     }
 
     .lo-current-sub {
-      font-size: 14px;
+      font-size: 13px;
+    }
+
+    .lo-word-section {
+      padding: 13px 16px;
+      border-radius: 18px;
+    }
+
+    .lo-toggle-title {
+      font-size: 15px;
+    }
+
+    .lo-toggle-hint {
+      font-size: 12px;
     }
 
     .lo-section {
-      gap: 12px;
+      gap: 10px;
     }
 
     .lo-section-head {
-      font-size: 13px;
-      letter-spacing: 1.4px;
+      font-size: 12px;
+      letter-spacing: 1.3px;
     }
 
     .lo-auto-btn {
-      padding: 8px 16px;
-      font-size: 12px;
+      padding: 7px 14px;
+      font-size: 11px;
     }
 
     .lo-loading,
     .lo-empty {
-      min-height: 76px;
-      padding: 16px 18px;
+      min-height: 66px;
+      padding: 14px 16px;
       border-radius: 18px;
-      font-size: 15px;
+      font-size: 14px;
     }
 
     .lo-options-list {
-      max-height: 340px;
+      max-height: 300px;
       gap: 8px;
     }
 
     .lo-option {
-      min-height: 68px;
-      padding: 12px 16px;
+      min-height: 60px;
+      padding: 10px 14px;
       border-radius: 18px;
-      gap: 14px;
+      gap: 12px;
     }
 
     .lo-option-label {
-      font-size: 17px;
+      font-size: 15px;
     }
 
     .lo-option-sub {
-      font-size: 13px;
+      font-size: 12px;
       margin-top: 2px;
     }
 
     .lo-badge {
-      padding: 6px 10px;
-      font-size: 11px;
+      padding: 5px 9px;
+      font-size: 10px;
       letter-spacing: 1px;
     }
 
     .lo-offset-value {
-      font-size: 14px;
+      font-size: 13px;
     }
 
     .lo-offset-row {
-      gap: 8px;
+      gap: 7px;
     }
 
     .lo-offset-btn {
-      min-height: 52px;
-      border-radius: 16px;
-      font-size: 15px;
+      min-height: 46px;
+      border-radius: 15px;
+      font-size: 13px;
     }
 
     .lo-hint {
-      font-size: 13px;
-      line-height: 1.45;
+      font-size: 12px;
+      line-height: 1.4;
     }
   }
 
   @media (orientation: landscape) and (max-height: 520px) {
-    .overlay-panel.lyrics-options-panel {
-      left: 50%;
-      right: auto;
-      bottom: 10px;
-      width: min(760px, calc(100vw - 28px));
-      max-height: calc(100dvh - 20px);
-      transform: translateX(-50%);
-      border-radius: 24px;
-      border-bottom: 1px solid var(--border, #262626);
-      padding: 8px 18px calc(12px + env(safe-area-inset-bottom, 0px));
-      animation: sheet-center 280ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+    .lyrics-options-panel {
+      width: clamp(320px, 40vw, 420px);
+      padding: 8px 16px calc(12px + env(safe-area-inset-bottom, 0px));
     }
 
     .lyrics-options-panel .overlay-header {
@@ -4971,28 +5965,21 @@
     }
 
     .lyrics-options-panel .overlay-title {
-      font-size: 19px;
-    }
-
-    .lyrics-options-panel .sheet-grabber {
-      margin-bottom: 6px;
-      height: 4px;
+      font-size: 18px;
     }
 
     .lyrics-options-body {
-      display: grid;
-      grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
-      gap: 10px 16px;
-      align-items: start;
-      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      overflow-y: auto;
     }
 
     .lo-current {
-      grid-column: 1 / -1;
       flex-direction: row;
       align-items: baseline;
       gap: 8px;
-      padding: 8px 12px;
+      padding: 7px 12px;
     }
 
     .lo-current-sub {
@@ -5000,16 +5987,16 @@
     }
 
     .lo-options-list {
-      max-height: 152px;
+      max-height: 140px;
     }
 
     .lo-option {
-      min-height: 44px;
+      min-height: 42px;
       padding: 6px 10px;
     }
 
     .lo-offset-btn {
-      min-height: 36px;
+      min-height: 34px;
       font-size: 11px;
     }
 
