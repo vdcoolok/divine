@@ -3043,10 +3043,11 @@ impl YouTubeMusic {
                 .map(text_of)
                 .unwrap_or_default();
             let header_key = header_title.trim().to_lowercase();
-            let is_album_shelf = header_key == "albums"
-                || header_key.starts_with("singles")
+            let is_album_shelf = header_key.contains("album")
+                || header_key.contains("single")
                 || header_key == "eps"
-                || header_key.contains("& eps");
+                || header_key.contains("ep")
+                || header_key.contains("release");
             if !is_album_shelf {
                 continue;
             }
@@ -3183,6 +3184,15 @@ impl YouTubeMusic {
             thumbnail,
             source: TrackSource::YouTubeMusic,
         };
+        let cover = album
+            .thumbnail
+            .clone()
+            .or_else(|| tracks.iter().find_map(|t| t.thumbnail.clone()));
+        for track in &mut tracks {
+            if track.thumbnail.is_none() {
+                track.thumbnail = cover.clone();
+            }
+        }
         Ok((album, tracks))
     }
 }

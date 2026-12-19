@@ -508,6 +508,11 @@ pub async fn play_track(
         if track.id.trim().is_empty() {
             return Err("cannot play a track without an id".to_string());
         }
+        if track.thumbnail.is_none() {
+            if let Ok(Some(existing)) = db.get_track(&track.id) {
+                track.thumbnail = existing.thumbnail;
+            }
+        }
         let cached_proxy = payload
             .stream_url
             .clone()
@@ -1315,6 +1320,21 @@ fn album_id_for(title: &str) -> String {
     format!("album:{}", name_slug(title))
 }
 
+fn fill_album_thumbs(album: &mut Album, tracks: &mut [Track]) {
+    let cover = album
+        .thumbnail
+        .clone()
+        .or_else(|| tracks.iter().find_map(|t| t.thumbnail.clone()));
+    album.thumbnail = cover.clone();
+    if let Some(cover) = cover {
+        for track in tracks.iter_mut() {
+            if track.thumbnail.is_none() {
+                track.thumbnail = Some(cover.clone());
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct BandMember {
     pub name: String,
@@ -1672,32 +1692,30 @@ pub async fn get_artist_details(
                 }
             }
         }
-        if album_map.is_empty() {
-            for track in &tracks {
-                let title = track.album.trim().to_string();
-                if title.is_empty() {
-                    continue;
+        for track in &tracks {
+            let title = track.album.trim().to_string();
+            if title.is_empty() {
+                continue;
+            }
+            let key = album_title_key(&title);
+            match album_map.get_mut(&key) {
+                Some(existing) => {
+                    if existing.thumbnail.is_none() && track.thumbnail.is_some() {
+                        existing.thumbnail = track.thumbnail.clone();
+                    }
                 }
-                let key = album_title_key(&title);
-                match album_map.get_mut(&key) {
-                    Some(existing) => {
-                        if existing.thumbnail.is_none() && track.thumbnail.is_some() {
-                            existing.thumbnail = track.thumbnail.clone();
-                        }
-                    }
-                    None => {
-                        album_map.insert(
-                            key,
-                            Album {
-                                id: album_id_for(&title),
-                                title,
-                                artist: display_name.clone(),
-                                year: None,
-                                thumbnail: track.thumbnail.clone(),
-                                source: track.source.clone(),
-                            },
-                        );
-                    }
+                None => {
+                    album_map.insert(
+                        key,
+                        Album {
+                            id: album_id_for(&title),
+                            title,
+                            artist: display_name.clone(),
+                            year: None,
+                            thumbnail: track.thumbnail.clone(),
+                            source: track.source.clone(),
+                        },
+                    );
                 }
             }
         }
@@ -1761,19 +1779,21 @@ pub async fn get_album_details(
         let album_ref = album_id.unwrap_or_default().trim().to_string();
         if !album_ref.is_empty() {
             if album_ref.starts_with("MPREb_") || album_ref.starts_with("OLAK5uy_") {
-                if let Ok((album, tracks)) = YouTubeMusic::new(auth.clone()).album_detail(
+                if let Ok((mut album, mut tracks)) = YouTubeMusic::new(auth.clone()).album_detail(
                     &album_ref,
                     &album_title,
                     &artist_name,
                 ) {
+                    fill_album_thumbs(&mut album, &mut tracks);
                     cache_tracks(&db, &tracks);
                     return Ok(AlbumDetail { album, tracks });
                 }
             }
             if album_ref.starts_with("spotify:") && snapshot.spotify_connected() {
-                if let Ok((album, tracks)) =
+                if let Ok((mut album, mut tracks)) =
                     Spotify::new(auth.clone()).album_detail(&album_title, &artist_name)
                 {
+                    fill_album_thumbs(&mut album, &mut tracks);
                     cache_tracks(&db, &tracks);
                     return Ok(AlbumDetail { album, tracks });
                 }
@@ -1808,7 +1828,7 @@ pub async fn get_album_details(
             .into_iter()
             .filter(|t| matches_track(t))
             .collect();
-        let tracks = merge_tracks(vec![provider_tracks, cached_matching], 200);
+        let mut tracks = merge_tracks(vec![provider_tracks, cached_matching], 200);
 
         let mut library_album: Option<Album> = None;
         if snapshot.youtube_connected() {
@@ -1819,7 +1839,7 @@ pub async fn get_album_details(
                 });
             }
         }
-        let album = library_album.unwrap_or_else(|| Album {
+        let mut album = library_album.unwrap_or_else(|| Album {
             id: album_id_for(&album_title),
             title: album_title.clone(),
             artist: artist_name.clone(),
@@ -1830,6 +1850,7 @@ pub async fn get_album_details(
                 .map(|t| t.source.clone())
                 .unwrap_or(TrackSource::YouTubeMusic),
         });
+        fill_album_thumbs(&mut album, &mut tracks);
         Ok(AlbumDetail { album, tracks })
     })
     .await

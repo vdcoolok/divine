@@ -34,6 +34,12 @@
   const artistName = $derived(
     route.startsWith("/artist/") ? route.slice("/artist/".length).split("?")[0] : "",
   );
+  const artistId = $derived.by(() => {
+    if (!route.startsWith("/artist/")) return null;
+    const queryStart = route.indexOf("?");
+    if (queryStart < 0) return null;
+    return new URLSearchParams(route.slice(queryStart + 1)).get("id");
+  });
   const albumTitle = $derived(
     route.startsWith("/album/") ? route.slice("/album/".length).split("?")[0] : "",
   );
@@ -288,7 +294,7 @@
     {:else if route === "/library"}
       <LibraryView />
     {:else if artistName}
-      <ArtistView {artistName} />
+      <ArtistView {artistName} {artistId} />
     {:else if albumTitle}
       <AlbumView {albumTitle} />
     {:else if playlistId}

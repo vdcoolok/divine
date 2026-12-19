@@ -154,10 +154,13 @@
 
   function playTrackItem(track: DivineTrack, index: number, originEl?: Element | null) {
     if (!track) return;
-    const list = tracks.length > 0 ? tracks : [track];
-    const safeIndex = Math.max(0, Math.min(index, list.length - 1));
+    const fallbackThumb = album?.thumbnail ?? null;
+    const withThumb = (item: DivineTrack): DivineTrack =>
+      item.thumbnail || !fallbackThumb ? item : { ...item, thumbnail: fallbackThumb };
+    const queue = (tracks.length > 0 ? tracks : [track]).map(withThumb);
+    const safeIndex = Math.max(0, Math.min(index, queue.length - 1));
     if (originEl) openPlayer(originEl);
-    playNow(track, list, safeIndex).catch((e) => showToast(errorMessage(e, "Could not play this track.")));
+    playNow(queue[safeIndex] ?? withThumb(track), queue, safeIndex).catch((e) => showToast(errorMessage(e, "Could not play this track.")));
     if (!originEl) openPlayer();
   }
 

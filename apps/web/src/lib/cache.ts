@@ -6,6 +6,7 @@ import type {
   DivinePlaylist,
   DivineArtist,
   DivineAlbum,
+  ArtistDetail,
 } from "./api.ts";
 
 export interface LibraryCache {
@@ -81,6 +82,53 @@ export function readPlaylistMeta(playlistId: string): DivinePlaylist | null {
 
 export function writePlaylistMeta(playlist: DivinePlaylist) {
   writeJson(PLAYLIST_META_PREFIX + playlist.id, playlist);
+}
+
+export function readArtistDetail(name: string): ArtistDetail | null {
+  const detail = readJson<ArtistDetail>(artistDetailKey(name));
+  if (!detail || typeof detail !== "object" || !detail.artist) return null;
+  if (typeof detail.artist.name !== "string" || !detail.artist.name.trim()) return null;
+  if (!Array.isArray(detail.tracks) || !Array.isArray(detail.albums)) return null;
+  if (typeof detail.is_band !== "boolean" || !Array.isArray(detail.members)) return null;
+  return detail;
+}
+
+export function writeArtistDetail(name: string, detail: ArtistDetail) {
+  const key = artistDetailKey(name);
+  writeJson(key, detail);
+  pruneArtistCache(key, Date.now());
+}
+
+const ARTIST_DETAIL_PREFIX = "divine.artist.detail.v1.";
+const ARTIST_INDEX_KEY = "divine.artist.cache.index.v1";
+const ARTIST_CACHE_LIMIT = 24;
+
+function artistDetailKey(name: string): string {
+  const normalized = name
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+    .join(" ");
+  return ARTIST_DETAIL_PREFIX + encodeURIComponent(normalized || "unknown");
+}
+
+function pruneArtistCache(key: string, savedAt: number) {
+  const index = readJson<Record<string, number>>(ARTIST_INDEX_KEY);
+  const entries: Record<string, number> = index && typeof index === "object" ? { ...index } : {};
+  for (const [existing, ts] of Object.entries(entries)) {
+    if (!existing.startsWith(ARTIST_DETAIL_PREFIX)) delete entries[existing];
+    else if (typeof ts !== "number" || !Number.isFinite(ts)) entries[existing] = 0;
+  }
+  entries[key] = savedAt;
+  const ordered = Object.entries(entries).sort((a, b) => b[1] - a[1]);
+  for (const [stale] of ordered.slice(ARTIST_CACHE_LIMIT)) {
+    try {
+      window.localStorage.removeItem(stale);
+    } catch {}
+    delete entries[stale];
+  }
+  writeJson(ARTIST_INDEX_KEY, entries);
 }
 
 const LAST_PLAYED_KEY = "divine.playlist.lastPlayed.v1";

@@ -2,12 +2,13 @@
   import { appState, onStateChange, goBack as historyGoBack, toggleLikedTrackId, openAlbum } from "../state.ts";
   import { getArtistDetails, setLiked } from "../api.ts";
   import type { ArtistDetail, DivineTrack } from "../api.ts";
+  import { readArtistDetail, writeArtistDetail } from "../cache.ts";
   import { playNow } from "../player.ts";
   import { openPlayer } from "../transition.ts";
   import { trackMenuAction } from "../trackMenu.svelte.ts";
   import Icon from "./Icon.svelte";
 
-  let { artistName = "" } = $props();
+  let { artistName = "", artistId = null }: { artistName?: string; artistId?: string | null } = $props();
 
   let detail = $state<ArtistDetail | null>(null);
   let loading = $state(true);
@@ -18,11 +19,6 @@
   let toast = $state("");
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   let loadToken = 0;
-
-  const artistId = $derived.by(() => {
-    if (typeof window === "undefined") return null;
-    return new URLSearchParams(window.location.search).get("id");
-  });
 
   const decodedName = $derived.by(() => {
     try {
@@ -65,26 +61,61 @@
     };
   });
 
-  $effect(() => {
-    void decodedName;
-    const name = decodedName;
-    if (!name) return;
-    const token = ++loadToken;
-    loading = true;
-    error = "";
-    detail = null;
-    getArtistDetails(name, artistId)
+  function detailSignature(d: ArtistDetail): string {
+    return JSON.stringify({
+      artist: [d.artist.id, d.artist.name, d.artist.thumbnail ?? "", d.artist.source],
+      is_band: d.is_band,
+      members: d.members.map((m) => [m.name, m.roles, m.years, m.current]),
+      tracks: d.tracks.map((t) => [t.id, t.title, t.artist, t.album, t.duration_ms, t.thumbnail ?? "", t.source]),
+      albums: d.albums.map((a) => [a.id, a.title, a.artist, a.year ?? 0, a.thumbnail ?? "", a.source]),
+    });
+  }
+
+  function sameDetail(a: ArtistDetail | null, b: ArtistDetail): boolean {
+    return a != null && detailSignature(a) === detailSignature(b);
+  }
+
+  function fetchArtist(name: string, id: string | null, token: number, hadCache: boolean) {
+    getArtistDetails(name, id)
       .then((res) => {
         if (token !== loadToken) return;
-        detail = res;
+        if (!hadCache || !sameDetail(detail, res)) {
+          detail = res;
+          writeArtistDetail(name, res);
+        }
+        error = "";
       })
       .catch((e: any) => {
         if (token !== loadToken) return;
-        error = typeof e === "string" ? e : e?.message ?? "Could not load this artist.";
+        if (!hadCache && !detail) {
+          error = typeof e === "string" ? e : e?.message ?? "Could not load this artist.";
+        }
       })
       .finally(() => {
         if (token === loadToken) loading = false;
       });
+  }
+
+  function retryLoad() {
+    const name = decodedName;
+    if (!name) return;
+    const token = ++loadToken;
+    detail = null;
+    loading = true;
+    error = "";
+    fetchArtist(name, artistId, token, false);
+  }
+
+  $effect(() => {
+    const name = decodedName;
+    const id = artistId;
+    if (!name) return;
+    const token = ++loadToken;
+    const cached = readArtistDetail(name);
+    detail = cached;
+    loading = !cached;
+    error = "";
+    fetchArtist(name, id, token, !!cached);
   });
 
   function errorText(e: unknown, fallback: string) {
@@ -139,10 +170,13 @@
 
   function playTrack(track: DivineTrack, list: DivineTrack[], index: number, originEl?: Element | null) {
     if (!track) return;
-    const queue = list.length ? list : [track];
+    const fallbackThumb = artist?.thumbnail ?? null;
+    const withThumb = (item: DivineTrack): DivineTrack =>
+      item.thumbnail || !fallbackThumb ? item : { ...item, thumbnail: fallbackThumb };
+    const queue = (list.length ? list : [track]).map(withThumb);
     const safeIndex = Math.max(0, Math.min(index, queue.length - 1));
     if (originEl) openPlayer(originEl);
-    playNow(track, queue, safeIndex).catch((e) => showToast(errorText(e, "Could not play this track.")));
+    playNow(queue[safeIndex] ?? withThumb(track), queue, safeIndex).catch((e) => showToast(errorText(e, "Could not play this track.")));
     if (!originEl) openPlayer();
   }
 
@@ -205,7 +239,7 @@
     <div class="artist-state error" role="alert">
       <span class="state-icon"><Icon name="user" size={28} /></span>
       <span class="state-title">{error}</span>
-      <button class="retry-btn" onclick={() => { detail = null; loading = true; error = ""; getArtistDetails(decodedName, artistId).then((r) => (detail = r)).catch((e) => (error = errorText(e, "Could not load this artist."))).finally(() => (loading = false)); }}>Try again</button>
+      <button class="retry-btn" onclick={retryLoad}>Try again</button>
     </div>
   {:else if detail && artist}
     <section class="artist-hero">
