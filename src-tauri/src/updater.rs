@@ -9,13 +9,18 @@ use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 const RELEASE_API: &str = "https://api.github.com/repos/vdcoolok/divine/releases/latest";
 const USER_AGENT: &str = "Divine-Updater/1.0";
+const CHECK_INTERVAL: Duration = Duration::from_secs(30);
 
-#[derive(Debug, Serialize)]
+static CURRENT_DIGEST: Mutex<Option<String>> = Mutex::new(None);
+static RELEASE_CACHE: Mutex<Option<(String, serde_json::Value)>> = Mutex::new(None);
+
+#[derive(Debug, Clone, Serialize)]
 pub struct UpdateInfo {
     pub available: bool,
     pub platform: String,
@@ -136,6 +141,17 @@ fn no_update(platform: &str, current_version: String, current_digest: Option<Str
     }
 }
 
+fn remembered_digest(supplied: Option<String>) -> Option<String> {
+    let current = supplied
+        .map(|value| normalize_digest(&value))
+        .filter(|value| !value.is_empty());
+    let mut guard = CURRENT_DIGEST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(value) = &current {
+        *guard = Some(value.clone());
+    }
+    guard.clone()
+}
+
 fn check_sync(app: &AppHandle, supplied_digest: Option<String>) -> Result<UpdateInfo, String> {
     let platform = platform();
     let current_version = app.package_info().version.to_string();
@@ -153,18 +169,42 @@ fn check_sync(app: &AppHandle, supplied_digest: Option<String>) -> Result<Update
         .timeout(Duration::from_secs(25))
         .build()
         .map_err(|e| format!("update client: {e}"))?;
-    let response = client
+    let cached_release = RELEASE_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let mut request = client
         .get(RELEASE_API)
         .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", "2022-11-28")
+        .header("X-GitHub-Api-Version", "2022-11-28");
+    if let Some((etag, _)) = &cached_release {
+        request = request.header("If-None-Match", etag.as_str());
+    }
+    let response = request
         .send()
         .map_err(|e| format!("update check: {e}"))?;
-    if !response.status().is_success() {
-        return Err(format!("update check returned HTTP {}", response.status()));
-    }
-    let release: serde_json::Value = response
-        .json()
-        .map_err(|e| format!("update response: {e}"))?;
+    let release: serde_json::Value = if response.status().as_u16() == 304 {
+        cached_release
+            .map(|(_, release)| release)
+            .ok_or_else(|| "update check returned HTTP 304 without a cached release".to_string())?
+    } else {
+        if !response.status().is_success() {
+            return Err(format!("update check returned HTTP {}", response.status()));
+        }
+        let etag = response
+            .headers()
+            .get("etag")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        let release: serde_json::Value = response
+            .json()
+            .map_err(|e| format!("update response: {e}"))?;
+        if let Some(etag) = etag {
+            *RELEASE_CACHE.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some((etag, release.clone()));
+        }
+        release
+    };
 
     let tag = release
         .get("tag_name")
@@ -270,10 +310,31 @@ pub async fn check_for_update(
     app: AppHandle,
     current_digest: Option<String>,
 ) -> Result<UpdateInfo, String> {
+    let digest = remembered_digest(current_digest);
     let handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || check_sync(&handle, current_digest))
+    tauri::async_runtime::spawn_blocking(move || check_sync(&handle, digest))
         .await
         .map_err(|e| format!("update check task failed: {e}"))?
+}
+
+pub fn start_background_checks(app: AppHandle) {
+    let platform_name = platform();
+    if platform_name != "linux" && platform_name != "android" {
+        return;
+    }
+    std::thread::spawn(move || loop {
+        std::thread::sleep(CHECK_INTERVAL);
+        let digest = CURRENT_DIGEST
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if platform_name == "android" && digest.is_none() {
+            continue;
+        }
+        if let Ok(info) = check_sync(&app, digest) {
+            let _ = app.emit("update-check-result", info);
+        }
+    });
 }
 
 fn download_destination(app: &AppHandle) -> Result<PathBuf, String> {

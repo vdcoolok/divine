@@ -48,8 +48,9 @@ export const updateState = $state<{
 });
 
 const IGNORE_KEY = "divine.update.ignoreToday";
-const CHECK_INTERVAL_MS = 30 * 60 * 1000;
+const CHECK_INTERVAL_MS = 30 * 1000;
 let started = false;
+let checking = false;
 let lastCheckedAt = 0;
 let installStartedAt = 0;
 let installDismissTimer: ReturnType<typeof setTimeout> | undefined;
@@ -99,8 +100,20 @@ function currentPlatformDigest(): string | null {
   return null;
 }
 
+function applyUpdateInfo(info: UpdateInfo | null): void {
+  if (!info || !info.available || !info.asset_url) {
+    updateState.info = info?.available ? info : null;
+    updateState.visible = false;
+    return;
+  }
+  updateState.info = info;
+  if (!updateState.sessionDismissed && !isIgnoredToday()) {
+    updateState.visible = true;
+  }
+}
+
 export async function refreshUpdate(): Promise<void> {
-  if (!tauriAvailable()) return;
+  if (!tauriAvailable() || checking) return;
   if (
     updateState.phase === "downloading" ||
     updateState.phase === "installing" ||
@@ -108,21 +121,16 @@ export async function refreshUpdate(): Promise<void> {
   ) {
     return;
   }
+  checking = true;
   lastCheckedAt = Date.now();
   const digest = currentPlatformDigest();
   try {
     const info = await invoke<UpdateInfo>("check_for_update", { currentDigest: digest });
-    if (!info || !info.available || !info.asset_url) {
-      updateState.info = info?.available ? info : null;
-      updateState.visible = false;
-      return;
-    }
-    updateState.info = info;
-    if (!updateState.sessionDismissed && !isIgnoredToday()) {
-      updateState.visible = true;
-    }
+    applyUpdateInfo(info);
   } catch (error) {
     console.warn("Divine update check failed", error);
+  } finally {
+    checking = false;
   }
 }
 
@@ -276,12 +284,33 @@ export function initUpdater(): () => void {
   window.addEventListener("divine-install-permission-result", onInstallPermissionResult);
   document.addEventListener("visibilitychange", onVisibilityChange);
 
+  let unlistenCheck: (() => void) | undefined;
+  let disposed = false;
+  void listen<UpdateInfo>("update-check-result", (event) => {
+    if (!event.payload) return;
+    if (
+      updateState.phase === "downloading" ||
+      updateState.phase === "installing" ||
+      updateState.phase === "restarting" ||
+      updateState.phase === "permission"
+    ) {
+      return;
+    }
+    lastCheckedAt = Date.now();
+    applyUpdateInfo(event.payload);
+  }).then((unlisten) => {
+    if (disposed) unlisten();
+    else unlistenCheck = unlisten;
+  });
+
   const timer = setTimeout(() => {
     void refreshUpdate();
   }, 900);
 
   return () => {
     started = false;
+    disposed = true;
+    unlistenCheck?.();
     clearTimeout(timer);
     if (installDismissTimer !== undefined) clearTimeout(installDismissTimer);
     window.removeEventListener("divine-install-permission-result", onInstallPermissionResult);

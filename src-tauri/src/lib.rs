@@ -52,6 +52,7 @@ pub fn run() {
             });
 
             app.manage(stream_proxy::StreamProxy::start());
+            updater::start_background_checks(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
