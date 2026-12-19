@@ -414,12 +414,13 @@
   }
 
   .content-land {
-    padding-right: calc(72px + env(safe-area-inset-right, 0px));
+    --dock-gutter: calc(72px + env(safe-area-inset-right, 0px));
+    padding-right: var(--dock-gutter);
   }
 
   @media (orientation: landscape) and (min-width: 1100px) {
     .content-land {
-      padding-right: calc(92px + env(safe-area-inset-right, 0px));
+      --dock-gutter: calc(92px + env(safe-area-inset-right, 0px));
     }
   }
 

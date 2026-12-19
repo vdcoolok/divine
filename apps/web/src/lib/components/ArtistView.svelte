@@ -230,6 +230,7 @@
     <div class="artist-backdrop-shade"></div>
   </div>
 
+  <div class="artist-inner">
   <header class="artist-topbar">
     <button class="back-btn" aria-label="Go back" onclick={goBack}>
       <Icon name="chevron-left" size={20} />
@@ -427,6 +428,7 @@
       </div>
     </section>
   {/if}
+  </div>
 
   {#if toast}
     <div class="artist-toast" role="status">{toast}</div>
@@ -523,20 +525,29 @@
   .artist-view {
     position: relative;
     min-height: 100%;
-    padding: calc(8px + env(safe-area-inset-top, 0px)) clamp(16px, 2.6vw, 44px) 220px;
+    padding: 0;
+    color: #f2f2ee;
+  }
+
+  .artist-inner {
+    position: relative;
+    z-index: 1;
+    width: 100%;
     max-width: 1640px;
     margin: 0 auto;
-    color: #f2f2ee;
+    padding: calc(8px + env(safe-area-inset-top, 0px)) clamp(16px, 2.6vw, 44px) 220px;
   }
 
   .artist-backdrop {
     position: absolute;
-    inset: -20px -40px auto;
+    top: -20px;
+    left: 0;
+    right: calc(-1 * var(--dock-gutter, 0px));
     height: 460px;
     overflow: hidden;
     pointer-events: none;
     z-index: 0;
-    border-radius: 0 0 36px 36px;
+    border-radius: 0 0 44px 44px;
     mask-image: linear-gradient(to bottom, #000 55%, transparent 100%);
     -webkit-mask-image: linear-gradient(to bottom, #000 55%, transparent 100%);
   }
@@ -1347,7 +1358,7 @@
   }
 
   @media (min-width: 1024px) {
-    .artist-view {
+    .artist-inner {
       padding-top: calc(14px + env(safe-area-inset-top, 0px));
     }
 
@@ -1431,7 +1442,7 @@
   }
 
   @media (max-width: 720px) {
-    .artist-view {
+    .artist-inner {
       padding: calc(6px + env(safe-area-inset-top, 0px)) 14px 200px;
     }
 
