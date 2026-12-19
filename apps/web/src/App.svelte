@@ -10,6 +10,7 @@
   import SearchView from "./lib/components/SearchView.svelte";
   import PlaylistView from "./lib/components/PlaylistView.svelte";
   import ArtistView from "./lib/components/ArtistView.svelte";
+  import AlbumView from "./lib/components/AlbumView.svelte";
   import TrackContextMenu from "./lib/components/TrackContextMenu.svelte";
   import PlayerView from "./lib/components/PlayerView.svelte";
   import SettingsView from "./lib/components/SettingsView.svelte";
@@ -32,6 +33,9 @@
   );
   const artistName = $derived(
     route.startsWith("/artist/") ? route.slice("/artist/".length).split("?")[0] : "",
+  );
+  const albumTitle = $derived(
+    route.startsWith("/album/") ? route.slice("/album/".length).split("?")[0] : "",
   );
 
   $effect(() => {
@@ -151,6 +155,7 @@
         }
         if (atRoute.startsWith("/playlist/") || atRoute === "/settings") goBack("/library");
         else if (atRoute.startsWith("/artist/")) goBack("/home");
+        else if (atRoute.startsWith("/album/")) goBack("/home");
         else goBack("/home");
       }, 0);
     };
@@ -284,6 +289,8 @@
       <LibraryView />
     {:else if artistName}
       <ArtistView {artistName} />
+    {:else if albumTitle}
+      <AlbumView {albumTitle} />
     {:else if playlistId}
       <PlaylistView {playlistId} />
     {:else if route === "/player"}

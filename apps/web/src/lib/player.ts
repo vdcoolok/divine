@@ -93,6 +93,7 @@ let audioCtx: AudioContext | null = null;
 let sourceNode: MediaElementAudioSourceNode | null = null;
 let filterNodes: BiquadFilterNode[] = [];
 let pannerNode: StereoPannerNode | null = null;
+let gainNode: GainNode | null = null;
 let lfoOsc: OscillatorNode | null = null;
 let lfoGain: GainNode | null = null;
 let graphReady = false;
@@ -641,7 +642,13 @@ function applySpeed() {
 
 function applyVolume() {
   if (!audio) return;
-  audio.volume = clamp01(appState.volume);
+  const volume = clamp01(appState.volume);
+  if (graphReady && gainNode) {
+    gainNode.gain.value = volume;
+    if (audio.volume !== 1) audio.volume = 1;
+    return;
+  }
+  audio.volume = volume;
 }
 
 function applyEqToGraph() {
@@ -722,11 +729,17 @@ function ensureGraph(): boolean {
         node.connect(pannerNode);
         node = pannerNode;
       }
+      gainNode = audioCtx.createGain();
+      gainNode.gain.value = clamp01(appState.volume);
+      node.connect(gainNode);
+      node = gainNode;
       node.connect(audioCtx.destination);
     }
     graphReady = true;
+    audio.volume = 1;
     applyEqToGraph();
     apply8DToGraph();
+    applyVolume();
     return true;
   } catch {
     graphFailed = true;

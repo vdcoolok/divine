@@ -238,6 +238,16 @@ export function openArtist(name: string, artistId?: string | null) {
   setRoute(`/artist/${encodeURIComponent(clean)}${query}`);
 }
 
+export function openAlbum(title: string, artist?: string | null, albumId?: string | null) {
+  const clean = title.trim();
+  if (!clean) return;
+  const params = new URLSearchParams();
+  if (artist && artist.trim()) params.set("artist", artist.trim());
+  if (albumId && albumId.trim()) params.set("id", albumId.trim());
+  const query = params.toString();
+  setRoute(`/album/${encodeURIComponent(clean)}${query ? `?${query}` : ""}`);
+}
+
 export function syncRouteFromHistory(path: string) {
   if (appState.route === path) return;
   notifyRouteChange(appState.route, path);

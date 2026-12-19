@@ -614,12 +614,9 @@
 {/snippet}
 
 <div class="playlist-view" class:landscape={isLandscape} class:pl-intro={introMode}>
-  {#if !isLandscape}
-    <div class="pl-bg" aria-hidden="true">
-      <div class="pl-ambient" class:ambient-ready={coverReady} style={ambientStyle}></div>
-      <div class="pl-shade"></div>
-    </div>
-  {/if}
+  <div class="pl-bg" aria-hidden="true">
+    <div class="pl-ambient" class:ambient-ready={coverReady} style={ambientStyle}></div>
+  </div>
 
   {#if isLandscape}
     <aside class="pl-left">
@@ -715,10 +712,12 @@
     left: 0;
     right: 0;
     top: 0;
-    height: 460px;
+    height: clamp(270px, 72vw, 380px);
     overflow: hidden;
     pointer-events: none;
     z-index: 0;
+    mask-image: linear-gradient(to bottom, #000 0%, rgba(0, 0, 0, 0.72) 38%, rgba(0, 0, 0, 0.25) 62%, transparent 80%);
+    -webkit-mask-image: linear-gradient(to bottom, #000 0%, rgba(0, 0, 0, 0.72) 38%, rgba(0, 0, 0, 0.25) 62%, transparent 80%);
   }
 
   .pl-portrait {
@@ -728,27 +727,15 @@
 
   .pl-ambient {
     position: absolute;
-    left: 0;
-    right: 0;
-    top: 0;
-    height: 420px;
+    inset: 0;
     background-size: cover;
-    background-position: center 22%;
-    filter: blur(64px) saturate(1.25);
-    opacity: 0.32;
+    background-position: center 26%;
+    filter: blur(56px) saturate(125%);
+    opacity: 0.24;
     transform: scale(1.18);
     transform-origin: top center;
     pointer-events: none;
-  }
-
-  .pl-shade {
-    position: absolute;
-    left: 0;
-    right: 0;
-    top: 0;
-    height: 460px;
-    background: linear-gradient(180deg, rgba(10, 10, 10, 0.35) 0%, rgba(10, 10, 10, 0.72) 52%, #0a0a0a 100%);
-    pointer-events: none;
+    transition: opacity 620ms ease;
   }
 
   .pl-left {
@@ -1078,7 +1065,7 @@
   }
 
   .playlist-view.pl-intro .pl-ambient.ambient-ready {
-    opacity: 0.32;
+    opacity: 0.24;
     transform: scale(1.18);
   }
 

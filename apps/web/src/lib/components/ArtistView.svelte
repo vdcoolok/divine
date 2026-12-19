@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { appState, onStateChange, goBack as historyGoBack, toggleLikedTrackId } from "../state.ts";
-  import { getArtistDetails, getAlbumDetails, setLiked } from "../api.ts";
-  import type { ArtistDetail, DivineAlbum, AlbumDetail, DivineTrack } from "../api.ts";
+  import { appState, onStateChange, goBack as historyGoBack, toggleLikedTrackId, openAlbum } from "../state.ts";
+  import { getArtistDetails, setLiked } from "../api.ts";
+  import type { ArtistDetail, DivineTrack } from "../api.ts";
   import { playNow } from "../player.ts";
   import { openPlayer } from "../transition.ts";
   import { trackMenuAction } from "../trackMenu.svelte.ts";
@@ -18,12 +18,6 @@
   let toast = $state("");
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   let loadToken = 0;
-
-  let albumOpen = $state(false);
-  let albumLoading = $state(false);
-  let albumDetail = $state<AlbumDetail | null>(null);
-  let albumError = $state("");
-  let albumToken = 0;
 
   const artistId = $derived.by(() => {
     if (typeof window === "undefined") return null;
@@ -91,18 +85,6 @@
       .finally(() => {
         if (token === loadToken) loading = false;
       });
-  });
-
-  $effect(() => {
-    if (!albumOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        closeAlbum();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
   });
 
   function errorText(e: unknown, fallback: string) {
@@ -178,42 +160,6 @@
       toggleLikedTrackId(track.id, !next);
       likedIds = appState.likedTrackIds.slice();
     });
-  }
-
-  function openAlbum(album: DivineAlbum) {
-    const token = ++albumToken;
-    albumOpen = true;
-    albumLoading = true;
-    albumError = "";
-    albumDetail = null;
-    getAlbumDetails(album.title, album.artist || decodedName, album.id)
-      .then((res) => {
-        if (token !== albumToken) return;
-        albumDetail = res;
-      })
-      .catch((e) => {
-        if (token !== albumToken) return;
-        albumError = errorText(e, "Could not load this album.");
-      })
-      .finally(() => {
-        if (token === albumToken) albumLoading = false;
-      });
-  }
-
-  function closeAlbum() {
-    albumToken += 1;
-    albumOpen = false;
-    albumDetail = null;
-    albumError = "";
-    albumLoading = false;
-  }
-
-  function playAlbum(shuffle = false) {
-    const list = albumDetail?.tracks ?? [];
-    if (list.length === 0) return;
-    const index = shuffle ? Math.floor(Math.random() * list.length) : 0;
-    closeAlbum();
-    playTrack(list[index], list, index);
   }
 
   function trackOpts(track: DivineTrack, list: DivineTrack[], index: number) {
@@ -326,7 +272,7 @@
         </div>
         <div class="album-grid">
           {#each albums as album, i (album.id + ":" + i)}
-            <button class="album-card" onclick={() => openAlbum(album)} aria-label={`Open ${album.title}`}>
+            <button class="album-card" onclick={() => openAlbum(album.title, album.artist || decodedName, album.id)} aria-label={`Open ${album.title}`}>
               <span class="album-art" class:no-art={!album.thumbnail}>
                 {#if album.thumbnail}
                   <img src={album.thumbnail} alt="" draggable="false" loading="lazy" />
@@ -433,91 +379,6 @@
     <div class="artist-toast" role="status">{toast}</div>
   {/if}
 
-  {#if albumOpen}
-    <div class="album-sheet-backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) closeAlbum(); }}>
-      <div class="album-sheet" role="dialog" aria-modal="true" aria-label={albumDetail?.album.title ?? "Album"}>
-        <div class="sheet-handle" aria-hidden="true"></div>
-        {#if albumLoading}
-          <div class="album-sheet-loading" aria-live="polite">
-            {#each Array(5) as _, i}
-              <div class="sk-row"><span class="sk-art"></span><span class="sk-copy"><i></i><b></b></span><span class="sk-dur"></span></div>
-            {/each}
-          </div>
-        {:else if albumError}
-          <div class="artist-state error">
-            <span>{albumError}</span>
-            <button class="sheet-close" onclick={closeAlbum}>Close</button>
-          </div>
-        {:else if albumDetail}
-          <div class="album-sheet-head">
-            <span class="album-sheet-art" class:no-art={!albumDetail.album.thumbnail}>
-              {#if albumDetail.album.thumbnail}
-                <img src={albumDetail.album.thumbnail} alt="" draggable="false" />
-              {:else}
-                <Icon name="disc" size={30} />
-              {/if}
-            </span>
-            <div class="album-sheet-copy">
-              <span class="sheet-eyebrow">Album</span>
-              <span class="album-sheet-title">{albumDetail.album.title}</span>
-              <span class="album-sheet-sub">{albumDetail.album.artist || artist?.name}{albumDetail.album.year ? ` · ${albumDetail.album.year}` : ""} · {albumDetail.tracks.length} songs</span>
-              <div class="album-sheet-actions">
-                <button class="action-btn primary small" disabled={albumDetail.tracks.length === 0} onclick={() => playAlbum(false)}>
-                  <Icon name="play" size={15} /><span>Play album</span>
-                </button>
-                <button class="action-btn small" disabled={albumDetail.tracks.length === 0} onclick={() => playAlbum(true)}>
-                  <Icon name="shuffle" size={15} /><span>Shuffle</span>
-                </button>
-              </div>
-            </div>
-            <button class="sheet-close icon-only" aria-label="Close album" onclick={closeAlbum}>
-              <Icon name="close" size={18} />
-            </button>
-          </div>
-          {#if albumDetail.tracks.length === 0}
-            <div class="artist-empty">No tracks found for this album.</div>
-          {:else}
-            <div class="song-list album-track-list">
-              {#each albumDetail.tracks as track, i (track.id + ":" + i)}
-                <div
-                  class="song-row"
-                  class:active={activeTrackId === track.id}
-                  use:trackMenuAction={() => trackOpts(track, albumDetail?.tracks ?? [], i)}
-                >
-                  <button
-                    class="song-main"
-                    aria-label={`Play ${track.title}`}
-                    onclick={(e) => {
-                      const list = albumDetail?.tracks ?? [];
-                      const idx = i;
-                      closeAlbum();
-                      playTrack(track, list, idx, e.currentTarget.querySelector(".song-art"));
-                    }}
-                  >
-                    <span class="song-index">{String(i + 1).padStart(2, "0")}</span>
-                    <span class="song-copy">
-                      <span class="song-title">{track.title}</span>
-                      <span class="song-sub">{track.artist}</span>
-                    </span>
-                    <span class="song-dur">{formatTime(track.duration_ms)}</span>
-                  </button>
-                  <button
-                    class="like-btn"
-                    class:on={likedIds.includes(track.id)}
-                    aria-label={likedIds.includes(track.id) ? `Unlike ${track.title}` : `Like ${track.title}`}
-                    aria-pressed={likedIds.includes(track.id)}
-                    onclick={() => toggleLike(track)}
-                  >
-                    <Icon name="heart" size={18} filled={likedIds.includes(track.id)} />
-                  </button>
-                </div>
-              {/each}
-            </div>
-          {/if}
-        {/if}
-      </div>
-    </div>
-  {/if}
 </div>
 
 <style>
@@ -539,33 +400,30 @@
 
   .artist-backdrop {
     position: absolute;
-    top: -20px;
+    top: 0;
     left: 0;
-    right: calc(-1 * var(--dock-gutter, 0px));
-    height: 460px;
+    right: 0;
+    height: clamp(270px, 72vw, 380px);
     overflow: hidden;
     pointer-events: none;
     z-index: 0;
-    border-radius: 0 0 44px 44px;
-    mask-image: linear-gradient(to bottom, #000 55%, transparent 100%);
-    -webkit-mask-image: linear-gradient(to bottom, #000 55%, transparent 100%);
+    mask-image: linear-gradient(to bottom, #000 0%, rgba(0, 0, 0, 0.72) 38%, rgba(0, 0, 0, 0.25) 62%, transparent 80%);
+    -webkit-mask-image: linear-gradient(to bottom, #000 0%, rgba(0, 0, 0, 0.72) 38%, rgba(0, 0, 0, 0.25) 62%, transparent 80%);
   }
 
   .artist-backdrop-img {
     position: absolute;
     inset: 0;
     background-size: cover;
-    background-position: center;
-    filter: blur(46px) saturate(130%);
-    opacity: 0.5;
-    transform: scale(1.2);
+    background-position: center 26%;
+    filter: blur(56px) saturate(125%);
+    opacity: 0.24;
+    transform: scale(1.18);
+    transform-origin: top center;
   }
 
   .artist-backdrop-shade {
-    position: absolute;
-    inset: 0;
-    background: radial-gradient(ellipse at 30% 20%, rgba(124, 58, 237, 0.25), transparent 60%),
-      linear-gradient(to bottom, rgba(12, 12, 13, 0.25), rgba(12, 12, 13, 0.92));
+    display: none;
   }
 
   .artist-topbar,
@@ -719,11 +577,6 @@
     color: #121214;
     border-color: transparent;
     padding-inline: 28px;
-  }
-
-  .action-btn.small {
-    padding: 8px 14px;
-    font-size: 12.5px;
   }
 
   .artist-section {
@@ -974,15 +827,6 @@
     color: #f2f2ee;
   }
 
-  .song-index {
-    width: 28px;
-    flex: 0 0 28px;
-    text-align: center;
-    font-size: 12px;
-    color: rgba(255, 255, 255, 0.45);
-    font-variant-numeric: tabular-nums;
-  }
-
   .song-copy {
     display: flex;
     flex-direction: column;
@@ -1222,138 +1066,9 @@
     background: rgba(255, 255, 255, 0.07);
   }
 
-  .album-sheet-backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: 1100;
-    display: flex;
-    align-items: flex-end;
-    justify-content: center;
-    background: rgba(0, 0, 0, 0.55);
-    backdrop-filter: blur(8px);
-    -webkit-backdrop-filter: blur(8px);
-    padding: 12px;
-    padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
-  }
-
-  .album-sheet {
-    width: min(720px, 100%);
-    max-height: min(82vh, 760px);
-    overflow-y: auto;
-    border-radius: 26px;
-    padding: 10px 14px 18px;
-    background: #171719;
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    box-shadow: 0 30px 80px rgba(0, 0, 0, 0.65);
-    animation: sheet-in 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
-  }
-
-  .sheet-handle {
-    width: 42px;
-    height: 4px;
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.22);
-    margin: 2px auto 12px;
-  }
-
-  .album-sheet-head {
-    display: flex;
-    gap: 16px;
-    align-items: center;
-    padding: 4px 4px 16px;
-  }
-
-  .album-sheet-art {
-    width: 98px;
-    height: 98px;
-    flex: 0 0 98px;
-    border-radius: 14px;
-    overflow: hidden;
-    background: linear-gradient(145deg, #2a2a2d, #18181a);
-    display: grid;
-    place-items: center;
-    color: rgba(255, 255, 255, 0.45);
-  }
-
-  .album-sheet-art img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-  }
-
-  .album-sheet-copy {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    min-width: 0;
-    flex: 1;
-  }
-
-  .sheet-eyebrow {
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 1.4px;
-    text-transform: uppercase;
-    color: rgba(255, 255, 255, 0.45);
-  }
-
-  .album-sheet-title {
-    font-size: 20px;
-    font-weight: 750;
-    line-height: 1.15;
-    overflow-wrap: anywhere;
-  }
-
-  .album-sheet-sub {
-    font-size: 12px;
-    color: rgba(255, 255, 255, 0.55);
-  }
-
-  .album-sheet-actions {
-    display: flex;
-    gap: 8px;
-    margin-top: 8px;
-    flex-wrap: wrap;
-  }
-
-  .sheet-close {
-    flex: 0 0 auto;
-    padding: 8px 14px;
-    border-radius: 999px;
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    background: rgba(255, 255, 255, 0.06);
-    color: #f2f2ee;
-    font: inherit;
-    font-size: 12.5px;
-    font-weight: 600;
-    cursor: pointer;
-  }
-
-  .sheet-close.icon-only {
-    width: 36px;
-    height: 36px;
-    padding: 0;
-    display: grid;
-    place-items: center;
-    align-self: flex-start;
-  }
-
-  .album-track-list {
-    background: rgba(255, 255, 255, 0.035);
-  }
-
-  .album-sheet-loading {
-    padding: 8px 4px;
-  }
-
   @keyframes pulse {
     0%, 100% { opacity: 0.55; }
     50% { opacity: 1; }
-  }
-
-  @keyframes sheet-in {
-    from { opacity: 0; transform: translateY(24px) scale(0.98); }
-    to { opacity: 1; transform: translateY(0) scale(1); }
   }
 
   @media (min-width: 1024px) {
@@ -1495,20 +1210,5 @@
       text-align: left;
     }
 
-    .album-sheet {
-      max-height: 88vh;
-      border-radius: 22px;
-    }
-
-    .album-sheet-head {
-      align-items: flex-start;
-      flex-wrap: wrap;
-    }
-
-    .album-sheet-art {
-      width: 76px;
-      height: 76px;
-      flex-basis: 76px;
-    }
   }
 </style>
