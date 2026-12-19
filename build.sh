@@ -608,7 +608,11 @@ build_linux() {
   local found=0
   for f in "$CARGO_TARGET"/release/bundle/appimage/*.AppImage "$CARGO_TARGET"/release/bundle/deb/*.deb; do
     if [ -f "$f" ]; then
-      cp "$f" "$DIST/"
+      local name tmp
+      name="$(basename "$f")"
+      tmp="$DIST/.$name.tmp.$$"
+      cp "$f" "$tmp"
+      mv -f "$tmp" "$DIST/$name"
       found=1
     fi
   done

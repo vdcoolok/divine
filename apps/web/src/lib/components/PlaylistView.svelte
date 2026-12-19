@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import { appState, onStateChange, setRoute, goBack as historyGoBack, toggleLikedTrackId, openArtist } from "../state.ts";
   import { getPlaylistTracksPage, getPlaylists, setLiked } from "../api.ts";
   import { trackMenuAction } from "../trackMenu.svelte.ts";
@@ -13,8 +14,16 @@
     recordPlaylistPlayed,
   } from "../cache.ts";
   import Icon from "./Icon.svelte";
+  import { takePlaylistIntro, type PlaylistIntroFlight } from "../playlistIntro.svelte.ts";
 
   let { playlistId = "" } = $props();
+
+  const initialIntro = takePlaylistIntro(playlistId);
+  let introMode = $state(!!initialIntro);
+  let introFlight = $state<PlaylistIntroFlight | null>(initialIntro);
+  let coverReady = $state(!initialIntro);
+  let coverEl: HTMLElement | undefined = $state();
+  let flightEl: HTMLElement | undefined = $state();
 
   let meta = $state<DivinePlaylist | null>(null);
   let tracks = $state<DivineTrack[]>([]);
@@ -294,15 +303,126 @@
   const totalMs = $derived(tracks.reduce((sum, t) => sum + (t.duration_ms || 0), 0));
   const totalLabel = $derived(formatTotal(totalMs));
   const ambientStyle = $derived(
-    meta?.thumbnail ? `background-image:url('${meta.thumbnail.replace(/'/g, "\\'")}')` : "",
+    coverReady && meta?.thumbnail
+      ? `background-image:url('${meta.thumbnail.replace(/'/g, "\\'")}')`
+      : "",
   );
+
+  $effect(() => {
+    const flight = introFlight;
+    if (!flight) return;
+    let cancelled = false;
+    let frame = 0;
+    let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+    let anims: Animation[] = [];
+
+    const settle = () => {
+      coverReady = true;
+      void (async () => {
+        await tick();
+        if (cancelled) return;
+        const img = coverEl?.querySelector("img") as HTMLImageElement | null;
+        if (img && !img.complete) {
+          await new Promise<void>((resolve) => {
+            const done = () => resolve();
+            img.addEventListener("load", done, { once: true });
+            img.addEventListener("error", done, { once: true });
+            setTimeout(done, 900);
+          });
+        } else if (img?.decode) {
+          try {
+            await img.decode();
+          } catch {}
+        }
+        if (cancelled) return;
+        frame = requestAnimationFrame(() => {
+          frame = requestAnimationFrame(() => {
+            if (!cancelled) introFlight = null;
+          });
+        });
+      })();
+    };
+
+    const startFrame = requestAnimationFrame(() => {
+      if (cancelled) return;
+      const cover = coverEl;
+      const el = flightEl;
+      if (!cover || !el) {
+        settle();
+        return;
+      }
+      const dest = cover.getBoundingClientRect();
+      if (dest.width < 4 || dest.height < 4) {
+        settle();
+        return;
+      }
+      const duration = 720;
+      const sx = flight.w / dest.width;
+      const sy = flight.h / dest.height;
+      const startTransform = `translate3d(${flight.x - dest.left}px, ${flight.y - dest.top}px, 0) scale(${sx}, ${sy})`;
+      const coverStyle = getComputedStyle(cover);
+      const destRadius = parseFloat(coverStyle.borderTopLeftRadius) || Math.min(dest.width, dest.height) * 0.12;
+      const startRadius = flight.radius / Math.max(0.001, Math.min(sx, sy));
+
+      el.style.left = `${dest.left}px`;
+      el.style.top = `${dest.top}px`;
+      el.style.width = `${dest.width}px`;
+      el.style.height = `${dest.height}px`;
+      el.style.transformOrigin = "0 0";
+      el.style.borderRadius = `${destRadius}px`;
+
+      const move = el.animate(
+        [
+          { transform: startTransform, borderRadius: `${startRadius}px` },
+          { transform: "translate3d(0, 0, 0) scale(1, 1)", borderRadius: `${destRadius}px` },
+        ],
+        { duration, easing: "cubic-bezier(0.16, 1, 0.3, 1)", fill: "both" },
+      );
+      const motion = el.animate(
+        [
+          { filter: "blur(0.4px) saturate(1.02) brightness(1.03)" },
+          { filter: "blur(10px) saturate(1.09) brightness(1.06)", offset: 0.34 },
+          { filter: "blur(3px) saturate(1.04) brightness(1.02)", offset: 0.7 },
+          { filter: "blur(0px) saturate(1) brightness(1)" },
+        ],
+        { duration, easing: "cubic-bezier(0.25, 0.8, 0.3, 1)", fill: "both" },
+      );
+      const glow = el.animate(
+        [
+          { boxShadow: "0 12px 26px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.06)" },
+          { boxShadow: "0 44px 110px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.11)", offset: 0.45 },
+          { boxShadow: "0 26px 54px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(255, 255, 255, 0.06)" },
+        ],
+        { duration, easing: "ease-out", fill: "both" },
+      );
+      anims = [move, motion, glow];
+
+      let settled = false;
+      const finish = () => {
+        if (cancelled || settled) return;
+        settled = true;
+        if (fallbackTimer !== undefined) clearTimeout(fallbackTimer);
+        settle();
+      };
+      Promise.all([move.finished, motion.finished]).then(finish).catch(() => {});
+      fallbackTimer = setTimeout(finish, duration + 480);
+    });
+
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(startFrame);
+      if (frame) cancelAnimationFrame(frame);
+      if (fallbackTimer !== undefined) clearTimeout(fallbackTimer);
+      for (const anim of anims) anim.cancel();
+    };
+  });
 </script>
 
 {#snippet coverBlock()}
-  <div class="pl-cover">
-    {#if meta?.thumbnail}
+  <div class="pl-cover" class:cover-pending={!coverReady} bind:this={coverEl}>
+    {#if meta?.thumbnail && coverReady}
       <img src={meta.thumbnail} alt="" draggable="false" />
-    {:else}
+    {:else if coverReady}
       <div class="pl-cover-placeholder"><Icon name="music" size={48} /></div>
     {/if}
   </div>
@@ -442,6 +562,7 @@
           class="land-row"
           class:active-track={activeTrackId === track.id}
           use:trackMenuAction={() => trackMenuOpts(track, i)}
+          style:--i={Math.min(i, 16)}
         >
           <button
             class="land-row-main"
@@ -490,10 +611,10 @@
   {/if}
 {/snippet}
 
-<div class="playlist-view" class:landscape={isLandscape}>
+<div class="playlist-view" class:landscape={isLandscape} class:pl-intro={introMode}>
   {#if !isLandscape}
     <div class="pl-bg" aria-hidden="true">
-      <div class="pl-ambient" style={ambientStyle}></div>
+      <div class="pl-ambient" class:ambient-ready={coverReady} style={ambientStyle}></div>
       <div class="pl-shade"></div>
     </div>
   {/if}
@@ -552,6 +673,17 @@
 
   {#if toast}
     <div class="pl-toast" role="status">{toast}</div>
+  {/if}
+
+  {#if introFlight}
+    <div
+      class="pl-flight"
+      bind:this={flightEl}
+      aria-hidden="true"
+      style="left:{introFlight.x}px;top:{introFlight.y}px;width:{introFlight.w}px;height:{introFlight.h}px;border-radius:{introFlight.radius}px"
+    >
+      <img src={introFlight.src} alt="" draggable="false" />
+    </div>
   {/if}
 </div>
 
@@ -901,6 +1033,90 @@
     overflow: hidden;
     background: #151515;
     box-shadow: 0 26px 54px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(255, 255, 255, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  }
+
+  .pl-cover.cover-pending {
+    opacity: 0;
+  }
+
+  .pl-flight {
+    position: fixed;
+    z-index: 400;
+    overflow: hidden;
+    background: #151515;
+    pointer-events: none;
+    box-shadow: 0 26px 54px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(255, 255, 255, 0.06);
+    will-change: transform, filter;
+  }
+
+  .pl-flight img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .playlist-view.pl-intro .pl-hero {
+    animation: none;
+  }
+
+  .playlist-view.pl-intro .pl-top,
+  .playlist-view.pl-intro .pl-left-top {
+    animation: plIntroTop 500ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) 50ms both;
+  }
+
+  .playlist-view.pl-intro .pl-bg {
+    animation: plIntroFade 720ms ease 30ms both;
+  }
+
+  .playlist-view.pl-intro .pl-ambient {
+    opacity: 0;
+    transform: scale(1.28);
+    transition: opacity 620ms ease, transform 820ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1));
+  }
+
+  .playlist-view.pl-intro .pl-ambient.ambient-ready {
+    opacity: 0.32;
+    transform: scale(1.18);
+  }
+
+  .playlist-view.pl-intro .pl-right-inner {
+    animation: plIntroFade 520ms ease 90ms both;
+  }
+
+  .playlist-view.pl-intro .pl-info > * {
+    animation: plIntroBuild 560ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+  }
+
+  .playlist-view.pl-intro .pl-info > *:nth-child(1) {
+    animation-delay: 100ms;
+  }
+
+  .playlist-view.pl-intro .pl-info > *:nth-child(2) {
+    animation-delay: 150ms;
+  }
+
+  .playlist-view.pl-intro .pl-info > *:nth-child(3) {
+    animation-delay: 205ms;
+  }
+
+  .playlist-view.pl-intro .pl-info > *:nth-child(4) {
+    animation-delay: 260ms;
+  }
+
+  .playlist-view.pl-intro .pl-info > *:nth-child(5) {
+    animation-delay: 315ms;
+  }
+
+  .playlist-view.pl-intro .pl-skeleton,
+  .playlist-view.pl-intro .pl-state {
+    animation: plIntroBuild 560ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) 140ms both;
+  }
+
+  .playlist-view.pl-intro .pl-tracks .pl-row,
+  .playlist-view.pl-intro .land-tracks .land-row {
+    animation: plIntroRow 480ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+    animation-delay: calc(170ms + var(--i, 0) * 30ms);
   }
 
   .pl-cover img {
@@ -1370,6 +1586,50 @@
     to {
       opacity: 1;
       transform: scale(1);
+    }
+  }
+
+  @keyframes plIntroTop {
+    from {
+      opacity: 0;
+      transform: translateY(-12px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  @keyframes plIntroBuild {
+    from {
+      opacity: 0;
+      transform: translateY(16px) scale(0.975);
+      filter: blur(4px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+      filter: blur(0);
+    }
+  }
+
+  @keyframes plIntroRow {
+    from {
+      opacity: 0;
+      transform: translateY(14px) scale(0.985);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+
+  @keyframes plIntroFade {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
     }
   }
 

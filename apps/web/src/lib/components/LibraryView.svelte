@@ -20,6 +20,7 @@
   } from "../preferences.ts";
   import Icon from "./Icon.svelte";
   import ProfileOverlay from "./ProfileOverlay.svelte";
+  import { startPlaylistIntro } from "../playlistIntro.svelte.ts";
 
   type Filter = "all" | "profile" | "playlist" | "album" | "artist" | "archived";
   type Sort = "recents" | "alpha";
@@ -513,9 +514,10 @@
     return { track, queue: collectionTracks, index };
   }
 
-  async function openEntry(entry: LibraryEntry, force = false) {
+  async function openEntry(entry: LibraryEntry, force = false, originEl?: Element | null) {
     if (entry.kind === "playlist") {
       if (entry.raw) writePlaylistMeta(entry.raw as DivinePlaylist);
+      startPlaylistIntro(entry.raw ?? { id: entry.id }, originEl);
       setRoute(`/playlist/${encodeURIComponent(entry.id)}`);
       return;
     }
@@ -1122,7 +1124,7 @@
   <div class="entries entries-{layout}">
     {#if layout === "list"}
       {#each entries as entry, i (entry.key)}
-        <button class="entry-row" use:entryMenu={entry.id} onclick={() => openEntry(entry)} style="--i:{Math.min(i, 12)}">
+        <button class="entry-row" use:entryMenu={entry.id} onclick={(e) => openEntry(entry, false, e.currentTarget)} style="--i:{Math.min(i, 12)}">
           {@render coverBox(entry, scaledPx(56))}
           <span class="entry-copy">
             <span class="entry-title-line">
@@ -1150,7 +1152,7 @@
       {/if}
     {:else if layout === "columns"}
       {#each entries as entry, i (entry.key)}
-        <button class="entry-chip" use:entryMenu={entry.id} onclick={() => openEntry(entry)} style="--i:{Math.min(i, 12)}">
+        <button class="entry-chip" use:entryMenu={entry.id} onclick={(e) => openEntry(entry, false, e.currentTarget)} style="--i:{Math.min(i, 12)}">
           {@render coverBox(entry, scaledPx(46))}
           <span class="chip-title">{entry.title}</span>
           {#if libraryPrefs.showPinnedLabel && isPinnedPlaylist(entry)}
@@ -1168,7 +1170,7 @@
       {/if}
     {:else}
       {#each entries as entry, i (entry.key)}
-        <button class="entry-tile" class:artist-tile={entry.kind === "artist"} use:entryMenu={entry.id} onclick={() => openEntry(entry)} style="--i:{Math.min(i, 12)}">
+        <button class="entry-tile" class:artist-tile={entry.kind === "artist"} use:entryMenu={entry.id} onclick={(e) => openEntry(entry, false, e.currentTarget)} style="--i:{Math.min(i, 12)}">
           <span class="tile-cover-wrap">
             {@render coverBox(entry, scaledPx(200))}
             {#if libraryPrefs.showPinnedLabel && isPinnedPlaylist(entry)}

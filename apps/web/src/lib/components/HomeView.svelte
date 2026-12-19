@@ -25,6 +25,7 @@
   } from "../cache.ts";
   import Icon from "./Icon.svelte";
   import ProfileOverlay from "./ProfileOverlay.svelte";
+  import { startPlaylistIntro } from "../playlistIntro.svelte.ts";
 
   type PropsState =
     | { kind: "section"; id: HomeSectionId }
@@ -408,11 +409,12 @@
     openPlayer(originEl);
   }
 
-  function openPlaylist(playlist: any) {
+  function openPlaylist(playlist: any, originEl?: Element | null) {
     if (editing || !playlist?.id) return;
     writePlaylistMeta(playlist);
     recordPlaylistPlayed(playlist.id);
     playedVersion += 1;
+    startPlaylistIntro(playlist, originEl);
     setRoute(`/playlist/${encodeURIComponent(playlist.id)}`);
   }
 
@@ -982,8 +984,8 @@
                     role="button"
                     tabindex="0"
                     aria-label={`Open playlist ${playlist.name}`}
-                    onclick={() => openPlaylist(playlist)}
-                    onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openPlaylist(playlist); } }}
+                    onclick={(e) => openPlaylist(playlist, e.currentTarget)}
+                    onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openPlaylist(playlist, e.currentTarget); } }}
                     style:--i={i}
                   >
                     <span class="pl-cover">
