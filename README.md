@@ -109,6 +109,9 @@ For a single manual build, compile the frontend and Rust binary directly:
 (cd apps/web && bun run build)
 cargo build --release -p divine --features tauri/custom-protocol
 ```
+## Contribution
+
+PR's and issues are welcome!! (I'm a genuine active developer, so you don't have to worry about waiting more than 2 hours for a reply. :] )
 
 ## License
 
