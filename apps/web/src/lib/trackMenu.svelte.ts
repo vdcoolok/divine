@@ -96,6 +96,7 @@ export function trackMenuAction(
   let resolveOptions = getOptions;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const origin = { x: 0, y: 0 };
+  const press = { x: 0, y: 0, at: 0 };
 
   const clearTimer = () => {
     if (timer) {
@@ -113,7 +114,25 @@ export function trackMenuAction(
     clearTimer();
     suppressUntil = Date.now() + 500;
     suppressTarget = node;
-    openTrackMenu(opts.track, e.clientX, e.clientY, opts);
+    let x = e.clientX;
+    let y = e.clientY;
+    if (press.at && Date.now() - press.at < 3000) {
+      x = press.x;
+      y = press.y;
+    } else if (!Number.isFinite(x) || !Number.isFinite(y) || (x === 0 && y === 0)) {
+      const rect = node.getBoundingClientRect();
+      x = rect.left + rect.width / 2;
+      y = rect.top + rect.height / 2;
+    }
+    openTrackMenu(opts.track, x, y, opts);
+  };
+
+  const onMouseDown = (e: MouseEvent) => {
+    if (e.button === 2) {
+      press.x = e.clientX;
+      press.y = e.clientY;
+      press.at = Date.now();
+    }
   };
 
   const onDown = (e: PointerEvent) => {
@@ -140,6 +159,7 @@ export function trackMenuAction(
     if (Math.hypot(e.clientX - origin.x, e.clientY - origin.y) > 10) clearTimer();
   };
 
+  node.addEventListener("mousedown", onMouseDown);
   node.addEventListener("contextmenu", onContext);
   node.addEventListener("pointerdown", onDown);
   node.addEventListener("pointermove", onMove);
@@ -153,6 +173,7 @@ export function trackMenuAction(
     },
     destroy() {
       clearTimer();
+      node.removeEventListener("mousedown", onMouseDown);
       node.removeEventListener("contextmenu", onContext);
       node.removeEventListener("pointerdown", onDown);
       node.removeEventListener("pointermove", onMove);
