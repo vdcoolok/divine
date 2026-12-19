@@ -5,11 +5,12 @@
 use crate::{youtube_music::YouTubeMusic, Provider};
 use anyhow::{anyhow, bail, Result};
 use divine_core::auth::{AuthState, AuthStore};
-use divine_core::models::{Playlist, Track, TrackSource};
+use divine_core::models::{Album, Artist, Playlist, Track, TrackSource};
 use reqwest::blocking::{Client, RequestBuilder};
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE, COOKIE, ORIGIN, REFERER, USER_AGENT};
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -1124,6 +1125,399 @@ impl Spotify {
             .map_err(|e| anyhow!("No playable match found for Spotify track {id}: {e}"))?;
         Ok((stream, Some(matched.id)))
     }
+
+    fn search_desktop(&self, query: &str, limit: u32) -> Result<Value> {
+        let q = query.trim();
+        if q.is_empty() {
+            bail!("missing search query");
+        }
+        self.gql(
+            "searchDesktop",
+            HASH_SEARCH_DESKTOP,
+            json!({
+                "searchTerm": q,
+                "offset": 0,
+                "limit": limit,
+                "numberOfTopResults": 10,
+                "includeAudiobooks": false,
+                "includeArtistHasConcertsField": false,
+                "includePreReleases": false,
+                "includeLocalConcertsField": false,
+                "includeAuthors": false
+            }),
+        )
+    }
+
+    pub fn artist_catalog(&self, name: &str) -> Result<(Artist, Vec<Album>, Vec<Track>)> {
+        if !self.auth.snapshot().spotify_connected() {
+            bail!("Spotify is not connected");
+        }
+        let q = name.trim();
+        if q.is_empty() {
+            bail!("missing artist name");
+        }
+        let resp = self.search_desktop(q, 50)?;
+        let target_key = spotify_name_key(q);
+        let mut matched_artist: Option<Artist> = None;
+        let mut fallback_artist: Option<Artist> = None;
+        if let Some(items) = resp
+            .pointer("/data/searchV2/artists/items")
+            .and_then(|v| v.as_array())
+        {
+            for item in items {
+                let Some(data) = item.get("data") else {
+                    continue;
+                };
+                if data.get("__typename").and_then(|v| v.as_str()).unwrap_or("") != "Artist" {
+                    continue;
+                }
+                let Some(artist_name) = data
+                    .pointer("/profile/name")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let uri = data.get("uri").and_then(|v| v.as_str()).unwrap_or("");
+                let id = uri.strip_prefix("spotify:artist:").unwrap_or(uri);
+                if id.is_empty() {
+                    continue;
+                }
+                let candidate = Artist {
+                    id: format!("spotify:{id}"),
+                    name: artist_name.to_string(),
+                    thumbnail: data.get("visuals").and_then(find_image_url),
+                    source: TrackSource::Spotify,
+                };
+                if spotify_name_key(artist_name) == target_key {
+                    matched_artist = Some(candidate);
+                    break;
+                }
+                if fallback_artist.is_none() {
+                    fallback_artist = Some(candidate);
+                }
+            }
+        }
+        let artist = matched_artist
+            .or(fallback_artist)
+            .ok_or_else(|| anyhow!("artist not found on Spotify: {q}"))?;
+        let artist_key = spotify_name_key(&artist.name);
+
+        let mut albums: Vec<Album> = Vec::new();
+        let mut seen_albums = HashSet::new();
+        if let Some(items) = resp
+            .pointer("/data/searchV2/albumsV2/items")
+            .and_then(|v| v.as_array())
+        {
+            for item in items {
+                let Some(data) = item.get("data") else {
+                    continue;
+                };
+                if data.get("__typename").and_then(|v| v.as_str()).unwrap_or("") != "Album" {
+                    continue;
+                }
+                let names = gql_artist_names(data);
+                let Some(primary) = names.first() else {
+                    continue;
+                };
+                if spotify_name_key(primary) != artist_key {
+                    continue;
+                }
+                let uri = data.get("uri").and_then(|v| v.as_str()).unwrap_or("");
+                let Some(id) = uri
+                    .strip_prefix("spotify:album:")
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let Some(title) = data
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let album_id = format!("spotify:{id}");
+                if !seen_albums.insert(album_id.clone()) {
+                    continue;
+                }
+                albums.push(Album {
+                    id: album_id,
+                    title: title.to_string(),
+                    artist: if names.is_empty() {
+                        artist.name.clone()
+                    } else {
+                        names.join(", ")
+                    },
+                    year: data
+                        .pointer("/date/year")
+                        .and_then(|v| v.as_u64())
+                        .map(|n| n as u32),
+                    thumbnail: data.get("coverArt").and_then(find_image_url),
+                    source: TrackSource::Spotify,
+                });
+            }
+        }
+
+        let mut tracks: Vec<Track> = Vec::new();
+        let mut seen_tracks = HashSet::new();
+        if let Some(items) = resp
+            .pointer("/data/searchV2/tracksV2/items")
+            .and_then(|v| v.as_array())
+        {
+            for elem in items {
+                let Some(wrapper) = elem.get("item") else {
+                    continue;
+                };
+                if wrapper.get("__typename").and_then(|v| v.as_str()).unwrap_or("")
+                    != "TrackResponseWrapper"
+                {
+                    continue;
+                }
+                let Some(data) = wrapper.get("data") else {
+                    continue;
+                };
+                if data.get("__typename").and_then(|v| v.as_str()).unwrap_or("Track") != "Track" {
+                    continue;
+                }
+                let names = gql_artist_names(data);
+                if !names.iter().any(|n| spotify_name_key(n) == artist_key) {
+                    continue;
+                }
+                let uri = wrapper
+                    .get("_uri")
+                    .and_then(|v| v.as_str())
+                    .or_else(|| wrapper.get("uri").and_then(|v| v.as_str()))
+                    .or_else(|| data.get("uri").and_then(|v| v.as_str()));
+                if let Some(track) = parse_gql_track(data, uri) {
+                    if seen_tracks.insert(track.id.clone()) {
+                        tracks.push(track);
+                    }
+                }
+            }
+        }
+        albums.sort_by(|a, b| {
+            b.year
+                .unwrap_or(0)
+                .cmp(&a.year.unwrap_or(0))
+                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+        });
+        Ok((artist, albums, tracks))
+    }
+
+    pub fn album_detail(&self, title: &str, artist: &str) -> Result<(Album, Vec<Track>)> {
+        if !self.auth.snapshot().spotify_connected() {
+            bail!("Spotify is not connected");
+        }
+        let album_title = title.trim();
+        if album_title.is_empty() {
+            bail!("missing album title");
+        }
+        let artist_name = artist.trim();
+        let query = if artist_name.is_empty() {
+            album_title.to_string()
+        } else {
+            format!("{album_title} {artist_name}")
+        };
+        let resp = self.search_desktop(&query, 50)?;
+        let title_key = spotify_name_key(album_title);
+        let artist_key = spotify_name_key(artist_name);
+        let artist_matches = |names: &[String]| {
+            if artist_key.is_empty() {
+                return true;
+            }
+            names.iter().any(|n| {
+                let key = spotify_name_key(n);
+                key == artist_key || credit_has_name(n, &artist_key)
+            })
+        };
+
+        let mut album_meta: Option<Album> = None;
+        if let Some(items) = resp
+            .pointer("/data/searchV2/albumsV2/items")
+            .and_then(|v| v.as_array())
+        {
+            for item in items {
+                let Some(data) = item.get("data") else {
+                    continue;
+                };
+                if data.get("__typename").and_then(|v| v.as_str()).unwrap_or("") != "Album" {
+                    continue;
+                }
+                let names = gql_artist_names(data);
+                if !artist_matches(&names) {
+                    continue;
+                }
+                let Some(name) = data
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                if spotify_name_key(name) != title_key {
+                    continue;
+                }
+                let uri = data.get("uri").and_then(|v| v.as_str()).unwrap_or("");
+                let id = uri.strip_prefix("spotify:album:").unwrap_or(uri);
+                album_meta = Some(Album {
+                    id: if id.is_empty() {
+                        format!("spotify:album:{}", title_key.replace(' ', "-"))
+                    } else {
+                        format!("spotify:{id}")
+                    },
+                    title: name.to_string(),
+                    artist: if names.is_empty() {
+                        artist_name.to_string()
+                    } else {
+                        names.join(", ")
+                    },
+                    year: data
+                        .pointer("/date/year")
+                        .and_then(|v| v.as_u64())
+                        .map(|n| n as u32),
+                    thumbnail: data.get("coverArt").and_then(find_image_url),
+                    source: TrackSource::Spotify,
+                });
+                break;
+            }
+        }
+
+        let mut tracks: Vec<Track> = Vec::new();
+        let mut seen_tracks = HashSet::new();
+        if let Some(items) = resp
+            .pointer("/data/searchV2/tracksV2/items")
+            .and_then(|v| v.as_array())
+        {
+            for elem in items {
+                let Some(wrapper) = elem.get("item") else {
+                    continue;
+                };
+                if wrapper.get("__typename").and_then(|v| v.as_str()).unwrap_or("")
+                    != "TrackResponseWrapper"
+                {
+                    continue;
+                }
+                let Some(data) = wrapper.get("data") else {
+                    continue;
+                };
+                if data.get("__typename").and_then(|v| v.as_str()).unwrap_or("Track") != "Track" {
+                    continue;
+                }
+                let album_name = data
+                    .pointer("/albumOfTrack/name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if spotify_name_key(album_name) != title_key {
+                    continue;
+                }
+                let names = gql_artist_names(data);
+                if !artist_matches(&names) {
+                    continue;
+                }
+                let uri = wrapper
+                    .get("_uri")
+                    .and_then(|v| v.as_str())
+                    .or_else(|| wrapper.get("uri").and_then(|v| v.as_str()))
+                    .or_else(|| data.get("uri").and_then(|v| v.as_str()));
+                if let Some(track) = parse_gql_track(data, uri) {
+                    if seen_tracks.insert(track.id.clone()) {
+                        tracks.push(track);
+                    }
+                }
+            }
+        }
+        if tracks.is_empty() {
+            bail!("no Spotify tracks found for album {album_title}");
+        }
+        let album = album_meta.unwrap_or_else(|| Album {
+            id: format!("spotify:album:{}", title_key.replace(' ', "-")),
+            title: album_title.to_string(),
+            artist: artist_name.to_string(),
+            year: None,
+            thumbnail: tracks.first().and_then(|t| t.thumbnail.clone()),
+            source: TrackSource::Spotify,
+        });
+        Ok((album, tracks))
+    }
+}
+
+fn spotify_name_key(value: &str) -> String {
+    value
+        .trim()
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn credit_has_name(credit: &str, target_key: &str) -> bool {
+    let credit_key = spotify_name_key(credit);
+    if credit_key.is_empty() || target_key.is_empty() {
+        return false;
+    }
+    if credit_key == target_key {
+        return true;
+    }
+    let is_boundary = |c: Option<char>| c.map(|ch| !ch.is_alphanumeric()).unwrap_or(true);
+    let mut offset = 0usize;
+    while let Some(found) = credit_key[offset..].find(target_key) {
+        let start = offset + found;
+        let end = start + target_key.len();
+        let before = credit_key[..start].chars().last();
+        let after = credit_key[end..].chars().next();
+        if is_boundary(before) && is_boundary(after) {
+            return true;
+        }
+        offset = end;
+        if offset >= credit_key.len() {
+            break;
+        }
+    }
+    false
+}
+
+fn gql_artist_names(data: &Value) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    if let Some(items) = data
+        .pointer("/artists/items")
+        .and_then(|v| v.as_array())
+    {
+        for item in items {
+            if let Some(name) = item
+                .pointer("/profile/name")
+                .and_then(|v| v.as_str())
+                .or_else(|| item.get("name").and_then(|v| v.as_str()))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if !names.iter().any(|existing| existing == name) {
+                    names.push(name.to_string());
+                }
+            }
+        }
+    }
+    if names.is_empty() {
+        if let Some(arr) = data.get("artists").and_then(|v| v.as_array()) {
+            for item in arr {
+                if let Some(name) = item
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if !names.iter().any(|existing| existing == name) {
+                        names.push(name.to_string());
+                    }
+                }
+            }
+        }
+    }
+    names
 }
 
 impl Provider for Spotify {

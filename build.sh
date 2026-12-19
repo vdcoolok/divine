@@ -553,7 +553,8 @@ build_linux() {
       libgstautodetect.so libgstautoconvert.so libgstaudioconvert.so \
       libgstaudioresample.so libgstaudiorate.so libgstaudiobuffersplit.so \
       libgstaudioparsers.so libgstrawparse.so libgstvolume.so libgstapp.so \
-      libgstaudiofx.so \
+      libgstaudiofx.so libgstdeinterlace.so libgstinterleave.so \
+      libgstdebugutilsbad.so libgstvideoconvertscale.so libgstvideorate.so \
       libgstpulseaudio.so libgstpipewire.so libgstalsa.so \
       libgstisomp4.so libgstmatroska.so libgstogg.so libgstopus.so \
       libgstopusparse.so libgstvorbis.so libgstmpg123.so libgstwavparse.so \

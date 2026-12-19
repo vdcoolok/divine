@@ -367,6 +367,31 @@ fn merge_tracks(lists: Vec<Vec<Track>>, limit: usize) -> Vec<Track> {
     out
 }
 
+fn merge_artist_tracks(lists: Vec<Vec<Track>>, limit: usize) -> Vec<Track> {
+    let mut seen_ids = HashSet::new();
+    let mut seen_titles = HashSet::new();
+    let mut out = Vec::new();
+    for list in lists {
+        for track in list {
+            if track.id.is_empty() || track.title.trim().is_empty() {
+                continue;
+            }
+            if !seen_ids.insert(track.id.clone()) {
+                continue;
+            }
+            let title_key = norm_match_name(&track.title);
+            if !seen_titles.insert(title_key) {
+                continue;
+            }
+            out.push(track);
+            if out.len() >= limit {
+                return out;
+            }
+        }
+    }
+    out
+}
+
 fn resolve_track_stream(
     source: &TrackSource,
     track: &Track,
@@ -1574,23 +1599,56 @@ pub async fn get_artist_details(
                     .find(|a| norm_match_name(&a.name) == norm_match_name(&display_name));
             }
         }
+
+        let mut resolved_artist: Option<Artist> = None;
+        let mut provider_albums: Vec<Album> = Vec::new();
         let mut provider_tracks: Vec<Track> = Vec::new();
-        if let Ok(tracks) = YouTubeMusic::new(auth.clone()).search(&display_name, 50) {
-            let matching: Vec<Track> = tracks
-                .into_iter()
-                .filter(|t| credit_matches_artist(&t.artist, &display_name))
-                .collect();
-            cache_tracks(&db, &matching);
-            provider_tracks.extend(matching);
+        let mut catalog_resolved = false;
+        let mut youtube_catalog = false;
+
+        if let Ok((artist, albums, tracks)) =
+            YouTubeMusic::new(auth.clone()).artist_catalog(&display_name)
+        {
+            catalog_resolved = true;
+            youtube_catalog = true;
+            cache_tracks(&db, &tracks);
+            resolved_artist = Some(artist);
+            provider_albums.extend(albums);
+            provider_tracks.extend(tracks);
         }
         if snapshot.spotify_connected() {
-            if let Ok(tracks) = Spotify::new(auth.clone()).search(&display_name, 30) {
+            if let Ok((artist, albums, tracks)) =
+                Spotify::new(auth.clone()).artist_catalog(&display_name)
+            {
+                catalog_resolved = true;
+                cache_tracks(&db, &tracks);
+                if resolved_artist.is_none() {
+                    resolved_artist = Some(artist);
+                }
+                if !youtube_catalog {
+                    provider_albums.extend(albums);
+                }
+                provider_tracks.extend(tracks);
+            }
+        }
+        if !catalog_resolved {
+            if let Ok(tracks) = YouTubeMusic::new(auth.clone()).search(&display_name, 50) {
                 let matching: Vec<Track> = tracks
                     .into_iter()
                     .filter(|t| credit_matches_artist(&t.artist, &display_name))
                     .collect();
                 cache_tracks(&db, &matching);
                 provider_tracks.extend(matching);
+            }
+            if snapshot.spotify_connected() {
+                if let Ok(tracks) = Spotify::new(auth.clone()).search(&display_name, 30) {
+                    let matching: Vec<Track> = tracks
+                        .into_iter()
+                        .filter(|t| credit_matches_artist(&t.artist, &display_name))
+                        .collect();
+                    cache_tracks(&db, &matching);
+                    provider_tracks.extend(matching);
+                }
             }
         }
         let cached_matching: Vec<Track> = db
@@ -1599,52 +1657,63 @@ pub async fn get_artist_details(
             .into_iter()
             .filter(|t| credit_matches_artist(&t.artist, &display_name))
             .collect();
-        let tracks = merge_tracks(vec![provider_tracks, cached_matching], 400);
+        let tracks = merge_artist_tracks(vec![provider_tracks, cached_matching], 400);
 
-        let mut library_albums: Vec<Album> = Vec::new();
+        let mut album_map: HashMap<String, Album> = HashMap::new();
+        for album in provider_albums {
+            album_map
+                .entry(album_title_key(&album.title))
+                .or_insert(album);
+        }
         if snapshot.youtube_connected() {
             if let Ok(albums) = YouTubeMusic::new(auth.clone()).library_albums() {
-                library_albums = albums
+                for album in albums
                     .into_iter()
                     .filter(|a| credit_matches_artist(&a.artist, &display_name))
-                    .collect();
-            }
-        }
-        let mut album_map: HashMap<String, Album> = HashMap::new();
-        for album in library_albums {
-            album_map.insert(album_title_key(&album.title), album);
-        }
-        for track in &tracks {
-            let title = track.album.trim().to_string();
-            if title.is_empty() {
-                continue;
-            }
-            let key = album_title_key(&title);
-            match album_map.get_mut(&key) {
-                Some(existing) => {
-                    if existing.thumbnail.is_none() && track.thumbnail.is_some() {
-                        existing.thumbnail = track.thumbnail.clone();
-                    }
+                {
+                    let key = album_title_key(&album.title);
+                    album_map.entry(key).or_insert(album);
                 }
-                None => {
-                    album_map.insert(
-                        key,
-                        Album {
-                            id: album_id_for(&title),
-                            title,
-                            artist: display_name.clone(),
-                            year: None,
-                            thumbnail: track.thumbnail.clone(),
-                            source: track.source.clone(),
-                        },
-                    );
+            }
+        }
+        if album_map.is_empty() {
+            for track in &tracks {
+                let title = track.album.trim().to_string();
+                if title.is_empty() {
+                    continue;
+                }
+                let key = album_title_key(&title);
+                match album_map.get_mut(&key) {
+                    Some(existing) => {
+                        if existing.thumbnail.is_none() && track.thumbnail.is_some() {
+                            existing.thumbnail = track.thumbnail.clone();
+                        }
+                    }
+                    None => {
+                        album_map.insert(
+                            key,
+                            Album {
+                                id: album_id_for(&title),
+                                title,
+                                artist: display_name.clone(),
+                                year: None,
+                                thumbnail: track.thumbnail.clone(),
+                                source: track.source.clone(),
+                            },
+                        );
+                    }
                 }
             }
         }
         let mut albums: Vec<Album> = album_map.into_values().collect();
-        albums.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+        albums.sort_by(|a, b| {
+            b.year
+                .unwrap_or(0)
+                .cmp(&a.year.unwrap_or(0))
+                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+        });
 
-        let mut artist = library_artist.unwrap_or_else(|| Artist {
+        let mut artist = resolved_artist.or(library_artist).unwrap_or_else(|| Artist {
             id: artist_id
                 .map(|id| id.trim().to_string())
                 .filter(|id| !id.is_empty())
@@ -1681,6 +1750,7 @@ pub async fn get_album_details(
     auth: State<'_, Arc<AuthStore>>,
     title: String,
     artist: Option<String>,
+    album_id: Option<String>,
 ) -> Result<AlbumDetail, String> {
     let db = db.inner().clone();
     let auth = auth.inner().clone();
@@ -1692,6 +1762,27 @@ pub async fn get_album_details(
         let artist_name = artist.unwrap_or_default().trim().to_string();
         let title_key = album_title_key(&album_title);
         let snapshot = auth.snapshot();
+        let album_ref = album_id.unwrap_or_default().trim().to_string();
+        if !album_ref.is_empty() {
+            if album_ref.starts_with("MPREb_") || album_ref.starts_with("OLAK5uy_") {
+                if let Ok((album, tracks)) = YouTubeMusic::new(auth.clone()).album_detail(
+                    &album_ref,
+                    &album_title,
+                    &artist_name,
+                ) {
+                    cache_tracks(&db, &tracks);
+                    return Ok(AlbumDetail { album, tracks });
+                }
+            }
+            if album_ref.starts_with("spotify:") && snapshot.spotify_connected() {
+                if let Ok((album, tracks)) =
+                    Spotify::new(auth.clone()).album_detail(&album_title, &artist_name)
+                {
+                    cache_tracks(&db, &tracks);
+                    return Ok(AlbumDetail { album, tracks });
+                }
+            }
+        }
 
         let query = if artist_name.is_empty() {
             album_title.clone()

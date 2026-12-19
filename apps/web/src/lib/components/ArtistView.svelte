@@ -187,7 +187,7 @@
     albumLoading = true;
     albumError = "";
     albumDetail = null;
-    getAlbumDetails(album.title, album.artist || decodedName)
+    getAlbumDetails(album.title, album.artist || decodedName, album.id)
       .then((res) => {
         if (token !== albumToken) return;
         albumDetail = res;
@@ -523,8 +523,8 @@
   .artist-view {
     position: relative;
     min-height: 100%;
-    padding: calc(8px + env(safe-area-inset-top, 0px)) 18px 220px;
-    max-width: 1060px;
+    padding: calc(8px + env(safe-area-inset-top, 0px)) clamp(16px, 2.6vw, 44px) 220px;
+    max-width: 1640px;
     margin: 0 auto;
     color: #f2f2ee;
   }
@@ -1344,6 +1344,90 @@
   @keyframes sheet-in {
     from { opacity: 0; transform: translateY(24px) scale(0.98); }
     to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+
+  @media (min-width: 1024px) {
+    .artist-view {
+      padding-top: calc(14px + env(safe-area-inset-top, 0px));
+    }
+
+    .artist-hero {
+      gap: 32px;
+      padding: 24px 6px 36px;
+    }
+
+    .hero-avatar,
+    .sk-avatar {
+      width: 224px;
+      height: 224px;
+      flex-basis: 224px;
+    }
+
+    .hero-name {
+      font-size: clamp(40px, 4.4vw, 76px);
+    }
+
+    .hero-meta {
+      gap: 8px;
+    }
+
+    .meta-pill {
+      font-size: 13px;
+      padding: 6px 12px;
+    }
+
+    .artist-section {
+      margin-top: 30px;
+    }
+
+    .section-head h2 {
+      font-size: 22px;
+    }
+
+    .members-row {
+      flex-wrap: wrap;
+      overflow-x: visible;
+      padding-bottom: 2px;
+    }
+
+    .album-grid {
+      grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
+      gap: 16px;
+    }
+
+    .album-title {
+      font-size: 14.5px;
+    }
+
+    .song-list {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 4px 12px;
+      padding: 10px;
+    }
+
+    .song-row {
+      min-width: 0;
+    }
+
+    .song-main {
+      padding: 9px 10px;
+      gap: 13px;
+    }
+
+    .song-art {
+      width: 50px;
+      height: 50px;
+      flex-basis: 50px;
+    }
+
+    .song-title {
+      font-size: 14.5px;
+    }
+
+    .about-card {
+      padding: 10px 22px;
+    }
   }
 
   @media (max-width: 720px) {

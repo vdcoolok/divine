@@ -334,8 +334,8 @@ export function getArtistDetails(name: string, artistId?: string | null): Promis
   return invoke("get_artist_details", { name, artistId: artistId || null });
 }
 
-export function getAlbumDetails(title: string, artist?: string | null): Promise<AlbumDetail> {
-  return invoke("get_album_details", { title, artist: artist || null });
+export function getAlbumDetails(title: string, artist?: string | null, albumId?: string | null): Promise<AlbumDetail> {
+  return invoke("get_album_details", { title, artist: artist || null, albumId: albumId || null });
 }
 
 export function removeTrackFromPlaylist(playlistId: string, trackId: string): Promise<void> {
