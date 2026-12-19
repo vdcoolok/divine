@@ -36,6 +36,9 @@ export const updateState = $state<{
   downloaded: number;
   total: number;
   error: string;
+  checking: boolean;
+  checkError: string;
+  lastCheckedAt: number;
 }>({
   info: null,
   visible: false,
@@ -45,6 +48,9 @@ export const updateState = $state<{
   downloaded: 0,
   total: 0,
   error: "",
+  checking: false,
+  checkError: "",
+  lastCheckedAt: 0,
 });
 
 const IGNORE_KEY = "divine.update.ignoreToday";
@@ -83,6 +89,10 @@ function tauriAvailable(): boolean {
   );
 }
 
+export function isUpdaterAvailable(): boolean {
+  return tauriAvailable();
+}
+
 function nativeBridge(): any {
   return typeof window !== "undefined" ? (window as any).DivineNative : null;
 }
@@ -115,19 +125,27 @@ export async function refreshUpdate(): Promise<void> {
   if (
     updateState.phase === "downloading" ||
     updateState.phase === "installing" ||
-    updateState.phase === "restarting"
+    updateState.phase === "restarting" ||
+    updateState.phase === "permission"
   ) {
     return;
   }
   checking = true;
   lastCheckedAt = Date.now();
+  updateState.checking = true;
+  updateState.checkError = "";
   const digest = currentPlatformDigest();
   try {
     const info = await invoke<UpdateInfo>("check_for_update", { currentDigest: digest });
+    updateState.lastCheckedAt = Date.now();
+    updateState.error = "";
     applyUpdateInfo(info);
   } catch {
+    updateState.checkError =
+      "Couldn't reach the update server. Check your connection and try again.";
   } finally {
     checking = false;
+    updateState.checking = false;
   }
 }
 

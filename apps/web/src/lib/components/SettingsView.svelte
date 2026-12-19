@@ -11,7 +11,13 @@
     type DivinePreferences, type PlayerPrefs, type HomePrefs, type LibraryPrefs, type HomeSectionId,
   } from "../preferences.ts";
   import { getVersion } from "@tauri-apps/api/app";
-  import { refreshUpdate, acceptUpdate, updateState } from "../update.svelte.ts";
+  import {
+    refreshUpdate,
+    acceptUpdate,
+    formatUpdateSize,
+    isUpdaterAvailable,
+    updateState,
+  } from "../update.svelte.ts";
   import Icon from "./Icon.svelte";
   import LogsPanel from "./LogsPanel.svelte";
 
@@ -107,14 +113,82 @@
   let storageError = $state("");
 
   let appVersion = $state("0.1.0");
-  let checkingUpdate = $state(false);
-  const hasUpdate = $derived(!!(updateState.info?.available && updateState.info?.asset_url));
+  const updaterAvailable = isUpdaterAvailable();
+  const updateInfo = $derived(updateState.info);
+  const hasUpdate = $derived(!!(updateInfo?.available && updateInfo?.asset_url));
   const updateBusy = $derived(
     updateState.phase === "downloading" ||
       updateState.phase === "installing" ||
       updateState.phase === "restarting" ||
       updateState.phase === "permission",
   );
+  const checkingUpdate = $derived(updateState.checking);
+  const updatePercent = $derived(Math.max(0, Math.min(100, updateState.progress)));
+  const targetVersion = $derived(updateInfo?.latest_version ?? "");
+  const updateDisplayVersion = $derived(appVersion || updateInfo?.current_version || "");
+  const updateSizeLabel = $derived(
+    updateInfo?.asset_size ? formatUpdateSize(updateInfo.asset_size) : "",
+  );
+  const updatePublishedLabel = $derived(formatReleaseDate(updateInfo?.published_at ?? ""));
+  const updateCheckedLabel = $derived(formatCheckedAt(updateState.lastCheckedAt));
+  const updateNotes = $derived(cleanReleaseNotes(updateInfo?.notes ?? ""));
+  const updateTitle = $derived.by(() => {
+    if (updateState.phase === "permission") return "Install permission needed";
+    if (updateState.phase === "downloading") {
+      return targetVersion ? `Downloading v${targetVersion}` : "Downloading update";
+    }
+    if (updateState.phase === "installing") return "Installing update";
+    if (updateState.phase === "restarting") return "Restarting Divine";
+    if (checkingUpdate) return "Checking for updates";
+    if (hasUpdate) return "Update available";
+    if (updateState.lastCheckedAt > 0) return "Divine is up to date";
+    return "Check for updates";
+  });
+  const updateSubtitle = $derived.by(() => {
+    if (!updaterAvailable) {
+      return "Update checks run in the Divine desktop and Android app.";
+    }
+    if (updateState.phase === "permission") {
+      return "Allow installs from Divine in Settings, then return here.";
+    }
+    if (updateState.phase === "downloading") {
+      if (updateState.total > 0) {
+        return `${formatUpdateSize(updateState.downloaded) || "0 B"} of ${formatUpdateSize(updateState.total)} · ${Math.round(updatePercent)}%`;
+      }
+      if (updateState.downloaded > 0) {
+        return `${formatUpdateSize(updateState.downloaded)} downloaded · ${Math.round(updatePercent)}%`;
+      }
+      return "Starting download…";
+    }
+    if (updateState.phase === "installing") return "Confirm the install in the Android prompt.";
+    if (updateState.phase === "restarting") {
+      return targetVersion
+        ? `Reopening on v${targetVersion}.`
+        : "Reopening with the new version.";
+    }
+    if (checkingUpdate) return "Looking for a newer release…";
+    if (hasUpdate) {
+      const parts: string[] = [];
+      if (updateSizeLabel) parts.push(updateSizeLabel);
+      if (updatePublishedLabel) parts.push(`Released ${updatePublishedLabel}`);
+      return parts.length ? parts.join(" · ") : "A newer version of Divine is ready to install.";
+    }
+    if (updateState.lastCheckedAt > 0) {
+      return updateCheckedLabel
+        ? `You're on the latest version · ${updateCheckedLabel}`
+        : "You're on the latest version.";
+    }
+    return "Find out whether a newer version of Divine is available.";
+  });
+  const updatePrimaryLabel = $derived.by(() => {
+    if (updateState.phase === "permission") return "Waiting for permission…";
+    if (updateState.phase === "downloading") return `Downloading ${Math.round(updatePercent)}%`;
+    if (updateState.phase === "installing") return "Installing…";
+    if (updateState.phase === "restarting") return "Restarting…";
+    if (checkingUpdate) return "Checking…";
+    if (updateState.error) return "Try again";
+    return "Update now";
+  });
   let resetting = $state(false);
   let settingsError = $state("");
   let statusNote = $state("");
@@ -592,14 +666,52 @@
     }
   }
 
+  function cleanReleaseNotes(raw: string): string {
+    if (!raw) return "";
+    return raw
+      .replace(/<\s*br\s*\/?>/gi, "\n")
+      .replace(/<\/\s*(p|li|h[1-6]|div)\s*>/gi, "\n")
+      .replace(/<li[^>]*>/gi, "• ")
+      .replace(/<[^>]+>/g, "")
+      .replace(/&nbsp;/gi, " ")
+      .replace(/&#39;|&apos;/gi, "'")
+      .replace(/&quot;/gi, '"')
+      .replace(/&lt;/gi, "<")
+      .replace(/&gt;/gi, ">")
+      .replace(/&amp;/gi, "&")
+      .replace(/[ \t]+\n/g, "\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+  }
+
+  function formatReleaseDate(value: string): string {
+    if (!value) return "";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "";
+    return date.toLocaleDateString(undefined, {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    });
+  }
+
+  function formatCheckedAt(ts: number): string {
+    if (!Number.isFinite(ts) || ts <= 0) return "";
+    const date = new Date(ts);
+    const now = new Date();
+    const sameDay =
+      date.getFullYear() === now.getFullYear() &&
+      date.getMonth() === now.getMonth() &&
+      date.getDate() === now.getDate();
+    const time = date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+    return sameDay
+      ? `Checked at ${time}`
+      : `Checked ${date.toLocaleDateString(undefined, { month: "short", day: "numeric" })} at ${time}`;
+  }
+
   async function checkForUpdates() {
-    if (checkingUpdate) return;
-    checkingUpdate = true;
-    try {
-      await refreshUpdate();
-    } finally {
-      checkingUpdate = false;
-    }
+    if (checkingUpdate || updateBusy) return;
+    await refreshUpdate();
   }
 
   async function resetAll() {
@@ -1439,20 +1551,9 @@
                 <span class="label">Version</span>
                 <span class="hint">Divine music player</span>
               </div>
-              <div class="version-actions">
-                {#if hasUpdate}
-                  <span class="update-found">Update found!</span>
-                  <span class="value-chip">{appVersion}</span>
-                  <button class="pill-btn accent" disabled={updateBusy} onclick={() => void acceptUpdate()}>Update</button>
-                {:else}
-                  <span class="value-chip">{appVersion}</span>
-                  <button class="pill-btn" disabled={checkingUpdate} onclick={() => void checkForUpdates()}>
-                    {checkingUpdate ? "Checking…" : "Check for updates"}
-                  </button>
-                {/if}
-              </div>
+              <span class="value-chip">v{appVersion}</span>
             </div>
-  
+
             <div class="row">
               <div class="body">
                 <span class="label">Reset Settings</span>
@@ -1462,6 +1563,135 @@
                 {resetting ? "Resetting…" : "Reset All"}
               </button>
             </div>
+          </div>
+        </section>
+
+        <section class="settings-group">
+          <h3 class="group-title">Update checker</h3>
+          <div class="group update-panel">
+            <div class="update-head">
+              <span
+                class="update-icon"
+                class:spinning={checkingUpdate || updateBusy}
+                class:available={hasUpdate && !updateBusy && !checkingUpdate}
+                class:ready={!hasUpdate && !updateBusy && !checkingUpdate && updateState.lastCheckedAt > 0}
+                aria-hidden="true"
+              >
+                <Icon
+                  name={!hasUpdate && !updateBusy && !checkingUpdate && updateState.lastCheckedAt > 0
+                    ? "check"
+                    : "sync"}
+                  size={20}
+                />
+              </span>
+
+              <div class="update-copy">
+                <div class="update-title-row">
+                  <span class="update-title">{updateTitle}</span>
+                  {#if hasUpdate && targetVersion}
+                    <span class="update-version-chip">v{targetVersion}</span>
+                  {/if}
+                </div>
+                <span class="update-subtitle">{updateSubtitle}</span>
+              </div>
+
+              <div class="update-actions">
+                {#if hasUpdate}
+                  <button
+                    class="update-btn accent"
+                    type="button"
+                    disabled={updateBusy || checkingUpdate}
+                    onclick={() => void acceptUpdate()}
+                  >
+                    {updatePrimaryLabel}
+                  </button>
+                  <button
+                    class="update-btn"
+                    type="button"
+                    disabled={updateBusy || checkingUpdate || !updaterAvailable}
+                    onclick={() => void checkForUpdates()}
+                  >
+                    Check again
+                  </button>
+                {:else}
+                  <button
+                    class="update-btn"
+                    type="button"
+                    disabled={checkingUpdate || updateBusy || !updaterAvailable}
+                    onclick={() => void checkForUpdates()}
+                  >
+                    {checkingUpdate ? "Checking…" : "Check for updates"}
+                  </button>
+                {/if}
+              </div>
+            </div>
+
+            {#if hasUpdate && updateInfo}
+              <div class="update-versions">
+                <div class="update-ver">
+                  <span class="update-ver-label">Installed</span>
+                  <span class="update-ver-value">v{updateDisplayVersion || "—"}</span>
+                </div>
+                <span class="update-arrow" aria-hidden="true"><Icon name="chevron-right" size={16} /></span>
+                <div class="update-ver next">
+                  <span class="update-ver-label">Available</span>
+                  <span class="update-ver-value">v{targetVersion}</span>
+                </div>
+                {#if updateSizeLabel}
+                  <span class="update-size">{updateSizeLabel}</span>
+                {/if}
+              </div>
+            {/if}
+
+            {#if updateState.phase === "downloading" || updateState.phase === "installing"}
+              <div class="update-progress">
+                <div class="update-progress-head">
+                  <span>{updateState.phase === "downloading" ? "Download progress" : "Install progress"}</span>
+                  <span class="update-progress-value">
+                    {#if updateState.phase === "downloading"}
+                      {#if updateState.total > 0}
+                        {formatUpdateSize(updateState.downloaded) || "0 B"} / {formatUpdateSize(updateState.total)}
+                      {:else if updateState.downloaded > 0}
+                        {formatUpdateSize(updateState.downloaded)}
+                      {/if}
+                      · {Math.round(updatePercent)}%
+                    {:else}
+                      Installing…
+                    {/if}
+                  </span>
+                </div>
+                <div
+                  class="update-progress-track"
+                  class:indeterminate={updateState.phase === "downloading" && updateState.total <= 0 && updatePercent <= 0}
+                  role="progressbar"
+                  aria-label={updateState.phase === "downloading" ? "Update download progress" : "Update install progress"}
+                  aria-valuemin="0"
+                  aria-valuemax="100"
+                  aria-valuenow={updateState.phase === "installing" ? 100 : Math.round(updatePercent)}
+                >
+                  <span style={`width:${updateState.phase === "installing" ? 100 : updatePercent}%`}></span>
+                </div>
+              </div>
+            {/if}
+
+            {#if updateNotes || updateInfo?.title}
+              <div class="update-notes">
+                <span class="update-notes-label">What's new{targetVersion ? ` in v${targetVersion}` : ""}</span>
+                <p class="update-notes-body">{updateNotes || updateInfo?.title}</p>
+              </div>
+            {/if}
+
+            {#if updateState.error}
+              <div class="update-alert" role="alert">
+                <span class="update-alert-mark" aria-hidden="true">!</span>
+                <span>{updateState.error}</span>
+              </div>
+            {:else if updateState.checkError}
+              <div class="update-alert" role="alert">
+                <span class="update-alert-mark" aria-hidden="true">!</span>
+                <span>{updateState.checkError}</span>
+              </div>
+            {/if}
           </div>
         </section>
       {/if}
@@ -2226,19 +2456,346 @@
     line-height: 1.25;
   }
 
-  .version-actions {
+  .update-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 16px;
+  }
+
+  .update-head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .update-icon {
+    width: 42px;
+    height: 42px;
+    flex-shrink: 0;
+    display: grid;
+    place-items: center;
+    border-radius: 14px;
+    background: var(--recessed, #030303);
+    box-shadow: var(--shadow-dn);
+    color: var(--text-2, #8c8c87);
+    transition:
+      background-color 200ms ease,
+      color 200ms ease;
+  }
+
+  .update-icon.spinning :global(svg) {
+    animation: si-spin 1.1s linear infinite;
+  }
+
+  .update-icon.available {
+    background: rgba(255, 69, 58, 0.14);
+    color: var(--accent-red, #ff453a);
+    box-shadow: inset 0 0 0 1px rgba(255, 69, 58, 0.18);
+  }
+
+  .update-icon.ready {
+    background: rgba(74, 222, 128, 0.12);
+    color: #4ade80;
+    box-shadow: inset 0 0 0 1px rgba(74, 222, 128, 0.16);
+  }
+
+  .update-copy {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .update-title-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+
+  .update-title {
+    font-size: 17px;
+    font-weight: 800;
+    letter-spacing: -0.015em;
+    line-height: 1.2;
+  }
+
+  .update-version-chip {
+    flex-shrink: 0;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(255, 69, 58, 0.14);
+    color: var(--accent-red, #ff453a);
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.02em;
+    line-height: 1.4;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .update-subtitle {
+    font-size: 13px;
+    line-height: 1.35;
+    color: var(--text-2, #8c8c87);
+  }
+
+  .update-actions {
     display: flex;
     align-items: center;
     justify-content: flex-end;
-    flex-wrap: wrap;
     gap: 8px;
+    flex-wrap: wrap;
     margin-left: auto;
   }
 
-  .update-found {
-    font-size: 13px;
+  .update-btn {
+    min-height: 38px;
+    padding: 0 16px;
+    border: 0.5px solid rgba(255, 255, 255, 0.06);
+    border-radius: 19px;
+    background: var(--recessed, #030303);
+    box-shadow: var(--shadow-dn);
+    color: var(--text, #f2f2ee);
+    font: inherit;
+    font-size: 13.5px;
     font-weight: 700;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      transform 120ms cubic-bezier(0.2, 0, 0, 1),
+      background-color 160ms ease,
+      color 160ms ease,
+      opacity 140ms ease;
+  }
+
+  .update-btn.accent {
+    background: var(--accent-red, #ff453a);
+    color: #ffffff;
+    box-shadow: var(--shadow-knob);
+  }
+
+  .update-btn:active:not(:disabled) {
+    transform: scale(0.96);
+  }
+
+  .update-btn:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+
+  .update-btn:focus-visible {
+    outline: 2px solid var(--accent, #f2f2ee);
+    outline-offset: 2px;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .update-btn.accent:hover:not(:disabled) {
+      background: #ff5c52;
+    }
+    .update-btn:not(.accent):hover:not(:disabled) {
+      color: var(--accent-red, #ff453a);
+    }
+  }
+
+  .update-versions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .update-ver {
+    min-width: 108px;
+    flex: 1 1 120px;
+    max-width: 220px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 9px 12px;
+    border-radius: 13px;
+    background: var(--recessed, #030303);
+    box-shadow: var(--shadow-dn);
+  }
+
+  .update-ver.next {
+    background: rgba(255, 69, 58, 0.1);
+    box-shadow: inset 0 0 0 1px rgba(255, 69, 58, 0.16);
+  }
+
+  .update-ver-label {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.9px;
+    text-transform: uppercase;
+    color: var(--text-2, #8c8c87);
+  }
+
+  .update-ver-value {
+    font-size: 16px;
+    font-weight: 800;
+    letter-spacing: -0.01em;
+    color: var(--text, #f2f2ee);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .update-ver.next .update-ver-value {
     color: var(--accent-red, #ff453a);
+  }
+
+  .update-arrow {
+    flex-shrink: 0;
+    display: grid;
+    place-items: center;
+    color: var(--text-2, #8c8c87);
+  }
+
+  .update-size {
+    margin-left: auto;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: var(--recessed, #030303);
+    box-shadow: var(--shadow-dn);
+    color: var(--text-2, #8c8c87);
+    font-size: 12px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .update-progress {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .update-progress-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-2, #8c8c87);
+  }
+
+  .update-progress-value {
+    color: var(--text, #f2f2ee);
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .update-progress-track {
+    position: relative;
+    height: 8px;
+    border-radius: 4px;
+    background: var(--recessed, #030303);
+    box-shadow: var(--shadow-dn);
+    overflow: hidden;
+  }
+
+  .update-progress-track > span {
+    display: block;
+    height: 100%;
+    border-radius: 4px;
+    background: linear-gradient(90deg, #ff453a, #ff7a5c);
+    transition: width 180ms linear;
+  }
+
+  .update-progress-track.indeterminate > span {
+    width: 35% !important;
+    animation: update-slide 1.1s ease-in-out infinite;
+  }
+
+  .update-notes {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding-top: 12px;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+  }
+
+  .update-notes-label {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.9px;
+    text-transform: uppercase;
+    color: var(--text-2, #8c8c87);
+  }
+
+  .update-notes-body {
+    margin: 0;
+    max-height: 128px;
+    overflow-y: auto;
+    padding-right: 4px;
+    font-size: 13.5px;
+    line-height: 1.45;
+    color: var(--text, #f2f2ee);
+    white-space: pre-line;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+  }
+
+  .update-alert {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    padding: 10px 12px;
+    border: 1px solid rgba(255, 69, 58, 0.18);
+    border-radius: 12px;
+    background: rgba(255, 69, 58, 0.1);
+    color: #ff8a84;
+    font-size: 13px;
+    line-height: 1.35;
+  }
+
+  .update-alert-mark {
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    background: rgba(255, 69, 58, 0.22);
+    color: #ff8a84;
+    font-size: 11px;
+    font-weight: 900;
+    line-height: 1;
+  }
+
+  @keyframes update-slide {
+    0% {
+      transform: translateX(-100%);
+    }
+    100% {
+      transform: translateX(320%);
+    }
+  }
+
+  @media (max-width: 560px) {
+    .update-panel {
+      padding: 14px;
+    }
+
+    .update-actions {
+      width: 100%;
+      margin-left: 0;
+    }
+
+    .update-btn {
+      flex: 1 1 auto;
+    }
+
+    .update-ver {
+      max-width: none;
+    }
+
+    .update-size {
+      margin-left: 0;
+    }
   }
 
   .value-chip {
@@ -2629,7 +3186,9 @@
     .si-spinner,
     .si-item,
     .si-skeleton,
-    .spotify-import-sheet {
+    .spotify-import-sheet,
+    .update-icon.spinning :global(svg),
+    .update-progress-track.indeterminate > span {
       animation: none;
     }
 
