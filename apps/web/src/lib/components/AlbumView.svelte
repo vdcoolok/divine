@@ -35,6 +35,8 @@
   const ambientStyle = $derived(
     album?.thumbnail ? `background-image:url('${album.thumbnail.replace(/'/g, "\\'")}')` : "",
   );
+  const totalMs = $derived(tracks.reduce((sum, t) => sum + (t.duration_ms || 0), 0));
+  const totalLabel = $derived(formatTotal(totalMs));
 
   $effect(() => {
     const sync = () => {
@@ -90,11 +92,28 @@
     return fallback;
   }
 
+  function sourceLabel(source: string) {
+    return source === "youtube_music" ? "YouTube Music" : source === "spotify" ? "Spotify" : "Local";
+  }
+
   function formatTime(ms: number) {
     const totalSeconds = Math.floor((ms || 0) / 1000);
     const m = Math.floor(totalSeconds / 60);
     const s = totalSeconds % 60;
     return `${m}:${s.toString().padStart(2, "0")}`;
+  }
+
+  function formatTotal(ms: number) {
+    const totalMinutes = Math.round((ms || 0) / 60000);
+    if (totalMinutes <= 0) return "";
+    if (totalMinutes < 60) return `${totalMinutes} min`;
+    const h = Math.floor(totalMinutes / 60);
+    const m = totalMinutes % 60;
+    return m > 0 ? `${h} hr ${m} min` : `${h} hr`;
+  }
+
+  function trackThumb(track: DivineTrack) {
+    return track.thumbnail || album?.thumbnail || "";
   }
 
   function showToast(message: string) {
@@ -170,154 +189,262 @@
   }
 </script>
 
-<div class="album-view" class:landscape={isLandscape}>
-  <div class="al-bg" aria-hidden="true">
-    <div class="al-ambient" style={ambientStyle}></div>
+{#snippet coverBlock()}
+  <div class="pl-cover">
+    {#if album?.thumbnail}
+      <img src={album.thumbnail} alt="" draggable="false" />
+    {:else}
+      <div class="pl-cover-placeholder"><Icon name="disc" size={52} /></div>
+    {/if}
   </div>
+{/snippet}
 
-  <div class="al-inner">
-    <header class="al-top">
-      <button class="icon-round" aria-label="Back" onclick={goBack}>
-        <Icon name="chevron-left" size={22} />
-      </button>
-      <div class="al-top-copy">
-        <span class="eyebrow">Album</span>
-        <span class="al-top-title">{album?.title ?? decodedTitle}</span>
-      </div>
-      <button class="icon-round" class:spinning={refreshing} aria-label="Refresh album" onclick={refresh}>
-        <Icon name="sync" size={19} />
-      </button>
-    </header>
-
-    <section class="al-hero">
-      <div class="al-cover">
-        {#if album?.thumbnail}
-          <img src={album.thumbnail} alt="" draggable="false" />
-        {:else}
-          <div class="al-cover-placeholder"><Icon name="disc" size={52} /></div>
-        {/if}
-      </div>
-
-      <div class="al-info">
-        <span class="eyebrow">Album</span>
-        <h1 class="al-title">{album?.title ?? decodedTitle}</h1>
-        <div class="al-meta">
-          {#if artistName}
-            <button class="artist-pill" onclick={(e) => viewArtist(e, artistName)}>{artistName}</button>
-          {/if}
-          {#if album?.year}
-            <span class="meta-pill">{album.year}</span>
-          {/if}
-          <span class="meta-pill">{tracks.length} {tracks.length === 1 ? "song" : "songs"}</span>
-        </div>
-        <div class="al-actions">
-          <button class="action-btn primary" onclick={() => playAll(false)} disabled={tracks.length === 0}>
-            <Icon name="play" size={16} /><span>Play</span>
-          </button>
-          <button class="action-btn" onclick={() => playAll(true)} disabled={tracks.length === 0}>
-            <Icon name="shuffle" size={16} /><span>Shuffle</span>
-          </button>
-        </div>
-      </div>
-    </section>
-
-    <section class="al-tracks-wrap" aria-label="Album tracks">
-      {#if loading && !detail}
-        <div class="al-skeleton" aria-live="polite">
-          {#each Array(8) as _, i}
-            <div class="sk-row">
-              <span class="sk-art"></span>
-              <span class="sk-lines"><i></i><b></b></span>
-              <span class="sk-dur"></span>
-            </div>
-          {/each}
-        </div>
-      {:else if error && tracks.length === 0}
-        <div class="al-state error" role="alert">
-          <span>{error}</span>
-          <button class="retry-btn" onclick={refresh}>Try again</button>
-        </div>
-      {:else if tracks.length === 0}
-        <div class="al-state">No tracks found for this album.</div>
-      {:else}
-        <div class="al-tracks">
-          {#each tracks as track, i (track.id + ":" + i)}
-            <div
-              class="al-row"
-              class:active-track={activeTrackId === track.id}
-              use:trackMenuAction={() => trackMenuOpts(track, i)}
-            >
-              <button
-                class="al-row-main"
-                aria-label={`Play ${track.title} by ${track.artist}`}
-                onclick={(e) => playTrackItem(track, i, e.currentTarget.querySelector(".al-art"))}
-              >
-                <span class="al-num">
-                  {#if activeTrackId === track.id}
-                    {#if isPlaying}
-                      <span class="eq-bars" aria-hidden="true"><i></i><i></i><i></i></span>
-                    {:else}
-                      <Icon name="play" size={13} />
-                    {/if}
-                  {:else}
-                    {String(i + 1).padStart(2, "0")}
-                  {/if}
-                </span>
-                <span class="al-art" data-mini-origin>
-                  {#if track.thumbnail}
-                    <img src={track.thumbnail} alt="" draggable="false" loading="lazy" />
-                  {:else}
-                    <Icon name="music" size={18} />
-                  {/if}
-                </span>
-                <span class="al-track-info">
-                  <span class="al-track-title">{track.title}</span>
-                  <span class="al-track-artist">
-                    <span
-                      class="artist-link"
-                      role="link"
-                      tabindex="0"
-                      onclick={(e) => viewArtist(e, track.artist)}
-                      onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") viewArtist(e, track.artist); }}
-                    >{track.artist}</span>
-                  </span>
-                </span>
-                <span class="al-dur">{formatTime(track.duration_ms)}</span>
-              </button>
-              <button
-                class="like-btn"
-                class:on={likedIds.includes(track.id)}
-                aria-label={likedIds.includes(track.id) ? `Unlike ${track.title}` : `Like ${track.title}`}
-                aria-pressed={likedIds.includes(track.id)}
-                onclick={() => toggleLike(track)}
-              >
-                <Icon name="heart" size={19} filled={likedIds.includes(track.id)} />
-              </button>
-            </div>
-          {/each}
-        </div>
+{#snippet infoBlock()}
+  <div class="pl-info">
+    <span class="eyebrow">Album</span>
+    <h1 class="pl-title">{album?.title ?? decodedTitle}</h1>
+    <p class="pl-meta">
+      {#if artistName}
+        <button class="meta-pill artist-pill" onclick={(e) => viewArtist(e, artistName)}>{artistName}</button>
       {/if}
-    </section>
+      {#if album?.year}
+        <span class="meta-pill">{album.year}</span>
+      {/if}
+      <span class="meta-pill">{tracks.length} {tracks.length === 1 ? "song" : "songs"}</span>
+      {#if totalLabel}
+        <span class="meta-pill">{totalLabel}</span>
+      {/if}
+      {#if album}
+        <span class="meta-pill">{sourceLabel(album.source)}</span>
+      {/if}
+    </p>
+    <div class="pl-actions">
+      <button class="action-btn primary" onclick={() => playAll(false)} disabled={tracks.length === 0}>
+        <Icon name="play" size={18} />
+        <span>Play</span>
+      </button>
+      <button class="action-btn" onclick={() => playAll(true)} disabled={tracks.length === 0}>
+        <Icon name="shuffle" size={18} />
+        <span>Shuffle</span>
+      </button>
+      {#if refreshing}
+        <span class="refresh-note" aria-live="polite">Refreshing…</span>
+      {/if}
+    </div>
   </div>
+{/snippet}
+
+{#snippet tracksBlock()}
+  {#if loading}
+    <div class="pl-skeleton" aria-live="polite">
+      {#each Array(6) as _, i}
+        <div class="sk-row" style="animation-delay:{i * 55}ms">
+          <span class="sk-art"></span>
+          <span class="sk-lines"><i></i><b></b></span>
+          <span class="sk-dur"></span>
+        </div>
+      {/each}
+    </div>
+  {:else if error && tracks.length === 0}
+    <div class="pl-state error" role="alert">
+      <span>{error}</span>
+      <button class="retry-btn" onclick={refresh}>Try again</button>
+    </div>
+  {:else if tracks.length === 0}
+    <div class="pl-state">No tracks found for this album.</div>
+  {:else}
+    <div class="pl-tracks">
+      {#each tracks as track, i (track.id + ":" + i)}
+        <button
+          class="pl-row"
+          class:active-track={activeTrackId === track.id}
+          use:trackMenuAction={() => trackMenuOpts(track, i)}
+          aria-label={`Play ${track.title} by ${track.artist}`}
+          onclick={(e) => playTrackItem(track, i, e.currentTarget.querySelector(".pl-art"))}
+          style:--i={Math.min(i, 16)}
+        >
+          <span class="pl-num">
+            {#if activeTrackId === track.id}
+              {#if isPlaying}
+                <span class="eq-bars" aria-hidden="true"><i></i><i></i><i></i></span>
+              {:else}
+                <Icon name="play" size={13} />
+              {/if}
+            {:else}
+              {String(i + 1).padStart(2, "0")}
+            {/if}
+          </span>
+          <span class="pl-art" data-mini-origin>
+            {#if trackThumb(track)}
+              <img src={trackThumb(track)} alt="" draggable="false" loading="lazy" />
+            {:else}
+              <Icon name="music" size={16} />
+            {/if}
+          </span>
+          <span class="pl-track-info">
+            <span class="pl-track-title">{track.title}</span>
+            <span class="pl-track-artist">
+              <span
+                class="artist-link"
+                role="link"
+                tabindex="0"
+                onclick={(e) => viewArtist(e, track.artist)}
+                onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") viewArtist(e, track.artist); }}
+              >{track.artist}</span>
+            </span>
+          </span>
+          <span class="pl-dur">{formatTime(track.duration_ms)}</span>
+          <span class="pl-row-play" aria-hidden="true">
+            <Icon name={activeTrackId === track.id && isPlaying ? "pause" : "play"} size={14} />
+          </span>
+        </button>
+      {/each}
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet landTracksBlock()}
+  {#if loading}
+    <div class="pl-skeleton" aria-live="polite">
+      {#each Array(7) as _, i}
+        <div class="sk-row" style="animation-delay:{i * 55}ms">
+          <span class="sk-art"></span>
+          <span class="sk-lines"><i></i><b></b></span>
+          <span class="sk-dur"></span>
+        </div>
+      {/each}
+    </div>
+  {:else if error && tracks.length === 0}
+    <div class="pl-state error" role="alert">
+      <span>{error}</span>
+      <button class="retry-btn" onclick={refresh}>Try again</button>
+    </div>
+  {:else if tracks.length === 0}
+    <div class="pl-state">No tracks found for this album.</div>
+  {:else}
+    <div class="land-tracks">
+      {#each tracks as track, i (track.id + ":" + i)}
+        <div
+          class="land-row"
+          class:active-track={activeTrackId === track.id}
+          use:trackMenuAction={() => trackMenuOpts(track, i)}
+          style:--i={Math.min(i, 16)}
+        >
+          <button
+            class="land-row-main"
+            aria-label={`Play ${track.title} by ${track.artist}`}
+            onclick={(e) => playTrackItem(track, i, e.currentTarget.querySelector(".pl-art"))}
+          >
+            <span class="pl-art land-art" data-mini-origin>
+              {#if trackThumb(track)}
+                <img src={trackThumb(track)} alt="" draggable="false" loading="lazy" />
+              {:else}
+                <Icon name="music" size={18} />
+              {/if}
+            </span>
+            <span class="pl-track-info">
+              <span class="pl-track-title">{track.title}</span>
+              <span class="pl-track-artist">
+                <span
+                  class="artist-link"
+                  role="link"
+                  tabindex="0"
+                  onclick={(e) => viewArtist(e, track.artist)}
+                  onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") viewArtist(e, track.artist); }}
+                >{track.artist}</span>
+              </span>
+            </span>
+          </button>
+          <button
+            class="land-like"
+            class:on={likedIds.includes(track.id)}
+            aria-label={likedIds.includes(track.id) ? `Unlike ${track.title}` : `Like ${track.title}`}
+            aria-pressed={likedIds.includes(track.id)}
+            onclick={() => toggleLike(track)}
+          >
+            <Icon name="heart" size={20} filled={likedIds.includes(track.id)} />
+          </button>
+        </div>
+      {/each}
+    </div>
+  {/if}
+{/snippet}
+
+<div class="playlist-view" class:landscape={isLandscape}>
+  <div class="pl-bg" aria-hidden="true">
+    <div class="pl-ambient" style={ambientStyle}></div>
+  </div>
+
+  {#if isLandscape}
+    <aside class="pl-left">
+      <div class="pl-left-inner">
+        <header class="pl-left-top">
+          <button class="icon-round" aria-label="Back" onclick={goBack}>
+            <Icon name="chevron-left" size={22} />
+          </button>
+          <button class="icon-round" class:spinning={refreshing} aria-label="Refresh album" onclick={refresh}>
+            <Icon name="sync" size={19} />
+          </button>
+        </header>
+        {@render coverBlock()}
+        {@render infoBlock()}
+      </div>
+    </aside>
+    <section class="pl-right">
+      <div class="pl-right-inner">
+        {@render landTracksBlock()}
+      </div>
+    </section>
+  {:else}
+    <div class="pl-portrait">
+      <header class="pl-top">
+        <button class="icon-round" aria-label="Back" onclick={goBack}>
+          <Icon name="chevron-left" size={22} />
+        </button>
+        <div class="pl-top-copy">
+          <span class="eyebrow">Album</span>
+          <span class="pl-top-title">{album?.title ?? decodedTitle}</span>
+        </div>
+        <button class="icon-round" class:spinning={refreshing} aria-label="Refresh album" onclick={refresh}>
+          <Icon name="sync" size={19} />
+        </button>
+      </header>
+      <section class="pl-hero">
+        {@render coverBlock()}
+        {@render infoBlock()}
+      </section>
+      {@render tracksBlock()}
+    </div>
+  {/if}
 
   {#if toast}
-    <div class="al-toast" role="status">{toast}</div>
+    <div class="pl-toast" role="status">{toast}</div>
   {/if}
 </div>
 
 <style>
-  .album-view {
-    --al-pad: 16px;
+  
+  .playlist-view {
+    --pl-pad: 16px;
     position: relative;
     width: 100%;
     min-height: 100%;
-    padding: calc(10px + env(safe-area-inset-top, 0px)) var(--al-pad) 230px;
+    padding: calc(10px + env(safe-area-inset-top, 0px)) var(--pl-pad) 230px;
+    max-width: none;
     margin: 0;
-    color: var(--text, #f2f2ee);
     overflow-x: clip;
   }
 
-  .al-bg {
+  .playlist-view.landscape {
+    height: 100%;
+    min-height: 0;
+    padding: 0;
+    display: flex;
+    align-items: stretch;
+    overflow: hidden;
+  }
+
+  .pl-bg {
     position: absolute;
     left: 0;
     right: 0;
@@ -330,7 +457,12 @@
     -webkit-mask-image: linear-gradient(to bottom, #000 0%, rgba(0, 0, 0, 0.72) 38%, rgba(0, 0, 0, 0.25) 62%, transparent 80%);
   }
 
-  .al-ambient {
+  .pl-portrait {
+    position: relative;
+    z-index: 1;
+  }
+
+  .pl-ambient {
     position: absolute;
     inset: 0;
     background-size: cover;
@@ -340,51 +472,188 @@
     transform: scale(1.18);
     transform-origin: top center;
     pointer-events: none;
+    transition: opacity 620ms ease;
   }
 
-  .al-inner {
+  .pl-left {
     position: relative;
     z-index: 1;
-    width: 100%;
-    max-width: 1320px;
-    margin: 0 auto;
+    width: min(300px, max(250px, 36vw));
+    flex: 0 0 auto;
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-width: none;
   }
 
-  .al-top {
+  .pl-left::-webkit-scrollbar,
+  .pl-right::-webkit-scrollbar {
+    display: none;
+  }
+
+  .pl-left-inner {
+    padding: calc(10px + env(safe-area-inset-top, 0px)) 16px calc(24px + env(safe-area-inset-bottom, 0px))
+      calc(16px + env(safe-area-inset-left, 0px));
+    display: flex;
+    flex-direction: column;
+  }
+
+  .pl-left-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .playlist-view.landscape .icon-round {
+    width: 42px;
+    height: 42px;
+  }
+
+  .playlist-view.landscape .pl-cover {
+    align-self: center;
+    width: clamp(110px, min(calc(36vw - 96px), 170px, calc(100dvh - 250px)), 300px);
+    margin-top: 8px;
+    border-radius: 16px;
+    box-shadow: none;
+  }
+
+  .playlist-view.landscape .pl-info {
+    align-items: center;
+    text-align: center;
+    gap: 0;
+    margin-top: 14px;
+    padding: 0 8px;
+  }
+
+  .playlist-view.landscape .pl-info > .eyebrow {
+    display: none;
+  }
+
+  .playlist-view.landscape .pl-title {
+    font-size: 28px;
+    font-weight: 700;
+    letter-spacing: 0;
+    line-height: 1.15;
+    text-align: center;
+    -webkit-line-clamp: 2;
+  }
+
+  .playlist-view.landscape .pl-meta {
+    justify-content: center;
+    margin-top: 6px;
+  }
+
+
+  .playlist-view.landscape .pl-actions {
+    justify-content: center;
+    gap: 12px;
+    margin-top: 20px;
+  }
+
+  .playlist-view.landscape .action-btn {
+    min-height: 44px;
+    padding: 0 18px;
+    font-size: 15px;
+  }
+
+  .pl-right {
+    position: relative;
+    z-index: 1;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-width: none;
+  }
+
+  .pl-right-inner {
+    padding: calc(8px + env(safe-area-inset-top, 0px)) 16px calc(24px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .land-tracks {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .land-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 0;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  }
+
+  .land-row-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: inherit;
+    font-family: inherit;
+    text-align: left;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .land-row .land-art {
+    width: 48px;
+    height: 48px;
+    border-radius: 10px;
+    box-shadow: none;
+  }
+
+  .land-row .pl-track-title {
+    font-size: 17px;
+    font-weight: 600;
+    color: var(--text, #f2f2ee);
+  }
+
+  .land-row.active-track .pl-track-title {
+    color: var(--accent-red, #ff453a);
+  }
+
+  .land-row .pl-track-artist {
+    margin-top: 3px;
+    font-size: 14px;
+    color: rgba(242, 242, 238, 0.56);
+  }
+
+  .land-like {
+    width: 40px;
+    height: 44px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: none;
+    background: transparent;
+    color: rgba(242, 242, 238, 0.56);
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .land-like.on {
+    color: var(--accent-red, #ff453a);
+  }
+
+  .land-like:active {
+    transform: scale(0.9);
+  }
+
+  .playlist-view.landscape .pl-toast {
+    bottom: calc(22px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .pl-top {
     position: relative;
     display: flex;
     align-items: center;
     gap: 12px;
     padding: 2px 0 8px;
-  }
-
-  .al-top-copy {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 2px;
-    line-height: 1.1;
-    text-align: center;
-  }
-
-  .eyebrow {
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 1.8px;
-    text-transform: uppercase;
-    color: rgba(255, 255, 255, 0.5);
-  }
-
-  .al-top-title {
-    max-width: 100%;
-    font-size: 14px;
-    font-weight: 600;
-    color: rgba(242, 242, 238, 0.72);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
 
   .icon-round {
@@ -414,7 +683,42 @@
     animation: spin 900ms linear infinite;
   }
 
-  .al-hero {
+  @media (hover: hover) and (pointer: fine) {
+    .icon-round:hover {
+      background: rgba(40, 40, 40, 0.9);
+    }
+  }
+
+  .pl-top-copy {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    line-height: 1.1;
+    text-align: center;
+  }
+
+  .eyebrow {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 1.8px;
+    text-transform: uppercase;
+    color: rgba(255, 255, 255, 0.5);
+  }
+
+  .pl-top-title {
+    max-width: 100%;
+    font-size: 14px;
+    font-weight: 600;
+    color: rgba(242, 242, 238, 0.72);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .pl-hero {
     position: relative;
     display: flex;
     flex-direction: column;
@@ -422,9 +726,10 @@
     text-align: center;
     gap: 18px;
     padding: 18px 4px 26px;
+    animation: rise 440ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
   }
 
-  .al-hero::before {
+  .pl-hero::before {
     content: "";
     position: absolute;
     top: 6px;
@@ -433,13 +738,13 @@
     height: min(74vw, 360px);
     transform: translateX(-50%);
     border-radius: 50%;
-    background: radial-gradient(circle, rgba(255, 255, 255, 0.08) 0%, rgba(255, 69, 58, 0.05) 45%, transparent 70%);
+    background: radial-gradient(circle, rgba(255, 255, 255, 0.09) 0%, rgba(255, 69, 58, 0.06) 45%, transparent 70%);
     filter: blur(28px);
     pointer-events: none;
     z-index: -1;
   }
 
-  .al-cover {
+  .pl-cover {
     width: clamp(176px, 50vw, 232px);
     aspect-ratio: 1;
     flex-shrink: 0;
@@ -449,24 +754,41 @@
     box-shadow: 0 26px 54px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(255, 255, 255, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.1);
   }
 
-  .al-cover img {
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  .pl-cover img {
     width: 100%;
     height: 100%;
     object-fit: cover;
     display: block;
   }
 
-  .al-cover-placeholder {
+  .pl-cover-placeholder {
     width: 100%;
     height: 100%;
     display: flex;
     align-items: center;
     justify-content: center;
-    background: linear-gradient(145deg, #262628, #151516);
-    color: rgba(242, 242, 238, 0.4);
+    color: var(--text-2, #8c8c87);
+    background: radial-gradient(circle at 38% 30%, #2c2c2c, #111111);
   }
 
-  .al-info {
+  .pl-info {
     flex: 1;
     min-width: 0;
     width: 100%;
@@ -476,7 +798,7 @@
     gap: 7px;
   }
 
-  .al-title {
+  .pl-title {
     margin: 0;
     max-width: 100%;
     font-size: clamp(28px, 8vw, 42px);
@@ -491,7 +813,7 @@
     overflow: hidden;
   }
 
-  .al-meta {
+  .pl-meta {
     margin: 2px 0 0;
     display: flex;
     flex-wrap: wrap;
@@ -500,33 +822,21 @@
     align-items: center;
   }
 
-  .artist-pill,
   .meta-pill {
     display: inline-flex;
     align-items: center;
     padding: 4px 10px;
     border-radius: 12px;
-    border: 1px solid rgba(255, 255, 255, 0.05);
     background: rgba(255, 255, 255, 0.08);
-    font: inherit;
+    border: 1px solid rgba(255, 255, 255, 0.05);
     font-size: 12px;
     font-weight: 600;
     color: rgba(242, 242, 238, 0.82);
     line-height: 1.25;
   }
 
-  .artist-pill {
-    cursor: pointer;
-    text-decoration: underline;
-    text-decoration-color: rgba(255, 255, 255, 0.22);
-    text-underline-offset: 2px;
-  }
 
-  .artist-pill:active {
-    transform: scale(0.96);
-  }
-
-  .al-actions {
+  .pl-actions {
     display: flex;
     align-items: center;
     justify-content: center;
@@ -569,52 +879,62 @@
     cursor: default;
   }
 
-  .al-tracks {
+  @media (hover: hover) and (pointer: fine) {
+    .action-btn:not(.primary):hover {
+      background: rgba(255, 255, 255, 0.13);
+    }
+  }
+
+  .refresh-note {
+    font-size: 12px;
+    color: rgba(242, 242, 238, 0.5);
+  }
+
+  .pl-tracks {
+    position: relative;
     display: flex;
     flex-direction: column;
     gap: 2px;
+    margin-top: 2px;
     padding-top: 8px;
     border-top: 1px solid rgba(255, 255, 255, 0.06);
   }
 
-  .al-row {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    width: 100%;
-    min-height: 58px;
-    padding: 4px;
-    border: 1px solid transparent;
-    border-radius: 14px;
-    transition: background-color 140ms ease, border-color 140ms ease;
-  }
-
-  .al-row.active-track {
-    background: rgba(255, 255, 255, 0.07);
-    border-color: rgba(255, 255, 255, 0.09);
-  }
-
-  .al-row-main {
-    flex: 1;
-    min-width: 0;
+  .pl-row {
     display: flex;
     align-items: center;
     gap: 10px;
-    min-height: 48px;
-    padding: 2px 4px;
-    border: none;
+    width: 100%;
+    min-height: 58px;
+    padding: 6px 8px;
+    border: 1px solid transparent;
+    border-radius: 14px;
     background: transparent;
     color: var(--text, #f2f2ee);
     text-align: left;
     cursor: pointer;
-    -webkit-tap-highlight-color: transparent;
+    animation: rise 340ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+    animation-delay: calc(var(--i, 0) * 22ms);
+    transition: background-color 140ms ease, transform 120ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms ease;
   }
 
-  .al-row-main:active {
-    transform: scale(0.995);
+  .pl-row:active {
+    transform: scale(0.993);
+    background: rgba(255, 255, 255, 0.07);
   }
 
-  .al-num {
+  .pl-row.active-track {
+    background: rgba(255, 255, 255, 0.07);
+    border-color: rgba(255, 255, 255, 0.09);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .pl-row:hover {
+      background: rgba(255, 255, 255, 0.055);
+    }
+  }
+
+  .pl-num {
     width: 28px;
     flex-shrink: 0;
     text-align: center;
@@ -624,11 +944,11 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .active-track .al-num {
+  .active-track .pl-num {
     color: var(--text, #f2f2ee);
   }
 
-  .al-art {
+  .pl-art {
     width: 44px;
     height: 44px;
     flex-shrink: 0;
@@ -642,14 +962,14 @@
     color: var(--text-2, #8c8c87);
   }
 
-  .al-art img {
+  .pl-art img {
     width: 100%;
     height: 100%;
     object-fit: cover;
     display: block;
   }
 
-  .al-track-info {
+  .pl-track-info {
     flex: 1;
     min-width: 0;
     display: flex;
@@ -657,7 +977,7 @@
     gap: 2px;
   }
 
-  .al-track-title {
+  .pl-track-title {
     font-size: 17px;
     font-weight: 700;
     line-height: 1.12;
@@ -666,17 +986,8 @@
     text-overflow: ellipsis;
   }
 
-  .active-track .al-track-title {
+  .active-track .pl-track-title {
     color: #ffffff;
-  }
-
-  .al-track-artist {
-    font-size: 13px;
-    color: var(--text-2, #8c8c87);
-    line-height: 1.15;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
 
   .artist-link {
@@ -686,33 +997,55 @@
     text-underline-offset: 2px;
   }
 
-  .al-dur {
+  .artist-link:hover {
+    color: #f2f2ee;
+    text-decoration-color: rgba(255, 255, 255, 0.65);
+  }
+
+  .pl-track-artist {
+    font-size: 13px;
+    color: var(--text-2, #8c8c87);
+    line-height: 1.15;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .pl-dur {
     font-size: 13px;
     color: rgba(242, 242, 238, 0.46);
     font-variant-numeric: tabular-nums;
     flex-shrink: 0;
   }
 
-  .like-btn {
-    width: 42px;
-    height: 44px;
-    flex-shrink: 0;
+  .pl-row-play {
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
     display: flex;
     align-items: center;
     justify-content: center;
-    border: none;
-    background: transparent;
-    color: rgba(242, 242, 238, 0.5);
-    cursor: pointer;
-    -webkit-tap-highlight-color: transparent;
+    flex-shrink: 0;
+    background: rgba(255, 255, 255, 0.06);
+    color: rgba(242, 242, 238, 0.7);
+    opacity: 0;
+    transition: opacity 140ms ease, background-color 160ms ease, transform 120ms cubic-bezier(0.2, 0, 0, 1);
   }
 
-  .like-btn.on {
-    color: var(--accent-red, #ff453a);
+  .active-track .pl-row-play,
+  .pl-row:active .pl-row-play {
+    opacity: 1;
   }
 
-  .like-btn:active {
-    transform: scale(0.9);
+  @media (hover: hover) and (pointer: fine) {
+    .pl-row:hover .pl-row-play {
+      opacity: 1;
+    }
+
+    .pl-row-play:hover {
+      background: var(--accent, #f2f2ee);
+      color: var(--on-accent, #0a0a0a);
+    }
   }
 
   .eq-bars {
@@ -746,7 +1079,18 @@
     height: 70%;
   }
 
-  .al-skeleton {
+  @keyframes eqBounce {
+    0%,
+    100% {
+      transform: scaleY(0.45);
+    }
+    50% {
+      transform: scaleY(1);
+    }
+  }
+
+  .pl-skeleton {
+    position: relative;
     display: flex;
     flex-direction: column;
     gap: 6px;
@@ -804,7 +1148,8 @@
     border-radius: 5px;
   }
 
-  .al-state {
+  .pl-state {
+    position: relative;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -826,45 +1171,41 @@
     cursor: pointer;
   }
 
-  .al-toast {
+
+
+
+
+  .pl-toast {
     position: fixed;
     left: 50%;
-    bottom: calc(112px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(156px + env(safe-area-inset-bottom, 0px));
     transform: translateX(-50%);
-    z-index: 60;
+    z-index: 45;
+    max-width: calc(100vw - 40px);
     padding: 10px 16px;
-    border-radius: 999px;
-    background: rgba(24, 24, 24, 0.94);
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    color: #f2f2ee;
-    font-size: 13px;
+    border-radius: 16px;
+    background: rgba(28, 28, 28, 0.95);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
+    color: var(--text, #f2f2ee);
+    font-size: 14px;
     font-weight: 600;
-    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
-    max-width: calc(100vw - 32px);
     text-align: center;
   }
 
-  @media (hover: hover) and (pointer: fine) {
-    .icon-round:hover {
-      background: rgba(40, 40, 40, 0.9);
-    }
 
-    .action-btn:not(.primary):hover {
-      background: rgba(255, 255, 255, 0.13);
-    }
 
-    .al-row:hover {
-      background: rgba(255, 255, 255, 0.055);
-    }
-  }
 
-  @keyframes eqBounce {
-    0%,
-    100% {
-      transform: scaleY(0.45);
+
+
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(10px);
     }
-    50% {
-      transform: scaleY(1);
+    to {
+      opacity: 1;
+      transform: translateY(0);
     }
   }
 
@@ -884,139 +1225,123 @@
   }
 
   @media (min-width: 720px) {
-    .album-view {
-      --al-pad: 28px;
+    .playlist-view {
+      --pl-pad: 28px;
     }
 
-    .al-hero {
+    .pl-hero {
       gap: 22px;
       padding: 28px 4px 34px;
     }
 
-    .al-cover {
+    .pl-cover {
       width: 248px;
       border-radius: 28px;
     }
 
-    .al-title {
+    .pl-title {
       font-size: 44px;
     }
+
   }
 
   @media (max-width: 380px) {
-    .al-hero {
-      gap: 14px;
-      padding: 12px 0 20px;
+    .pl-hero {
+      gap: 12px;
     }
 
-    .al-cover {
+    .pl-cover {
       width: 152px;
       border-radius: 20px;
     }
 
-    .al-title {
+    .pl-hero {
+      gap: 14px;
+      padding: 12px 0 20px;
+    }
+
+    .pl-title {
       font-size: 26px;
     }
 
-    .al-dur {
+    .pl-dur {
       display: none;
     }
   }
 
-  .album-view.landscape {
-    height: 100%;
-    min-height: 0;
-    padding: 0;
-    overflow: hidden;
-  }
-
-  .album-view.landscape .al-inner {
-    height: 100%;
-    display: grid;
-    grid-template-columns: minmax(250px, 34vw) minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
-    gap: 0 18px;
-    padding: 0 16px;
-  }
-
-  .album-view.landscape .al-top {
-    grid-column: 1;
-    grid-row: 1;
-    padding-top: calc(10px + env(safe-area-inset-top, 0px));
-  }
-
-  .album-view.landscape .al-hero {
-    grid-column: 1;
-    grid-row: 2;
-    justify-content: flex-start;
-    min-height: 0;
-    overflow-y: auto;
-    padding: 10px 4px 24px;
-    scrollbar-width: none;
-  }
-
-  .album-view.landscape .al-cover {
-    width: clamp(130px, min(30vw, 32vh), 240px);
-    border-radius: 18px;
-  }
-
-  .album-view.landscape .al-title {
-    font-size: clamp(24px, 2.6vw, 34px);
-  }
-
-  .album-view.landscape .al-tracks-wrap {
-    grid-column: 2;
-    grid-row: 1 / 3;
-    min-height: 0;
-    overflow-y: auto;
-    padding: calc(12px + env(safe-area-inset-top, 0px)) 0 calc(24px + env(safe-area-inset-bottom, 0px));
-    scrollbar-width: none;
-  }
-
-  .album-view.landscape .al-tracks-wrap::-webkit-scrollbar,
-  .album-view.landscape .al-hero::-webkit-scrollbar {
-    display: none;
-  }
-
-  .album-view.landscape .al-tracks {
-    border-top: none;
-    padding-top: 4px;
-  }
-
-  @media (max-width: 720px) {
-    .album-view.landscape .al-inner {
-      grid-template-columns: minmax(170px, 40vw) minmax(0, 1fr);
-      gap: 0 10px;
-      padding: 0 10px;
+  /* Desktop / fullscreen landscape */
+  @media (orientation: landscape) and (min-width: 1000px) {
+    .playlist-view.landscape {
+      background: linear-gradient(180deg, #0b0b0b 0%, #0a0a0a 100%);
     }
 
-    .album-view.landscape .al-cover {
-      width: clamp(96px, min(28vw, 30vh), 170px);
+    .playlist-view.landscape .pl-left {
+      width: clamp(290px, 24vw, 360px);
+      border-right: 1px solid rgba(255, 255, 255, 0.06);
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.03), rgba(255, 255, 255, 0));
+    }
+
+    .playlist-view.landscape .pl-left-inner {
+      padding: calc(20px + env(safe-area-inset-top, 0px)) 22px calc(32px + env(safe-area-inset-bottom, 0px));
+    }
+
+    .playlist-view.landscape .pl-cover {
+      width: clamp(150px, min(17vw, 28vh), 240px);
+      margin-top: 18px;
+      border-radius: 20px;
+    }
+
+    .playlist-view.landscape .pl-title {
+      font-size: 30px;
+    }
+
+    .playlist-view.landscape .pl-right-inner {
+      max-width: 1240px;
+      margin: 0 auto;
+      padding: calc(18px + env(safe-area-inset-top, 0px)) 36px calc(80px + env(safe-area-inset-bottom, 0px));
+    }
+
+    .playlist-view.landscape .land-tracks {
+      gap: 2px;
+    }
+
+    .playlist-view.landscape .land-row {
+      padding: 8px 12px;
+      border-bottom: none;
       border-radius: 14px;
+      transition: background-color 140ms linear;
     }
 
-    .album-view.landscape .al-hero {
-      gap: 10px;
-      padding: 6px 2px 16px;
+    .playlist-view.landscape .land-row:hover {
+      background: rgba(255, 255, 255, 0.04);
     }
 
-    .album-view.landscape .al-actions {
-      gap: 8px;
-      margin-top: 6px;
+    .playlist-view.landscape .land-row .land-art {
+      width: 50px;
+      height: 50px;
+      border-radius: 11px;
     }
 
-    .album-view.landscape .action-btn {
-      min-height: 38px;
-      padding: 0 14px;
-      font-size: 13px;
-    }
-
-    .album-view.landscape .al-row {
-      min-height: 52px;
-    }
-
-    .album-view.landscape .al-num {
-      display: none;
+    .playlist-view.landscape .land-row .pl-track-title {
+      font-size: 16px;
     }
   }
+
+  .artist-pill {
+    font-family: inherit;
+    cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease;
+  }
+
+  .artist-pill:active {
+    transform: scale(0.96);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .artist-pill:hover {
+      background: rgba(255, 255, 255, 0.14);
+      color: #ffffff;
+    }
+  }
+
 </style>

@@ -11,6 +11,7 @@
     type DivinePreferences, type PlayerPrefs, type HomePrefs, type LibraryPrefs, type HomeSectionId,
   } from "../preferences.ts";
   import { getVersion } from "@tauri-apps/api/app";
+  import { refreshUpdate, acceptUpdate, updateState } from "../update.svelte.ts";
   import Icon from "./Icon.svelte";
   import LogsPanel from "./LogsPanel.svelte";
 
@@ -106,6 +107,14 @@
   let storageError = $state("");
 
   let appVersion = $state("0.1.0");
+  let checkingUpdate = $state(false);
+  const hasUpdate = $derived(!!(updateState.info?.available && updateState.info?.asset_url));
+  const updateBusy = $derived(
+    updateState.phase === "downloading" ||
+      updateState.phase === "installing" ||
+      updateState.phase === "restarting" ||
+      updateState.phase === "permission",
+  );
   let resetting = $state(false);
   let settingsError = $state("");
   let statusNote = $state("");
@@ -580,6 +589,16 @@
       storageError = typeof e === "string" ? e : e?.message ?? "Could not clear cache.";
     } finally {
       clearing = false;
+    }
+  }
+
+  async function checkForUpdates() {
+    if (checkingUpdate) return;
+    checkingUpdate = true;
+    try {
+      await refreshUpdate();
+    } finally {
+      checkingUpdate = false;
     }
   }
 
@@ -1420,7 +1439,18 @@
                 <span class="label">Version</span>
                 <span class="hint">Divine music player</span>
               </div>
-              <span class="value-chip">{appVersion}</span>
+              <div class="version-actions">
+                {#if hasUpdate}
+                  <span class="update-found">Update found!</span>
+                  <span class="value-chip">{appVersion}</span>
+                  <button class="pill-btn accent" disabled={updateBusy} onclick={() => void acceptUpdate()}>Update</button>
+                {:else}
+                  <span class="value-chip">{appVersion}</span>
+                  <button class="pill-btn" disabled={checkingUpdate} onclick={() => void checkForUpdates()}>
+                    {checkingUpdate ? "Checking…" : "Check for updates"}
+                  </button>
+                {/if}
+              </div>
             </div>
   
             <div class="row">
@@ -2194,6 +2224,21 @@
     font-size: 13px;
     color: var(--text-2, #8c8c87);
     line-height: 1.25;
+  }
+
+  .version-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-left: auto;
+  }
+
+  .update-found {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--accent-red, #ff453a);
   }
 
   .value-chip {
