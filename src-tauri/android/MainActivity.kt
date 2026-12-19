@@ -265,7 +265,7 @@ class MainActivity : TauriActivity() {
               md.update(buffer, 0, read)
             }
           }
-          md.digest().joinToString("") { "%02x".format(it) }
+          md.digest().joinToString("") { (it.toInt() and 0xFF).toString(16).padStart(2, '0') }
         } catch (t: Throwable) {
           Log.e("DivineUpdate", "apk digest failed: ${t.message}", t)
           ""
