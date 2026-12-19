@@ -1124,7 +1124,7 @@
   <div class="entries entries-{layout}">
     {#if layout === "list"}
       {#each entries as entry, i (entry.key)}
-        <button class="entry-row" use:entryMenu={entry.id} onclick={(e) => openEntry(entry, false, e.currentTarget)} style="--i:{Math.min(i, 12)}">
+        <button class="entry-row" data-playlist-id={entry.kind === "playlist" ? entry.id : undefined} use:entryMenu={entry.id} onclick={(e) => openEntry(entry, false, e.currentTarget)} style="--i:{Math.min(i, 12)}">
           {@render coverBox(entry, scaledPx(56))}
           <span class="entry-copy">
             <span class="entry-title-line">
@@ -1152,7 +1152,7 @@
       {/if}
     {:else if layout === "columns"}
       {#each entries as entry, i (entry.key)}
-        <button class="entry-chip" use:entryMenu={entry.id} onclick={(e) => openEntry(entry, false, e.currentTarget)} style="--i:{Math.min(i, 12)}">
+        <button class="entry-chip" data-playlist-id={entry.kind === "playlist" ? entry.id : undefined} use:entryMenu={entry.id} onclick={(e) => openEntry(entry, false, e.currentTarget)} style="--i:{Math.min(i, 12)}">
           {@render coverBox(entry, scaledPx(46))}
           <span class="chip-title">{entry.title}</span>
           {#if libraryPrefs.showPinnedLabel && isPinnedPlaylist(entry)}
@@ -1170,7 +1170,7 @@
       {/if}
     {:else}
       {#each entries as entry, i (entry.key)}
-        <button class="entry-tile" class:artist-tile={entry.kind === "artist"} use:entryMenu={entry.id} onclick={(e) => openEntry(entry, false, e.currentTarget)} style="--i:{Math.min(i, 12)}">
+        <button class="entry-tile" class:artist-tile={entry.kind === "artist"} data-playlist-id={entry.kind === "playlist" ? entry.id : undefined} use:entryMenu={entry.id} onclick={(e) => openEntry(entry, false, e.currentTarget)} style="--i:{Math.min(i, 12)}">
           <span class="tile-cover-wrap">
             {@render coverBox(entry, scaledPx(200))}
             {#if libraryPrefs.showPinnedLabel && isPinnedPlaylist(entry)}

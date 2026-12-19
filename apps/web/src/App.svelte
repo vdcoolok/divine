@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { appState, setRoute, goBack, hasRememberedGuest, onStateChange, setLandscape, setAuthStatus, setLoginError, setLikedTrackIds, setShowMiniPlayer, setReducedMotion, syncRouteFromHistory } from "./lib/state.ts";
+  import { appState, setRoute, goBack, hasRememberedGuest, onStateChange, setLandscape, setAuthStatus, setLoginError, setLikedTrackIds, setShowMiniPlayer, setReducedMotion, setRouteChangeHook, syncRouteFromHistory } from "./lib/state.ts";
   import { getSettings, getAuthStatus, completeGoogleLogin, completeSpotifyLogin, getLikedTracks } from "./lib/api.ts";
   import { initPlayer, setVolumeLevel } from "./lib/player.ts";
   import { applyTheme } from "./lib/theme.ts";
@@ -16,6 +16,7 @@
   import LoginView from "./lib/components/LoginView.svelte";
   import Dock from "./lib/components/Dock.svelte";
   import { initUpdater } from "./lib/update.svelte.ts";
+  import { startPlaylistOutro } from "./lib/playlistIntro.svelte.ts";
 
   let route = $state(appState.route);
   let isAuthenticated = $state(appState.isAuthenticated);
@@ -36,6 +37,17 @@
   $effect(() => {
     const stop = initUpdater();
     return () => stop();
+  });
+
+  $effect(() => {
+    setRouteChangeHook((from, to) => {
+      if (!from.startsWith("/playlist/")) return;
+      const target = (to.split("?")[0] || "/").replace(/\/+$/, "") || "/";
+      if (target !== "/home" && target !== "/library") return;
+      const id = decodeURIComponent(from.slice("/playlist/".length));
+      startPlaylistOutro(id);
+    });
+    return () => setRouteChangeHook(null);
   });
 
   $effect(() => {
@@ -359,6 +371,13 @@
     -webkit-tap-highlight-color: transparent;
     -webkit-user-select: none;
     user-select: none;
+  }
+
+  :global(.pl-outro-clone),
+  :global(.pl-outro-clone *) {
+    animation: none !important;
+    transition: none !important;
+    pointer-events: none !important;
   }
 
   :global(.dot-display) {

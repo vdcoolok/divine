@@ -142,6 +142,19 @@ export const appState: AppState = {
 
 type Listener = () => void;
 const listeners = new Set<Listener>();
+type RouteChangeHook = (from: string, to: string) => void;
+let routeChangeHook: RouteChangeHook | null = null;
+
+export function setRouteChangeHook(hook: RouteChangeHook | null): void {
+  routeChangeHook = hook;
+}
+
+function notifyRouteChange(from: string, to: string): void {
+  if (!from || from === to) return;
+  try {
+    routeChangeHook?.(from, to);
+  } catch {}
+}
 
 export function onStateChange(fn: Listener): () => void {
   listeners.add(fn);
@@ -174,6 +187,7 @@ function syncQueueForTrack(track: DivineTrack) {
 export function setRoute(path: string, options?: { replace?: boolean }) {
   if (appState.route === path) return;
   const fromRoute = appState.route;
+  notifyRouteChange(fromRoute, path);
   const replace = options?.replace === true || fromRoute === "/login";
   if (typeof window !== "undefined") {
     const existing = window.history.state as
@@ -222,6 +236,7 @@ export function openArtist(name: string, artistId?: string | null) {
 
 export function syncRouteFromHistory(path: string) {
   if (appState.route === path) return;
+  notifyRouteChange(appState.route, path);
   appState.route = path;
   emit();
 }

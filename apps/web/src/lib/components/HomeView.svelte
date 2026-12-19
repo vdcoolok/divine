@@ -982,6 +982,7 @@
                   <div
                     class="pl-tile"
                     class:played-recently={playlist.id === newestPlayedId}
+                    data-playlist-id={playlist.id}
                     role="button"
                     tabindex="0"
                     aria-label={`Open playlist ${playlist.name}`}
