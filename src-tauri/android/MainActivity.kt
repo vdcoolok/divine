@@ -1,13 +1,19 @@
 package com.divine.music
 
 import android.app.Dialog
+import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.util.Log
 import android.view.KeyEvent
 import android.view.View
@@ -28,11 +34,17 @@ import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.updatePadding
+import java.io.File
+import java.security.MessageDigest
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONObject
 
 class MainActivity : TauriActivity() {
@@ -45,6 +57,9 @@ class MainActivity : TauriActivity() {
   private var authWebView: WebView? = null
   private var googleClient: YouTubeLoginWebViewClient? = null
   private val mainHandler = Handler(Looper.getMainLooper())
+  private var pendingInstallPermission = false
+  @Volatile private var apkSha256Cache: String? = null
+  private val apkDigestLock = Any()
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge(
@@ -116,6 +131,63 @@ class MainActivity : TauriActivity() {
             }
           }
         }
+
+        @JavascriptInterface
+        fun canInstallUnknownApps(): Boolean = canInstallPackages()
+
+        @JavascriptInterface
+        fun openInstallPermissionSettings() {
+          runOnUiThread {
+            pendingInstallPermission = true
+            openInstallPermissionSettings()
+          }
+        }
+
+        @JavascriptInterface
+        fun getApkSha256(): String = apkSha256()
+
+        @JavascriptInterface
+        fun installApk(path: String): Boolean {
+          if (!canInstallPackages()) {
+            runOnUiThread {
+              pendingInstallPermission = true
+              openInstallPermissionSettings()
+            }
+            return false
+          }
+          val file = File(path)
+          if (!file.isFile) return false
+          val done = CountDownLatch(1)
+          val launched = AtomicBoolean(false)
+          runOnUiThread {
+            try {
+              val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", file)
+              val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                clipData = ClipData.newRawUri("divine-update", uri)
+              }
+              startActivity(intent)
+              launched.set(true)
+            } catch (t: Throwable) {
+              Log.e("DivineUpdate", "install failed: ${t.message}", t)
+              Toast.makeText(
+                this@MainActivity,
+                "Could not open installer: ${t.message ?: "unknown error"}",
+                Toast.LENGTH_LONG,
+              ).show()
+            } finally {
+              done.countDown()
+            }
+          }
+          done.await(8, TimeUnit.SECONDS)
+          return launched.get()
+        }
+
+        @JavascriptInterface
+        fun restartApp() {
+          runOnUiThread { relaunchSelf() }
+        }
       },
       "DivineNative",
     )
@@ -125,6 +197,90 @@ class MainActivity : TauriActivity() {
     super.onResume()
     if (immersive) {
       applyImmersive(true)
+    }
+    if (pendingInstallPermission) {
+      pendingInstallPermission = false
+      val granted = canInstallPackages()
+      val script =
+        "window.dispatchEvent(new CustomEvent('divine-install-permission-result',{detail:{granted:$granted}}));"
+      try {
+        appWebView?.evaluateJavascript(script, null)
+      } catch (_: Throwable) {
+      }
+    }
+  }
+
+  private fun canInstallPackages(): Boolean =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      try {
+        packageManager.canRequestPackageInstalls()
+      } catch (_: Throwable) {
+        false
+      }
+    } else {
+      true
+    }
+
+  private fun openInstallPermissionSettings() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    try {
+      pendingInstallPermission = true
+      val intent =
+        Intent(
+          Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+          Uri.parse("package:$packageName"),
+        ).apply {
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+      startActivity(intent)
+      Toast.makeText(
+        this,
+        "Allow installs from Divine, then return to finish updating.",
+        Toast.LENGTH_LONG,
+      ).show()
+    } catch (t: Throwable) {
+      pendingInstallPermission = false
+      Log.e("DivineUpdate", "install permission settings failed: ${t.message}", t)
+      try {
+        startActivity(
+          Intent(Settings.ACTION_SECURITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+      } catch (_: Throwable) {
+      }
+    }
+  }
+
+  private fun apkSha256(): String {
+    apkSha256Cache?.let { return it }
+    synchronized(apkDigestLock) {
+      apkSha256Cache?.let { return it }
+      val digest =
+        try {
+          val md = MessageDigest.getInstance("SHA-256")
+          File(applicationInfo.sourceDir).inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+              val read = input.read(buffer)
+              if (read <= 0) break
+              md.update(buffer, 0, read)
+            }
+          }
+          md.digest().joinToString("") { "%02x".format(it) }
+        } catch (t: Throwable) {
+          Log.e("DivineUpdate", "apk digest failed: ${t.message}", t)
+          ""
+        }
+      apkSha256Cache = digest
+      return digest
+    }
+  }
+
+  private fun relaunchSelf() {
+    val launch = packageManager.getLaunchIntentForPackage(packageName) ?: return
+    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+    try {
+      startActivity(launch)
+    } catch (_: Throwable) {
     }
   }
 
@@ -770,6 +926,18 @@ class MainActivity : TauriActivity() {
         userSessionId.isBlank() -> delegatedSessionId.takeIf { it.isNotBlank() }
         else -> "$delegatedSessionId||$userSessionId"
       }
+    }
+  }
+}
+
+class UpdateRestartReceiver : BroadcastReceiver() {
+  override fun onReceive(context: Context, intent: Intent?) {
+    if (intent?.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+    val launch = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return
+    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+    try {
+      context.startActivity(launch)
+    } catch (_: Throwable) {
     }
   }
 }

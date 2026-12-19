@@ -12,6 +12,7 @@ mod logging;
 mod profile;
 mod provider_login;
 mod stream_proxy;
+mod updater;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -101,6 +102,9 @@ pub fn run() {
             profile::get_playlist_tracks_page,
             logging::get_native_logs,
             logging::clear_native_logs,
+            updater::check_for_update,
+            updater::download_update,
+            updater::apply_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

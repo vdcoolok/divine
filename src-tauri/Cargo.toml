@@ -21,6 +21,7 @@ divine-core = { path = "../crates/divine-core" }
 divine-audio = { path = "../crates/divine-audio" }
 divine-providers = { path = "../crates/divine-providers" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-webpki-roots"] }
+sha2 = "0.10"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
