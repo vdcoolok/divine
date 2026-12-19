@@ -15,7 +15,6 @@
   import SettingsView from "./lib/components/SettingsView.svelte";
   import LoginView from "./lib/components/LoginView.svelte";
   import Dock from "./lib/components/Dock.svelte";
-  import UpdateNotice from "./lib/components/UpdateNotice.svelte";
   import { initUpdater } from "./lib/update.svelte.ts";
 
   let route = $state(appState.route);
@@ -306,9 +305,6 @@
   {/if}
   {/if}
 
-  {#if route === "/login" || route === "/home"}
-    <UpdateNotice onLogin={route === "/login"} />
-  {/if}
 </div>
 
 <style>

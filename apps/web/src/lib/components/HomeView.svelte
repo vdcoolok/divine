@@ -26,6 +26,7 @@
   import Icon from "./Icon.svelte";
   import ProfileOverlay from "./ProfileOverlay.svelte";
   import { startPlaylistIntro } from "../playlistIntro.svelte.ts";
+  import UpdateNotice from "./UpdateNotice.svelte";
 
   type PropsState =
     | { kind: "section"; id: HomeSectionId }
@@ -1190,48 +1191,51 @@
   bind:this={homeRoot}
 >
   <header class="home-head" class:scrolled={scrolled}>
-    <button class="brand-btn" aria-label="Scroll to top" onclick={scrollTop}>
-      <img class="brand-logo" src="/cherub.png" alt="" draggable="false" />
-      <span class="brand-copy">
-        <span class="brand-title dot-display">Divine</span>
-        <span class="brand-sub">{greeting}</span>
-      </span>
-    </button>
-    <div class="head-actions">
-      {#if !isAuthenticated}
+    <div class="home-head-row">
+      <button class="brand-btn" aria-label="Scroll to top" onclick={scrollTop}>
+        <img class="brand-logo" src="/cherub.png" alt="" draggable="false" />
+        <span class="brand-copy">
+          <span class="brand-title dot-display">Divine</span>
+          <span class="brand-sub">{greeting}</span>
+        </span>
+      </button>
+      <div class="head-actions">
+        {#if !isAuthenticated}
+          <button
+            class="head-pill"
+            disabled={editing}
+            onclick={() => { if (!editing) setRoute("/login"); }}
+          >Log in</button>
+        {/if}
         <button
-          class="head-pill"
+          class="head-btn"
+          class:active={editing}
+          aria-label={editing ? "Exit inline edit mode" : "Edit home inline"}
+          aria-pressed={editing}
+          title={editing ? "Exit inline edit mode" : "Edit home inline"}
+          onclick={() => toggleEditing()}
+        >
+          <Icon name="pencil" size={19} />
+        </button>
+        <button
+          class="head-btn"
+          aria-label="Search"
           disabled={editing}
-          onclick={() => { if (!editing) setRoute("/login"); }}
-        >Log in</button>
-      {/if}
-      <button
-        class="head-btn"
-        class:active={editing}
-        aria-label={editing ? "Exit inline edit mode" : "Edit home inline"}
-        aria-pressed={editing}
-        title={editing ? "Exit inline edit mode" : "Edit home inline"}
-        onclick={() => toggleEditing()}
-      >
-        <Icon name="pencil" size={19} />
-      </button>
-      <button
-        class="head-btn"
-        aria-label="Search"
-        disabled={editing}
-        onclick={() => { if (!editing) setRoute("/search"); }}
-      >
-        <Icon name="search" size={20} />
-      </button>
-      <button
-        class="head-btn"
-        aria-label="Profile"
-        disabled={editing}
-        onclick={() => { if (!editing) profileOpen = true; }}
-      >
-        <Icon name="user" size={20} />
-      </button>
+          onclick={() => { if (!editing) setRoute("/search"); }}
+        >
+          <Icon name="search" size={20} />
+        </button>
+        <button
+          class="head-btn"
+          aria-label="Profile"
+          disabled={editing}
+          onclick={() => { if (!editing) profileOpen = true; }}
+        >
+          <Icon name="user" size={20} />
+        </button>
+      </div>
     </div>
+    <UpdateNotice />
   </header>
 
   {#if editing}
@@ -1757,14 +1761,22 @@
     top: 0;
     z-index: 20;
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
     margin: 0 -16px;
     padding: calc(10px + env(safe-area-inset-top, 0px)) 16px 10px;
     background: transparent;
     border-bottom: 1px solid transparent;
     transition: background-color 220ms ease, border-color 220ms ease, backdrop-filter 220ms ease;
+  }
+
+  .home-head-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-width: 0;
   }
 
   .home-head.scrolled {
@@ -3439,7 +3451,7 @@
   }
 
   @media (max-width: 420px) {
-    .home-head {
+    .home-head-row {
       gap: 8px;
     }
 
