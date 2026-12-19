@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { appState, onStateChange, setRoute, toggleLikedTrackId, openArtist } from "../state.ts";
+  import { appState, onStateChange, setRoute, goBack as historyGoBack, toggleLikedTrackId, openArtist } from "../state.ts";
   import { getPlaylistTracksPage, getPlaylists, setLiked } from "../api.ts";
   import { trackMenuAction } from "../trackMenu.svelte.ts";
   import type { DivineTrack, DivinePlaylist } from "../api.ts";
@@ -219,11 +219,7 @@
   }
 
   function goBack() {
-    if (typeof window !== "undefined" && window.history.length > 1) {
-      window.history.back();
-    } else {
-      setRoute("/library");
-    }
+    historyGoBack("/library");
   }
 
   function playTrackItem(track: DivineTrack, index: number, originEl?: Element | null) {

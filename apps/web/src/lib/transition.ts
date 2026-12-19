@@ -83,6 +83,9 @@ export function prewarmPlayer() {
 }
 
 export function warmPlayerStage() {
+  // A prewarm scheduled just before openPlayer must not hide the stage once
+  // the player transition has already started.
+  if (appState.route === "/player" || openAnim || closingAnim || dragging) return;
   const els = getEls();
   if (!els) return;
   const origin = lastOrigin ?? defaultOrigin();
@@ -564,14 +567,12 @@ export function endPlayerDrag(dy: number): void {
   }
   const velocityY = dragVelocity;
   dragVelocity = 0;
-  const target = appState.previousRoute && appState.previousRoute !== "/player"
-    ? appState.previousRoute
-    : "/home";
+  const target = playerReturnTarget();
   if (dy > 120 || velocityY > 900) {
     const startP = p;
     const H = window.innerHeight;
     const v0 = Math.min(0, -velocityY / Math.max(1, H * 0.9));
-    setRoute(target);
+    leavePlayer(target);
     springStage(els, o, 0, startP, v0, 520, () => {
       p = 0;
       closingAnim = false;
@@ -621,7 +622,7 @@ function waitForStage(attempt = 0): Promise<StageEls | null> {
 export function openPlayer(originEl?: Element | null): void {
   const prev = appState.route;
   if (prev === "/player") return;
-  appState.previousRoute = prev === "/login" ? "/home" : prev;
+  appState.previousRoute = prev && prev !== "/login" ? prev : "/home";
 
   const origin = captureOrigin(originEl);
   if (origin) lastOrigin = origin;
@@ -655,10 +656,22 @@ export function openPlayer(originEl?: Element | null): void {
   });
 }
 
+function playerReturnTarget(): string {
+  const prev = appState.previousRoute;
+  return prev && prev !== "/player" && prev !== "/login" ? prev : "/home";
+}
+
+function leavePlayer(target: string): void {
+  const state = typeof window !== "undefined" ? window.history.state : null;
+  if (state && state.divineRoute === true && state.from === target) {
+    window.history.back();
+    return;
+  }
+  setRoute(target, { replace: true });
+}
+
 export function closePlayer(): void {
-  const target = appState.previousRoute && appState.previousRoute !== "/player"
-    ? appState.previousRoute
-    : "/home";
+  const target = playerReturnTarget();
   if (prefersReducedMotion()) {
     cancelAnim();
     p = 0;
@@ -666,13 +679,13 @@ export function closePlayer(): void {
     if (els) hideStage(els);
     openAnim = false;
     setPlayerSettled(false);
-    setRoute(target);
+    leavePlayer(target);
     notifyProgress(0);
     return;
   }
 
   const els = getEls();
-  setRoute(target);
+  leavePlayer(target);
   if (!els) {
     openAnim = false;
     setPlayerSettled(false);

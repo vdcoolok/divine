@@ -26,8 +26,8 @@ const YOUTUBE_REFERER: &str = "https://www.youtube.com/";
 
 const IOS_CLIENT_NAME: &str = "5";
 
-const SEARCH_PARAMS: &str = "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D";
-const ARTIST_SEARCH_PARAMS: &str = "EgWKAQIgAWoKEAkQChAFEAMQBA%3D%3D";
+const SEARCH_PARAMS: &str = "EgWKAQIIAQ%3D%3D";
+const ARTIST_SEARCH_PARAMS: &str = "EgWKAQIgAQ%3D%3D";
 
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(7);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
@@ -2436,6 +2436,16 @@ fn strip_title_noise_groups(value: &str) -> String {
         out.push(c);
         i += 1;
     }
+    // Drop trailing descriptor after a spaced hyphen ("Today - 2011 Remaster",
+    // "Song - Radio Edit") the same way the reference matcher does.
+    for sep in [" - ", " – ", " — ", " -", "- "] {
+        if let Some(pos) = out.find(sep) {
+            if pos > 0 {
+                out.truncate(pos);
+                break;
+            }
+        }
+    }
     out
 }
 
@@ -2667,6 +2677,69 @@ fn rank_match_candidates(
 }
 
 impl YouTubeMusic {
+    /// Song-filtered YouTube Music search. Matching runs anonymously so the
+    /// ranking matches the catalogue lookup rather than an account-personalised
+    /// video feed; user-facing search keeps the signed-in context.
+    fn search_request(&self, query: &str, limit: u32, authenticated: bool) -> Result<Vec<Track>> {
+        let q = query.trim();
+        if q.is_empty() {
+            return Ok(Vec::new());
+        }
+        let snapshot = self.auth.snapshot();
+        let ctx = snapshot.youtube_auth_context();
+        let login = authenticated && ctx.has_login_cookie();
+        let body = json!({
+            "context": context_for_state(&WEB_REMIX, &ctx, login),
+            "query": q,
+            "params": SEARCH_PARAMS,
+            // WEB_REMIX needs the audio-only marker to return song results in
+            // the same order as the YouTube Music client.
+            "isAudioOnly": true,
+        });
+        let resp = self.post_inner(&WEB_REMIX, "search", &body, &ctx, login)?;
+        let mut rows = Vec::new();
+        find_all(&resp, "musicResponsiveListItemRenderer", &mut rows);
+        let max = limit.max(1) as usize;
+        let mut tracks = Vec::new();
+        let mut seen = HashSet::new();
+        for row in rows {
+            if let Some(track) = parse_responsive_item(row) {
+                if seen.insert(track.id.clone()) {
+                    tracks.push(track);
+                    if tracks.len() >= max {
+                        break;
+                    }
+                }
+            }
+        }
+        if tracks.is_empty() {
+            // Fallback: some responses surface tracks as two-row items.
+            let mut two_rows = Vec::new();
+            find_all(&resp, "musicTwoRowItemRenderer", &mut two_rows);
+            for item in two_rows {
+                if let Some(parsed) = parse_two_row(item) {
+                    if let Some(track) = parsed.track {
+                        if seen.insert(track.id.clone()) {
+                            tracks.push(track);
+                            if tracks.len() >= max {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(tracks)
+    }
+
+    fn search_matching(&self, query: &str, limit: u32) -> Result<Vec<Track>> {
+        match self.search_request(query, limit, false) {
+            Ok(rows) => Ok(rows),
+            // First catalogue search after a while can time out; one retry.
+            Err(_) => self.search_request(query, limit, false),
+        }
+    }
+
     /// Search for a track by metadata and return the highest scoring playable
     /// stream together with the selected catalogue entry. Unlike a first-result
     /// lookup this rejects wrong artists, unrelated titles and strongly
@@ -2682,15 +2755,34 @@ impl YouTubeMusic {
         if title.trim().is_empty() {
             bail!("cannot resolve a stream without a track title");
         }
-        let query = format!("{} {}", title.trim(), artist.trim())
+        // Match the reference lookup: strip bracketed title noise, search with
+        // the primary artist, and take the song-filtered shelf.
+        let core_title = strip_title_noise_groups(title.trim())
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
-        let mut candidates = self.search(&query, 12)?;
+        let query_title = if core_title.is_empty() {
+            title.trim().to_string()
+        } else {
+            core_title
+        };
+        let first_artist = artist
+            .split(',')
+            .next()
+            .unwrap_or(artist)
+            .trim();
+        let query = format!("{} {}", query_title, first_artist)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut candidates = self.search_matching(&query, 12)?;
         let mut ranked = rank_match_candidates(title, artist, album, duration_ms, candidates.clone());
         if ranked.first().map(|(score, _)| *score < 175).unwrap_or(true) {
-            let alt_query = format!("{} {} audio", title.trim(), artist.trim());
-            if let Ok(extra) = self.search(&alt_query, 12) {
+            let alt_query = format!("{} {} audio", query_title, first_artist)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if let Ok(extra) = self.search_matching(&alt_query, 12) {
                 candidates.extend(extra);
                 ranked = rank_match_candidates(title, artist, album, duration_ms, candidates);
             }
@@ -3131,51 +3223,7 @@ impl Provider for YouTubeMusic {
     }
 
     fn search(&self, query: &str, limit: u32) -> Result<Vec<Track>> {
-        let q = query.trim();
-        if q.is_empty() {
-            return Ok(Vec::new());
-        }
-        let snapshot = self.auth.snapshot();
-        let ctx = snapshot.youtube_auth_context();
-        let login = ctx.has_login_cookie();
-        let body = json!({
-            "context": context_for_state(&WEB_REMIX, &ctx, login),
-            "query": q,
-            "params": SEARCH_PARAMS,
-        });
-        let resp = self.post_inner(&WEB_REMIX, "search", &body, &ctx, login)?;
-        let mut rows = Vec::new();
-        find_all(&resp, "musicResponsiveListItemRenderer", &mut rows);
-        let mut tracks = Vec::new();
-        let mut seen = HashSet::new();
-        for row in rows {
-            if let Some(track) = parse_responsive_item(row) {
-                if seen.insert(track.id.clone()) {
-                    tracks.push(track);
-                    if tracks.len() >= limit.max(1) as usize {
-                        break;
-                    }
-                }
-            }
-        }
-        if tracks.is_empty() {
-            // Fallback: some responses surface tracks as two-row items.
-            let mut two_rows = Vec::new();
-            find_all(&resp, "musicTwoRowItemRenderer", &mut two_rows);
-            for item in two_rows {
-                if let Some(parsed) = parse_two_row(item) {
-                    if let Some(track) = parsed.track {
-                        if seen.insert(track.id.clone()) {
-                            tracks.push(track);
-                            if tracks.len() >= limit.max(1) as usize {
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        Ok(tracks)
+        self.search_request(query, limit, true)
     }
 
     fn get_track_url(&self, track_id: &str) -> Result<String> {

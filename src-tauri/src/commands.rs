@@ -426,57 +426,53 @@ fn resolve_track_stream(
         }
         TrackSource::Spotify => {
             let yt = YouTubeMusic::new(auth.clone());
-            let mut cached_stream = None;
-            if let Ok(Some(target)) = db.get_stream_match(&track.id) {
-                match yt.get_track_stream(&target) {
-                    Ok(stream) => {
-                        dlog!("DivineRust", "spotify cached match {} -> {}", track.id, target);
-                        cached_stream = Some(stream);
-                    }
-                    Err(err) => {
-                        derr!("DivineRust", "spotify cached match {} -> {} failed: {}", track.id, target, err);
+            // Spotify audio previews are rate-limited (429) and often missing.
+            // Match the track metadata straight to YouTube Music instead and
+            // reuse the persisted match until YouTube stops serving it.
+            let stream = 'resolve: {
+                if let Ok(Some(target)) = db.get_stream_match(&track.id) {
+                    match yt.get_track_stream(&target) {
+                        Ok(stream) => {
+                            dlog!("DivineRust", "spotify cached match {} -> {}", track.id, target);
+                            break 'resolve stream;
+                        }
+                        Err(err) => {
+                            derr!(
+                                "DivineRust",
+                                "spotify cached match {} -> {} failed: {}",
+                                track.id,
+                                target,
+                                err
+                            );
+                        }
                     }
                 }
-            }
-            let stream = if let Some(stream) = cached_stream {
+                let (stream, matched) = yt
+                    .resolve_best_match_stream(
+                        &track.title,
+                        &track.artist,
+                        &track.album,
+                        track.duration_ms,
+                    )
+                    .map_err(|e| format!("Spotify stream failed: {e}"))?;
+                if let Err(save_err) = db.set_stream_match(&track.id, &matched.id) {
+                    derr!(
+                        "DivineRust",
+                        "failed to persist stream match {} -> {}: {}",
+                        track.id,
+                        matched.id,
+                        save_err
+                    );
+                }
+                dlog!(
+                    "DivineRust",
+                    "spotify match {} -> {} ({} - {})",
+                    track.id,
+                    matched.id,
+                    matched.title,
+                    matched.artist
+                );
                 stream
-            } else {
-                match Spotify::new(auth.clone()).get_track_stream_resolved(&track.id) {
-                    Ok((stream, Some(matched_id))) => {
-                        if let Err(save_err) = db.set_stream_match(&track.id, &matched_id) {
-                            derr!("DivineRust", "failed to persist stream match {} -> {}: {}", track.id, matched_id, save_err);
-                        }
-                        dlog!("DivineRust", "spotify resolved match {} -> {}", track.id, matched_id);
-                        stream
-                    }
-                    Ok((stream, None)) => stream,
-                    Err(err) => {
-                        derr!("DivineRust", "spotify stream failed {}: {}", track.id, err);
-                        if track.title.trim().is_empty() {
-                            return Err(format!("Spotify stream failed: {err}; track has no title"));
-                        }
-                        let (stream, matched) = yt
-                            .resolve_best_match_stream(
-                                &track.title,
-                                &track.artist,
-                                &track.album,
-                                track.duration_ms,
-                            )
-                            .map_err(|e| format!("Spotify stream failed: {err}; fallback failed: {e}"))?;
-                        if let Err(save_err) = db.set_stream_match(&track.id, &matched.id) {
-                            derr!("DivineRust", "failed to persist stream match {} -> {}: {}", track.id, matched.id, save_err);
-                        }
-                        dlog!(
-                            "DivineRust",
-                            "spotify match {} -> {} ({} - {})",
-                            track.id,
-                            matched.id,
-                            matched.title,
-                            matched.artist
-                        );
-                        stream
-                    }
-                }
             };
             Ok((stream.url, stream.user_agent, stream.referer))
         }

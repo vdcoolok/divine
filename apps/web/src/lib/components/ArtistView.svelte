@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { appState, onStateChange, setRoute, toggleLikedTrackId } from "../state.ts";
+  import { appState, onStateChange, goBack as historyGoBack, toggleLikedTrackId } from "../state.ts";
   import { getArtistDetails, getAlbumDetails, setLiked } from "../api.ts";
   import type { ArtistDetail, DivineAlbum, AlbumDetail, DivineTrack } from "../api.ts";
   import { playNow } from "../player.ts";
@@ -123,8 +123,7 @@
   }
 
   function goBack() {
-    if (typeof window !== "undefined" && window.history.length > 1) window.history.back();
-    else setRoute("/library");
+    historyGoBack("/home");
   }
 
   function formatTime(ms: number) {

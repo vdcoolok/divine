@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { appState, setRoute, onStateChange, setLandscape, setAuthStatus, setLoginError, setLikedTrackIds, setShowMiniPlayer, setReducedMotion, syncRouteFromHistory } from "./lib/state.ts";
+  import { appState, setRoute, goBack, hasRememberedGuest, onStateChange, setLandscape, setAuthStatus, setLoginError, setLikedTrackIds, setShowMiniPlayer, setReducedMotion, syncRouteFromHistory } from "./lib/state.ts";
   import { getSettings, getAuthStatus, completeGoogleLogin, completeSpotifyLogin, getLikedTracks } from "./lib/api.ts";
   import { initPlayer, setVolumeLevel } from "./lib/player.ts";
   import { applyTheme } from "./lib/theme.ts";
@@ -60,7 +60,11 @@
 
   $effect(() => {
     applyTheme();
-    window.history.replaceState({ divineRoute: true, root: true }, "", appState.route);
+    window.history.replaceState(
+      { divineRoute: true, from: "", path: appState.route, root: true },
+      "",
+      appState.route,
+    );
     const sync = () => {
       route = appState.route;
       isAuthenticated = appState.isAuthenticated;
@@ -73,8 +77,11 @@
     const off = onStateChange(sync);
     const onPop = () => {
       const raw = (window.location.pathname || "").replace(/\/+$/, "");
-      syncRouteFromHistory(raw === "" || raw === "/index.html" ? "/login" : raw);
-      syncPlayerStage();
+      const isRoot = raw === "" || raw === "/index.html";
+      const fallbackRoute =
+        appState.isAuthenticated || hasRememberedGuest() ? "/home" : "/login";
+      syncRouteFromHistory(isRoot ? fallbackRoute : raw);
+      if (!isPlayerClosing()) syncPlayerStage();
       sync();
     };
     let viewportRaf = 0;
@@ -124,18 +131,21 @@
           closePlayer();
           return;
         }
-        const state = window.history.state;
-        if (state && state.divineRoute && state.from && state.from !== atRoute) {
-          window.history.back();
-          return;
-        }
-        if (atRoute === "/search" || atRoute === "/library") setRoute("/home");
-        else if (atRoute.startsWith("/playlist/") || atRoute === "/settings") setRoute("/library");
-        else setRoute("/home");
+        if (atRoute.startsWith("/playlist/") || atRoute === "/settings") goBack("/library");
+        else if (atRoute.startsWith("/artist/")) goBack("/home");
+        else goBack("/home");
       }, 0);
     };
     window.addEventListener("keydown", onGlobalEscape);
     return () => window.removeEventListener("keydown", onGlobalEscape);
+  });
+
+  $effect(() => {
+    const suppressNativeMenu = (e: MouseEvent) => {
+      e.preventDefault();
+    };
+    window.addEventListener("contextmenu", suppressNativeMenu, { capture: true });
+    return () => window.removeEventListener("contextmenu", suppressNativeMenu, { capture: true });
   });
 
   $effect(() => {

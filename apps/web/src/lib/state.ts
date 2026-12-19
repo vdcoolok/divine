@@ -171,16 +171,46 @@ function syncQueueForTrack(track: DivineTrack) {
   }
 }
 
-export function setRoute(path: string) {
+export function setRoute(path: string, options?: { replace?: boolean }) {
   if (appState.route === path) return;
-  if (appState.route === "/player" && path !== "/player") {
-    appState.previousRoute = path === "/login" ? "/home" : path;
-  }
+  const fromRoute = appState.route;
+  const replace = options?.replace === true || fromRoute === "/login";
   if (typeof window !== "undefined") {
-    window.history.pushState({ divineRoute: true, from: appState.route }, "", path);
+    const existing = window.history.state as
+      | { divineRoute?: unknown; from?: unknown }
+      | null;
+    const priorFrom =
+      existing && existing.divineRoute === true && typeof existing.from === "string"
+        ? existing.from
+        : "";
+    let from = replace ? priorFrom : fromRoute;
+    if (from === "/login" || from === path) from = "";
+    window.history[replace ? "replaceState" : "pushState"](
+      { divineRoute: true, from, path },
+      "",
+      path,
+    );
   }
   appState.route = path;
   emit();
+}
+
+export function routeOrigin(): string | null {
+  if (typeof window === "undefined") return null;
+  const state = window.history.state as { divineRoute?: unknown; from?: unknown } | null;
+  if (!state || state.divineRoute !== true || typeof state.from !== "string") return null;
+  const from = state.from.trim();
+  if (!from || from === "/login" || from === appState.route) return null;
+  return from;
+}
+
+export function goBack(fallback: string) {
+  const origin = routeOrigin();
+  if (typeof window !== "undefined" && origin) {
+    window.history.back();
+    return;
+  }
+  setRoute(fallback, { replace: true });
 }
 
 export function openArtist(name: string, artistId?: string | null) {
@@ -191,9 +221,6 @@ export function openArtist(name: string, artistId?: string | null) {
 }
 
 export function syncRouteFromHistory(path: string) {
-  if (appState.route === "/player" && path !== "/player") {
-    appState.previousRoute = path === "/login" ? "/home" : path;
-  }
   if (appState.route === path) return;
   appState.route = path;
   emit();
