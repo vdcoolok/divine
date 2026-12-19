@@ -906,13 +906,13 @@
   $effect(() => {
     const root = rootEl;
     const probe = probeEl;
+    const shown = visible;
     let raf = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     const update = () => {
-      const rect = root?.getBoundingClientRect();
-      const w = rect && rect.width > 0 ? rect.width : window.innerWidth;
-      const h = rect && rect.height > 0 ? rect.height : window.innerHeight;
+      const w = root?.clientWidth || window.innerWidth;
+      const h = root?.clientHeight || window.innerHeight;
       if (Number.isFinite(w) && w > 0) winW = w;
       if (Number.isFinite(h) && h > 0) winH = h;
       if (probe) {
@@ -932,6 +932,7 @@
     };
 
     update();
+    if (shown) schedule();
     const initial = requestAnimationFrame(update);
     let observer: ResizeObserver | undefined;
     if (root && typeof ResizeObserver !== "undefined") {

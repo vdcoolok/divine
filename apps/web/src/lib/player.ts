@@ -3,6 +3,7 @@
 
 import {
   appState,
+  onStateChange,
   setCurrentTrack,
   setPlaying,
   setQueue,
@@ -172,6 +173,10 @@ function prefetchTrack(track: DivineTrack): void {
 export function prefetchQueueTracks(): void {
   const queue = appState.queue;
   if (!queue || queue.length === 0) return;
+  if (nativeMode) {
+    void fillNativeAhead();
+    return;
+  }
   const currentId = appState.currentTrack?.id ?? "";
   const start = Math.max(0, appState.queueIndex);
   for (let offset = 1; offset <= PREFETCH_DEPTH; offset += 1) {
@@ -184,6 +189,427 @@ export function prefetchQueueTracks(): void {
 
 function clamp01(v: number) {
   return Math.max(0, Math.min(1, v));
+}
+
+interface DivinePlaybackBridge {
+  isAvailable(): boolean;
+  setPlaylist(payload: string): void;
+  appendTracks(payload: string): void;
+  play(): void;
+  pause(): void;
+  toggle(): void;
+  stop(): void;
+  next(): void;
+  previous(): void;
+  seekTo(ms: number): void;
+  setSpeed(rate: number): void;
+  setVolume(volume: number): void;
+  setRepeat(mode: string): void;
+  getState(): string;
+}
+
+interface NativePlaybackSnapshot {
+  currentIndex?: number;
+  count?: number;
+  currentQueueIndex?: number;
+  lastQueueIndex?: number;
+  mediaId?: string;
+  id?: string;
+  title?: string;
+  artist?: string;
+  album?: string;
+  durationMs?: number;
+  thumbnail?: string;
+  source?: string;
+  positionMs?: number;
+  isPlaying?: boolean;
+  playWhenReady?: boolean;
+  playbackState?: number;
+  speed?: number;
+  volume?: number;
+  repeat?: string;
+  error?: string;
+}
+
+const NATIVE_AHEAD = 15;
+let nativeMode = false;
+let nativeEpoch = 0;
+let nativeAppendCursor = -1;
+let nativeFillBusy = false;
+let nativeFillAgain = false;
+let nativeSnapshot: NativePlaybackSnapshot = {};
+let nativeSnapshotAt = 0;
+let nativeCurrentUrl = "";
+let nativeCurrentId = "";
+let nativeLastPushedRepeat = "";
+let nativeErrorStreak = 0;
+let nativeLastErrorAt = 0;
+
+function nativeBridge(): DivinePlaybackBridge | null {
+  if (typeof window === "undefined") return null;
+  const bridge = (window as any).DivinePlayback;
+  if (!bridge || typeof bridge.setPlaylist !== "function") return null;
+  return bridge as DivinePlaybackBridge;
+}
+
+function nowMs(): number {
+  return typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now();
+}
+
+function parseNativeState(raw: string | null | undefined): NativePlaybackSnapshot | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object") return parsed as NativePlaybackSnapshot;
+  } catch {}
+  return null;
+}
+
+function nativeEffectivePlaying(snap: NativePlaybackSnapshot): boolean {
+  if (snap.isPlaying) return true;
+  if (!snap.playWhenReady) return false;
+  const stateVal = typeof snap.playbackState === "number" ? snap.playbackState : 0;
+  return stateVal === 2 || stateVal === 3 || stateVal === 0;
+}
+
+function nativeTrackPayload(track: DivineTrack, queueIndex: number, url: string) {
+  return {
+    id: track.id,
+    queueIndex,
+    url,
+    title: track.title ?? "",
+    artist: track.artist ?? "",
+    album: track.album ?? "",
+    durationMs: track.duration_ms ?? 0,
+    thumbnail: track.thumbnail ?? "",
+    source: track.source ?? "youtube_music",
+  };
+}
+
+async function nativeResolveUrl(track: DivineTrack): Promise<string> {
+  const cached = cachedStreamFor(track.id);
+  if (cached) return cached;
+  const url = await prefetchTrackStream(track);
+  const finalUrl = url ?? "";
+  if (finalUrl) streamCache.set(track.id, { url: finalUrl, at: Date.now() });
+  return finalUrl;
+}
+
+async function startNativeTrack(track: DivineTrack, positionMs = 0): Promise<void> {
+  const bridge = nativeBridge();
+  if (!bridge) throw new Error("native playback bridge unavailable");
+  const token = ++loadToken;
+  setCurrentTrack(track);
+  setPlaying(false);
+  const cachedUrl = cachedStreamFor(track.id);
+  const requestTrack = cachedUrl && !track.stream_url ? { ...track, stream_url: cachedUrl } : track;
+  log("info", "Player", `native play requested · ${track.title} — ${track.artist}`, `id=${track.id} source=${track.source} cached=${!!cachedUrl}`);
+  const info: PlaybackInfo = await apiPlayTrack(requestTrack);
+  if (token !== loadToken) return;
+  const resolved: DivineTrack = info.track ?? requestTrack;
+  const url = resolved.stream_url ?? requestTrack.stream_url ?? "";
+  if (!url) throw new Error("No stream URL resolved for track");
+  if (token !== loadToken) return;
+  const queueIndex = Math.max(0, appState.queueIndex);
+  setCurrentTrack(resolved);
+  nativeEpoch += 1;
+  nativeAppendCursor = queueIndex;
+  nativeCurrentUrl = url;
+  nativeCurrentId = resolved.id;
+  nativeLastPushedRepeat = appState.repeat;
+  nativeErrorStreak = 0;
+  streamCache.set(resolved.id, { url, at: Date.now() });
+  const speed = SPEED_RATES[appState.speed] ?? 1;
+  const volume = clamp01(appState.volume);
+  const startPos = Math.max(0, positionMs);
+  bridge.setPlaylist(JSON.stringify({
+    tracks: [nativeTrackPayload(resolved, queueIndex, url)],
+    startIndex: 0,
+    positionMs: startPos,
+    speed,
+    volume,
+    repeat: appState.repeat,
+    autoplay: true,
+  }));
+  nativeSnapshot = {
+    id: resolved.id,
+    mediaId: resolved.id,
+    currentQueueIndex: queueIndex,
+    title: resolved.title,
+    artist: resolved.artist,
+    album: resolved.album,
+    durationMs: resolved.duration_ms ?? 0,
+    thumbnail: resolved.thumbnail ?? "",
+    source: resolved.source,
+    positionMs: startPos,
+    isPlaying: true,
+    playWhenReady: true,
+    playbackState: 2,
+    speed,
+    volume,
+    repeat: appState.repeat,
+  };
+  nativeSnapshotAt = nowMs();
+  setPlaying(true);
+  updateProgress(startPos, resolved.duration_ms ?? 0);
+  void fillNativeAhead();
+}
+
+async function fillNativeAhead(): Promise<void> {
+  const bridge = nativeBridge();
+  if (!nativeMode || !bridge) return;
+  if (nativeFillBusy) {
+    nativeFillAgain = true;
+    return;
+  }
+  nativeFillBusy = true;
+  const epoch = nativeEpoch;
+  try {
+    let guard = 0;
+    while (guard++ < 48) {
+      if (!nativeMode || epoch !== nativeEpoch) return;
+      const cur = appState.queueIndex;
+      if (cur < 0) return;
+      if (nativeAppendCursor < cur) nativeAppendCursor = cur;
+      const wantUntil = cur + NATIVE_AHEAD;
+      if (nativeAppendCursor >= wantUntil) return;
+      const idx = nativeAppendCursor + 1;
+      if (idx >= appState.queue.length) {
+        const source = appState.queueSource;
+        if (source?.hasMore && !source.loading) {
+          const added = await loadMoreQueue();
+          if (!nativeMode || epoch !== nativeEpoch) return;
+          if (added > 0) continue;
+        }
+        return;
+      }
+      const track = appState.queue[idx];
+      if (!track) return;
+      let url = "";
+      try {
+        url = await nativeResolveUrl(track);
+      } catch {
+        url = "";
+      }
+      if (!nativeMode || epoch !== nativeEpoch) return;
+      if (url) {
+        try {
+          bridge.appendTracks(JSON.stringify({ tracks: [nativeTrackPayload(track, idx, url)] }));
+        } catch (e) {
+          logError("Player", "native appendTracks failed", e);
+          return;
+        }
+      } else {
+        log("warn", "Player", `native skipped unresolved track · ${track.title}`, `id=${track.id}`);
+      }
+      nativeAppendCursor = idx;
+    }
+  } finally {
+    nativeFillBusy = false;
+    if (nativeFillAgain) {
+      nativeFillAgain = false;
+      if (nativeMode) void fillNativeAhead();
+    }
+  }
+}
+
+async function handleNativeEnded(): Promise<void> {
+  if (!nativeMode || appState.repeat === "one") return;
+  const epoch = nativeEpoch;
+  let next = nextQueueIndex(1);
+  if (next === null && appState.queueSource?.hasMore) {
+    await loadMoreQueue();
+    if (epoch !== nativeEpoch) return;
+    next = nextQueueIndex(1);
+  }
+  if (next !== null && appState.queue[next]) {
+    const track = appState.queue[next];
+    selectQueueIndex(next);
+    try {
+      await startNativeTrack(track);
+    } catch (e) {
+      setPlaying(false);
+      logError("Player", "native advance after ended failed", e);
+    }
+    return;
+  }
+  setPlaying(false);
+  updateProgress(0, appState.currentTrack?.duration_ms ?? 0);
+  apiStopTrack().catch(() => {});
+}
+
+async function handleNativeError(snap: NativePlaybackSnapshot): Promise<void> {
+  const now = nowMs();
+  if (now - nativeLastErrorAt > 30000) nativeErrorStreak = 0;
+  nativeLastErrorAt = now;
+  nativeErrorStreak += 1;
+  log("error", "Player", `native playback error: ${snap.error ?? "unknown"}`, `track=${snap.id ?? snap.mediaId ?? ""}`);
+  if (nativeErrorStreak > 4) {
+    setPlaying(false);
+    return;
+  }
+  const epoch = nativeEpoch;
+  let next = nextQueueIndex(1);
+  if (next === null && appState.queueSource?.hasMore) {
+    await loadMoreQueue();
+    if (epoch !== nativeEpoch) return;
+    next = nextQueueIndex(1);
+  }
+  if (next !== null && appState.queue[next]) {
+    const track = appState.queue[next];
+    selectQueueIndex(next);
+    try {
+      await startNativeTrack(track);
+    } catch (e) {
+      setPlaying(false);
+      logError("Player", "native advance after error failed", e);
+    }
+    return;
+  }
+  setPlaying(false);
+  updateProgress(0, 0);
+  apiStopTrack().catch(() => {});
+}
+
+function applyNativeSnapshot(snap: NativePlaybackSnapshot, event: string): void {
+  if (!nativeMode) return;
+  const id = String(snap.id || snap.mediaId || "");
+  if (!id) {
+    if (event === "stop") {
+      nativeSnapshot = {};
+      nativeCurrentId = "";
+      nativeCurrentUrl = "";
+      setPlaying(false);
+      updateProgress(0, 0);
+    }
+    return;
+  }
+  const prevId = appState.currentTrack?.id ?? "";
+  const prevQueueIndex = appState.queueIndex;
+  const queueIndex = typeof snap.currentQueueIndex === "number" ? snap.currentQueueIndex : -1;
+  let track: DivineTrack | null = null;
+  if (queueIndex >= 0 && queueIndex < appState.queue.length) {
+    const candidate = appState.queue[queueIndex];
+    if (candidate && candidate.id === id) track = candidate;
+  }
+  if (!track && appState.currentTrack?.id === id) track = appState.currentTrack;
+  if (!track) {
+    track = {
+      id,
+      title: snap.title ?? "",
+      artist: snap.artist ?? "",
+      album: snap.album ?? "",
+      duration_ms: snap.durationMs ?? 0,
+      thumbnail: snap.thumbnail ?? null,
+      color: null,
+      source: (snap.source as any) ?? "youtube_music",
+      stream_url: null,
+    };
+  }
+  const changed = prevId !== id || prevQueueIndex !== queueIndex;
+  nativeSnapshot = snap;
+  nativeSnapshotAt = nowMs();
+  nativeCurrentId = id;
+  if (queueIndex >= 0 && queueIndex < appState.queue.length && appState.queueIndex !== queueIndex) {
+    selectQueueIndex(queueIndex);
+  }
+  if (changed || !appState.currentTrack) setCurrentTrack(track);
+  const playing = nativeEffectivePlaying(snap);
+  if (appState.isPlaying !== playing) setPlaying(playing);
+  const duration = snap.durationMs && snap.durationMs > 0 ? snap.durationMs : (track.duration_ms ?? 0);
+  updateProgress(Math.max(0, snap.positionMs ?? 0), duration);
+  if (playing) nativeErrorStreak = 0;
+  if (event === "track" || changed) void fillNativeAhead();
+  if (event === "error") void handleNativeError(snap);
+  else if (event === "ended") void handleNativeEnded();
+}
+
+function syncFromNativeState(): void {
+  const bridge = nativeBridge();
+  if (!nativeMode || !bridge) return;
+  let snap: NativePlaybackSnapshot | null = null;
+  try {
+    snap = parseNativeState(bridge.getState());
+  } catch {
+    snap = null;
+  }
+  if (!snap) return;
+  const id = String(snap.id || snap.mediaId || "");
+  if (!id) return;
+  const prevId = String(nativeSnapshot.id || nativeSnapshot.mediaId || "");
+  const prevQueueIndex = nativeSnapshot.currentQueueIndex ?? -1;
+  const queueChanged =
+    (snap.currentQueueIndex ?? -1) !== prevQueueIndex || id !== prevId || id !== nativeCurrentId;
+  if (queueChanged) {
+    applyNativeSnapshot(snap, "poll-track");
+    return;
+  }
+  nativeSnapshot = snap;
+  nativeSnapshotAt = nowMs();
+  const playing = nativeEffectivePlaying(snap);
+  if (appState.isPlaying !== playing) setPlaying(playing);
+  const track = appState.currentTrack;
+  const duration = snap.durationMs && snap.durationMs > 0 ? snap.durationMs : (track?.duration_ms ?? 0);
+  updateProgress(Math.max(0, snap.positionMs ?? 0), duration);
+}
+
+function onNativePlayerEvent(event: Event): void {
+  const detail = (event as CustomEvent).detail;
+  if (!detail) return;
+  const eventName = typeof detail.event === "string" ? detail.event : "state";
+  const snap = detail.state && typeof detail.state === "object" ? (detail.state as NativePlaybackSnapshot) : null;
+  if (!snap) return;
+  applyNativeSnapshot(snap, eventName);
+}
+
+function syncNativeSettings(): void {
+  if (!nativeMode) return;
+  const bridge = nativeBridge();
+  if (!bridge) return;
+  if (!appState.currentTrack) return;
+  if (!nativeSnapshot.id && !nativeSnapshot.mediaId) return;
+  if (appState.repeat === nativeLastPushedRepeat) return;
+  nativeLastPushedRepeat = appState.repeat;
+  try {
+    bridge.setRepeat(appState.repeat);
+  } catch {}
+}
+
+function initNativePlayer(): void {
+  nativeMode = true;
+  window.addEventListener("divine-native-player", onNativePlayerEvent as EventListener);
+  onStateChange(() => syncNativeSettings());
+  syncFromNativeState();
+  setInterval(() => {
+    if (!nativeMode) return;
+    syncFromNativeState();
+  }, 500);
+  log("info", "Player", "Android native Media3 playback bridge active");
+}
+
+async function toggleNativePlayback(): Promise<void> {
+  const bridge = nativeBridge();
+  const track = appState.currentTrack;
+  if (!bridge || !track) return;
+  if (appState.isPlaying) {
+    bridge.pause();
+    setPlaying(false);
+    nativeSnapshot.isPlaying = false;
+    nativeSnapshot.playWhenReady = false;
+    nativeSnapshotAt = nowMs();
+    apiPauseTrack().catch(() => {});
+    return;
+  }
+  if (nativeCurrentId && nativeCurrentId === track.id) {
+    bridge.play();
+    setPlaying(true);
+    nativeSnapshot.isPlaying = true;
+    nativeSnapshot.playWhenReady = true;
+    nativeSnapshotAt = nowMs();
+    apiResumeTrack().catch(() => {});
+    return;
+  }
+  await startNativeTrack(track);
 }
 
 function updateMediaSession(track: DivineTrack | null) {
@@ -446,6 +872,10 @@ function attachAudioEvents(el: HTMLAudioElement) {
 export function initPlayer(): void {
   if (initialized || typeof window === "undefined") return;
   initialized = true;
+  if (nativeBridge()) {
+    initNativePlayer();
+    return;
+  }
   audio = new Audio();
   audio.preload = "auto";
   audio.setAttribute("playsinline", "");
@@ -599,7 +1029,8 @@ export async function playNow(
   source?: QueueSource | null,
 ): Promise<void> {
   if (!initialized) initPlayer();
-  if (!audio || !track) return;
+  if (!track) return;
+  if (!nativeMode && !audio) return;
   if (queue && queue.length > 0) {
     const start = typeof index === "number" && index >= 0
       ? Math.min(index, queue.length - 1)
@@ -628,6 +1059,11 @@ export async function playNow(
     }
   } else {
     setQueue([track], 0);
+  }
+
+  if (nativeMode) {
+    await startNativeTrack(track);
+    return;
   }
 
   const token = ++loadToken;
@@ -686,6 +1122,10 @@ export async function playNow(
 
 export async function togglePlayback(): Promise<void> {
   if (!initialized) initPlayer();
+  if (nativeMode) {
+    await toggleNativePlayback();
+    return;
+  }
   if (!audio) return;
   const track = appState.currentTrack;
   if (!track) return;
@@ -729,6 +1169,17 @@ export async function togglePlayback(): Promise<void> {
 }
 
 export function pausePlayback(): void {
+  if (nativeMode) {
+    try {
+      nativeBridge()?.pause();
+    } catch {}
+    setPlaying(false);
+    nativeSnapshot.isPlaying = false;
+    nativeSnapshot.playWhenReady = false;
+    nativeSnapshotAt = nowMs();
+    apiPauseTrack().catch(() => {});
+    return;
+  }
   if (!audio) return;
   audio.pause();
   setPlaying(false);
@@ -736,6 +1187,22 @@ export function pausePlayback(): void {
 }
 
 export function resumePlayback(): void {
+  if (nativeMode) {
+    const bridge = nativeBridge();
+    const track = appState.currentTrack;
+    if (!bridge || !track) return;
+    if (nativeCurrentId && nativeCurrentId === track.id) {
+      bridge.play();
+      setPlaying(true);
+      nativeSnapshot.isPlaying = true;
+      nativeSnapshot.playWhenReady = true;
+      nativeSnapshotAt = nowMs();
+      apiResumeTrack().catch(() => {});
+      return;
+    }
+    startNativeTrack(track).catch((e) => logError("Player", "native resume failed", e));
+    return;
+  }
   if (!audio) return;
   if (!currentStreamUrl || !audio.src) {
     togglePlayback().catch(() => {});
@@ -753,6 +1220,21 @@ export function resumePlayback(): void {
 }
 
 export function stopPlaybackNow(): void {
+  if (nativeMode) {
+    loadToken += 1;
+    nativeEpoch += 1;
+    nativeAppendCursor = -1;
+    nativeSnapshot = {};
+    nativeCurrentId = "";
+    nativeCurrentUrl = "";
+    try {
+      nativeBridge()?.stop();
+    } catch {}
+    setPlaying(false);
+    updateProgress(0, 0);
+    apiStopTrack().catch(() => {});
+    return;
+  }
   if (!audio) return;
   loadToken += 1;
   switchingTrack = false;
@@ -772,6 +1254,23 @@ export function stopPlaybackNow(): void {
 }
 
 export function currentPlaybackMs(): number {
+  if (nativeMode) {
+    const id = String(nativeSnapshot.id || nativeSnapshot.mediaId || "");
+    if (id) {
+      let pos = Math.max(0, nativeSnapshot.positionMs ?? 0);
+      if (nativeEffectivePlaying(nativeSnapshot)) {
+        const elapsed = Math.max(0, nowMs() - nativeSnapshotAt);
+        const rate = SPEED_RATES[appState.speed] ?? 1;
+        pos += elapsed * rate;
+      }
+      const dur = (nativeSnapshot.durationMs ?? 0) > 0
+        ? (nativeSnapshot.durationMs as number)
+        : (appState.currentTrack?.duration_ms ?? 0);
+      if (dur > 0) pos = Math.min(pos, dur);
+      return Math.max(0, pos);
+    }
+    return appState.positionMs ?? 0;
+  }
   if (audio && currentStreamUrl && currentStreamId === appState.currentTrack?.id && Number.isFinite(audio.currentTime)) {
     return Math.max(0, audio.currentTime * 1000);
   }
@@ -779,6 +1278,20 @@ export function currentPlaybackMs(): number {
 }
 
 export function seekToMs(ms: number): void {
+  if (nativeMode) {
+    const duration = appState.durationMs || appState.currentTrack?.duration_ms || 0;
+    const clamped = Math.max(0, Math.min(duration > 0 ? duration : ms, ms));
+    try {
+      nativeBridge()?.seekTo(clamped);
+    } catch {}
+    if (nativeSnapshot.id || nativeSnapshot.mediaId) {
+      nativeSnapshot.positionMs = clamped;
+      nativeSnapshotAt = nowMs();
+    }
+    updateProgress(clamped, duration);
+    apiSeek(Math.round(clamped)).catch(() => {});
+    return;
+  }
   if (!audio) return;
   const duration = appState.durationMs || appState.currentTrack?.duration_ms || 0;
   const clamped = Math.max(0, Math.min(duration > 0 ? duration : ms, ms));
@@ -798,13 +1311,28 @@ export function seekToMs(ms: number): void {
 export function setVolumeLevel(v: number): void {
   const clamped = clamp01(v);
   appState.volume = clamped;
-  applyVolume();
+  if (nativeMode) {
+    try {
+      nativeBridge()?.setVolume(clamped);
+    } catch {}
+    if (nativeSnapshot.id || nativeSnapshot.mediaId) {
+      nativeSnapshot.volume = clamped;
+    }
+  } else {
+    applyVolume();
+  }
   updateProgress(appState.positionMs, appState.durationMs);
   apiSetVolume(clamped).catch(() => {});
 }
 
 export function setSpeed(id: SpeedId): void {
   setSpeedMode(id);
+  if (nativeMode) {
+    try {
+      nativeBridge()?.setSpeed(SPEED_RATES[id] ?? 1);
+    } catch {}
+    return;
+  }
   applySpeed();
 }
 
@@ -835,7 +1363,7 @@ export function getAudioElement(): HTMLAudioElement | null {
 }
 
 export function getStreamUrl(): string {
-  return currentStreamUrl;
+  return nativeMode ? nativeCurrentUrl : currentStreamUrl;
 }
 
 export interface PlaybackDiagnostics {
@@ -865,6 +1393,24 @@ function canPlayAudioTypes(): string[] {
 
 export function getPlaybackDiagnostics(): PlaybackDiagnostics {
   const track = appState.currentTrack;
+  if (nativeMode) {
+    const snapId = String(nativeSnapshot.id || nativeSnapshot.mediaId || "");
+    const nativeAudio = snapId
+      ? `bridge=Media3/ExoPlayer · id=${snapId} · state=${nativeSnapshot.playbackState ?? "?"} · isPlaying=${nativeSnapshot.isPlaying ?? false} · pos=${Math.round(nativeSnapshot.positionMs ?? 0)}ms · count=${nativeSnapshot.count ?? "?"} · queueIndex=${nativeSnapshot.currentQueueIndex ?? -1} · error=${nativeSnapshot.error ?? "none"}`
+      : "bridge=Media3/ExoPlayer · idle";
+    return {
+      track: track ? `${track.title} — ${track.artist} (${track.id}, ${track.source})` : "none",
+      stream: safeUrl(nativeCurrentUrl),
+      audio: nativeAudio,
+      playback: `state=${appState.playbackState} isPlaying=${appState.isPlaying} position=${Math.round(appState.positionMs)}ms duration=${Math.round(appState.durationMs)}ms switching=false`,
+      graph: "native ExoPlayer (Web Audio bypassed)",
+      volume: `${Math.round(appState.volume * 100)}%`,
+      codecs: canPlayAudioTypes(),
+      environment: typeof navigator !== "undefined"
+        ? `${navigator.platform || "unknown"} · ${window.screen.width}x${window.screen.height}@${window.devicePixelRatio}x · ${navigator.userAgent}`
+        : "unknown",
+    };
+  }
   const graph = graphReady
     ? "connected"
     : graphFailed

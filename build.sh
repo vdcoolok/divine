@@ -415,13 +415,26 @@ build_android() {
   if [ ! -d "$gen" ]; then
     (cd "$ROOT" && cargo tauri android init --ci --skip-targets-install)
   fi
-  mkdir -p "$gen/app/src/main/java/com/divine/music" "$gen/app/src/main/res/xml"
-  if [ ! -f "$gen/app/src/main/java/com/divine/music/MainActivity.kt" ] || ! cmp -s "$ROOT/src-tauri/android/MainActivity.kt" "$gen/app/src/main/java/com/divine/music/MainActivity.kt"; then
-    cp "$ROOT/src-tauri/android/MainActivity.kt" "$gen/app/src/main/java/com/divine/music/MainActivity.kt"
-  fi
+  mkdir -p "$gen/app/src/main/java/com/divine/music" "$gen/app/src/main/res/xml" "$gen/app/src/main/res/drawable"
+  local kt
+  for kt in "$ROOT"/src-tauri/android/*.kt; do
+    [ -f "$kt" ] || continue
+    local kt_dst="$gen/app/src/main/java/com/divine/music/$(basename "$kt")"
+    if [ ! -f "$kt_dst" ] || ! cmp -s "$kt" "$kt_dst"; then
+      cp "$kt" "$kt_dst"
+    fi
+  done
   if [ ! -f "$gen/app/src/main/res/xml/network_security_config.xml" ] || ! cmp -s "$ROOT/src-tauri/android/res/xml/network_security_config.xml" "$gen/app/src/main/res/xml/network_security_config.xml"; then
     cp "$ROOT/src-tauri/android/res/xml/network_security_config.xml" "$gen/app/src/main/res/xml/network_security_config.xml"
   fi
+  local drawable
+  for drawable in "$ROOT"/src-tauri/android/res/drawable/*; do
+    [ -f "$drawable" ] || continue
+    local drawable_dst="$gen/app/src/main/res/drawable/$(basename "$drawable")"
+    if [ ! -f "$drawable_dst" ] || ! cmp -s "$drawable" "$drawable_dst"; then
+      cp "$drawable" "$drawable_dst"
+    fi
+  done
   python3 - "$gen/app/src/main/AndroidManifest.xml" <<'PY'
 from pathlib import Path
 import re
@@ -444,6 +457,31 @@ if "android.permission.REQUEST_INSTALL_PACKAGES" not in text:
         '<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
         1,
     )
+if "android.permission.FOREGROUND_SERVICE" not in text:
+    perms = (
+        '<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n'
+        '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />\n'
+        '    <uses-permission android:name="android.permission.WAKE_LOCK" />\n'
+    )
+    text = text.replace(
+        '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
+        '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n    ' + perms.rstrip('\n'),
+        1,
+    ) if 'REQUEST_INSTALL_PACKAGES' in text else text
+if 'android:name=".PlaybackService"' not in text:
+    service = (
+        '        <service\n'
+        '            android:name=".PlaybackService"\n'
+        '            android:exported="false"\n'
+        '            android:foregroundServiceType="mediaPlayback">\n'
+        '            <intent-filter>\n'
+        '                <action android:name="androidx.media3.session.MediaSessionService" />\n'
+        '            </intent-filter>\n'
+        '        </service>\n\n'
+    )
+    idx = text.rfind('    </application>')
+    if idx != -1:
+        text = text[:idx] + service + text[idx:]
 text = re.sub(
     r'\s*<receiver\b[^>]*android:name="\.UpdateRestartReceiver".*?</receiver>',
     '',
@@ -453,6 +491,29 @@ text = re.sub(
 if text != original:
     manifest.write_text(text)
 PY
+  local gradle_file="$gen/app/build.gradle.kts"
+  if [ -f "$gradle_file" ]; then
+    python3 - "$gradle_file" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+text = path.read_text()
+deps = [
+    'implementation("androidx.media3:media3-exoplayer:1.9.1")',
+    'implementation("androidx.media3:media3-session:1.9.1")',
+]
+missing = [d for d in deps if d not in text]
+if missing:
+    anchor = '    implementation("androidx.lifecycle:lifecycle-process:2.10.0")'
+    if anchor in text:
+        text = text.replace(anchor, anchor + "\n" + "\n".join("    " + d for d in missing), 1)
+    else:
+        idx = text.rfind('}')
+        text = text[:idx] + "\n" + "\n".join("    " + d for d in missing) + "\n" + text[idx:]
+    path.write_text(text)
+PY
+  fi
   local gradle_props="$gen/gradle.properties"
   if [ -f "$gradle_props" ]; then
     local prop

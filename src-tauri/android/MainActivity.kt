@@ -189,6 +189,8 @@ class MainActivity : TauriActivity() {
       },
       "DivineNative",
     )
+    webView.addJavascriptInterface(PlaybackJsBridge(applicationContext), "DivinePlayback")
+    PlaybackBridge.attach(webView)
   }
 
   override fun onResume() {
@@ -196,6 +198,8 @@ class MainActivity : TauriActivity() {
     if (immersive) {
       applyImmersive(true)
     }
+    appWebView?.let { PlaybackBridge.attach(it) }
+    PlaybackBridge.sendSnapshotIfAttached()
     if (pendingInstallPermission) {
       pendingInstallPermission = false
       val granted = canInstallPackages()
@@ -284,6 +288,7 @@ class MainActivity : TauriActivity() {
 
   override fun onDestroy() {
     dismissAuthDialog()
+    appWebView?.let { PlaybackBridge.detach(it) }
     mainHandler.removeCallbacksAndMessages(null)
     super.onDestroy()
   }
