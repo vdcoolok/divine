@@ -94,9 +94,7 @@ function currentPlatformDigest(): string | null {
       const value = native.getApkSha256();
       if (typeof value === "string" && value.trim()) return value.trim();
     }
-  } catch (error) {
-    console.warn("Divine update: APK digest unavailable", error);
-  }
+  } catch {}
   return null;
 }
 
@@ -127,8 +125,7 @@ export async function refreshUpdate(): Promise<void> {
   try {
     const info = await invoke<UpdateInfo>("check_for_update", { currentDigest: digest });
     applyUpdateInfo(info);
-  } catch (error) {
-    console.warn("Divine update check failed", error);
+  } catch {
   } finally {
     checking = false;
   }

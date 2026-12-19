@@ -375,6 +375,23 @@ export function getPlaylistTracksPage(
   return invoke("get_playlist_tracks_page", { playlistId, offset, limit, refresh });
 }
 
+export interface RadioPage {
+  tracks: DivineTrack[];
+  continuation: string | null;
+}
+
+export function getRadioTracks(
+  videoId: string,
+  query?: string | null,
+  limit = 50,
+): Promise<RadioPage> {
+  return invoke("get_radio_tracks", { videoId, query: query ?? null, limit });
+}
+
+export function getRadioContinuation(continuation: string, limit = 50): Promise<RadioPage> {
+  return invoke("get_radio_continuation", { continuation, limit });
+}
+
 export interface TrackPlayStat {
   id: string;
   title: string;

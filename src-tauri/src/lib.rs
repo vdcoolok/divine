@@ -101,6 +101,8 @@ pub fn run() {
             profile::get_listening_stats,
             profile::get_day_plays,
             profile::get_playlist_tracks_page,
+            profile::get_radio_tracks,
+            profile::get_radio_continuation,
             logging::get_native_logs,
             logging::clear_native_logs,
             updater::check_for_update,

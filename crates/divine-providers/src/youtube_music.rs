@@ -1290,6 +1290,99 @@ fn first_continuation_token(resp: &Value) -> Option<String> {
     None
 }
 
+fn radio_continuation_token(resp: &Value) -> Option<String> {
+    for key in ["nextRadioContinuationData", "nextContinuationData"] {
+        let mut nodes = Vec::new();
+        collect_objects_named(resp, key, &mut nodes);
+        for node in nodes {
+            if let Some(token) = node
+                .get("continuation")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(token.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn parse_playlist_panel_track(renderer: &Value) -> Option<Track> {
+    let video_id = renderer
+        .get("videoId")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let title = renderer
+        .get("title")
+        .map(text_of)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if title.is_empty() {
+        return None;
+    }
+    let short_byline = renderer
+        .get("shortBylineText")
+        .map(text_of)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let byline = renderer
+        .get("longBylineText")
+        .map(text_of)
+        .unwrap_or_default();
+    let parts: Vec<&str> = byline
+        .split(" • ")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let mut artist = short_byline;
+    if artist.is_empty() {
+        artist = parts.first().copied().unwrap_or("").to_string();
+    }
+    let album = parts
+        .get(1)
+        .filter(|part| !is_year_like(part))
+        .map(|part| (*part).to_string())
+        .unwrap_or_default();
+    let duration_ms = renderer
+        .get("lengthText")
+        .map(text_of)
+        .map(|t| parse_duration_text(&t))
+        .unwrap_or(0);
+    Some(Track {
+        id: format!("ytmusic:{video_id}"),
+        title,
+        artist,
+        album,
+        duration_ms,
+        thumbnail: thumb_from(renderer),
+        color: None,
+        source: TrackSource::YouTubeMusic,
+        stream_url: None,
+    })
+}
+
+fn playlist_panel_tracks(resp: &Value, limit: usize) -> Vec<Track> {
+    let mut renderers = Vec::new();
+    collect_objects_named(resp, "playlistPanelVideoRenderer", &mut renderers);
+    let mut tracks = Vec::new();
+    let mut seen = HashSet::new();
+    for renderer in renderers {
+        if tracks.len() >= limit {
+            break;
+        }
+        if let Some(track) = parse_playlist_panel_track(renderer) {
+            if seen.insert(track.id.clone()) {
+                tracks.push(track);
+            }
+        }
+    }
+    tracks
+}
+
 fn library_continuation_from_content(content: &Value) -> Option<String> {
     if let Some(grid) = content.get("gridRenderer") {
         if let Some(c) = continuations_field(grid.get("continuations")) {
@@ -1764,6 +1857,68 @@ impl YouTubeMusic {
         let tracks = Self::parse_playlist_rows(&resp);
         let next = first_continuation_token(&resp);
         Ok((tracks, next))
+    }
+
+    /// Fetch the YouTube Music radio / watch-next queue seeded by a track.
+    pub fn radio_tracks(
+        &self,
+        video_id: &str,
+        limit: u32,
+    ) -> Result<(Vec<Track>, Option<String>)> {
+        let id = video_id.strip_prefix("ytmusic:").unwrap_or(video_id).trim();
+        if id.is_empty() {
+            bail!("missing YouTube Music video id");
+        }
+        let snapshot = self.auth.snapshot();
+        let ctx = snapshot.youtube_auth_context();
+        let login = ctx.has_login_cookie();
+        let body_for = |authenticated: bool| {
+            json!({
+                "context": context_for_state(&WEB_REMIX, &ctx, authenticated),
+                "videoId": id,
+                "playlistId": format!("RDAMVM{id}"),
+                "isAudioOnly": true,
+                "tunerMode": "AUTOMATIC",
+            })
+        };
+        let mut attempt = self.post_inner(&WEB_REMIX, "next", &body_for(login), &ctx, login);
+        if attempt.is_err() && login {
+            attempt = self.post_inner(&WEB_REMIX, "next", &body_for(false), &ctx, false);
+        }
+        let resp = attempt?;
+        let tracks = playlist_panel_tracks(&resp, limit.max(1) as usize);
+        Ok((tracks, radio_continuation_token(&resp)))
+    }
+
+    /// Fetch the next page of a YouTube Music radio / watch-next queue.
+    pub fn radio_continuation(
+        &self,
+        continuation: &str,
+        limit: u32,
+    ) -> Result<(Vec<Track>, Option<String>)> {
+        let token = continuation.trim();
+        if token.is_empty() {
+            bail!("missing YouTube Music radio continuation");
+        }
+        let snapshot = self.auth.snapshot();
+        let ctx = snapshot.youtube_auth_context();
+        let login = ctx.has_login_cookie();
+        let body_for = |authenticated: bool| {
+            json!({
+                "context": context_for_state(&WEB_REMIX, &ctx, authenticated),
+                "continuation": token,
+                "enablePersistentPlaylistPanel": true,
+                "isAudioOnly": true,
+                "tunerMode": "AUTOMATIC",
+            })
+        };
+        let mut attempt = self.post_inner(&WEB_REMIX, "next", &body_for(login), &ctx, login);
+        if attempt.is_err() && login {
+            attempt = self.post_inner(&WEB_REMIX, "next", &body_for(false), &ctx, false);
+        }
+        let resp = attempt?;
+        let tracks = playlist_panel_tracks(&resp, limit.max(1) as usize);
+        Ok((tracks, radio_continuation_token(&resp)))
     }
 
     /// Fetch and parse the account menu for the given auth state.
@@ -3442,6 +3597,69 @@ mod tests {
             }
             _ => panic!("expected track"),
         }
+    }
+
+    #[test]
+    fn parses_radio_panel_tracks_and_continuation() {
+        let resp = json!({
+            "contents": {
+                "singleColumnMusicWatchNextResultsRenderer": {
+                    "tabbedRenderer": {
+                        "watchNextTabbedResultsRenderer": {
+                            "tabs": [{
+                                "tabRenderer": {
+                                    "content": {
+                                        "musicQueueRenderer": {
+                                            "content": {
+                                                "playlistPanelRenderer": {
+                                                    "contents": [
+                                                        {
+                                                            "playlistPanelVideoRenderer": {
+                                                                "videoId": "seed111",
+                                                                "title": {"runs": [{"text": "Seed Song"}]},
+                                                                "shortBylineText": {"runs": [{"text": "Seed Artist"}]},
+                                                                "longBylineText": {"runs": [{"text": "Seed Artist"}, {"text": " • "}, {"text": "Seed Album"}, {"text": " • "}, {"text": "2025"}]},
+                                                                "lengthText": {"runs": [{"text": "2:17"}]},
+                                                                "thumbnail": {"thumbnails": [{"url": "https://example/a.jpg"}]}
+                                                            }
+                                                        },
+                                                        {
+                                                            "playlistPanelVideoRenderer": {
+                                                                "videoId": "next222",
+                                                                "title": {"runs": [{"text": "Similar Song"}]},
+                                                                "shortBylineText": {"runs": [{"text": "Other Artist"}]},
+                                                                "longBylineText": {"runs": [{"text": "Other Artist"}, {"text": " • "}, {"text": "Other Album"}, {"text": " • "}, {"text": "2024"}]},
+                                                                "lengthText": {"runs": [{"text": "3:05"}]},
+                                                                "thumbnail": {"thumbnails": [{"url": "https://example/b.jpg"}]}
+                                                            }
+                                                        }
+                                                    ],
+                                                    "continuations": [{
+                                                        "nextRadioContinuationData": {"continuation": "TOKEN123"}
+                                                    }]
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }]
+                        }
+                    }
+                }
+            }
+        });
+        let tracks = playlist_panel_tracks(&resp, 10);
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].id, "ytmusic:seed111");
+        assert_eq!(tracks[0].title, "Seed Song");
+        assert_eq!(tracks[0].artist, "Seed Artist");
+        assert_eq!(tracks[0].album, "Seed Album");
+        assert_eq!(tracks[0].duration_ms, 137_000);
+        assert_eq!(tracks[1].id, "ytmusic:next222");
+        assert_eq!(tracks[1].title, "Similar Song");
+        assert_eq!(tracks[1].artist, "Other Artist");
+        assert_eq!(tracks[1].duration_ms, 185_000);
+        assert_eq!(radio_continuation_token(&resp).as_deref(), Some("TOKEN123"));
     }
 
     #[test]

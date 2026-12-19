@@ -239,6 +239,7 @@
     if (originEl) openPlayer(originEl);
     const source = playlistId
       ? {
+          kind: "playlist" as const,
           playlistId,
           total: meta?.track_count ?? tracks.length,
           loaded: tracks.length,
@@ -273,6 +274,7 @@
       queue: tracks,
       index,
       source: {
+        kind: "playlist" as const,
         playlistId,
         total: meta?.track_count ?? tracks.length,
         loaded: tracks.length,

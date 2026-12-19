@@ -444,17 +444,12 @@ if "android.permission.REQUEST_INSTALL_PACKAGES" not in text:
         '<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
         1,
     )
-if "UpdateRestartReceiver" not in text:
-    receiver = (
-        '        <receiver\n'
-        '            android:name=".UpdateRestartReceiver"\n'
-        '            android:exported="true">\n'
-        '            <intent-filter>\n'
-        '                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />\n'
-        '            </intent-filter>\n'
-        '        </receiver>\n'
-    )
-    text = text.replace("    </application>", receiver + "    </application>", 1)
+text = re.sub(
+    r'\s*<receiver\b[^>]*android:name="\.UpdateRestartReceiver".*?</receiver>',
+    '',
+    text,
+    flags=re.S,
+)
 if text != original:
     manifest.write_text(text)
 PY

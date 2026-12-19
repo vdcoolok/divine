@@ -3,7 +3,7 @@ use divine_core::{
     db::{Database, DayDetail, ListeningStats},
     models::{Playlist, Track},
 };
-use divine_providers::{spotify::Spotify, youtube_music::YouTubeMusic};
+use divine_providers::{spotify::Spotify, youtube_music::YouTubeMusic, Provider};
 use serde::Serialize;
 use std::sync::Arc;
 use tauri::State;
@@ -53,6 +53,91 @@ fn load_token(db: &Database, playlist_id: &str) -> Option<String> {
         .flatten()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RadioPage {
+    pub tracks: Vec<Track>,
+    pub continuation: Option<String>,
+}
+
+#[tauri::command]
+pub async fn get_radio_tracks(
+    auth: State<'_, Arc<AuthStore>>,
+    video_id: String,
+    query: Option<String>,
+    limit: Option<u32>,
+) -> Result<RadioPage, String> {
+    let auth = auth.inner().clone();
+    let lim = limit.unwrap_or(50).clamp(1, 100);
+    tauri::async_runtime::spawn_blocking(move || {
+        let yt = YouTubeMusic::new(auth);
+        let raw = video_id.trim();
+        if raw.is_empty() {
+            return Err("missing radio seed track".to_string());
+        }
+        let seed = if raw.starts_with("ytmusic:") {
+            raw.to_string()
+        } else if let Some(q) = query
+            .as_deref()
+            .map(str::trim)
+            .filter(|q| !q.is_empty())
+        {
+            match yt.search(q, 8) {
+                Ok(results) => match results.into_iter().find(|t| t.id.starts_with("ytmusic:")) {
+                    Some(track) => track.id,
+                    None => {
+                        return Ok(RadioPage {
+                            tracks: Vec::new(),
+                            continuation: None,
+                        })
+                    }
+                },
+                Err(_) => {
+                    return Ok(RadioPage {
+                        tracks: Vec::new(),
+                        continuation: None,
+                    })
+                }
+            }
+        } else {
+            return Ok(RadioPage {
+                tracks: Vec::new(),
+                continuation: None,
+            });
+        };
+        let (tracks, continuation) = yt
+            .radio_tracks(&seed, lim)
+            .map_err(|e| format!("YouTube Music radio failed: {e:#}"))?;
+        Ok(RadioPage {
+            tracks,
+            continuation,
+        })
+    })
+    .await
+    .map_err(|e| format!("radio task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn get_radio_continuation(
+    auth: State<'_, Arc<AuthStore>>,
+    continuation: String,
+    limit: Option<u32>,
+) -> Result<RadioPage, String> {
+    let auth = auth.inner().clone();
+    let lim = limit.unwrap_or(50).clamp(1, 100);
+    tauri::async_runtime::spawn_blocking(move || {
+        let yt = YouTubeMusic::new(auth);
+        let (tracks, next) = yt
+            .radio_continuation(&continuation, lim)
+            .map_err(|e| format!("YouTube Music radio continuation failed: {e:#}"))?;
+        Ok(RadioPage {
+            tracks,
+            continuation: next,
+        })
+    })
+    .await
+    .map_err(|e| format!("radio task failed: {e}"))?
 }
 
 #[tauri::command]

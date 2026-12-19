@@ -13,12 +13,51 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
-const RELEASE_API: &str = "https://api.github.com/repos/vdcoolok/divine/releases/latest";
+const RELEASES_ATOM: &str = "https://github.com/vdcoolok/divine/releases.atom";
+const RELEASES_EXPANDED: &str = "https://github.com/vdcoolok/divine/releases/expanded_assets/";
 const USER_AGENT: &str = "Divine-Updater/1.0";
 const CHECK_INTERVAL: Duration = Duration::from_secs(30);
 
 static CURRENT_DIGEST: Mutex<Option<String>> = Mutex::new(None);
-static RELEASE_CACHE: Mutex<Option<(String, serde_json::Value)>> = Mutex::new(None);
+
+#[derive(Debug, Clone)]
+struct CachedRelease {
+    atom_etag: Option<String>,
+    assets_etag: Option<String>,
+    tag: String,
+    title: String,
+    notes: String,
+    published_at: String,
+    html_url: String,
+    asset_name: Option<String>,
+    asset_url: Option<String>,
+    asset_size: u64,
+    asset_digest: Option<String>,
+}
+
+static RELEASE_CACHE: Mutex<Option<CachedRelease>> = Mutex::new(None);
+
+#[derive(Debug, Clone)]
+struct ReleaseMeta {
+    tag: String,
+    title: String,
+    notes: String,
+    published_at: String,
+    html_url: String,
+}
+
+#[derive(Debug, Clone)]
+struct ReleaseAsset {
+    name: String,
+    url: String,
+    size: u64,
+    digest: Option<String>,
+}
+
+enum FetchOutcome {
+    Modified { text: String, etag: Option<String> },
+    NotModified,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct UpdateInfo {
@@ -152,6 +191,224 @@ fn remembered_digest(supplied: Option<String>) -> Option<String> {
     guard.clone()
 }
 
+fn cached_release() -> Option<CachedRelease> {
+    RELEASE_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+fn info_from_release(
+    platform: &str,
+    current_version: String,
+    digest_now: Option<String>,
+    release: &CachedRelease,
+) -> UpdateInfo {
+    let latest_version = release
+        .tag
+        .trim_start_matches(['v', 'V'])
+        .to_string();
+    let available = match (release.asset_digest.as_deref(), digest_now.as_deref()) {
+        (Some(remote), Some(current)) => {
+            release.asset_url.is_some() && normalize_digest(remote) != normalize_digest(current)
+        }
+        _ => {
+            release.asset_url.is_some()
+                && !latest_version.is_empty()
+                && latest_version != current_version
+        }
+    };
+    UpdateInfo {
+        available,
+        platform: platform.to_string(),
+        current_version,
+        current_digest: digest_now,
+        latest_version,
+        tag: release.tag.clone(),
+        title: release.title.clone(),
+        notes: release.notes.clone(),
+        published_at: release.published_at.clone(),
+        html_url: release.html_url.clone(),
+        asset_name: release.asset_name.clone(),
+        asset_url: release.asset_url.clone(),
+        asset_size: release.asset_size,
+        asset_digest: release.asset_digest.clone(),
+    }
+}
+
+fn fetch_text(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    etag: Option<&str>,
+    accept: Option<&str>,
+) -> Result<FetchOutcome, String> {
+    let mut request = client.get(url);
+    if let Some(accept) = accept {
+        request = request.header("Accept", accept);
+    }
+    if let Some(etag) = etag {
+        request = request.header("If-None-Match", etag);
+    }
+    let response = request.send().map_err(|e| format!("update check: {e}"))?;
+    let status = response.status();
+    if status.as_u16() == 304 {
+        return Ok(FetchOutcome::NotModified);
+    }
+    if !status.is_success() {
+        return Err(format!("update check returned HTTP {}", status));
+    }
+    let etag = response
+        .headers()
+        .get("etag")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let text = response
+        .text()
+        .map_err(|e| format!("update response: {e}"))?;
+    Ok(FetchOutcome::Modified { text, etag })
+}
+
+fn xml_tag(block: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}");
+    let start = block.find(&open)?;
+    let after_open = &block[start + open.len()..];
+    let gt = after_open.find('>')?;
+    let content = &after_open[gt + 1..];
+    let close = format!("</{tag}>");
+    let end = content.find(&close)?;
+    Some(content[..end].trim().to_string())
+}
+
+fn attr_value(fragment: &str, attr: &str) -> Option<String> {
+    let needle = format!("{attr}=\"");
+    let start = fragment.find(&needle)? + needle.len();
+    let end = fragment[start..].find('"')? + start;
+    Some(fragment[start..end].to_string())
+}
+
+fn html_unescape(input: &str) -> String {
+    input
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+fn parse_atom_feed(xml: &str) -> Result<ReleaseMeta, String> {
+    let entry_start = xml
+        .find("<entry>")
+        .ok_or_else(|| "update feed has no release entry".to_string())?;
+    let entry = &xml[entry_start..];
+    let entry_end = entry
+        .find("</entry>")
+        .ok_or_else(|| "update feed release entry is truncated".to_string())?;
+    let entry = &entry[..entry_end];
+    let link_start = entry
+        .find("<link ")
+        .ok_or_else(|| "update feed entry has no link".to_string())?;
+    let link_rest = &entry[link_start + 6..];
+    let link_end = link_rest.find('>').unwrap_or(link_rest.len());
+    let link_tag = &link_rest[..link_end];
+    let html_url = attr_value(link_tag, "href")
+        .ok_or_else(|| "update feed entry link has no href".to_string())?;
+    let tag = html_url
+        .split("/releases/tag/")
+        .nth(1)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if tag.is_empty() {
+        return Err("update feed entry tag is missing".to_string());
+    }
+    let title = xml_tag(entry, "title")
+        .map(|value| html_unescape(&value))
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| tag.clone());
+    let notes = xml_tag(entry, "content")
+        .map(|value| html_unescape(&value))
+        .unwrap_or_default();
+    let published_at = xml_tag(entry, "updated").unwrap_or_default();
+    Ok(ReleaseMeta {
+        tag,
+        title,
+        notes,
+        published_at,
+        html_url,
+    })
+}
+
+fn find_sha256(block: &str) -> Option<String> {
+    let mut search_from = 0;
+    while let Some(pos) = block[search_from..].find("sha256:") {
+        let start = search_from + pos + 7;
+        let end = start + 64;
+        if block.len() >= end {
+            let candidate = &block.as_bytes()[start..end];
+            if candidate.iter().all(u8::is_ascii_hexdigit) {
+                return Some(block[start..end].to_ascii_lowercase());
+            }
+        }
+        search_from = start;
+    }
+    None
+}
+
+fn find_size(block: &str) -> u64 {
+    for (unit, multiplier) in [("GB", 1e9_f64), ("MB", 1e6_f64), ("KB", 1e3_f64), ("Bytes", 1.0_f64)] {
+        let needle = format!(" {unit}<");
+        for (pos, _) in block.match_indices(&needle) {
+            let before = &block[..pos];
+            let start = before
+                .rfind(|c: char| !(c.is_ascii_digit() || c == '.'))
+                .map(|index| index + 1)
+                .unwrap_or(0);
+            if let Ok(value) = before[start..].parse::<f64>() {
+                return (value * multiplier).round() as u64;
+            }
+        }
+    }
+    0
+}
+
+fn parse_expanded_assets(html: &str, tag: &str, platform: &str) -> Option<ReleaseAsset> {
+    let marker = format!("/releases/download/{tag}/");
+    let mut search_from = 0;
+    while let Some(relative) = html[search_from..].find(&marker) {
+        let marker_pos = search_from + relative;
+        let href_prefix = html[..marker_pos].rfind("href=\"")?;
+        let href_start = href_prefix + 6;
+        let href_end = html[href_start..].find('"')? + href_start;
+        let href = &html[href_start..href_end];
+        if !href.contains(&marker) {
+            search_from = marker_pos + marker.len();
+            continue;
+        }
+        let name = href.rsplit('/').next().unwrap_or("").to_string();
+        let block_end = html[href_end..]
+            .find("/releases/download/")
+            .map(|index| href_end + index)
+            .unwrap_or(html.len());
+        if asset_matches(platform, &name) {
+            let block = &html[href_end..block_end];
+            let url = if href.starts_with("http") {
+                href.to_string()
+            } else {
+                format!("https://github.com{href}")
+            };
+            return Some(ReleaseAsset {
+                name,
+                url,
+                size: find_size(block),
+                digest: find_sha256(block),
+            });
+        }
+        search_from = block_end.max(marker_pos + marker.len());
+    }
+    None
+}
+
 fn check_sync(app: &AppHandle, supplied_digest: Option<String>) -> Result<UpdateInfo, String> {
     let platform = platform();
     let current_version = app.package_info().version.to_string();
@@ -169,140 +426,71 @@ fn check_sync(app: &AppHandle, supplied_digest: Option<String>) -> Result<Update
         .timeout(Duration::from_secs(25))
         .build()
         .map_err(|e| format!("update client: {e}"))?;
-    let cached_release = RELEASE_CACHE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    let mut request = client
-        .get(RELEASE_API)
-        .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", "2022-11-28");
-    if let Some((etag, _)) = &cached_release {
-        request = request.header("If-None-Match", etag.as_str());
-    }
-    let response = request
-        .send()
-        .map_err(|e| format!("update check: {e}"))?;
-    let release: serde_json::Value = if response.status().as_u16() == 304 {
-        cached_release
-            .map(|(_, release)| release)
-            .ok_or_else(|| "update check returned HTTP 304 without a cached release".to_string())?
+    let cached = cached_release();
+    let atom_etag = cached.as_ref().and_then(|c| c.atom_etag.as_deref());
+    let atom_outcome = fetch_text(&client, RELEASES_ATOM, atom_etag, Some("application/atom+xml"))?;
+    let (meta, atom_etag_out) = match atom_outcome {
+        FetchOutcome::NotModified => {
+            let cached = cached
+                .clone()
+                .ok_or_else(|| "update feed returned HTTP 304 without cache".to_string())?;
+            let meta = ReleaseMeta {
+                tag: cached.tag,
+                title: cached.title,
+                notes: cached.notes,
+                published_at: cached.published_at,
+                html_url: cached.html_url,
+            };
+            (meta, cached.atom_etag)
+        }
+        FetchOutcome::Modified { text, etag } => (parse_atom_feed(&text)?, etag),
+    };
+
+    let same_tag = cached.as_ref().map(|c| c.tag == meta.tag).unwrap_or(false);
+    let assets_etag = if same_tag {
+        cached.as_ref().and_then(|c| c.assets_etag.as_deref())
     } else {
-        if !response.status().is_success() {
-            return Err(format!("update check returned HTTP {}", response.status()));
+        None
+    };
+    let assets_url = format!("{RELEASES_EXPANDED}{}", meta.tag);
+    let assets_outcome = fetch_text(&client, &assets_url, assets_etag, Some("text/html"))?;
+    let (asset, assets_etag_out) = match assets_outcome {
+        FetchOutcome::NotModified => {
+            let cached = cached
+                .clone()
+                .ok_or_else(|| "release assets returned HTTP 304 without cache".to_string())?;
+            let asset = cached
+                .asset_name
+                .zip(cached.asset_url)
+                .map(|(name, url)| ReleaseAsset {
+                    name,
+                    url,
+                    size: cached.asset_size,
+                    digest: cached.asset_digest,
+                });
+            (asset, cached.assets_etag)
         }
-        let etag = response
-            .headers()
-            .get("etag")
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_string);
-        let release: serde_json::Value = response
-            .json()
-            .map_err(|e| format!("update response: {e}"))?;
-        if let Some(etag) = etag {
-            *RELEASE_CACHE.lock().unwrap_or_else(|e| e.into_inner()) =
-                Some((etag, release.clone()));
+        FetchOutcome::Modified { text, etag } => {
+            (parse_expanded_assets(&text, &meta.tag, platform), etag)
         }
-        release
     };
 
-    let tag = release
-        .get("tag_name")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let latest_version = tag.trim_start_matches(['v', 'V']).to_string();
-    let title = release
-        .get("name")
-        .and_then(|v| v.as_str())
-        .filter(|v| !v.trim().is_empty())
-        .unwrap_or(&tag)
-        .to_string();
-    let notes = release
-        .get("body")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let published_at = release
-        .get("published_at")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let html_url = release
-        .get("html_url")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-
-    let asset = release
-        .get("assets")
-        .and_then(|v| v.as_array())
-        .and_then(|assets| {
-            assets.iter().find(|asset| {
-                asset
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .map(|name| asset_matches(platform, name))
-                    .unwrap_or(false)
-            })
-        });
-
-    let Some(asset) = asset else {
-        return Ok(UpdateInfo {
-            available: false,
-            platform: platform.to_string(),
-            current_version,
-            current_digest: digest_now,
-            latest_version,
-            tag,
-            title,
-            notes,
-            published_at,
-            html_url,
-            asset_name: None,
-            asset_url: None,
-            asset_size: 0,
-            asset_digest: None,
-        });
+    let release = CachedRelease {
+        atom_etag: atom_etag_out,
+        assets_etag: assets_etag_out,
+        tag: meta.tag,
+        title: meta.title,
+        notes: meta.notes,
+        published_at: meta.published_at,
+        html_url: meta.html_url,
+        asset_name: asset.as_ref().map(|a| a.name.clone()),
+        asset_url: asset.as_ref().map(|a| a.url.clone()),
+        asset_size: asset.as_ref().map(|a| a.size).unwrap_or(0),
+        asset_digest: asset.as_ref().and_then(|a| a.digest.clone()),
     };
-
-    let asset_name = asset
-        .get("name")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let asset_url = asset
-        .get("browser_download_url")
-        .and_then(|v| v.as_str())
-        .map(|v| v.to_string());
-    let asset_size = asset.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
-    let asset_digest = asset
-        .get("digest")
-        .and_then(|v| v.as_str())
-        .map(normalize_digest)
-        .filter(|v| !v.is_empty());
-
-    let available = match (asset_digest.as_deref(), digest_now.as_deref()) {
-        (Some(remote), Some(current)) => remote != current,
-        _ => !latest_version.is_empty() && latest_version != current_version,
-    };
-
-    Ok(UpdateInfo {
-        available,
-        platform: platform.to_string(),
-        current_version,
-        current_digest: digest_now,
-        latest_version,
-        tag,
-        title,
-        notes,
-        published_at,
-        html_url,
-        asset_name: Some(asset_name),
-        asset_url,
-        asset_size,
-        asset_digest,
-    })
+    let info = info_from_release(platform, current_version, digest_now, &release);
+    *RELEASE_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(release);
+    Ok(info)
 }
 
 #[tauri::command]
@@ -311,10 +499,26 @@ pub async fn check_for_update(
     current_digest: Option<String>,
 ) -> Result<UpdateInfo, String> {
     let digest = remembered_digest(current_digest);
+    let platform = platform();
+    let current_version = app.package_info().version.to_string();
     let handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || check_sync(&handle, digest))
-        .await
-        .map_err(|e| format!("update check task failed: {e}"))?
+    let task_digest = digest.clone();
+    let task = tauri::async_runtime::spawn_blocking(move || check_sync(&handle, task_digest)).await;
+    match task {
+        Ok(Ok(info)) => Ok(info),
+        _ => {
+            let cached = cached_release();
+            match cached {
+                Some(release) => Ok(info_from_release(
+                    platform,
+                    current_version,
+                    digest,
+                    &release,
+                )),
+                None => Ok(no_update(platform, current_version, digest)),
+            }
+        }
+    }
 }
 
 pub fn start_background_checks(app: AppHandle) {

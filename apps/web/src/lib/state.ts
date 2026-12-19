@@ -7,7 +7,11 @@ export type RepeatMode = "off" | "all" | "one";
 export type SpeedId = "slowed" | "normal" | "spedUp" | "nightcore";
 
 export interface QueueSource {
-  playlistId: string;
+  kind: "playlist" | "radio";
+  playlistId?: string;
+  seedId?: string;
+  seedQuery?: string | null;
+  continuation?: string | null;
   total: number;
   loaded: number;
   hasMore: boolean;

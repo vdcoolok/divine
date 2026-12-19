@@ -25,7 +25,7 @@ import {
   getPlaybackState,
   prefetchTrackStream,
 } from "./api.ts";
-import { getPlaylistTracksPage } from "./api.ts";
+import { getPlaylistTracksPage, getRadioTracks, getRadioContinuation } from "./api.ts";
 import { readPlaylistTracks, writePlaylistTracks } from "./cache.ts";
 import type { DivineTrack, PlaybackInfo } from "./api.ts";
 import type { QueueSource, SpeedId } from "./state.ts";
@@ -478,14 +478,79 @@ function teardownCurrent() {
   pendingSeekMs = null;
 }
 
+export function createRadioSource(track: DivineTrack): QueueSource {
+  const isYtMusic = track.source === "youtube_music" || track.id.startsWith("ytmusic:");
+  return {
+    kind: "radio",
+    seedId: track.id,
+    seedQuery: isYtMusic ? null : `${track.title} ${track.artist}`.trim(),
+    continuation: null,
+    total: 0,
+    loaded: 0,
+    hasMore: true,
+    loading: false,
+  };
+}
+
 export async function loadMoreQueue(): Promise<number> {
   const src = appState.queueSource;
   if (!src || !src.hasMore || src.loading) return 0;
-  const playlistId = src.playlistId;
-  setQueueSource({ ...src, loading: true });
+  const loadingSrc: QueueSource = { ...src, loading: true };
+  setQueueSource(loadingSrc);
   try {
+    if (src.kind === "radio") {
+      const seedId = (src.seedId ?? "").trim();
+      if (!seedId) {
+        setQueueSource({ ...src, hasMore: false, loading: false });
+        return 0;
+      }
+      let continuation: string | null = src.continuation ?? null;
+      let loaded = src.loaded;
+      let firstPage = loaded === 0 && !continuation;
+      let totalAdded = 0;
+      let attempts = 0;
+      while (attempts < 4) {
+        attempts += 1;
+        const page = firstPage
+          ? await getRadioTracks(seedId, src.seedQuery ?? null, 50)
+          : continuation
+            ? await getRadioContinuation(continuation, 50)
+            : null;
+        if (appState.queueSource !== loadingSrc) return 0;
+        if (!page) {
+          continuation = null;
+          break;
+        }
+        const incoming = page.tracks ?? [];
+        loaded += incoming.length;
+        const queueIds = new Set(appState.queue.map((t) => t.id));
+        const additions = incoming.filter((t) => !queueIds.has(t.id));
+        if (additions.length > 0) {
+          appendQueueTracks(additions);
+          totalAdded += additions.length;
+        }
+        continuation = page.continuation ?? null;
+        firstPage = false;
+        if (totalAdded > 0 || !continuation) break;
+      }
+      setQueueSource({
+        ...src,
+        continuation,
+        loaded,
+        hasMore: !!continuation,
+        loading: false,
+      });
+      prefetchQueueTracks();
+      return totalAdded;
+    }
+
+    const playlistId = src.playlistId ?? "";
+    if (!playlistId) {
+      setQueueSource({ ...src, hasMore: false, loading: false });
+      return 0;
+    }
     const page = await getPlaylistTracksPage(playlistId, src.loaded, 100, false);
-    if (appState.queueSource?.playlistId !== playlistId) return 0;
+    if (appState.queueSource !== loadingSrc) return 0;
     const incoming = page.tracks ?? [];
     const queueIds = new Set(appState.queue.map((t) => t.id));
     appendQueueTracks(incoming.filter((t) => !queueIds.has(t.id)));
@@ -501,7 +566,9 @@ export async function loadMoreQueue(): Promise<number> {
     prefetchQueueTracks();
     return incoming.length;
   } catch {
-    if (appState.queueSource?.playlistId === playlistId) setQueueSource({ ...src, loading: false });
+    if (appState.queueSource === loadingSrc) {
+      setQueueSource({ ...src, loading: false });
+    }
     return 0;
   }
 }
@@ -538,6 +605,15 @@ export async function playNow(
       ? Math.min(index, queue.length - 1)
       : Math.max(0, queue.findIndex((t) => t.id === track.id));
     setQueue(queue, start, source ?? null);
+    if (
+      source?.kind === "radio" &&
+      source.hasMore &&
+      !source.loading &&
+      !source.continuation &&
+      source.loaded === 0
+    ) {
+      void loadMoreQueue();
+    }
   } else if (appState.queue.length > 0) {
     const cur = appState.queueIndex;
     if (cur >= 0 && cur < appState.queue.length && appState.queue[cur]?.id === track.id) {
@@ -639,11 +715,17 @@ export async function togglePlayback(): Promise<void> {
         track,
         appState.queue.length ? appState.queue.slice() : undefined,
         appState.queueIndex >= 0 ? appState.queueIndex : 0,
+        appState.queueSource ?? undefined,
       );
     }
     return;
   }
-  await playNow(track, appState.queue.length ? appState.queue.slice() : undefined, appState.queueIndex >= 0 ? appState.queueIndex : 0);
+  await playNow(
+    track,
+    appState.queue.length ? appState.queue.slice() : undefined,
+    appState.queueIndex >= 0 ? appState.queueIndex : 0,
+    appState.queueSource ?? undefined,
+  );
 }
 
 export function pausePlayback(): void {

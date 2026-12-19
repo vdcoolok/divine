@@ -2,7 +2,7 @@
   import { appState, onStateChange, openArtist } from "../state.ts";
   import { searchTracks, searchArtists } from "../api.ts";
   import type { DivineTrack, DivineArtist } from "../api.ts";
-  import { playNow } from "../player.ts";
+  import { playNow, createRadioSource } from "../player.ts";
   import { openPlayer } from "../transition.ts";
   import { trackMenuAction } from "../trackMenu.svelte.ts";
   import Icon from "./Icon.svelte";
@@ -177,8 +177,9 @@
 
   function playTrack(track: DivineTrack, index: number, originEl?: Element | null) {
     const queue = results.length > 0 ? results : [track];
+    const safeIndex = Math.max(0, Math.min(index, queue.length - 1));
     if (originEl) openPlayer(originEl);
-    playNow(track, queue, Math.max(0, Math.min(index, queue.length - 1)))
+    playNow(track, queue, safeIndex, createRadioSource(track))
       .catch((e) => {
         error = errorMessage(e, "Could not play this track.");
       });
@@ -195,7 +196,7 @@
   }
 
   function trackMenuOpts(track: DivineTrack, index: number) {
-    return { track, queue: results, index };
+    return { track, queue: results, index, source: createRadioSource(track) };
   }
 </script>
 
