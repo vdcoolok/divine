@@ -46,56 +46,6 @@ Android views:
   <img src="docs/screenshots/mobile-settings.jpg" alt="Divine Settings on Android" width="18%" />
 </p>
 
-## Features
-
-### Playback
-
-Queue handling and audio processing run through a shared Web Audio graph:
-
-- **Queue prefetching**: preloads stream URLs for upcoming tracks so track changes do not wait on the network.
-- **Playback speed**: Slowed at 0.85x, Normal at 1x, Sped Up at 1.15x, and Nightcore at 1.3x.
-- **8D audio**: applies a moving stereo pan around the listener.
-- **Equalizer**: 10 bands from 60 Hz to 16 kHz with presets and manual gain control.
-- **Crossfade and gapless playback**: blends the end of one track into the next, or plays consecutive tracks without a gap.
-- **Volume normalization**: evens out loudness between tracks.
-- **Sleep timer**: stops playback after the selected duration.
-
-### Lyrics
-
-Lyrics come from eight public providers and follow playback in real time:
-
-- **Provider fallback and picker**: queries YouTube Music, SimpMusic, LRCLIB, Zing MP3, NetEase Cloud Music, QQ Music, Kugou Music, and Lyrics.ovh, and lets you choose a source per track.
-- **Timing controls**: ships with a 750 ms default offset and shifts lyrics by 0.25 s or 0.5 s in either direction.
-- **Word-by-word highlighting**: optional word-level fill, off by default.
-- **Reading aids**: active line scaling, RTL script support, instrumental section markers, and configurable alignment, line gap, and weight.
-
-### Library and discovery
-
-Library data, search, and playlists share one SQLite store and a consistent set of views:
-
-- **Home**: hero, playlists, recently played, and featured sections arranged as a bento grid on desktop, with section order, visibility, and span controls under **Settings > Customize**.
-- **Search**: finds tracks across connected providers and starts playback from the results.
-- **Library**: collects playlists, liked tracks, and account data, with a profile banner that opens listening stats.
-- **Playlists**: create, edit, and import playlists, then pin the ones you use most under **Settings > Customize**.
-
-### Appearance
-
-The interface adapts from phone portrait and landscape layouts to fullscreen desktop:
-
-- **Dot Dark theme**: dark palette paired with a blurred dynamic background whose colors are sampled from the current album art.
-- **Layout controls**: card size and scale, density, columns, hero and disc sizes, playlist style, and portrait and landscape lyric layouts.
-- **Comfort options**: compact mode, mini player, lyrics panel toggle, backdrop blur, background opacity, and reduced motion.
-- **Interaction details**: edge-anchored drawers, dock navigation, and overlays that close on Escape.
-
-### Sync and data
-
-Accounts, settings, and library state stay in sync across views:
-
-- **Sign-in options**: continue with Google, continue with Spotify, or use guest mode.
-- **Provider sync**: connect Spotify and YouTube Music under **Settings > Services**, import playlists, and run manual or automatic sync.
-- **Local storage**: interface preferences live in local storage, while the library and settings persist in SQLite.
-- **Storage panel**: shows cache size and clears cached data.
-
 ### Scope
 
 Divine is a focused player, and a few edges are still open:
@@ -158,43 +108,6 @@ For a single manual build, compile the frontend and Rust binary directly:
 ```bash
 (cd apps/web && bun run build)
 cargo build --release -p divine --features tauri/custom-protocol
-```
-
-### Use it
-
-A first session follows this path:
-
-1. Launch Divine and select **Continue as guest**, **Continue with Google**, or **Continue with Spotify**.
-2. Pick a track from **Home** or **Search** and start playback.
-3. Open the player to adjust lyrics offset, playback speed, 8D audio, equalizer bands, or the sleep timer.
-4. Connect accounts and start a sync under **Settings > Services**.
-
-## Configuration
-
-Divine keeps state in three places:
-
-- **Interface preferences**: stored in `localStorage` under `divine.preferences.v1`, covering layout, lyric display, and visual options.
-- **Library and settings**: stored in the SQLite database at `~/.local/share/com.divine.music/library.db` on Linux and in the matching app data directory on other platforms.
-- **Provider accounts**: authorized through backend login commands in the login screen or under **Settings > Services**.
-
-## Project structure
-
-Workspace layout:
-
-```text
-apps/web/                      Svelte 5 frontend built with Vite 6
-  src/lib/components/          Home, Library, Player, Settings, Playlist, Search views
-  src/lib/player.ts            HTMLAudioElement and Web Audio graph
-  src/lib/lyrics.ts            Lyric fetching, parsing, and timing
-  src/lib/preferences.ts       Versioned local UI preferences
-  src/lib/backgroundPalette.ts Album art color extraction
-  public/                      Static assets, including the README banner
-crates/divine-core/            SQLite library, models, settings, sync state
-crates/divine-audio/           Playback state machine and queue metadata
-crates/divine-providers/       Spotify, YouTube Music, local files, lyrics, sync
-src-tauri/                     Tauri entrypoint, commands, login, stream proxy
-docs/screenshots/              Images used in this README
-build.sh                       Local parallel builder for Linux, Windows, macOS, Android, and iOS
 ```
 
 ## License
