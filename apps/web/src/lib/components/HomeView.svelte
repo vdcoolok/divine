@@ -3079,6 +3079,7 @@
 
   .recent-card {
     flex: 0 0 var(--recent-w, 132px);
+    min-width: 0;
     display: flex;
     flex-direction: column;
     gap: 7px;
@@ -3091,6 +3092,8 @@
   .recent-cover {
     position: relative;
     width: 100%;
+    min-width: 0;
+    max-width: 100%;
     aspect-ratio: 1;
     border-radius: var(--cover-radius, 15px);
     overflow: hidden;
@@ -3168,6 +3171,7 @@
 
   .featured-card {
     flex: 0 0 var(--featured-w, 148px);
+    min-width: 0;
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -3180,6 +3184,8 @@
   .featured-cover {
     position: relative;
     width: 100%;
+    min-width: 0;
+    max-width: 100%;
     aspect-ratio: 1;
     border-radius: var(--cover-radius, 16px);
     overflow: hidden;
