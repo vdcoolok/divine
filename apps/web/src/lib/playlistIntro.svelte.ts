@@ -129,58 +129,49 @@ function reverseTimeline(clone: HTMLElement): { specs: ReverseSpec[]; total: num
     specs.push({ el: el as HTMLElement, keyframes, duration, delay, easing });
   };
 
-  const topEase = "cubic-bezier(0.7, 0, 0.84, 0)";
-  const fadeEase = "cubic-bezier(0.75, 0, 0.75, 0.9)";
+  const topEase = "cubic-bezier(0.4, 0, 0.6, 1)";
+  const fadeEase = "ease-out";
   const fade = (from: number, to: number): Keyframe[] => [{ opacity: from }, { opacity: to }];
   const build = (): Keyframe[] => [
-    { opacity: 1, transform: "translateY(0) scale(1)", filter: "blur(0)" },
-    { opacity: 0, transform: "translateY(16px) scale(0.975)", filter: "blur(4px)" },
+    { opacity: 1, transform: "translateY(0) scale(1)" },
+    { opacity: 0, transform: "translateY(12px) scale(0.98)" },
   ];
   const row = (): Keyframe[] => [
     { opacity: 1, transform: "translateY(0) scale(1)" },
-    { opacity: 0, transform: "translateY(14px) scale(0.985)" },
+    { opacity: 0, transform: "translateY(10px) scale(0.99)" },
   ];
   const top = (): Keyframe[] => [
     { opacity: 1, transform: "translateY(0)" },
-    { opacity: 0, transform: "translateY(-12px)" },
+    { opacity: 0, transform: "translateY(-10px)" },
   ];
 
   clone.querySelectorAll(".pl-top, .pl-left-top").forEach((el) => {
-    push(el, top(), 500, 50, topEase);
+    push(el, top(), 240, 10, topEase);
   });
   clone.querySelectorAll(".pl-bg").forEach((el) => {
-    push(el, fade(1, 0), 720, 30, fadeEase);
+    push(el, fade(1, 0), 320, 0, fadeEase);
   });
   clone.querySelectorAll(".pl-right-inner").forEach((el) => {
-    push(el, fade(1, 0), 520, 90, fadeEase);
+    push(el, fade(1, 0), 260, 30, fadeEase);
   });
-  const infoDelays = [100, 150, 205, 260, 315];
+  const infoDelays = [20, 40, 60, 80, 100];
   clone.querySelectorAll(".pl-info > *").forEach((el, index) => {
-    push(el, build(), 560, infoDelays[index] ?? 315, topEase);
+    push(el, build(), 300, infoDelays[index] ?? 100, topEase);
   });
   clone.querySelectorAll(".pl-skeleton, .pl-state").forEach((el) => {
-    push(el, build(), 560, 140, topEase);
+    push(el, build(), 300, 40, topEase);
   });
-  clone.querySelectorAll(".pl-tracks .pl-row, .land-tracks .land-row").forEach((el, index) => {
-    const raw = (el as HTMLElement).style.getPropertyValue("--i");
+  const rows = clone.querySelectorAll(".pl-tracks .pl-row, .land-tracks .land-row");
+  const rowCount = Math.min(rows.length, 8);
+  for (let index = 0; index < rowCount; index += 1) {
+    const el = rows[index] as HTMLElement;
+    const raw = el.style.getPropertyValue("--i");
     const parsed = raw ? Number.parseInt(raw, 10) : Number.NaN;
-    const order = Number.isFinite(parsed) ? Math.min(parsed, 16) : Math.min(index, 16);
-    push(el, row(), 480, 170 + order * 30, topEase);
-  });
-  clone.querySelectorAll(".pl-ambient").forEach((el) => {
-    push(
-      el,
-      [
-        { opacity: 0.32, transform: "scale(1.18)" },
-        { opacity: 0, transform: "scale(1.28)" },
-      ],
-      820,
-      0,
-      "ease",
-    );
-  });
+    const order = Number.isFinite(parsed) ? Math.min(parsed, 7) : index;
+    push(el, row(), 260, 50 + order * 14, topEase);
+  }
 
-  let total = 720;
+  let total = 320;
   for (const spec of specs) {
     total = Math.max(total, spec.delay + spec.duration);
   }
@@ -241,7 +232,7 @@ export function startPlaylistOutro(playlistId: string): void {
   clone.classList.remove("pl-intro");
   clone.classList.add("pl-outro-clone");
   clone.setAttribute("aria-hidden", "true");
-  clone.querySelectorAll(".pl-flight, .pl-toast").forEach((node) => node.remove());
+  clone.querySelectorAll(".pl-flight, .pl-toast, .pl-ambient").forEach((node) => node.remove());
   clone.querySelectorAll(".pl-cover").forEach((node) => node.classList.remove("cover-pending"));
   clone.querySelectorAll("[id]").forEach((node) => node.removeAttribute("id"));
   const cloneStyle = clone.style;
@@ -286,7 +277,8 @@ export function startPlaylistOutro(playlistId: string): void {
     } catch {}
   }
 
-  const flightDelay = Math.max(0, total - 720);
+  const flightDuration = 340;
+  const flightDelay = Math.max(0, total - flightDuration);
   const cloneCover = clone.querySelector<HTMLElement>(".pl-cover");
   if (cloneCover) {
     try {
@@ -299,7 +291,7 @@ export function startPlaylistOutro(playlistId: string): void {
     } catch {}
   }
 
-  const fadeMs = Math.min(260, total);
+  const fadeMs = Math.min(160, total);
   try {
     const backdropFade = overlay.animate([{ opacity: 1 }, { opacity: 0 }], {
       duration: fadeMs,
@@ -314,7 +306,7 @@ export function startPlaylistOutro(playlistId: string): void {
     setTimeout(() => {
       if (token !== outroToken || activeOutro !== state) return;
       overlay.remove();
-    }, total + 90),
+    }, total + 70),
   );
 
   const el = document.createElement("div");
@@ -329,13 +321,15 @@ export function startPlaylistOutro(playlistId: string): void {
     "pointer-events:none",
     "background:#151515",
     "box-shadow:0 26px 54px rgba(0,0,0,0.68), 0 0 0 1px rgba(255,255,255,0.06)",
-    "will-change:transform,filter,box-shadow",
+    "will-change:transform,border-radius",
+    "contain:layout paint",
     "transform-origin:0 0",
   ].join(";");
   const image = document.createElement("img");
   image.src = src;
   image.alt = "";
   image.draggable = false;
+  image.decoding = "async";
   image.style.cssText = "width:100%;height:100%;object-fit:cover;display:block";
   el.appendChild(image);
   document.body.appendChild(el);
@@ -359,7 +353,7 @@ export function startPlaylistOutro(playlistId: string): void {
     animating = true;
     const elapsed = performance.now() - startedAt;
     const delay = Math.max(0, flightDelay - elapsed);
-    const duration = 720;
+    const duration = flightDuration;
     const sx = from.width / dest.w;
     const sy = from.height / dest.h;
     const startTransform = `translate3d(${from.left - dest.x}px, ${from.top - dest.y}px, 0) scale(${sx}, ${sy})`;
@@ -372,35 +366,9 @@ export function startPlaylistOutro(playlistId: string): void {
         { transform: startTransform, borderRadius: `${startRadius}px` },
         { transform: "translate3d(0, 0, 0) scale(1, 1)", borderRadius: `${destRadius}px` },
       ],
-      { ...timing, easing: "cubic-bezier(0.7, 0, 0.84, 0)" },
+      { ...timing, easing: "cubic-bezier(0.4, 0, 0.2, 1)" },
     );
-    const motion = el.animate(
-      [
-        { filter: "blur(0px) saturate(1) brightness(1)", offset: 0 },
-        { filter: "blur(3px) saturate(1.04) brightness(1.02)", offset: 0.3 },
-        { filter: "blur(10px) saturate(1.09) brightness(1.06)", offset: 0.66 },
-        { filter: "blur(0.4px) saturate(1.02) brightness(1.03)", offset: 1 },
-      ],
-      { ...timing, easing: "cubic-bezier(0.7, 0, 0.75, 0.2)" },
-    );
-    const glow = el.animate(
-      [
-        {
-          boxShadow: "0 26px 54px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(255, 255, 255, 0.06)",
-          offset: 0,
-        },
-        {
-          boxShadow: "0 44px 110px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.11)",
-          offset: 0.55,
-        },
-        {
-          boxShadow: "0 12px 26px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.06)",
-          offset: 1,
-        },
-      ],
-      { ...timing, easing: "ease-in" },
-    );
-    state.anims.push(move, motion, glow);
+    state.anims.push(move);
 
     let done = false;
     let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
@@ -410,8 +378,8 @@ export function startPlaylistOutro(playlistId: string): void {
       if (fallbackTimer !== undefined) clearTimeout(fallbackTimer);
       el.remove();
     };
-    Promise.all([move.finished, motion.finished]).then(finish).catch(finish);
-    fallbackTimer = setTimeout(finish, delay + duration + 480);
+    move.finished.then(finish).catch(finish);
+    fallbackTimer = setTimeout(finish, delay + duration + 240);
     state.timers.push(fallbackTimer);
   };
 
@@ -427,7 +395,7 @@ export function startPlaylistOutro(playlistId: string): void {
     const elapsed = performance.now() - startedAt;
     const tile = findPlaylistTile(id);
     if (!tile) {
-      if (elapsed > 700) {
+      if (elapsed > 220) {
         fallback();
         return;
       }
@@ -450,7 +418,7 @@ export function startPlaylistOutro(playlistId: string): void {
         lastRectKey = key;
         stableFrames = 0;
       }
-      const ready = elapsed >= flightDelay && (stableFrames >= 2 || elapsed >= flightDelay + 180);
+      const ready = elapsed >= flightDelay && (stableFrames >= 1 || elapsed >= flightDelay + 80);
       if (ready) {
         animateTo(
           { x: dest.left, y: dest.top, w: dest.width, h: dest.height },
@@ -459,7 +427,7 @@ export function startPlaylistOutro(playlistId: string): void {
         return;
       }
     }
-    if (elapsed > Math.max(900, flightDelay + 220)) {
+    if (elapsed > Math.max(340, flightDelay + 120)) {
       fallback();
       return;
     }

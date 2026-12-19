@@ -380,6 +380,11 @@
     pointer-events: none !important;
   }
 
+  :global(.pl-outro-clone .icon-round) {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+
   :global(.dot-display) {
     font-family: "DivineDot", sans-serif;
     letter-spacing: 0.4px;

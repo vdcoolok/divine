@@ -138,8 +138,7 @@ class MainActivity : TauriActivity() {
         @JavascriptInterface
         fun openInstallPermissionSettings() {
           runOnUiThread {
-            pendingInstallPermission = true
-            openInstallPermissionSettings()
+            this@MainActivity.openInstallPermissionSettings()
           }
         }
 
@@ -150,8 +149,7 @@ class MainActivity : TauriActivity() {
         fun installApk(path: String): Boolean {
           if (!canInstallPackages()) {
             runOnUiThread {
-              pendingInstallPermission = true
-              openInstallPermissionSettings()
+              this@MainActivity.openInstallPermissionSettings()
             }
             return false
           }
