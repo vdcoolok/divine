@@ -101,7 +101,7 @@ Supported targets build in parallel, with per-target logs in `.build-logs/` and 
 
 To keep local builds quick, `./build.sh` skips the frontend build and each target when their inputs are unchanged, reuses the Cargo and Bun caches, uses lld for Linux linking, and compiles with thin LTO and 16 codegen units by default. Pass `--force` to disregard cached stamps or `--full-opt` to use the slower full-LTO release profile.
 
-Target support depends on the host: Linux builds on Linux, Windows builds on Windows, macOS builds on macOS, Android builds on Linux or macOS, and iOS builds on macOS with Xcode. iOS produces an unsigned IPA that AltStore, Sideloadly, or your own Apple ID signing can install.
+Target support depends on the host: Linux and Android build on Linux, Windows builds on Windows or cross-compiles on Linux, macOS builds on macOS, and iOS builds on macOS with Xcode. Cross-compiling Windows on Linux uses `cargo-xwin` and NSIS under Wine; `./build.sh` installs `cargo-xwin` if missing and downloads the NSIS 3.13 toolchain into `.build-logs/windows-nsis/`. iOS produces an unsigned IPA that AltStore, Sideloadly, or your own Apple ID signing can install.
 
 For a single manual build, compile the frontend and Rust binary directly:
 

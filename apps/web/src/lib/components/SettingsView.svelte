@@ -926,7 +926,9 @@
 
     <aside class="rail-hero" aria-label="Divine overview">
       <div class="hero-top">
-        <span class="hero-mark" aria-hidden="true"><Icon name="music" size={22} /></span>
+        <span class="hero-mark" aria-hidden="true">
+          <img class="hero-mascot" src="/cherub.png" alt="" draggable="false" />
+        </span>
         <div class="hero-title">
           <span class="hero-name">Divine</span>
           <span class="hero-version">v{appVersion}</span>
@@ -2457,15 +2459,23 @@
     }
 
     .hero-mark {
-      width: 44px;
-      height: 44px;
-      flex: 0 0 44px;
+      width: 68px;
+      height: 68px;
+      flex: 0 0 68px;
       display: grid;
       place-items: center;
-      border-radius: 14px;
-      background: var(--accent-red, #ff453a);
-      color: #ffffff;
-      box-shadow: var(--shadow-knob);
+      border-radius: 18px;
+      background: radial-gradient(circle at 50% 58%, rgba(255, 69, 58, 0.18), transparent 72%);
+    }
+
+    .hero-mascot {
+      width: 100%;
+      height: 100%;
+      display: block;
+      object-fit: contain;
+      filter: drop-shadow(0 5px 12px rgba(255, 69, 58, 0.3));
+      user-select: none;
+      -webkit-user-drag: none;
     }
 
     .hero-title {

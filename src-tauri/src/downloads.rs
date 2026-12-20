@@ -12,13 +12,13 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, State};
 
 pub const DOWNLOAD_EVENT_CHANGED: &str = "downloads-changed";
 pub const DOWNLOAD_EVENT_PROGRESS: &str = "download-progress";
-const MAX_CONCURRENT_DOWNLOADS: usize = 2;
+const MAX_CONCURRENT_DOWNLOADS: usize = 8;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(160);
 const FALLBACK_UA: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
 
@@ -27,6 +27,7 @@ const FALLBACK_UA: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 9) AppleWebKit/
 pub enum DownloadStatus {
     Queued,
     Downloading,
+    Paused,
     Completed,
     Failed,
     Cancelled,
@@ -67,6 +68,10 @@ pub struct ResolvedDownload {
 
 struct DownloadControl {
     cancelled: AtomicBool,
+    paused: AtomicBool,
+    started: AtomicBool,
+    gate: Mutex<()>,
+    wake: Condvar,
     generation: u64,
 }
 
@@ -74,20 +79,67 @@ impl DownloadControl {
     fn new(generation: u64) -> Self {
         Self {
             cancelled: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+            started: AtomicBool::new(false),
+            gate: Mutex::new(()),
+            wake: Condvar::new(),
             generation,
         }
     }
 
     fn cancel(&self) {
+        let _guard = self.gate.lock().unwrap_or_else(|e| e.into_inner());
         self.cancelled.store(true, Ordering::SeqCst);
+        self.wake.notify_all();
+    }
+
+    fn pause(&self) {
+        let _guard = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        self.paused.store(true, Ordering::SeqCst);
+    }
+
+    fn resume(&self) {
+        let _guard = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        self.paused.store(false, Ordering::SeqCst);
+        self.wake.notify_all();
     }
 
     fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::SeqCst)
     }
+
+    fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
+    }
+
+    fn mark_started(&self) {
+        self.started.store(true, Ordering::SeqCst);
+    }
+
+    fn is_started(&self) -> bool {
+        self.started.load(Ordering::SeqCst)
+    }
+
+    /// Blocks while paused. Returns false when the job was cancelled.
+    fn wait_while_paused(&self) -> bool {
+        if !self.paused.load(Ordering::SeqCst) {
+            return !self.is_cancelled();
+        }
+        let mut guard = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        while self.paused.load(Ordering::SeqCst) && !self.is_cancelled() {
+            guard = self.wake.wait(guard).unwrap_or_else(|e| e.into_inner());
+        }
+        !self.is_cancelled()
+    }
 }
 
-type ResolveFn = Box<dyn FnOnce() -> Result<ResolvedDownload, String> + Send>;
+pub type ResolveFn = Box<dyn FnOnce() -> Result<ResolvedDownload, String> + Send>;
+
+pub struct PendingDownload {
+    pub track: Track,
+    pub quality: String,
+    pub resolve: ResolveFn,
+}
 
 struct DownloadJob {
     track_id: String,
@@ -102,6 +154,7 @@ struct Inner {
     order: Vec<String>,
     controls: HashMap<String, Arc<DownloadControl>>,
     jobs: VecDeque<DownloadJob>,
+    paused_jobs: HashMap<String, DownloadJob>,
     workers: usize,
     next_generation: u64,
 }
@@ -138,7 +191,9 @@ impl DownloadManager {
                             order.push(entry.track_id.clone());
                             entries.insert(entry.track_id.clone(), entry);
                         }
-                        DownloadStatus::Queued | DownloadStatus::Downloading => {
+                        DownloadStatus::Queued
+                        | DownloadStatus::Downloading
+                        | DownloadStatus::Paused => {
                             entry.status = DownloadStatus::Failed;
                             entry.error = Some("Interrupted when Divine closed".to_string());
                             order.push(entry.track_id.clone());
@@ -165,6 +220,7 @@ impl DownloadManager {
                 order,
                 controls: HashMap::new(),
                 jobs: VecDeque::new(),
+                paused_jobs: HashMap::new(),
                 workers: 0,
                 next_generation: 0,
             })),
@@ -210,6 +266,95 @@ impl DownloadManager {
         (count, bytes)
     }
 
+    pub fn enqueue_batch(&self, app: &AppHandle, items: Vec<PendingDownload>) -> Vec<String> {
+        let mut accepted = Vec::new();
+        let mut spawn_count = 0usize;
+        {
+            let mut inner = self.lock();
+            let mut new_jobs = 0usize;
+            for item in items {
+                let PendingDownload {
+                    track,
+                    quality,
+                    resolve,
+                } = item;
+                let track_id = track.id.trim().to_string();
+                if track_id.is_empty() {
+                    continue;
+                }
+                if let Some(existing) = inner.entries.get(&track_id) {
+                    if matches!(
+                        existing.status,
+                        DownloadStatus::Queued
+                            | DownloadStatus::Downloading
+                            | DownloadStatus::Paused
+                            | DownloadStatus::Completed
+                    ) {
+                        continue;
+                    }
+                }
+                if let Some(old) = inner.controls.remove(&track_id) {
+                    old.cancel();
+                }
+                inner.jobs.retain(|job| job.track_id != track_id);
+                inner.paused_jobs.remove(&track_id);
+                inner.next_generation = inner.next_generation.saturating_add(1);
+                let generation = inner.next_generation;
+                let control = Arc::new(DownloadControl::new(generation));
+                let entry = DownloadEntry {
+                    track_id: track_id.clone(),
+                    title: track.title.clone(),
+                    artist: track.artist.clone(),
+                    album: track.album.clone(),
+                    duration_ms: track.duration_ms,
+                    thumbnail: track.thumbnail.clone(),
+                    source: track.source.clone(),
+                    quality: quality.clone(),
+                    file_name: String::new(),
+                    downloaded: 0,
+                    total: 0,
+                    status: DownloadStatus::Queued,
+                    error: None,
+                    created_at: SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0),
+                };
+                if !inner.entries.contains_key(&track_id) {
+                    inner.order.push(track_id.clone());
+                }
+                inner.entries.insert(track_id.clone(), entry);
+                inner.controls.insert(track_id.clone(), control.clone());
+                inner.jobs.push_back(DownloadJob {
+                    track_id: track_id.clone(),
+                    track,
+                    quality,
+                    control,
+                    resolve,
+                });
+                accepted.push(track_id);
+                new_jobs += 1;
+            }
+            let paused_inflight = inner
+                .controls
+                .values()
+                .filter(|control| control.is_paused() && control.is_started())
+                .count();
+            let active_workers = inner.workers.saturating_sub(paused_inflight);
+            let capacity = MAX_CONCURRENT_DOWNLOADS.saturating_sub(active_workers);
+            spawn_count = capacity.min(new_jobs);
+            inner.workers = inner.workers.saturating_add(spawn_count);
+        }
+        if !accepted.is_empty() {
+            self.persist();
+            self.emit_changed(app);
+            for _ in 0..spawn_count {
+                self.spawn_worker(app.clone());
+            }
+        }
+        accepted
+    }
+
     pub fn enqueue<F>(
         &self,
         app: &AppHandle,
@@ -220,73 +365,12 @@ impl DownloadManager {
     where
         F: FnOnce() -> Result<ResolvedDownload, String> + Send + 'static,
     {
-        let track_id = track.id.trim().to_string();
-        if track_id.is_empty() {
-            return false;
-        }
-
-        let spawn_worker;
-        {
-            let mut inner = self.lock();
-            if let Some(existing) = inner.entries.get(&track_id) {
-                if matches!(
-                    existing.status,
-                    DownloadStatus::Queued
-                        | DownloadStatus::Downloading
-                        | DownloadStatus::Completed
-                ) {
-                    return false;
-                }
-            }
-            if let Some(old) = inner.controls.remove(&track_id) {
-                old.cancel();
-            }
-            inner.next_generation = inner.next_generation.saturating_add(1);
-            let generation = inner.next_generation;
-            let control = Arc::new(DownloadControl::new(generation));
-            let entry = DownloadEntry {
-                track_id: track_id.clone(),
-                title: track.title.clone(),
-                artist: track.artist.clone(),
-                album: track.album.clone(),
-                duration_ms: track.duration_ms,
-                thumbnail: track.thumbnail.clone(),
-                source: track.source.clone(),
-                quality: quality.to_string(),
-                file_name: String::new(),
-                downloaded: 0,
-                total: 0,
-                status: DownloadStatus::Queued,
-                error: None,
-                created_at: SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|d| d.as_millis() as u64)
-                    .unwrap_or(0),
-            };
-            if !inner.entries.contains_key(&track_id) {
-                inner.order.push(track_id.clone());
-            }
-            inner.entries.insert(track_id.clone(), entry);
-            inner.controls.insert(track_id.clone(), control.clone());
-            inner.jobs.push_back(DownloadJob {
-                track_id,
-                track: track.clone(),
-                quality: quality.to_string(),
-                control,
-                resolve: Box::new(resolve),
-            });
-            spawn_worker = inner.workers < MAX_CONCURRENT_DOWNLOADS;
-            if spawn_worker {
-                inner.workers += 1;
-            }
-        }
-
-        self.persist();
-        self.emit_changed(app);
-        if spawn_worker {
-            self.spawn_worker(app.clone());
-        }
-        true
+        let item = PendingDownload {
+            track: track.clone(),
+            quality: quality.to_string(),
+            resolve: Box::new(resolve),
+        };
+        !self.enqueue_batch(app, vec![item]).is_empty()
     }
 
     fn spawn_worker(&self, app: AppHandle) {
@@ -299,19 +383,12 @@ impl DownloadManager {
             let mut inner = self.lock();
             inner.workers = inner.workers.saturating_sub(1);
             if inner.workers == 0 {
-                let jobs: Vec<DownloadJob> = inner.jobs.drain(..).collect();
+                let mut jobs: Vec<DownloadJob> = inner.jobs.drain(..).collect();
+                jobs.extend(inner.paused_jobs.drain().map(|(_, job)| job));
                 drop(inner);
                 for job in jobs {
                     let message = "could not start download worker".to_string();
-                    let control = job.control.clone();
-                    let track_id = job.track_id;
-                    let _ = &control;
-                    self.finish_failed(
-                        &app,
-                        &track_id,
-                        &job.control,
-                        message,
-                    );
+                    self.finish_failed(&app, &job.track_id, &job.control, message);
                 }
                 self.persist();
                 self.emit_changed(&app);
@@ -338,9 +415,67 @@ impl DownloadManager {
                 control,
                 resolve,
             } = job;
-            if !self.job_is_current_queued(&track_id, &control) {
+            let prepared = {
+                let mut inner = self.lock();
+                if !Self::is_current(&inner, &track_id, &control) {
+                    None
+                } else if control.is_cancelled() {
+                    inner.controls.remove(&track_id);
+                    None
+                } else if control.is_paused() {
+                    inner.paused_jobs.insert(
+                        track_id.clone(),
+                        DownloadJob {
+                            track_id: track_id.clone(),
+                            track,
+                            quality,
+                            control,
+                            resolve,
+                        },
+                    );
+                    None
+                } else {
+                    let status = inner.entries.get(&track_id).map(|entry| entry.status.clone());
+                    match status {
+                        Some(DownloadStatus::Queued) => {
+                            let payload = {
+                                let entry = inner.entries.get_mut(&track_id).expect("queued entry");
+                                entry.status = DownloadStatus::Downloading;
+                                entry.error = None;
+                                entry.downloaded = 0;
+                                entry.total = 0;
+                                DownloadProgress {
+                                    track_id: entry.track_id.clone(),
+                                    status: entry.status.clone(),
+                                    downloaded: 0,
+                                    total: 0,
+                                    error: None,
+                                }
+                            };
+                            control.mark_started();
+                            Some((track, quality, control, resolve, payload))
+                        }
+                        Some(DownloadStatus::Paused) => {
+                            inner.paused_jobs.insert(
+                                track_id.clone(),
+                                DownloadJob {
+                                    track_id: track_id.clone(),
+                                    track,
+                                    quality,
+                                    control,
+                                    resolve,
+                                },
+                            );
+                            None
+                        }
+                        _ => None,
+                    }
+                }
+            };
+            let Some((track, quality, control, resolve, payload)) = prepared else {
                 continue;
-            }
+            };
+            let _ = app.emit(DOWNLOAD_EVENT_PROGRESS, payload);
             let outcome = self.download_inner(&app, &track, &quality, &control, resolve);
             match outcome {
                 WorkerOutcome::Completed => {}
@@ -363,22 +498,178 @@ impl DownloadManager {
             if let Some(entry) = inner.entries.get_mut(track_id) {
                 if matches!(
                     entry.status,
-                    DownloadStatus::Queued | DownloadStatus::Downloading
+                    DownloadStatus::Queued
+                        | DownloadStatus::Downloading
+                        | DownloadStatus::Paused
                 ) {
                     entry.status = DownloadStatus::Cancelled;
                     entry.error = None;
+                    entry.downloaded = 0;
                     changed = true;
                 }
             }
-            if let Some(control) = inner.controls.get(track_id) {
+            if let Some(control) = inner.controls.remove(track_id) {
                 control.cancel();
             }
+            inner.jobs.retain(|job| job.track_id != track_id);
+            inner.paused_jobs.remove(track_id);
         }
         if changed {
             self.persist();
             self.emit_changed(app);
         }
         changed
+    }
+
+    pub fn pause(&self, app: &AppHandle, track_id: &str) -> bool {
+        self.pause_many(app, Some(&[track_id.to_string()])) > 0
+    }
+
+    pub fn pause_many(&self, app: &AppHandle, track_ids: Option<&[String]>) -> usize {
+        let changed = {
+            let mut inner = self.lock();
+            let ids: Vec<String> = match track_ids {
+                Some(ids) => ids.to_vec(),
+                None => inner.controls.keys().cloned().collect(),
+            };
+            let mut changed = 0usize;
+            let mut moved_jobs: Vec<DownloadJob> = Vec::new();
+            for id in ids {
+                let Some(control) = inner.controls.get(&id).cloned() else {
+                    continue;
+                };
+                let Some(status) = inner.entries.get(&id).map(|entry| entry.status.clone()) else {
+                    continue;
+                };
+                if !matches!(status, DownloadStatus::Queued | DownloadStatus::Downloading) {
+                    continue;
+                }
+                control.pause();
+                if let Some(entry) = inner.entries.get_mut(&id) {
+                    entry.status = DownloadStatus::Paused;
+                    entry.error = None;
+                }
+                changed += 1;
+                if status == DownloadStatus::Queued {
+                    if let Some(pos) = inner.jobs.iter().position(|job| job.track_id == id) {
+                        if let Some(job) = inner.jobs.remove(pos) {
+                            moved_jobs.push(job);
+                        }
+                    }
+                }
+            }
+            for job in moved_jobs {
+                inner.paused_jobs.insert(job.track_id.clone(), job);
+            }
+            changed
+        };
+        if changed > 0 {
+            self.persist();
+            self.emit_changed(app);
+        }
+        changed
+    }
+
+    pub fn resume(&self, app: &AppHandle, track_id: &str) -> bool {
+        self.resume_many(app, Some(&[track_id.to_string()])) > 0
+    }
+
+    pub fn resume_many(&self, app: &AppHandle, track_ids: Option<&[String]>) -> usize {
+        let mut spawn_count = 0usize;
+        let changed = {
+            let mut inner = self.lock();
+            let ids: Vec<String> = match track_ids {
+                Some(ids) => ids.to_vec(),
+                None => inner
+                    .entries
+                    .iter()
+                    .filter(|(_, entry)| entry.status == DownloadStatus::Paused)
+                    .map(|(id, _)| id.clone())
+                    .collect(),
+            };
+            let mut changed = 0usize;
+            let mut queued_resumed = 0usize;
+            for id in ids {
+                let Some(control) = inner.controls.get(&id).cloned() else {
+                    continue;
+                };
+                let Some(status) = inner.entries.get(&id).map(|entry| entry.status.clone()) else {
+                    continue;
+                };
+                if status != DownloadStatus::Paused {
+                    continue;
+                }
+                control.resume();
+                let started = control.is_started();
+                if let Some(entry) = inner.entries.get_mut(&id) {
+                    entry.status = if started {
+                        DownloadStatus::Downloading
+                    } else {
+                        DownloadStatus::Queued
+                    };
+                    entry.error = None;
+                }
+                if !started {
+                    if let Some(job) = inner.paused_jobs.remove(&id) {
+                        inner.jobs.push_back(job);
+                        queued_resumed += 1;
+                    }
+                }
+                changed += 1;
+            }
+            if queued_resumed > 0 {
+                let paused_inflight = inner
+                    .controls
+                    .values()
+                    .filter(|control| control.is_paused() && control.is_started())
+                    .count();
+                let active_workers = inner.workers.saturating_sub(paused_inflight);
+                let capacity = MAX_CONCURRENT_DOWNLOADS.saturating_sub(active_workers);
+                spawn_count = capacity.min(queued_resumed);
+                inner.workers = inner.workers.saturating_add(spawn_count);
+            }
+            changed
+        };
+        if changed > 0 {
+            self.persist();
+            self.emit_changed(app);
+            for _ in 0..spawn_count {
+                self.spawn_worker(app.clone());
+            }
+        }
+        changed
+    }
+
+    pub fn stop_all(&self, app: &AppHandle) -> usize {
+        let count = {
+            let mut inner = self.lock();
+            let controls: Vec<Arc<DownloadControl>> = inner.controls.drain().map(|(_, c)| c).collect();
+            for control in &controls {
+                control.cancel();
+            }
+            inner.jobs.clear();
+            inner.paused_jobs.clear();
+            let mut count = 0usize;
+            for entry in inner.entries.values_mut() {
+                if matches!(
+                    entry.status,
+                    DownloadStatus::Queued
+                        | DownloadStatus::Downloading
+                        | DownloadStatus::Paused
+                ) {
+                    entry.status = DownloadStatus::Cancelled;
+                    entry.error = None;
+                    entry.downloaded = 0;
+                    count += 1;
+                }
+            }
+            count
+        };
+        if count > 0 {
+            self.persist();
+            self.emit_changed(app);
+        }
+        count
     }
 
     pub fn remove(&self, app: &AppHandle, track_id: &str) -> bool {
@@ -411,6 +702,7 @@ impl DownloadManager {
             }
             inner.controls.clear();
             inner.jobs.clear();
+            inner.paused_jobs.clear();
             inner.order.clear();
             inner.entries.drain().map(|(_, entry)| entry).collect()
         };
@@ -437,10 +729,10 @@ impl DownloadManager {
         F: FnOnce() -> Result<ResolvedDownload, String>,
     {
         let track_id = track.id.trim().to_string();
-        if control.is_cancelled() || !self.worker_is_active(&track_id, control) {
-            return WorkerOutcome::Cancelled;
-        }
-        if !self.mark_downloading(app, &track_id, control) {
+        if !control.wait_while_paused()
+            || control.is_cancelled()
+            || !self.worker_is_active(&track_id, control)
+        {
             return WorkerOutcome::Cancelled;
         }
 
@@ -454,7 +746,10 @@ impl DownloadManager {
                 };
             }
         };
-        if control.is_cancelled() || !self.worker_is_active(&track_id, control) {
+        if !control.wait_while_paused()
+            || control.is_cancelled()
+            || !self.worker_is_active(&track_id, control)
+        {
             return WorkerOutcome::Cancelled;
         }
 
@@ -509,7 +804,10 @@ impl DownloadManager {
         let mut buffer = vec![0u8; 64 * 1024];
         let mut last_emit = Instant::now() - PROGRESS_INTERVAL;
         loop {
-            if control.is_cancelled() || !self.worker_is_active(&track_id, control) {
+            if !control.wait_while_paused()
+                || control.is_cancelled()
+                || !self.worker_is_active(&track_id, control)
+            {
                 drop(file);
                 let _ = fs::remove_file(&temp_path);
                 return WorkerOutcome::Cancelled;
@@ -590,39 +888,12 @@ impl DownloadManager {
                 .map(|entry| {
                     matches!(
                         entry.status,
-                        DownloadStatus::Queued | DownloadStatus::Downloading
+                        DownloadStatus::Queued
+                            | DownloadStatus::Downloading
+                            | DownloadStatus::Paused
                     )
                 })
                 .unwrap_or(false)
-    }
-
-    fn mark_downloading(
-        &self,
-        app: &AppHandle,
-        track_id: &str,
-        control: &Arc<DownloadControl>,
-    ) -> bool {
-        if control.is_cancelled() {
-            return false;
-        }
-        let mut inner = self.lock();
-        if !Self::is_current(&inner, track_id, control) {
-            return false;
-        }
-        let Some(entry) = inner.entries.get_mut(track_id) else {
-            return false;
-        };
-        if entry.status != DownloadStatus::Queued {
-            return false;
-        }
-        entry.status = DownloadStatus::Downloading;
-        entry.error = None;
-        entry.downloaded = 0;
-        entry.total = 0;
-        drop(inner);
-        self.persist();
-        self.emit_changed(app);
-        true
     }
 
     fn update_progress(
@@ -668,31 +939,42 @@ impl DownloadManager {
         bytes: u64,
         total: u64,
     ) -> bool {
-        let mut changed = false;
-        {
+        let payload = {
             let mut inner = self.lock();
+            let mut payload = None;
             if Self::is_current(&inner, track_id, control) {
                 if let Some(entry) = inner.entries.get_mut(track_id) {
                     if matches!(
                         entry.status,
-                        DownloadStatus::Queued | DownloadStatus::Downloading
+                        DownloadStatus::Queued
+                            | DownloadStatus::Downloading
+                            | DownloadStatus::Paused
                     ) {
                         entry.status = DownloadStatus::Completed;
                         entry.file_name = file_name.to_string();
                         entry.downloaded = bytes;
                         entry.total = total.max(bytes);
                         entry.error = None;
-                        changed = true;
+                        payload = Some(DownloadProgress {
+                            track_id: entry.track_id.clone(),
+                            status: entry.status.clone(),
+                            downloaded: entry.downloaded,
+                            total: entry.total,
+                            error: entry.error.clone(),
+                        });
                     }
                 }
                 inner.controls.remove(track_id);
             }
-        }
-        if changed {
-            self.persist();
-            self.emit_changed(app);
-        }
-        changed
+            payload
+        };
+        let Some(payload) = payload else {
+            return false;
+        };
+        self.persist();
+        let _ = app.emit(DOWNLOAD_EVENT_PROGRESS, payload);
+        self.emit_changed(app);
+        true
     }
 
     fn finish_failed(
@@ -702,23 +984,31 @@ impl DownloadManager {
         control: &Arc<DownloadControl>,
         error: String,
     ) {
-        let mut changed = false;
-        {
+        let payload = {
             let mut inner = self.lock();
+            let mut payload = None;
             if Self::is_current(&inner, track_id, control) {
                 if let Some(entry) = inner.entries.get_mut(track_id) {
                     if entry.status != DownloadStatus::Cancelled {
                         entry.status = DownloadStatus::Failed;
                         entry.error = Some(error);
                         entry.downloaded = 0;
-                        changed = true;
+                        payload = Some(DownloadProgress {
+                            track_id: entry.track_id.clone(),
+                            status: entry.status.clone(),
+                            downloaded: entry.downloaded,
+                            total: entry.total,
+                            error: entry.error.clone(),
+                        });
                     }
                 }
                 inner.controls.remove(track_id);
             }
-        }
-        if changed {
+            payload
+        };
+        if let Some(payload) = payload {
             self.persist();
+            let _ = app.emit(DOWNLOAD_EVENT_PROGRESS, payload);
             self.emit_changed(app);
         }
     }
@@ -729,25 +1019,35 @@ impl DownloadManager {
         track_id: &str,
         control: &Arc<DownloadControl>,
     ) {
-        let mut changed = false;
-        {
+        let payload = {
             let mut inner = self.lock();
+            let mut payload = None;
             if Self::is_current(&inner, track_id, control) {
                 if let Some(entry) = inner.entries.get_mut(track_id) {
                     if matches!(
                         entry.status,
-                        DownloadStatus::Queued | DownloadStatus::Downloading
+                        DownloadStatus::Queued
+                            | DownloadStatus::Downloading
+                            | DownloadStatus::Paused
                     ) {
                         entry.status = DownloadStatus::Cancelled;
                         entry.error = None;
-                        changed = true;
+                        payload = Some(DownloadProgress {
+                            track_id: entry.track_id.clone(),
+                            status: entry.status.clone(),
+                            downloaded: entry.downloaded,
+                            total: entry.total,
+                            error: entry.error.clone(),
+                        });
                     }
                 }
                 inner.controls.remove(track_id);
             }
-        }
-        if changed {
+            payload
+        };
+        if let Some(payload) = payload {
             self.persist();
+            let _ = app.emit(DOWNLOAD_EVENT_PROGRESS, payload);
             self.emit_changed(app);
         }
     }
@@ -876,7 +1176,7 @@ pub fn queue_downloads(
         .quality
         .filter(|q| !q.trim().is_empty())
         .unwrap_or_else(|| "High (320kbps)".to_string());
-    let mut queued = Vec::new();
+    let mut pending = Vec::new();
     for item in payload.tracks {
         if item.track_id.trim().is_empty() {
             continue;
@@ -900,7 +1200,7 @@ pub fn queue_downloads(
         let resolve_db = db.clone();
         let resolve_auth = auth.clone();
         let resolve_quality = quality.clone();
-        let accepted = manager.enqueue(&app, &track, &quality, move || {
+        let resolve = Box::new(move || {
             let (url, user_agent, referer) = resolve_track_stream_with_quality(
                 &resolve_track.source,
                 &resolve_track,
@@ -914,11 +1214,55 @@ pub fn queue_downloads(
                 referer,
             })
         });
-        if accepted {
-            queued.push(track.id);
-        }
+        pending.push(PendingDownload {
+            track,
+            quality: quality.clone(),
+            resolve,
+        });
     }
-    Ok(queued)
+    Ok(manager.enqueue_batch(&app, pending))
+}
+
+#[tauri::command]
+pub fn pause_download(
+    app: AppHandle,
+    downloads: State<'_, DownloadManager>,
+    track_id: String,
+) -> bool {
+    downloads.pause(&app, &track_id)
+}
+
+#[tauri::command]
+pub fn resume_download(
+    app: AppHandle,
+    downloads: State<'_, DownloadManager>,
+    track_id: String,
+) -> bool {
+    downloads.resume(&app, &track_id)
+}
+
+#[tauri::command]
+pub fn pause_all_downloads(
+    app: AppHandle,
+    downloads: State<'_, DownloadManager>,
+) -> usize {
+    downloads.pause_many(&app, None)
+}
+
+#[tauri::command]
+pub fn resume_all_downloads(
+    app: AppHandle,
+    downloads: State<'_, DownloadManager>,
+) -> usize {
+    downloads.resume_many(&app, None)
+}
+
+#[tauri::command]
+pub fn stop_all_downloads(
+    app: AppHandle,
+    downloads: State<'_, DownloadManager>,
+) -> usize {
+    downloads.stop_all(&app)
 }
 
 #[tauri::command]

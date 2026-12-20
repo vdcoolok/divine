@@ -5,6 +5,11 @@
 import {
   cancelDownload,
   clearDownloads,
+  pauseDownload,
+  resumeDownload,
+  pauseAllDownloads,
+  resumeAllDownloads,
+  stopAllDownloads,
   getDownloads,
   onDownloadProgress,
   onDownloadsChanged,
@@ -34,10 +39,12 @@ export const downloadState = $state<{
 });
 
 let initPromise: Promise<void> | null = null;
+const entryIndex = new Map<string, DownloadEntry>();
 
 export function entryFor(trackId: string): DownloadEntry | undefined {
   if (!trackId) return undefined;
-  return downloadState.entries.find((entry) => entry.track_id === trackId);
+  void downloadState.entries;
+  return entryIndex.get(trackId);
 }
 
 export function progressFor(trackId: string): DownloadProgress | undefined {
@@ -55,6 +62,10 @@ export function isTrackDownloading(trackId: string): boolean {
   return status === "queued" || status === "downloading";
 }
 
+export function isTrackPaused(trackId: string): boolean {
+  return entryFor(trackId)?.status === "paused";
+}
+
 export function downloadedIds(): string[] {
   return downloadState.entries
     .filter((entry) => entry.status === "completed")
@@ -65,6 +76,10 @@ export function activeDownloadCount(): number {
   return downloadState.entries.filter(
     (entry) => entry.status === "queued" || entry.status === "downloading",
   ).length;
+}
+
+export function pausedDownloadCount(): number {
+  return downloadState.entries.filter((entry) => entry.status === "paused").length;
 }
 
 export function offlineBytes(): number {
@@ -84,14 +99,18 @@ export function displayProgress(entry: DownloadEntry | undefined, progress: Down
 
 function mergeEntries(entries: DownloadEntry[]): void {
   const next = Array.isArray(entries) ? entries : [];
-  const known = new Set(next.map((entry) => entry.track_id));
+  const nextIndex = new Map<string, DownloadEntry>();
+  for (const entry of next) nextIndex.set(entry.track_id, entry);
   downloadState.entries = next;
+  entryIndex.clear();
+  for (const entry of downloadState.entries) entryIndex.set(entry.track_id, entry);
   const pruned: Record<string, DownloadProgress> = {};
   for (const [id, progress] of Object.entries(downloadState.progress)) {
-    if (!known.has(id)) continue;
-    const entry = next.find((item) => item.track_id === id);
-    if (entry && entry.status === "completed" && progress.status !== "completed") continue;
-    if (entry && entry.status === "failed" && progress.status !== "failed") continue;
+    const entry = nextIndex.get(id);
+    if (!entry) continue;
+    if (entry.status === "completed" && progress.status !== "completed") continue;
+    if (entry.status === "failed" && progress.status !== "failed") continue;
+    if (entry.status === "paused" && progress.status !== "paused") continue;
     pruned[id] = progress;
   }
   downloadState.progress = pruned;
@@ -108,23 +127,13 @@ function applyProgress(progress: DownloadProgress): void {
   ) {
     return;
   }
-  downloadState.progress = {
-    ...downloadState.progress,
-    [progress.track_id]: progress,
-  };
-  const idx = downloadState.entries.findIndex((entry) => entry.track_id === progress.track_id);
-  if (idx >= 0) {
-    const entry = downloadState.entries[idx];
-    const nextEntry: DownloadEntry = {
-      ...entry,
-      status: progress.status,
-      downloaded: progress.downloaded,
-      total: progress.total || entry.total,
-      error: progress.error,
-    };
-    const copy = downloadState.entries.slice();
-    copy[idx] = nextEntry;
-    downloadState.entries = copy;
+  downloadState.progress[progress.track_id] = progress;
+  const entry = entryIndex.get(progress.track_id);
+  if (entry) {
+    entry.status = progress.status;
+    entry.downloaded = progress.downloaded;
+    if (progress.total > 0) entry.total = progress.total;
+    entry.error = progress.error;
   }
 }
 
@@ -165,22 +174,6 @@ export async function queueTracks(tracks: (Partial<DivineTrack> & { id?: string 
   if (eligible.length === 0) return [];
   const useQuality = quality || settingsStore.value?.download_quality || "High (320kbps)";
   const queued = await queueDownloads(eligible, useQuality);
-  // Optimistic queued entries keep the manager responsive before the
-  // downloads-changed event arrives.
-  const now = Date.now();
-  for (const track of eligible) {
-    const id = String(track.id);
-    if (!queued.includes(id)) continue;
-    const existing = entryFor(id);
-    if (existing && existing.status !== "cancelled" && existing.status !== "failed") continue;
-    applyProgress({
-      track_id: id,
-      status: "queued",
-      downloaded: 0,
-      total: existing?.total ?? 0,
-      error: null,
-    });
-  }
   if (queued.length > 0) {
     await refreshDownloads().catch(() => {});
   }
@@ -197,6 +190,34 @@ export async function cancelTrackDownload(trackId: string): Promise<void> {
     error: null,
   });
   await refreshDownloads().catch(() => {});
+}
+
+export async function pauseTrackDownload(trackId: string): Promise<void> {
+  await pauseDownload(trackId);
+  await refreshDownloads().catch(() => {});
+}
+
+export async function resumeTrackDownload(trackId: string): Promise<void> {
+  await resumeDownload(trackId);
+  await refreshDownloads().catch(() => {});
+}
+
+export async function pauseAllTrackDownloads(): Promise<number> {
+  const count = await pauseAllDownloads();
+  await refreshDownloads().catch(() => {});
+  return count;
+}
+
+export async function resumeAllTrackDownloads(): Promise<number> {
+  const count = await resumeAllDownloads();
+  await refreshDownloads().catch(() => {});
+  return count;
+}
+
+export async function stopAllTrackDownloads(): Promise<number> {
+  const count = await stopAllDownloads();
+  await refreshDownloads().catch(() => {});
+  return count;
 }
 
 export async function removeTrackDownload(trackId: string): Promise<void> {

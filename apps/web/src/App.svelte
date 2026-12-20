@@ -11,6 +11,7 @@
   import LibraryView from "./lib/components/LibraryView.svelte";
   import SearchView from "./lib/components/SearchView.svelte";
   import PlaylistView from "./lib/components/PlaylistView.svelte";
+  import DownloadsView from "./lib/components/DownloadsView.svelte";
   import ArtistView from "./lib/components/ArtistView.svelte";
   import AlbumView from "./lib/components/AlbumView.svelte";
   import TrackContextMenu from "./lib/components/TrackContextMenu.svelte";
@@ -32,6 +33,9 @@
 
   const playlistId = $derived(
     route.startsWith("/playlist/") ? decodeURIComponent(route.slice("/playlist/".length)) : "",
+  );
+  const downloadsPlaylistId = $derived(
+    route.startsWith("/downloads/") ? decodeURIComponent(route.slice("/downloads/".length).split("?")[0]) : "",
   );
   const artistName = $derived(
     route.startsWith("/artist/") ? route.slice("/artist/".length).split("?")[0] : "",
@@ -300,6 +304,8 @@
       <ArtistView {artistName} {artistId} />
     {:else if albumTitle}
       <AlbumView {albumTitle} />
+    {:else if downloadsPlaylistId}
+      <DownloadsView playlistId={downloadsPlaylistId} />
     {:else if playlistId}
       <PlaylistView {playlistId} />
     {:else if route === "/player"}

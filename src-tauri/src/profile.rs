@@ -288,6 +288,13 @@ fn spotify_page(
         let _ = db.set_sync_state(&key, "0");
     }
 
+    if done && db.playlist_zero_duration_count(id).unwrap_or(0) > 0 {
+        let _ = db.clear_playlist_tracks(id);
+        raw_offset = 0;
+        done = false;
+        let _ = db.set_sync_state(&key, "0");
+    }
+
     let sp = Spotify::new(auth.clone());
     let mut cached = db.playlist_track_count(id).unwrap_or(0);
     let mut meta = db.get_playlist(id).ok().flatten();

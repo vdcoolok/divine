@@ -963,6 +963,12 @@ impl Database {
         let tx = conn.transaction()?;
         let mut added = 0u32;
         for track in tracks {
+            if track.duration_ms > 0 {
+                tx.execute(
+                    "UPDATE tracks SET duration_ms = ?1 WHERE id = ?2 AND (duration_ms IS NULL OR duration_ms = 0)",
+                    params![track.duration_ms, track.id],
+                )?;
+            }
             if !known.insert(track.id.clone()) {
                 continue;
             }
@@ -991,6 +997,15 @@ impl Database {
         }
         tx.commit()?;
         Ok(added)
+    }
+
+    pub fn playlist_zero_duration_count(&self, playlist_id: &str) -> rusqlite::Result<u32> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT COUNT(*) FROM playlist_tracks pt JOIN tracks t ON t.id = pt.track_id WHERE pt.playlist_id = ?1 AND (t.duration_ms IS NULL OR t.duration_ms = 0)",
+            params![playlist_id],
+            |r| r.get(0),
+        )
     }
 
     pub fn get_sync_state(&self, key: &str) -> rusqlite::Result<Option<String>> {

@@ -18,6 +18,8 @@ REASON=""
 TARGET="${TARGET:-}"
 FORCE=0
 FULL_OPT=0
+CARGO_XWIN_BIN=""
+WINDOWS_NSIS_BIN=""
 
 if [ -n "${RUSTC_WRAPPER:-}" ]; then
   :
@@ -42,7 +44,7 @@ Targets:
   linux     Linux AppImage and .deb
   ios       Unsigned iOS IPA for AltStore / Sideloadly (macOS host only)
   macos     macOS .dmg (macOS host only)
-  windows   Windows NSIS installer (Windows host only)
+  windows   Windows NSIS installer (native on Windows, cross-compiled on Linux)
   all       Every target; unsupported targets are reported and skipped
 
 With no arguments, an interactive menu is shown. In a non-interactive shell,
@@ -192,16 +194,39 @@ host_supports() {
       return 0
       ;;
     windows)
-      if [ "$os" != "windows" ]; then
-        REASON="requires a Windows host with WebView2 and NSIS"
-        return 1
-      fi
       for tool in bun cargo; do
         if ! command -v "$tool" >/dev/null 2>&1; then
           REASON="missing $tool"
           return 1
         fi
       done
+      if [ "$os" = "windows" ]; then
+        return 0
+      fi
+      if [ "$os" != "linux" ]; then
+        REASON="requires a Windows host or Linux for cross-compilation"
+        return 1
+      fi
+      for tool in rustup python3; do
+        if ! command -v "$tool" >/dev/null 2>&1; then
+          REASON="missing $tool (needed for Windows cross-compilation)"
+          return 1
+        fi
+      done
+      if ! command -v makensis >/dev/null 2>&1; then
+        if ! command -v wine >/dev/null 2>&1; then
+          REASON="missing makensis or wine (needed to package the NSIS installer)"
+          return 1
+        fi
+        if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
+          REASON="missing curl or wget (needed to download NSIS)"
+          return 1
+        fi
+        if ! command -v unzip >/dev/null 2>&1 && ! command -v bsdtar >/dev/null 2>&1; then
+          REASON="missing unzip or bsdtar (needed to extract NSIS)"
+          return 1
+        fi
+      fi
       return 0
       ;;
     *)
@@ -722,19 +747,138 @@ build_macos() {
   ls -lh "$DIST"/*.dmg
 }
 
+ensure_cargo_xwin() {
+  CARGO_XWIN_BIN="$(command -v cargo-xwin 2>/dev/null || true)"
+  if [ -n "$CARGO_XWIN_BIN" ]; then
+    return 0
+  fi
+  echo "Installing cargo-xwin for Windows cross-compilation…"
+  cargo install cargo-xwin --locked
+  CARGO_XWIN_BIN="$(command -v cargo-xwin 2>/dev/null || true)"
+  if [ -z "$CARGO_XWIN_BIN" ] && [ -x "${CARGO_HOME:-$HOME/.cargo}/bin/cargo-xwin" ]; then
+    CARGO_XWIN_BIN="${CARGO_HOME:-$HOME/.cargo}/bin/cargo-xwin"
+  fi
+  if [ -z "$CARGO_XWIN_BIN" ]; then
+    echo "cargo-xwin installed but not found on PATH" >&2
+    return 1
+  fi
+}
+
+prepare_windows_nsis() {
+  WINDOWS_NSIS_BIN=""
+  if command -v makensis >/dev/null 2>&1; then
+    return 0
+  fi
+  local tools="$LOGDIR/windows-nsis"
+  local nsis_dir="$tools/nsis-3.13"
+  local exe="$nsis_dir/makensis.exe"
+  local zip="$tools/nsis-3.13.zip"
+  local bin="$tools/bin"
+  mkdir -p "$tools" "$bin"
+  if [ ! -f "$exe" ]; then
+    echo "Downloading NSIS 3.13 for Windows cross-packaging…"
+    local url="https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.13/nsis-3.13.zip"
+    if command -v curl >/dev/null 2>&1; then
+      curl -fL --retry 3 -o "$zip" "$url"
+    else
+      wget -O "$zip" "$url"
+    fi
+    local sha1
+    if command -v sha1sum >/dev/null 2>&1; then
+      sha1="$(sha1sum "$zip" | awk '{print tolower($1)}')"
+    else
+      sha1="$(shasum -a 1 "$zip" | awk '{print tolower($1)}')"
+    fi
+    if [ "$sha1" != "db14f8af2ea346b786c6ae19343f61aaf5e09b8e" ]; then
+      rm -f "$zip"
+      echo "NSIS download checksum mismatch" >&2
+      return 1
+    fi
+    rm -rf "$nsis_dir"
+    if command -v unzip >/dev/null 2>&1; then
+      unzip -q "$zip" -d "$tools"
+    else
+      bsdtar -xf "$zip" -C "$tools"
+    fi
+    rm -f "$zip"
+  fi
+  if [ ! -f "$exe" ]; then
+    echo "NSIS extraction failed: $exe missing" >&2
+    return 1
+  fi
+  cat > "$bin/makensis" <<'WRAPPER'
+#!/usr/bin/env bash
+set -euo pipefail
+tools="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+args=()
+for arg in "$@"; do
+  if [[ "$arg" == *.nsi && -f "$arg" ]]; then
+    python3 - "$arg" <<'NSIS_PATH_FIX'
+import os
+import re
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+text = path.read_text()
+
+def to_windows(match):
+    unix_path = "/" + match.group(1)
+    if not os.path.exists(unix_path):
+        return match.group(0)
+    return '"Z:' + unix_path.replace("/", chr(92)) + '"'
+
+path.write_text(re.sub(r'"/([^"]*)"', to_windows, text))
+NSIS_PATH_FIX
+  fi
+  if [[ "$arg" == /* ]]; then
+    arg="$(WINEDEBUG=-all winepath -w "$arg" 2>/dev/null)"
+  fi
+  args+=("$arg")
+done
+exec env WINEDEBUG="${WINEDEBUG:--all}" wine "$tools/nsis-3.13/makensis.exe" "${args[@]}"
+WRAPPER
+  chmod +x "$bin/makensis"
+  WINDOWS_NSIS_BIN="$bin"
+}
+
 build_windows() {
   export CARGO_TARGET_DIR="$CARGO_TARGET"
-  (cd "$ROOT" && cargo tauri build --bundles nsis --config "$TAURI_OVERRIDE")
+  local bundle_dir
+  if [ "$(host_os)" = "windows" ]; then
+    (cd "$ROOT" && cargo tauri build --bundles nsis --config "$TAURI_OVERRIDE")
+    bundle_dir="$CARGO_TARGET/release/bundle/nsis"
+  else
+    local target="x86_64-pc-windows-msvc"
+    ensure_rust_target "$target"
+    ensure_cargo_xwin
+    prepare_windows_nsis
+    local build_path="$PATH"
+    if [ -n "$WINDOWS_NSIS_BIN" ]; then
+      build_path="$WINDOWS_NSIS_BIN:$build_path"
+    fi
+    (
+      cd "$ROOT"
+      PATH="$build_path" cargo tauri build \
+        --runner "$CARGO_XWIN_BIN" \
+        --target "$target" \
+        --bundles nsis \
+        --no-sign \
+        --ci \
+        --config "$TAURI_OVERRIDE"
+    )
+    bundle_dir="$CARGO_TARGET/$target/release/bundle/nsis"
+  fi
   mkdir -p "$DIST"
-  local found=0
-  for f in "$CARGO_TARGET"/release/bundle/nsis/*.exe; do
+  local found=0 f
+  for f in "$bundle_dir"/*.exe; do
     if [ -f "$f" ]; then
       cp "$f" "$DIST/"
       found=1
     fi
   done
   if [ "$found" = "0" ]; then
-    echo "No Windows installer produced under $CARGO_TARGET/release/bundle/nsis" >&2
+    echo "No Windows installer produced under $bundle_dir" >&2
     return 1
   fi
   ls -lh "$DIST"/*.exe

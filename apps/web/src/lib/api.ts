@@ -107,7 +107,7 @@ export interface DivineSettings {
   last_sync: string | null;
 }
 
-export type DownloadStatus = "queued" | "downloading" | "completed" | "failed" | "cancelled";
+export type DownloadStatus = "queued" | "downloading" | "paused" | "completed" | "failed" | "cancelled";
 export type OfflineDisplayMode = "badges" | "subtle" | "hidden";
 
 export interface DownloadEntry {
@@ -265,6 +265,26 @@ export function queueDownloads(
       quality: quality ?? null,
     },
   });
+}
+
+export function pauseDownload(trackId: string): Promise<boolean> {
+  return invoke("pause_download", { trackId });
+}
+
+export function resumeDownload(trackId: string): Promise<boolean> {
+  return invoke("resume_download", { trackId });
+}
+
+export function pauseAllDownloads(): Promise<number> {
+  return invoke("pause_all_downloads");
+}
+
+export function resumeAllDownloads(): Promise<number> {
+  return invoke("resume_all_downloads");
+}
+
+export function stopAllDownloads(): Promise<number> {
+  return invoke("stop_all_downloads");
 }
 
 export function cancelDownload(trackId: string): Promise<boolean> {

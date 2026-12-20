@@ -248,8 +248,9 @@ fn parse_gql_track(data: &Value, uri_override: Option<&str>) -> Option<Track> {
         .pointer("/albumOfTrack/coverArt")
         .and_then(find_image_url);
     let duration_ms = data
-        .pointer("/duration/totalMilliseconds")
+        .pointer("/trackDuration/totalMilliseconds")
         .and_then(|v| v.as_u64())
+        .or_else(|| data.pointer("/duration/totalMilliseconds").and_then(|v| v.as_u64()))
         .or_else(|| data.get("durationMs").and_then(|v| v.as_u64()))
         .or_else(|| data.get("duration_ms").and_then(|v| v.as_u64()))
         .or_else(|| data.get("duration").and_then(|v| v.as_u64()).map(|s| s * 1000))

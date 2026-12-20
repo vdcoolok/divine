@@ -14,7 +14,6 @@
     recordPlaylistPlayed,
   } from "../cache.ts";
   import Icon from "./Icon.svelte";
-  import PlaylistDownloadManager from "./PlaylistDownloadManager.svelte";
   import { takePlaylistIntro, type PlaylistIntroFlight } from "../playlistIntro.svelte.ts";
   import { downloadState } from "../downloads.svelte.ts";
   import { settingsStore, loadSettings } from "../settings.svelte.ts";
@@ -43,14 +42,6 @@
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   let loadToken = 0;
   let sentinelEl: HTMLElement | undefined = $state();
-  let showDownloadManager = $state(false);
-  let downloadManagerBtn: HTMLButtonElement | undefined = $state();
-
-  async function closeDownloadManager() {
-    showDownloadManager = false;
-    await tick();
-    downloadManagerBtn?.focus();
-  }
   const downloadsById = $derived(new Map(downloadState.entries.map((entry) => [entry.track_id, entry])));
   const offlineMode = $derived(
     settingsStore.value?.offline_display === "subtle"
@@ -498,11 +489,9 @@
         <span>Shuffle</span>
       </button>
       <button
-        bind:this={downloadManagerBtn}
         class="action-btn download-manager-btn"
-        onclick={() => (showDownloadManager = true)}
+        onclick={() => setRoute(`/downloads/${encodeURIComponent(playlistId)}`)}
         disabled={tracks.length === 0}
-        aria-haspopup="dialog"
       >
         <Icon name="cloud-download" size={18} />
         <span>Download manager</span>
@@ -788,16 +777,6 @@
       </section>
       {@render tracksBlock()}
     </div>
-  {/if}
-
-  {#if showDownloadManager}
-    <PlaylistDownloadManager
-      playlistName={meta?.name ?? "Playlist"}
-      {tracks}
-      landscape={isLandscape}
-      onclose={() => void closeDownloadManager()}
-      ontoast={showToast}
-    />
   {/if}
 
   {#if toast}
