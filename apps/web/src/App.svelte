@@ -2,6 +2,8 @@
   import { appState, setRoute, goBack, hasRememberedGuest, onStateChange, setLandscape, setAuthStatus, setLoginError, setLikedTrackIds, setShowMiniPlayer, setReducedMotion, setRouteChangeHook, syncRouteFromHistory } from "./lib/state.ts";
   import { getSettings, getAuthStatus, completeGoogleLogin, completeSpotifyLogin, getLikedTracks } from "./lib/api.ts";
   import { initPlayer, setVolumeLevel } from "./lib/player.ts";
+  import { loadSettings } from "./lib/settings.svelte.ts";
+  import { initDownloads } from "./lib/downloads.svelte.ts";
   import { applyTheme } from "./lib/theme.ts";
   import { setPrewarmHook, warmPlayerStage, syncPlayerStage, syncStageViewport, closePlayer, isPlayerClosing } from "./lib/transition.ts";
 
@@ -260,7 +262,8 @@
 
   $effect(() => {
     let alive = true;
-    getSettings().then((s: any) => {
+    void initDownloads();
+    loadSettings(true).then((s: any) => {
       if (!alive || !s) return;
       if (s.reduced_motion !== undefined) setReducedMotion(!!s.reduced_motion);
       if (s.show_mini_player !== undefined) setShowMiniPlayer(!!s.show_mini_player);

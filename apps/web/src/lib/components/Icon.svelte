@@ -186,6 +186,28 @@
   {:else if name === "terminal"}
     <rect x="3" y="4.5" width="18" height="15" rx="3.5" />
     <path d="m7.5 9.5 3 2.5-3 2.5M13 14.5h3.5" />
+  {:else if name === "download"}
+    <path d="M12 3.5v11.5M7.5 10.5 12 15l4.5-4.5" />
+    <path d="M4 16.5v1.8A2.2 2.2 0 0 0 6.2 20.5h11.6A2.2 2.2 0 0 0 20 18.3v-1.8" />
+  {:else if name === "download-done" || name === "offline"}
+    <path d="M12 3.5v9.5M8.2 9.5 12 13.3l3.8-3.8" />
+    <path d="M4.5 16.5v2A2 2 0 0 0 6.5 20.5h11a2 2 0 0 0 2-2v-2" />
+    <path d="m9 17.5 2 2 4-4.2" />
+  {:else if name === "cloud-download"}
+    <path d="M7.2 17.5a4 4 0 0 1-.6-7.95 5.6 5.6 0 0 1 10.8 1.1 3.5 3.5 0 0 1 .1 6.85" />
+    <path d="M12 11.5V19M9.2 16.2 12 19l2.8-2.8" />
+  {:else if name === "folder"}
+    <path d="M3.5 7.2A2.2 2.2 0 0 1 5.7 5h3.8l2 2.2h6.8a2.2 2.2 0 0 1 2.2 2.2v7.4a2.2 2.2 0 0 1-2.2 2.2H5.7a2.2 2.2 0 0 1-2.2-2.2Z" />
+  {:else if name === "hard-drive"}
+    <path d="M4.5 14.5h15M6.2 6h11.6a2 2 0 0 1 1.9 1.4l1.4 4.6a2 2 0 0 1 .1.6v3.9a2 2 0 0 1-2 2H4.8a2 2 0 0 1-2-2v-3.9a2 2 0 0 1 .1-.6l1.4-4.6A2 2 0 0 1 6.2 6Z" />
+    <circle cx="7" cy="16.5" r="1" fill="currentColor" stroke="none" />
+    <circle cx="10.5" cy="16.5" r="1" fill="currentColor" stroke="none" />
+  {:else if name === "wifi-off"}
+    <path d="m4 4 16 16M8.2 12.4a6.5 6.5 0 0 1 7.2-1.7M5 9.2a11 11 0 0 1 3.4-2.1M12 5.2c2.7 0 5.2 1 7 2.6M8.4 15.8a4.8 4.8 0 0 1 5.4-1" />
+    <circle cx="12" cy="19" r="1.2" fill="currentColor" stroke="none" />
+  {:else if name === "info"}
+    <circle cx="12" cy="12" r="9" />
+    <path d="M12 11v5.5M12 7.6v.2" />
   {:else if name === "google"}
     <path d="M21.4 12.2c0-.7-.1-1.4-.2-2H12v3.9h5.3a4.6 4.6 0 0 1-2 3v2.5h3.2c1.9-1.7 2.9-4.3 2.9-7.4Z" fill="currentColor" stroke="none" />
     <path d="M12 21.8c2.7 0 4.9-.9 6.5-2.4l-3.2-2.5c-.9.6-2 1-3.3 1-2.6 0-4.7-1.7-5.5-4H3.2v2.6A9.8 9.8 0 0 0 12 21.8Z" fill="currentColor" stroke="none" />

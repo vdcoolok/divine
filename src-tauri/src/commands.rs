@@ -171,6 +171,8 @@ pub struct SyncStateDto {
 pub struct StorageInfo {
     pub bytes: u64,
     pub track_count: u64,
+    pub download_bytes: u64,
+    pub download_count: u64,
 }
 
 fn playback_info(p: &divine_audio::player::Player) -> PlaybackInfo {
@@ -398,6 +400,16 @@ fn resolve_track_stream(
     db: &Database,
     auth: &Arc<AuthStore>,
 ) -> Result<(String, Option<String>, Option<String>), String> {
+    resolve_track_stream_with_quality(source, track, db, auth, None)
+}
+
+pub(crate) fn resolve_track_stream_with_quality(
+    source: &TrackSource,
+    track: &Track,
+    db: &Database,
+    auth: &Arc<AuthStore>,
+    quality: Option<&str>,
+) -> Result<(String, Option<String>, Option<String>), String> {
     match source {
         TrackSource::Local => {
             let local = if let Some(url) = track.stream_url.clone().filter(|u| !u.is_empty()) {
@@ -417,7 +429,7 @@ fn resolve_track_stream(
         }
         TrackSource::YouTubeMusic => {
             let stream = YouTubeMusic::new(auth.clone())
-                .get_track_stream(&track.id)
+                .get_track_stream_with_quality(&track.id, quality)
                 .map_err(|e| {
                     derr!("DivineRust", "yt stream failed {}: {}", track.id, e);
                     format!("YouTube Music stream failed: {e}")
@@ -431,7 +443,7 @@ fn resolve_track_stream(
             // reuse the persisted match until YouTube stops serving it.
             let stream = 'resolve: {
                 if let Ok(Some(target)) = db.get_stream_match(&track.id) {
-                    match yt.get_track_stream(&target) {
+                    match yt.get_track_stream_with_quality(&target, quality) {
                         Ok(stream) => {
                             dlog!("DivineRust", "spotify cached match {} -> {}", track.id, target);
                             break 'resolve stream;
@@ -448,11 +460,12 @@ fn resolve_track_stream(
                     }
                 }
                 let (stream, matched) = yt
-                    .resolve_best_match_stream(
+                    .resolve_best_match_stream_with_quality(
                         &track.title,
                         &track.artist,
                         &track.album,
                         track.duration_ms,
+                        quality,
                     )
                     .map_err(|e| format!("Spotify stream failed: {e}"))?;
                 if let Err(save_err) = db.set_stream_match(&track.id, &matched.id) {
@@ -486,12 +499,14 @@ pub async fn play_track(
     db: State<'_, Database>,
     auth: State<'_, Arc<AuthStore>>,
     stream_proxy: State<'_, crate::stream_proxy::StreamProxy>,
+    downloads: State<'_, crate::downloads::DownloadManager>,
     payload: PlayTrackPayload,
 ) -> Result<PlaybackInfo, String> {
     let player_arc = player.player.clone();
     let db = db.inner().clone();
     let auth = auth.inner().clone();
     let proxy = stream_proxy.inner().clone();
+    let download_manager = downloads.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let source = TrackSource::from_str_loose(&payload.source);
         let mut track = Track {
@@ -517,22 +532,32 @@ pub async fn play_track(
             .stream_url
             .clone()
             .filter(|u| u.starts_with("http://127.0.0.1:"));
-        let (url, user_agent, referer) = if let Some(proxied) = cached_proxy.clone() {
-            (proxied, None, None)
+        let local_download = if source != TrackSource::Local {
+            download_manager.local_file(&track.id)
         } else {
-            resolve_track_stream(&source, &track, &db, &auth)?
+            None
         };
-        dlog!("DivineRust", "play_track {} src={} url={}", track.id, track.source.as_str(), &url.chars().take(90).collect::<String>());
-        let playable_url = if cached_proxy.is_some() {
-            url.clone()
-        } else if url.starts_with("http://") || url.starts_with("https://") {
-            let proxied = proxy.register(&url, user_agent.as_deref(), referer.as_deref());
-            dlog!("DivineRust", "play_track {} proxy={}", track.id, proxied);
+        let playable_url = if let Some(path) = local_download {
+            let proxied = proxy.register_file(&path);
+            dlog!("DivineRust", "play_track {} offline local={}", track.id, proxied);
+            track.stream_url = None;
+            proxied
+        } else if let Some(proxied) = cached_proxy.clone() {
+            track.stream_url = None;
             proxied
         } else {
-            url.clone()
+            let (url, user_agent, referer) = resolve_track_stream(&source, &track, &db, &auth)?;
+            dlog!("DivineRust", "play_track {} src={} url={}", track.id, track.source.as_str(), &url.chars().take(90).collect::<String>());
+            if url.starts_with("http://") || url.starts_with("https://") {
+                let proxied = proxy.register(&url, user_agent.as_deref(), referer.as_deref());
+                dlog!("DivineRust", "play_track {} proxy={}", track.id, proxied);
+                track.stream_url = Some(url);
+                proxied
+            } else {
+                track.stream_url = Some(url.clone());
+                url
+            }
         };
-        track.stream_url = if cached_proxy.is_some() { None } else { Some(url) };
         let _ = db.insert_track(&track);
         let _ = db.record_play(&track.id);
         let mut playable = track;
@@ -554,11 +579,13 @@ pub async fn prefetch_track_stream(
     db: State<'_, Database>,
     auth: State<'_, Arc<AuthStore>>,
     stream_proxy: State<'_, crate::stream_proxy::StreamProxy>,
+    downloads: State<'_, crate::downloads::DownloadManager>,
     payload: PlayTrackPayload,
 ) -> Result<Option<String>, String> {
     let db = db.inner().clone();
     let auth = auth.inner().clone();
     let proxy = stream_proxy.inner().clone();
+    let download_manager = downloads.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let source = TrackSource::from_str_loose(&payload.source);
         let track = Track {
@@ -577,6 +604,10 @@ pub async fn prefetch_track_stream(
         }
         if source == TrackSource::Local {
             return Ok(payload.stream_url.filter(|u| !u.is_empty()));
+        }
+        if let Some(path) = download_manager.local_file(&track.id) {
+            dlog!("DivineRust", "prefetch_track {} offline local", track.id);
+            return Ok(Some(proxy.register_file(&path)));
         }
         let (url, user_agent, referer) = resolve_track_stream(&source, &track, &db, &auth)?;
         let playable = if url.starts_with("http://") || url.starts_with("https://") {
@@ -1972,15 +2003,40 @@ pub fn get_sync_state(db: State<'_, Database>) -> Result<SyncStateDto, String> {
     })
 }
 
-#[tauri::command]
-pub fn get_storage_info(db: State<'_, Database>) -> Result<StorageInfo, String> {
+fn storage_snapshot(db: &Database, downloads: &crate::downloads::DownloadManager) -> Result<StorageInfo, String> {
     let (track_count, bytes) = db.storage_stats().map_err(|e| e.to_string())?;
-    Ok(StorageInfo { bytes, track_count })
+    let (download_count, download_bytes) = downloads.storage_stats();
+    Ok(StorageInfo {
+        bytes,
+        track_count,
+        download_bytes,
+        download_count,
+    })
 }
 
 #[tauri::command]
-pub fn clear_cache(db: State<'_, Database>) -> Result<StorageInfo, String> {
+pub fn get_storage_info(
+    db: State<'_, Database>,
+    downloads: State<'_, crate::downloads::DownloadManager>,
+) -> Result<StorageInfo, String> {
+    storage_snapshot(&db, &downloads)
+}
+
+#[tauri::command]
+pub fn clear_cache(
+    db: State<'_, Database>,
+    downloads: State<'_, crate::downloads::DownloadManager>,
+) -> Result<StorageInfo, String> {
     db.clear_provider_cache().map_err(|e| e.to_string())?;
-    let (track_count, bytes) = db.storage_stats().map_err(|e| e.to_string())?;
-    Ok(StorageInfo { bytes, track_count })
+    storage_snapshot(&db, &downloads)
+}
+
+#[tauri::command]
+pub fn clear_downloads(
+    app: AppHandle,
+    db: State<'_, Database>,
+    downloads: State<'_, crate::downloads::DownloadManager>,
+) -> Result<StorageInfo, String> {
+    downloads.remove_all(&app);
+    storage_snapshot(&db, &downloads)
 }

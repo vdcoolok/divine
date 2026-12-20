@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use tauri::Manager;
 
 mod commands;
+mod downloads;
 mod logging;
 mod profile;
 mod provider_login;
@@ -43,6 +44,7 @@ pub fn run() {
             app.manage(db);
 
             app.manage(SettingsState::open(data_dir.join("settings.json")));
+            app.manage(downloads::DownloadManager::open(data_dir.join("downloads")));
 
             let auth = Arc::new(AuthStore::open(data_dir.join("auth.json")));
             app.manage(auth);
@@ -98,6 +100,11 @@ pub fn run() {
             commands::get_sync_state,
             commands::get_storage_info,
             commands::clear_cache,
+            commands::clear_downloads,
+            downloads::get_downloads,
+            downloads::queue_downloads,
+            downloads::cancel_download,
+            downloads::remove_download,
             profile::get_listening_stats,
             profile::get_day_plays,
             profile::get_playlist_tracks_page,

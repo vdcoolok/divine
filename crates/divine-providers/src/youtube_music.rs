@@ -2398,6 +2398,14 @@ impl YouTubeMusic {
     }
 
     fn resolve_track_stream(&self, id: &str) -> Result<crate::TrackStream> {
+        self.resolve_track_stream_with_quality(id, None)
+    }
+
+    fn resolve_track_stream_with_quality(
+        &self,
+        id: &str,
+        quality: Option<&str>,
+    ) -> Result<crate::TrackStream> {
         let snapshot = self.auth.snapshot();
         let preferred = snapshot.youtube_preferred_client.clone();
         let mut order: Vec<&'static str> = PLAYER_CLIENTS.iter().map(|c| c.key).collect();
@@ -2423,7 +2431,7 @@ impl YouTubeMusic {
             let result = (|| -> Result<crate::TrackStream> {
                 for attempt in 0..2 {
                     let resp = self.player_request(id, client)?;
-                    let Some((url, content_length)) = pick_audio_format(&resp) else {
+                    let Some((url, content_length)) = pick_audio_format_for_quality(&resp, quality) else {
                         let status = resp
                             .pointer("/playabilityStatus/status")
                             .and_then(|v| v.as_str())
@@ -2477,10 +2485,31 @@ impl YouTubeMusic {
 /// Pick the best direct audio stream URL and its declared length from an
 /// InnerTube player response.
 pub fn pick_audio_format(player_response: &Value) -> Option<(String, Option<u64>)> {
+    pick_audio_format_for_quality(player_response, None)
+}
+
+/// Pick an audio stream constrained by an approximate quality ceiling
+/// ("Low (96kbps)", "Medium (160kbps)", "High (320kbps)"). When no format
+/// declares a bitrate within the ceiling, fall back to the best format.
+pub fn pick_audio_format_for_quality(
+    player_response: &Value,
+    quality: Option<&str>,
+) -> Option<(String, Option<u64>)> {
     let formats = player_response
         .pointer("/streamingData/adaptiveFormats")
         .and_then(|v| v.as_array())?;
+    let max_bitrate = quality.and_then(|label| {
+        let lower = label.to_ascii_lowercase();
+        if lower.starts_with("low") {
+            Some(96_000u64)
+        } else if lower.starts_with("medium") {
+            Some(160_000u64)
+        } else {
+            None
+        }
+    });
     let mut best: Option<(u8, String, Option<u64>)> = None;
+    let mut best_capped: Option<(u8, String, Option<u64>)> = None;
     for fmt in formats {
         let mime = fmt.get("mimeType").and_then(|v| v.as_str()).unwrap_or("");
         if !mime.starts_with("audio/") {
@@ -2507,11 +2536,25 @@ pub fn pick_audio_format(player_response: &Value) -> Option<(String, Option<u64>
             .get("contentLength")
             .and_then(|v| v.as_str())
             .and_then(|v| v.parse::<u64>().ok());
+        let bitrate = fmt
+            .get("bitrate")
+            .or_else(|| fmt.get("averageBitrate"))
+            .and_then(|v| v.as_u64());
         if best.as_ref().map(|(s, _, _)| score > *s).unwrap_or(true) {
             best = Some((score, url.to_string(), content_length));
         }
+        if let (Some(cap), Some(bps)) = (max_bitrate, bitrate) {
+            if bps <= cap
+                && best_capped
+                    .as_ref()
+                    .map(|(s, _, _)| score > *s)
+                    .unwrap_or(true)
+            {
+                best_capped = Some((score, url.to_string(), content_length));
+            }
+        }
     }
-    best.map(|(_, u, len)| (u, len))
+    best_capped.or(best).map(|(_, u, len)| (u, len))
 }
 
 /// Pick the best direct audio stream URL from an InnerTube player response.
@@ -2907,6 +2950,17 @@ impl YouTubeMusic {
         album: &str,
         duration_ms: u32,
     ) -> Result<(crate::TrackStream, Track)> {
+        self.resolve_best_match_stream_with_quality(title, artist, album, duration_ms, None)
+    }
+
+    pub fn resolve_best_match_stream_with_quality(
+        &self,
+        title: &str,
+        artist: &str,
+        album: &str,
+        duration_ms: u32,
+        quality: Option<&str>,
+    ) -> Result<(crate::TrackStream, Track)> {
         if title.trim().is_empty() {
             bail!("cannot resolve a stream without a track title");
         }
@@ -2953,7 +3007,7 @@ impl YouTubeMusic {
         let floor = MIN_MATCH_SCORE.max(top_score - 25);
         let mut last_error = String::new();
         for (score, candidate) in ranked.into_iter().filter(|(score, _)| *score >= floor).take(3) {
-            match self.get_track_stream(&candidate.id) {
+            match self.get_track_stream_with_quality(&candidate.id, quality) {
                 Ok(stream) => return Ok((stream, candidate)),
                 Err(err) => {
                     last_error = format!("{} ({}): {}", candidate.id, score, err);
@@ -2971,6 +3025,14 @@ impl YouTubeMusic {
     }
 
     pub fn get_track_stream(&self, track_id: &str) -> Result<crate::TrackStream> {
+        self.get_track_stream_with_quality(track_id, None)
+    }
+
+    pub fn get_track_stream_with_quality(
+        &self,
+        track_id: &str,
+        quality: Option<&str>,
+    ) -> Result<crate::TrackStream> {
         let id = track_id
             .strip_prefix("ytmusic:")
             .unwrap_or(track_id)
@@ -2978,7 +3040,7 @@ impl YouTubeMusic {
         if id.is_empty() {
             bail!("missing YouTube Music video id");
         }
-        self.resolve_track_stream(id)
+        self.resolve_track_stream_with_quality(id, quality)
     }
 
     pub fn artist_catalog(&self, name: &str) -> Result<(Artist, Vec<Album>, Vec<Track>)> {
@@ -3533,6 +3595,46 @@ mod tests {
             }
         });
         assert_eq!(pick_audio_url(&resp), None);
+    }
+
+    #[test]
+    fn pick_audio_format_respects_quality_ceiling() {
+        let resp = json!({
+            "streamingData": {
+                "adaptiveFormats": [
+                    { "itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 256000, "url": "https://example/high" },
+                    { "itag": 251, "mimeType": "audio/webm; codecs=\"opus\"", "bitrate": 128000, "url": "https://example/medium" },
+                    { "itag": 249, "mimeType": "audio/webm; codecs=\"opus\"", "bitrate": 48000, "url": "https://example/low" }
+                ]
+            }
+        });
+        assert_eq!(
+            pick_audio_format_for_quality(&resp, Some("High (320kbps)")).map(|(u, _)| u).as_deref(),
+            Some("https://example/high")
+        );
+        assert_eq!(
+            pick_audio_format_for_quality(&resp, Some("Medium (160kbps)")).map(|(u, _)| u).as_deref(),
+            Some("https://example/medium")
+        );
+        assert_eq!(
+            pick_audio_format_for_quality(&resp, Some("Low (96kbps)")).map(|(u, _)| u).as_deref(),
+            Some("https://example/low")
+        );
+    }
+
+    #[test]
+    fn pick_audio_format_falls_back_when_ceiling_has_no_match() {
+        let resp = json!({
+            "streamingData": {
+                "adaptiveFormats": [
+                    { "itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 256000, "url": "https://example/only-high" }
+                ]
+            }
+        });
+        assert_eq!(
+            pick_audio_format_for_quality(&resp, Some("Low (96kbps)")).map(|(u, _)| u).as_deref(),
+            Some("https://example/only-high")
+        );
     }
 
     #[test]

@@ -8,8 +8,10 @@
 //! requests so seeking and streaming work unchanged.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -27,6 +29,7 @@ struct StreamEntry {
     url: String,
     user_agent: Option<String>,
     referer: Option<String>,
+    local_path: Option<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -77,6 +80,24 @@ impl StreamProxy {
     }
 
     pub fn register(&self, url: &str, user_agent: Option<&str>, referer: Option<&str>) -> String {
+        self.insert(StreamEntry {
+            url: url.to_string(),
+            user_agent: user_agent.map(|s| s.to_string()),
+            referer: referer.map(|s| s.to_string()),
+            local_path: None,
+        })
+    }
+
+    pub fn register_file(&self, path: &Path) -> String {
+        self.insert(StreamEntry {
+            url: String::new(),
+            user_agent: None,
+            referer: None,
+            local_path: Some(path.to_path_buf()),
+        })
+    }
+
+    fn insert(&self, entry: StreamEntry) -> String {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos() as u64)
@@ -94,17 +115,7 @@ impl StreamProxy {
                     map.remove(&oldest);
                 }
             }
-            map.insert(
-                token.clone(),
-                (
-                    StreamEntry {
-                        url: url.to_string(),
-                        user_agent: user_agent.map(|s| s.to_string()),
-                        referer: referer.map(|s| s.to_string()),
-                    },
-                    seq,
-                ),
-            );
+            map.insert(token.clone(), (entry, seq));
         }
         format!("{}/stream/{}", self.base, token)
     }
@@ -175,6 +186,10 @@ fn handle_connection(
         write_empty(&mut writer, 404, "Not Found")?;
         return Ok(());
     };
+
+    if let Some(path) = entry.local_path.as_deref() {
+        return serve_local_file(&mut writer, path, &headers, method == "HEAD");
+    }
 
     let requested = headers
         .iter()
@@ -385,6 +400,89 @@ fn url_host(url: &str) -> String {
         .to_string()
 }
 
+fn audio_content_type(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "m4a" | "mp4" => "audio/mp4",
+        "webm" => "audio/webm",
+        "mp3" => "audio/mpeg",
+        "ogg" | "oga" => "audio/ogg",
+        "wav" => "audio/wav",
+        _ => "application/octet-stream",
+    }
+}
+
+fn serve_local_file(
+    writer: &mut TcpStream,
+    path: &Path,
+    headers: &[(String, String)],
+    head_only: bool,
+) -> std::io::Result<()> {
+    let Ok(mut file) = File::open(path) else {
+        return write_empty(writer, 404, "Not Found");
+    };
+    let total = match file.metadata() {
+        Ok(meta) => meta.len(),
+        Err(_) => return write_empty(writer, 500, "Internal Server Error"),
+    };
+    let requested = headers
+        .iter()
+        .find(|(k, _)| k == "range")
+        .and_then(|(_, v)| parse_range(v));
+
+    let (code, reason, start, end, has_range) = match requested {
+        Some(RequestedRange::From { start, end }) => {
+            if total == 0 || start >= total {
+                return write_range_not_satisfiable(writer, total);
+            }
+            let end = end.unwrap_or(total - 1).min(total - 1);
+            if end < start {
+                return write_range_not_satisfiable(writer, total);
+            }
+            (206, "Partial Content", start, end, true)
+        }
+        Some(RequestedRange::Suffix(n)) => {
+            if total == 0 || n == 0 {
+                return write_range_not_satisfiable(writer, total);
+            }
+            (206, "Partial Content", total.saturating_sub(n), total - 1, true)
+        }
+        None => (200, "OK", 0, total.saturating_sub(1), false),
+    };
+    let length = if total == 0 { 0 } else { end - start + 1 };
+    let mut head = format!("HTTP/1.1 {code} {reason}\r\n");
+    head.push_str(CORS_HEADERS);
+    head.push_str("Connection: close\r\n");
+    head.push_str(&format!("Content-Type: {}\r\n", audio_content_type(path)));
+    head.push_str("Accept-Ranges: bytes\r\n");
+    if has_range {
+        head.push_str(&format!("Content-Range: bytes {start}-{end}/{total}\r\n"));
+    }
+    head.push_str(&format!("Content-Length: {length}\r\n\r\n"));
+    writer.write_all(head.as_bytes())?;
+    writer.flush()?;
+    if head_only || length == 0 {
+        return Ok(());
+    }
+    file.seek(SeekFrom::Start(start))?;
+    let mut limited = file.take(length);
+    std::io::copy(&mut limited, writer)?;
+    writer.flush()
+}
+
+fn write_range_not_satisfiable(writer: &mut TcpStream, total: u64) -> std::io::Result<()> {
+    let head = format!(
+        "HTTP/1.1 416 Range Not Satisfiable\r\nAccess-Control-Allow-Origin: *\r\nContent-Range: bytes */{total}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    writer.write_all(head.as_bytes())?;
+    writer.flush()
+}
+
 fn write_error_passthrough(
     writer: &mut TcpStream,
     mut upstream: reqwest::blocking::Response,
@@ -496,4 +594,48 @@ fn write_plain(writer: &mut TcpStream, code: u16, reason: &str, body: &[u8]) -> 
     writer.write_all(head.as_bytes())?;
     writer.write_all(body)?;
     writer.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::net::TcpStream;
+
+    fn raw_request(authority: &str, path: &str, extra_headers: &str) -> String {
+        let mut stream = TcpStream::connect(authority).expect("connect proxy");
+        let request = format!(
+            "GET {path} HTTP/1.1\r\nHost: {authority}\r\n{extra_headers}Connection: close\r\n\r\n"
+        );
+        stream.write_all(request.as_bytes()).expect("write request");
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).expect("read response");
+        String::from_utf8_lossy(&raw).into_owned()
+    }
+
+    #[test]
+    fn serves_local_file_with_range() {
+        let proxy = StreamProxy::start();
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir().join(format!("divine-proxy-{}-{stamp}.m4a", std::process::id()));
+        fs::write(&path, b"0123456789abcdef").expect("write fixture");
+        let url = proxy.register_file(&path);
+        let rest = url.strip_prefix("http://").expect("http url");
+        let (authority, path_part) = rest.split_once('/').expect("path");
+
+        let response = raw_request(authority, &format!("/{path_part}"), "Range: bytes=4-7\r\n");
+        assert!(response.starts_with("HTTP/1.1 206 Partial Content"), "{response}");
+        assert!(response.contains("Content-Range: bytes 4-7/16"), "{response}");
+        assert!(response.contains("Content-Type: audio/mp4"), "{response}");
+        assert!(response.ends_with("\r\n\r\n4567"), "{response}");
+
+        let full = raw_request(authority, &format!("/{path_part}"), "");
+        assert!(full.starts_with("HTTP/1.1 200 OK"), "{full}");
+        assert!(full.ends_with("\r\n\r\n0123456789abcdef"), "{full}");
+
+        let _ = fs::remove_file(&path);
+    }
 }

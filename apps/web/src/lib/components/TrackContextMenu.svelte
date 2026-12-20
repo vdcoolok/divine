@@ -3,11 +3,15 @@
   import { appState, toggleLikedTrackId, openArtist } from "../state.ts";
   import { playNow, playNextInQueue, addTrackToQueue } from "../player.ts";
   import { setLiked, removeTrackFromPlaylist } from "../api.ts";
+  import { entryFor, queueTracks, removeTrackDownload, cancelTrackDownload } from "../downloads.svelte.ts";
   import Icon from "./Icon.svelte";
 
   let target = $derived(trackMenu.target);
   let liked = $derived(target ? appState.likedTrackIds.includes(target.track.id) : false);
   let removing = $state(false);
+  let offlineBusy = $state(false);
+  let offlineEntry = $derived(target ? entryFor(target.track.id) : undefined);
+  let offlineActive = $derived(offlineEntry?.status === "queued" || offlineEntry?.status === "downloading");
 
   $effect(() => {
     if (!target) return;
@@ -74,6 +78,48 @@
       removing = false;
     }
   }
+
+  async function downloadAction() {
+    const t = target;
+    if (!t || offlineBusy || t.track.source === "local") return;
+    offlineBusy = true;
+    try {
+      await queueTracks([t.track]);
+      closeTrackMenu();
+    } catch {
+      // Keep the menu open so the operator can retry.
+    } finally {
+      offlineBusy = false;
+    }
+  }
+
+  async function removeOfflineAction() {
+    const t = target;
+    if (!t || offlineBusy) return;
+    offlineBusy = true;
+    try {
+      await removeTrackDownload(t.track.id);
+      closeTrackMenu();
+    } catch {
+      // Keep the menu open so the operator can retry.
+    } finally {
+      offlineBusy = false;
+    }
+  }
+
+  async function cancelOfflineAction() {
+    const t = target;
+    if (!t || offlineBusy) return;
+    offlineBusy = true;
+    try {
+      await cancelTrackDownload(t.track.id);
+      closeTrackMenu();
+    } catch {
+      // Keep the menu open so the operator can retry.
+    } finally {
+      offlineBusy = false;
+    }
+  }
 </script>
 
 {#if target}
@@ -119,6 +165,28 @@
       <Icon name="heart" size={17} filled={liked} />
       <span>{liked ? "Remove from Liked Songs" : "Add to Liked Songs"}</span>
     </button>
+    {#if target.track.source !== "local"}
+      {#if offlineActive}
+        <button class="tm-item" role="menuitem" onclick={cancelOfflineAction} disabled={offlineBusy}>
+          <Icon name="close" size={17} /><span>{offlineBusy ? "Cancelling…" : "Cancel download"}</span>
+        </button>
+      {:else if offlineEntry?.status === "completed"}
+        <button class="tm-item" role="menuitem" onclick={removeOfflineAction} disabled={offlineBusy}>
+          <Icon name="trash" size={17} /><span>{offlineBusy ? "Removing…" : "Remove offline download"}</span>
+        </button>
+      {:else}
+        <button class="tm-item" role="menuitem" onclick={downloadAction} disabled={offlineBusy}>
+          <Icon name="download" size={17} />
+          <span>
+            {offlineBusy
+              ? "Starting download…"
+              : offlineEntry?.status === "failed" || offlineEntry?.status === "cancelled"
+                ? "Retry download"
+                : "Download for offline"}
+          </span>
+        </button>
+      {/if}
+    {/if}
     {#if target.playlistId}
       <div class="tm-sep"></div>
       <button class="tm-item danger" role="menuitem" onclick={removeAction} disabled={removing}>
@@ -151,6 +219,14 @@
     color: #f2f2ee;
     animation: tm-in 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
     transform-origin: top left;
+    max-height: calc(100dvh - 20px);
+    overflow-y: auto;
+    overflow-x: hidden;
+    scrollbar-width: none;
+  }
+
+  .tm-menu::-webkit-scrollbar {
+    display: none;
   }
 
   @keyframes tm-in {

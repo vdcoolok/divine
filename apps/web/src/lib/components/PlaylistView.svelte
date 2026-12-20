@@ -14,7 +14,10 @@
     recordPlaylistPlayed,
   } from "../cache.ts";
   import Icon from "./Icon.svelte";
+  import PlaylistDownloadManager from "./PlaylistDownloadManager.svelte";
   import { takePlaylistIntro, type PlaylistIntroFlight } from "../playlistIntro.svelte.ts";
+  import { downloadState } from "../downloads.svelte.ts";
+  import { settingsStore, loadSettings } from "../settings.svelte.ts";
 
   let { playlistId = "" } = $props();
 
@@ -40,6 +43,44 @@
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   let loadToken = 0;
   let sentinelEl: HTMLElement | undefined = $state();
+  let showDownloadManager = $state(false);
+  let downloadManagerBtn: HTMLButtonElement | undefined = $state();
+
+  async function closeDownloadManager() {
+    showDownloadManager = false;
+    await tick();
+    downloadManagerBtn?.focus();
+  }
+  const downloadsById = $derived(new Map(downloadState.entries.map((entry) => [entry.track_id, entry])));
+  const offlineMode = $derived(
+    settingsStore.value?.offline_display === "subtle"
+      ? "subtle"
+      : settingsStore.value?.offline_display === "hidden"
+        ? "hidden"
+        : "badges",
+  );
+  const offlineCount = $derived(
+    tracks.filter((track) => track.source === "local" || downloadsById.get(track.id)?.status === "completed").length,
+  );
+  const activeDownloadCount = $derived(
+    tracks.filter((track) => {
+      const status = downloadsById.get(track.id)?.status;
+      return status === "queued" || status === "downloading";
+    }).length,
+  );
+
+  $effect(() => {
+    if (!settingsStore.loaded) void loadSettings().catch(() => {});
+  });
+
+  function trackOfflineState(track: DivineTrack): "offline" | "active" | "failed" | "none" {
+    if (track.source === "local") return "offline";
+    const status = downloadsById.get(track.id)?.status;
+    if (status === "completed") return "offline";
+    if (status === "queued" || status === "downloading") return "active";
+    if (status === "failed") return "failed";
+    return "none";
+  }
 
   const PAGE_SIZE = 200;
   const CACHE_WINDOW = 400;
@@ -456,6 +497,21 @@
         <Icon name="shuffle" size={18} />
         <span>Shuffle</span>
       </button>
+      <button
+        bind:this={downloadManagerBtn}
+        class="action-btn download-manager-btn"
+        onclick={() => (showDownloadManager = true)}
+        disabled={tracks.length === 0}
+        aria-haspopup="dialog"
+      >
+        <Icon name="cloud-download" size={18} />
+        <span>Download manager</span>
+        {#if activeDownloadCount > 0}
+          <span class="action-count active" aria-label={`${activeDownloadCount} downloading`}>{activeDownloadCount}</span>
+        {:else if offlineCount > 0}
+          <span class="action-count" aria-label={`${offlineCount} offline`}>{offlineCount}</span>
+        {/if}
+      </button>
       {#if refreshing}
         <span class="refresh-note" aria-live="polite">Refreshing…</span>
       {/if}
@@ -484,6 +540,7 @@
   {:else}
     <div class="pl-tracks">
       {#each tracks as track, i (track.id + ":" + i)}
+        {@const offlineState = trackOfflineState(track)}
         <button
           class="pl-row"
           class:active-track={activeTrackId === track.id}
@@ -511,7 +568,38 @@
             {/if}
           </span>
           <span class="pl-track-info">
-            <span class="pl-track-title">{track.title}</span>
+            <span class="pl-title-line">
+              <span class="pl-track-title">{track.title}</span>
+              {#if offlineState !== "none" && offlineMode !== "hidden"}
+                <span
+                  class="offline-ind {offlineState}"
+                  class:subtle={offlineMode === "subtle"}
+                  title={offlineState === "offline"
+                    ? "Available offline"
+                    : offlineState === "active"
+                      ? "Downloading for offline"
+                      : "Offline download failed"}
+                  aria-label={offlineState === "offline"
+                    ? "Available offline"
+                    : offlineState === "active"
+                      ? "Downloading for offline"
+                      : "Offline download failed"}
+                >
+                  {#if offlineState === "offline"}
+                    <Icon name="download-done" size={12} />
+                  {:else if offlineState === "active"}
+                    <span class="offline-spin" aria-hidden="true"></span>
+                  {:else}
+                    <Icon name="info" size={12} />
+                  {/if}
+                  {#if offlineMode === "badges"}
+                    <span class="offline-ind-label">
+                      {offlineState === "offline" ? "Offline" : offlineState === "active" ? "Saving" : "Failed"}
+                    </span>
+                  {/if}
+                </span>
+              {/if}
+            </span>
             <span class="pl-track-artist">
               <span
                 class="artist-link"
@@ -560,6 +648,7 @@
   {:else}
     <div class="land-tracks">
       {#each tracks as track, i (track.id + ":" + i)}
+        {@const offlineState = trackOfflineState(track)}
         <div
           class="land-row"
           class:active-track={activeTrackId === track.id}
@@ -579,7 +668,38 @@
               {/if}
             </span>
             <span class="pl-track-info">
-              <span class="pl-track-title">{track.title}</span>
+              <span class="pl-title-line">
+                <span class="pl-track-title">{track.title}</span>
+                {#if offlineState !== "none" && offlineMode !== "hidden"}
+                  <span
+                    class="offline-ind {offlineState}"
+                    class:subtle={offlineMode === "subtle"}
+                    title={offlineState === "offline"
+                      ? "Available offline"
+                      : offlineState === "active"
+                        ? "Downloading for offline"
+                        : "Offline download failed"}
+                    aria-label={offlineState === "offline"
+                      ? "Available offline"
+                      : offlineState === "active"
+                        ? "Downloading for offline"
+                        : "Offline download failed"}
+                  >
+                    {#if offlineState === "offline"}
+                      <Icon name="download-done" size={12} />
+                    {:else if offlineState === "active"}
+                      <span class="offline-spin" aria-hidden="true"></span>
+                    {:else}
+                      <Icon name="info" size={12} />
+                    {/if}
+                    {#if offlineMode === "badges"}
+                      <span class="offline-ind-label">
+                        {offlineState === "offline" ? "Offline" : offlineState === "active" ? "Saving" : "Failed"}
+                      </span>
+                    {/if}
+                  </span>
+                {/if}
+              </span>
               <span class="pl-track-artist">
                 <span
                   class="artist-link"
@@ -668,6 +788,16 @@
       </section>
       {@render tracksBlock()}
     </div>
+  {/if}
+
+  {#if showDownloadManager}
+    <PlaylistDownloadManager
+      playlistName={meta?.name ?? "Playlist"}
+      {tracks}
+      landscape={isLandscape}
+      onclose={() => void closeDownloadManager()}
+      ontoast={showToast}
+    />
   {/if}
 
   {#if toast}
@@ -1324,6 +1454,122 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
+  }
+
+  .pl-title-line {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+
+  .pl-title-line .pl-track-title {
+    min-width: 0;
+    flex: 0 1 auto;
+  }
+
+  .offline-ind {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    flex-shrink: 0;
+    height: 19px;
+    padding: 0 6px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.085);
+    background: rgba(255, 255, 255, 0.08);
+    color: rgba(242, 242, 238, 0.82);
+    font-size: 9.5px;
+    font-weight: 800;
+    letter-spacing: 0.02em;
+    line-height: 1;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  }
+
+  .offline-ind.subtle {
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: rgba(242, 242, 238, 0.55);
+    box-shadow: none;
+  }
+
+  .offline-ind.subtle .offline-ind-label {
+    display: none;
+  }
+
+  .offline-ind.offline {
+    background: rgba(242, 242, 238, 0.14);
+    border-color: rgba(242, 242, 238, 0.16);
+    color: #f2f2ee;
+  }
+
+  .offline-ind.subtle.offline {
+    background: transparent;
+    border-color: transparent;
+    color: rgba(242, 242, 238, 0.62);
+  }
+
+  .offline-ind.active {
+    background: rgba(255, 255, 255, 0.07);
+    color: rgba(242, 242, 238, 0.86);
+  }
+
+  .offline-ind.failed {
+    background: rgba(255, 69, 58, 0.13);
+    border-color: rgba(255, 69, 58, 0.24);
+    color: #ffb4ae;
+  }
+
+  .offline-ind.subtle.failed {
+    background: transparent;
+    border-color: transparent;
+    color: #ff6b61;
+  }
+
+  .offline-spin {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    border: 1.5px solid rgba(242, 242, 238, 0.22);
+    border-top-color: currentColor;
+    animation: offlineSpin 0.75s linear infinite;
+  }
+
+  .action-count {
+    display: inline-grid;
+    place-items: center;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: rgba(242, 242, 238, 0.16);
+    color: inherit;
+    font-size: 10.5px;
+    font-weight: 800;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+  }
+
+  .action-count.active {
+    background: rgba(242, 242, 238, 0.24);
+    box-shadow: 0 0 0 3px rgba(242, 242, 238, 0.09);
+  }
+
+  .download-manager-btn {
+    position: relative;
+  }
+
+  @keyframes offlineSpin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .offline-spin {
+      animation: none;
+    }
   }
 
   .pl-track-title {

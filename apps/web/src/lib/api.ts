@@ -84,6 +84,8 @@ export interface SyncState {
 export interface StorageInfo {
   bytes: number;
   track_count: number;
+  download_bytes: number;
+  download_count: number;
 }
 
 export interface DivineSettings {
@@ -101,21 +103,62 @@ export interface DivineSettings {
   import_playlists: boolean;
   download_quality: string;
   auto_download: boolean;
+  offline_display: string;
   last_sync: string | null;
+}
+
+export type DownloadStatus = "queued" | "downloading" | "completed" | "failed" | "cancelled";
+export type OfflineDisplayMode = "badges" | "subtle" | "hidden";
+
+export interface DownloadEntry {
+  track_id: string;
+  title: string;
+  artist: string;
+  album: string;
+  duration_ms: number;
+  thumbnail: string | null;
+  source: TrackSource;
+  quality: string;
+  file_name: string;
+  downloaded: number;
+  total: number;
+  status: DownloadStatus;
+  error: string | null;
+  created_at: number;
+}
+
+export interface DownloadProgress {
+  track_id: string;
+  status: DownloadStatus;
+  downloaded: number;
+  total: number;
+  error: string | null;
 }
 
 // --- Settings ---
 
-export function getSettings(): Promise<DivineSettings> {
-  return invoke("get_settings");
+function announceSettingsChanged(settings: DivineSettings | null | undefined): void {
+  if (typeof window !== "undefined" && settings) {
+    window.dispatchEvent(new CustomEvent("divine:settings-changed", { detail: settings }));
+  }
 }
 
-export function setSetting(key: string, value: unknown): Promise<DivineSettings> {
-  return invoke("set_setting", { payload: { key, value } });
+export async function getSettings(): Promise<DivineSettings> {
+  const settings = await invoke<DivineSettings>("get_settings");
+  announceSettingsChanged(settings);
+  return settings;
 }
 
-export function resetSettings(): Promise<DivineSettings> {
-  return invoke("reset_settings");
+export async function setSetting(key: string, value: unknown): Promise<DivineSettings> {
+  const next = await invoke<DivineSettings>("set_setting", { payload: { key, value } });
+  announceSettingsChanged(next);
+  return next;
+}
+
+export async function resetSettings(): Promise<DivineSettings> {
+  const next = await invoke<DivineSettings>("reset_settings");
+  announceSettingsChanged(next);
+  return next;
 }
 
 // --- Auth ---
@@ -185,8 +228,8 @@ export interface PlayTrackPayload {
   stream_url?: string | null;
 }
 
-export function playTrack(track: Partial<DivineTrack>): Promise<PlaybackInfo> {
-  const payload: PlayTrackPayload = {
+function trackPlayPayload(track: Partial<DivineTrack>): PlayTrackPayload {
+  return {
     track_id: track.id ?? "",
     title: track.title ?? "",
     artist: track.artist ?? "",
@@ -196,21 +239,52 @@ export function playTrack(track: Partial<DivineTrack>): Promise<PlaybackInfo> {
     source: track.source ?? "youtube_music",
     stream_url: track.stream_url ?? null,
   };
-  return invoke("play_track", { payload });
+}
+
+export function playTrack(track: Partial<DivineTrack>): Promise<PlaybackInfo> {
+  return invoke("play_track", { payload: trackPlayPayload(track) });
 }
 
 export function prefetchTrackStream(track: Partial<DivineTrack>): Promise<string | null> {
-  const payload: PlayTrackPayload = {
-    track_id: track.id ?? "",
-    title: track.title ?? "",
-    artist: track.artist ?? "",
-    album: track.album ?? "",
-    duration_ms: track.duration_ms ?? 0,
-    thumbnail: track.thumbnail ?? null,
-    source: track.source ?? "youtube_music",
-    stream_url: track.stream_url ?? null,
-  };
-  return invoke("prefetch_track_stream", { payload });
+  return invoke("prefetch_track_stream", { payload: trackPlayPayload(track) });
+}
+
+// --- Offline downloads ---
+
+export function getDownloads(): Promise<DownloadEntry[]> {
+  return invoke("get_downloads");
+}
+
+export function queueDownloads(
+  tracks: Partial<DivineTrack>[],
+  quality?: string | null,
+): Promise<string[]> {
+  return invoke("queue_downloads", {
+    payload: {
+      tracks: tracks.map(trackPlayPayload),
+      quality: quality ?? null,
+    },
+  });
+}
+
+export function cancelDownload(trackId: string): Promise<boolean> {
+  return invoke("cancel_download", { trackId });
+}
+
+export function removeDownload(trackId: string): Promise<boolean> {
+  return invoke("remove_download", { trackId });
+}
+
+export function clearDownloads(): Promise<StorageInfo> {
+  return invoke("clear_downloads");
+}
+
+export function onDownloadsChanged(handler: (entries: DownloadEntry[]) => void): Promise<() => void> {
+  return listen<DownloadEntry[]>("downloads-changed", (event) => handler(event.payload));
+}
+
+export function onDownloadProgress(handler: (progress: DownloadProgress) => void): Promise<() => void> {
+  return listen<DownloadProgress>("download-progress", (event) => handler(event.payload));
 }
 
 export function pauseTrack(): Promise<PlaybackInfo> {

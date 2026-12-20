@@ -1,11 +1,11 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { appState, onStateChange, setAuthStatus, setLoginError, setShowMiniPlayer } from "../state.ts";
   import {
-    getSettings, setSetting, resetSettings, getAuthStatus, logout,
-    syncProviders, getSyncState, getStorageInfo, clearCache, startProviderSignIn,
-    getPlaylists, importPlaylist,
+    getAuthStatus, logout, syncProviders, getSyncState, getStorageInfo, clearCache,
+    startProviderSignIn, getPlaylists, importPlaylist,
   } from "../api.ts";
-  import type { DivineSettings, SyncState, StorageInfo } from "../api.ts";
+  import type { DivineSettings, OfflineDisplayMode, StorageInfo, SyncState } from "../api.ts";
   import {
     readPreferences, updatePreferences, resetPreferences, subscribePreferences,
     type DivinePreferences, type PlayerPrefs, type HomePrefs, type LibraryPrefs, type HomeSectionId,
@@ -18,29 +18,41 @@
     isUpdaterAvailable,
     updateState,
   } from "../update.svelte.ts";
+  import { loadSettings, saveSetting, resetAllSettings, settingsStore } from "../settings.svelte.ts";
+  import {
+    downloadState,
+    initDownloads,
+    refreshDownloads,
+    activeDownloadCount,
+    offlineBytes,
+    displayProgress,
+    cancelTrackDownload,
+    clearAllDownloads,
+  } from "../downloads.svelte.ts";
   import Icon from "./Icon.svelte";
   import LogsPanel from "./LogsPanel.svelte";
 
   let { reducedMotion = appState.reducedMotion, onReducedMotionChange = (_v: boolean) => {} } = $props();
 
   type TabId = "appearance" | "customize" | "playback" | "services" | "storage" | "about" | "logs";
-  const tabs: { id: TabId; label: string }[] = [
-    { id: "appearance", label: "Appearance" },
-    { id: "customize", label: "Customize" },
-    { id: "playback", label: "Playback" },
-    { id: "services", label: "Services" },
-    { id: "storage", label: "Storage" },
-    { id: "about", label: "About" },
-    { id: "logs", label: "Logs" },
+  const tabs: { id: TabId; label: string; icon: string; description: string }[] = [
+    { id: "appearance", label: "Appearance", icon: "moon", description: "Theme, surface blur, and interface visibility." },
+    { id: "customize", label: "Customize", icon: "sliders", description: "Lyrics, player controls, home sections, and library density." },
+    { id: "playback", label: "Playback", icon: "music", description: "Crossfade, gapless playback, volume, and offline display." },
+    { id: "services", label: "Services", icon: "spotify", description: "Connected music accounts and library sync." },
+    { id: "storage", label: "Storage", icon: "hard-drive", description: "Offline downloads, cache, and download quality." },
+    { id: "about", label: "About", icon: "info", description: "App version, updates, and setting resets." },
+    { id: "logs", label: "Logs", icon: "terminal", description: "Playback diagnostics and captured application logs." },
   ];
   let activeTab = $state<TabId>("appearance");
   let tabEls: HTMLButtonElement[] = [];
+  const activeTabMeta = $derived(tabs.find((tab) => tab.id === activeTab) ?? tabs[0]);
 
   function handleTabKey(e: KeyboardEvent) {
     const idx = tabs.findIndex((t) => t.id === activeTab);
     let next = idx;
-    if (e.key === "ArrowRight") next = (idx + 1) % tabs.length;
-    else if (e.key === "ArrowLeft") next = (idx - 1 + tabs.length) % tabs.length;
+    if (e.key === "ArrowRight" || e.key === "ArrowDown") next = (idx + 1) % tabs.length;
+    else if (e.key === "ArrowLeft" || e.key === "ArrowUp") next = (idx - 1 + tabs.length) % tabs.length;
     else if (e.key === "Home") next = 0;
     else if (e.key === "End") next = tabs.length - 1;
     else return;
@@ -63,6 +75,7 @@
   let importPlaylists = $state(true);
   let downloadQuality = $state("High (320kbps)");
   let autoDownload = $state(false);
+  let offlineDisplay = $state<OfflineDisplayMode>("badges");
   let lastSync = $state("");
 
   let spotifyConnected = $state(appState.spotifyConnected);
@@ -110,7 +123,22 @@
 
   let storage = $state<StorageInfo | null>(null);
   let clearing = $state(false);
+  let refreshingStorage = $state(false);
+  let clearingDownloads = $state(false);
+  let confirmClearDownloads = $state(false);
+  let cancellingId = $state("");
   let storageError = $state("");
+  let storageNote = $state("");
+
+  const activeDownloadEntries = $derived(
+    downloadState.entries.filter((entry) => entry.status === "queued" || entry.status === "downloading"),
+  );
+  const completedDownloads = $derived(
+    downloadState.entries.filter((entry) => entry.status === "completed"),
+  );
+  const activeDownloads = $derived(activeDownloadCount());
+  const downloadCount = $derived(completedDownloads.length);
+  const downloadBytes = $derived(offlineBytes());
 
   let appVersion = $state("0.1.0");
   const updaterAvailable = isUpdaterAvailable();
@@ -189,13 +217,15 @@
     if (updateState.error) return "Try again";
     return "Update now";
   });
+
   let resetting = $state(false);
   let settingsError = $state("");
   let statusNote = $state("");
+  let customizeNote = $state("");
 
   type SegmentedOption = { value: string; label: string };
-
   let prefs = $state<DivinePreferences>(readPreferences());
+
   type OpenDropdown = {
     id: string;
     label: string;
@@ -203,7 +233,8 @@
     options: SegmentedOption[];
     onPick: (value: string) => void;
     top: number;
-    right: number;
+    left: number;
+    width: number;
   };
   let openDropdown = $state<OpenDropdown | null>(null);
 
@@ -220,7 +251,6 @@
       window.removeEventListener("resize", close);
     };
   });
-  let customizeNote = $state("");
 
   const sectionLabels: Record<HomeSectionId, string> = {
     hero: "Hero",
@@ -269,6 +299,11 @@
     { value: "High (320kbps)", label: "High · 320kbps" },
     { value: "Medium (160kbps)", label: "Medium · 160kbps" },
     { value: "Low (96kbps)", label: "Low · 96kbps" },
+  ];
+  const offlineDisplayOptions: SegmentedOption[] = [
+    { value: "badges", label: "Badges" },
+    { value: "subtle", label: "Subtle" },
+    { value: "hidden", label: "Hidden" },
   ];
 
   function fillPercent(value: number, min: number, max: number): number {
@@ -368,6 +403,7 @@
     importPlaylists = !!s.import_playlists;
     downloadQuality = s.download_quality || "High (320kbps)";
     autoDownload = !!s.auto_download;
+    offlineDisplay = s.offline_display === "subtle" || s.offline_display === "hidden" ? s.offline_display : "badges";
     lastSync = s.last_sync ?? "";
     onReducedMotionChange(reducedMotionLocal);
     setShowMiniPlayer(showMiniPlayer);
@@ -397,6 +433,11 @@
   });
 
   $effect(() => {
+    const next = settingsStore.value;
+    if (next) applySettings(next);
+  });
+
+  $effect(() => {
     let alive = true;
     let wasSpotifyConnected = appState.spotifyConnected;
     const syncAuth = () => {
@@ -414,7 +455,7 @@
     syncAuth();
     const off = onStateChange(syncAuth);
 
-    getSettings()
+    loadSettings(true)
       .then((s) => { if (alive && s) applySettings(s); })
       .catch((e) => { if (alive) settingsError = typeof e === "string" ? e : "Could not load settings."; });
     getAuthStatus()
@@ -423,6 +464,10 @@
     getSyncState()
       .then((s) => { if (alive) syncState = s; })
       .catch(() => {});
+    void initDownloads().catch(() => {});
+    untrack(() => {
+      refreshDownloads().catch(() => {});
+    });
     getStorageInfo()
       .then((s) => { if (alive) storage = s; })
       .catch(() => {});
@@ -436,12 +481,22 @@
     };
   });
 
+  $effect(() => {
+    if (activeTab !== "storage") return;
+    untrack(() => {
+      void refreshDownloads().catch(() => {});
+      getStorageInfo()
+        .then((s) => { if (s) storage = s; })
+        .catch(() => {});
+    });
+  });
+
   async function save(key: string, value: unknown) {
     settingsError = "";
     try {
-      const next = await setSetting(key, value);
+      const next = await saveSetting(key, value);
       if (next) applySettings(next);
-    } catch (e) {
+    } catch (e: any) {
       settingsError = typeof e === "string" ? e : e?.message ?? "Could not save setting.";
     }
   }
@@ -449,18 +504,18 @@
   function setReducedMotion(next: boolean) {
     reducedMotionLocal = next;
     onReducedMotionChange(next);
-    save("reducedMotion", next);
+    void save("reducedMotion", next);
   }
 
   function setLyricsSetting(next: boolean) {
     showLyrics = next;
-    save("showLyrics", next);
+    void save("showLyrics", next);
   }
 
   function setMiniSetting(next: boolean) {
     showMiniPlayer = next;
     setShowMiniPlayer(next);
-    save("showMiniPlayer", next);
+    void save("showMiniPlayer", next);
   }
 
   function formatBytes(bytes: number): string {
@@ -487,7 +542,6 @@
       minute: "2-digit",
     });
   }
-
   async function connect(provider: "google" | "spotify") {
     authError = "";
     setLoginError("");
@@ -496,11 +550,8 @@
     if (typeof fn === "function") {
       authBusy = provider;
       try {
-        if (provider === "google") {
-          native.loginGoogle();
-        } else {
-          native.loginSpotify();
-        }
+        if (provider === "google") native.loginGoogle();
+        else native.loginSpotify();
       } catch (e: any) {
         authError = typeof e === "string" ? e : e?.message ?? "Could not start sign-in.";
       } finally {
@@ -572,11 +623,9 @@
 
   function toggleAllSpotifyPlaylists() {
     if (spotifyImportRunning) return;
-    if (spotifySelected.length === spotifyImportItems.length) {
-      spotifySelected = [];
-    } else {
-      spotifySelected = spotifyImportItems.map((item) => item.id);
-    }
+    spotifySelected = spotifySelected.length === spotifyImportItems.length
+      ? []
+      : spotifyImportItems.map((item) => item.id);
   }
 
   async function runSpotifyImport() {
@@ -588,9 +637,7 @@
       .filter((item) => spotifySelected.includes(item.id))
       .map((item) => item.id);
     spotifyImportItems = spotifyImportItems.map((item) =>
-      chosen.includes(item.id)
-        ? { ...item, status: "idle" as SpotifyImportStatus, error: "" }
-        : item,
+      chosen.includes(item.id) ? { ...item, status: "idle" as SpotifyImportStatus, error: "" } : item,
     );
     try {
       for (const id of chosen) {
@@ -643,8 +690,7 @@
       const state = await getSyncState();
       syncState = state;
       lastSync = state.last_sync ?? lastSync;
-      const info = await getStorageInfo();
-      storage = info;
+      storage = await getStorageInfo();
     } catch (e: any) {
       syncError = true;
       syncMessage = typeof e === "string" ? e : e?.message ?? "Sync failed.";
@@ -653,16 +699,66 @@
     }
   }
 
+  async function refreshStorage() {
+    if (refreshingStorage) return;
+    refreshingStorage = true;
+    storageError = "";
+    try {
+      await refreshDownloads();
+      storage = await getStorageInfo();
+      storageNote = "";
+    } catch (e: any) {
+      storageError = typeof e === "string" ? e : e?.message ?? "Could not refresh storage.";
+    } finally {
+      refreshingStorage = false;
+    }
+  }
+
   async function clearCacheNow() {
     clearing = true;
     storageError = "";
+    storageNote = "";
     try {
       const info = await clearCache();
       storage = info;
+      storageNote = "Cache cleared.";
     } catch (e: any) {
       storageError = typeof e === "string" ? e : e?.message ?? "Could not clear cache.";
     } finally {
       clearing = false;
+    }
+  }
+
+  async function clearDownloadsNow() {
+    if (clearingDownloads) return;
+    clearingDownloads = true;
+    storageError = "";
+    storageNote = "";
+    try {
+      const info = await clearAllDownloads();
+      storage = info;
+      storageNote = "Offline downloads cleared.";
+      confirmClearDownloads = false;
+    } catch (e: any) {
+      storageError = typeof e === "string" ? e : e?.message ?? "Could not clear downloads.";
+    } finally {
+      clearingDownloads = false;
+    }
+  }
+
+  async function cancelDownloadEntry(trackId: string) {
+    if (!trackId || cancellingId) return;
+    cancellingId = trackId;
+    storageError = "";
+    storageNote = "";
+    try {
+      await cancelTrackDownload(trackId);
+      storage = await getStorageInfo().catch(() => storage);
+      storageNote = "Download cancelled.";
+    } catch (e: any) {
+      storageError = typeof e === "string" ? e : e?.message ?? "Could not cancel download.";
+    } finally {
+      cancellingId = "";
     }
   }
 
@@ -719,7 +815,7 @@
     settingsError = "";
     statusNote = "";
     try {
-      const next = await resetSettings();
+      const next = await resetAllSettings();
       applySettings(next);
       statusNote = "Settings reset to defaults.";
       const [sync, info] = await Promise.all([
@@ -735,13 +831,14 @@
     }
   }
 
+  const reducedClass = $derived(reducedMotionLocal);
   const themeLabel = $derived(theme === "dot" ? "Dot Dark" : theme);
-  const lastSyncLabel = $derived(
-    lastSync || syncState?.last_sync || "",
-  );
+  const lastSyncLabel = $derived(lastSync || syncState?.last_sync || "");
+  const connectedCount = $derived((spotifyConnected ? 1 : 0) + (youtubeMusicConnected ? 1 : 0));
+  const profileName = $derived(spotifyAccountName || youtubeAccountName || "Local library");
 </script>
 
-<div class="settings-view">
+<div class="settings-view" class:reduced={reducedClass}>
   {#snippet segmented(ariaLabel: string, current: string, options: SegmentedOption[], onPick: (value: string) => void)}
     <div class="segmented" role="group" aria-label={ariaLabel}>
       {#each options as option (option.value)}
@@ -772,14 +869,24 @@
           return;
         }
         const rect = e.currentTarget.getBoundingClientRect();
+        const viewportW = typeof window !== "undefined" ? window.innerWidth : 1024;
+        const viewportH = typeof window !== "undefined" ? window.innerHeight : 768;
+        const width = Math.min(280, Math.max(208, viewportW - 24));
+        const left = Math.max(12, Math.min(rect.right - width, viewportW - width - 12));
+        const estimatedHeight = Math.min(340, options.length * 44 + 14);
+        let top = rect.bottom + 8;
+        if (top + estimatedHeight > viewportH - 12) {
+          top = Math.max(12, rect.top - estimatedHeight - 8);
+        }
         openDropdown = {
           id,
           label: ariaLabel,
           current,
           options,
           onPick,
-          top: rect.bottom + 8,
-          right: Math.max(12, window.innerWidth - rect.right),
+          top,
+          left,
+          width,
         };
       }}
     >
@@ -808,896 +915,1086 @@
     </div>
   {/snippet}
 
-  <header class="settings-header">
-    <h1>Settings</h1>
-    <p>Sound, services, and storage.</p>
-  </header>
+  <div class="settings-frame">
+    <header class="settings-header">
+      <div class="header-copy">
+        <span class="header-eyebrow">Settings</span>
+        <h1>{activeTabMeta.label}</h1>
+        <p>{activeTabMeta.description}</p>
+      </div>
+    </header>
 
-  <div class="settings-tabs" role="tablist" tabindex="-1" aria-label="Settings categories" onkeydown={handleTabKey}>
-    {#each tabs as tab, i (tab.id)}
-      <button
-        bind:this={tabEls[i]}
-        class="settings-tab"
-        class:active={activeTab === tab.id}
-        id="tab-{tab.id}"
-        role="tab"
-        aria-selected={activeTab === tab.id}
-        aria-controls="panel-{tab.id}"
-        tabindex={activeTab === tab.id ? 0 : -1}
-        onclick={() => { activeTab = tab.id; }}
-      >
-        {tab.label}
-      </button>
-    {/each}
-  </div>
+    <aside class="rail-hero" aria-label="Divine overview">
+      <div class="hero-top">
+        <span class="hero-mark" aria-hidden="true"><Icon name="music" size={22} /></span>
+        <div class="hero-title">
+          <span class="hero-name">Divine</span>
+          <span class="hero-version">v{appVersion}</span>
+        </div>
+      </div>
+      <p class="hero-tagline">Sound, services, and storage.</p>
+      <div class="hero-chips">
+        <span class="hero-chip" class:on={spotifyConnected}>
+          <span class="status-dot" class:on={spotifyConnected}></span>
+          Spotify
+        </span>
+        <span class="hero-chip" class:on={youtubeMusicConnected}>
+          <span class="status-dot" class:on={youtubeMusicConnected}></span>
+          YouTube Music
+        </span>
+      </div>
+      <div class="hero-account">
+        <span class="hero-avatar" aria-hidden="true"><Icon name="user" size={15} /></span>
+        <span class="hero-account-name">{profileName}</span>
+        <span class="hero-account-count">{connectedCount}/2</span>
+      </div>
+    </aside>
 
-  {#if settingsError}
-    <div class="banner error" role="alert">{settingsError}</div>
-  {/if}
-  {#if statusNote}
-    <div class="banner" role="status">{statusNote}</div>
-  {/if}
+    <div class="settings-tabs" role="tablist" tabindex="-1" aria-label="Settings categories" onkeydown={handleTabKey}>
+      {#each tabs as tab, i (tab.id)}
+        <button
+          bind:this={tabEls[i]}
+          type="button"
+          class="settings-tab"
+          class:active={activeTab === tab.id}
+          id="tab-{tab.id}"
+          role="tab"
+          aria-selected={activeTab === tab.id}
+          aria-controls="panel-{tab.id}"
+          tabindex={activeTab === tab.id ? 0 : -1}
+          onclick={() => { activeTab = tab.id; }}
+        >
+          <span class="tab-icon" aria-hidden="true"><Icon name={tab.icon} size={17} /></span>
+          <span class="tab-copy">
+            <span class="tab-label">{tab.label}</span>
+            <span class="tab-desc">{tab.description}</span>
+          </span>
+        </button>
+      {/each}
+    </div>
 
-  {#key activeTab}
-    <div
-      class="settings-panel"
-      class:single-group={activeTab === "playback" || activeTab === "storage" || activeTab === "about" || activeTab === "logs"}
-      id="panel-{activeTab}"
-      role="tabpanel"
-      aria-labelledby="tab-{activeTab}"
-      tabindex="0"
-    >
-      {#if activeTab === "appearance"}
-        <section class="settings-group">
-          <h3 class="group-title">Look</h3>
-          <div class="group">
-            <div class="row">
-              <div class="body">
-                <span class="label">Theme</span>
-                <span class="hint">Dark surface palette</span>
-              </div>
-              <span class="value-chip">{themeLabel}</span>
-            </div>
-  
-            <div class="row">
-              <div class="body">
-                <span class="label">Backdrop Blur</span>
-                <span class="hint">Intensity of blurred surfaces</span>
-              </div>
-              {@render dropdown("bgBlur", "Backdrop blur", bgBlur, blurOptions, (value) => {
-                bgBlur = value;
-                save("bgBlur", value);
-              })}
-            </div>
-          </div>
-        </section>
+    <div class="settings-body">
+      {#if settingsError}
+        <div class="banner error" role="alert">{settingsError}</div>
+      {/if}
+      {#if statusNote}
+        <div class="banner" role="status">{statusNote}</div>
+      {/if}
 
-        <section class="settings-group">
-          <h3 class="group-title">Interface</h3>
-          <div class="group">
-            <div class="row">
-              <div class="body">
-                <span class="label" id="lbl-reduced">Reduced Motion</span>
-                <span class="hint">Disable animations for better performance</span>
-              </div>
-              <button
-                class="switch"
-                class:on={reducedMotionLocal}
-                role="switch"
-                aria-checked={reducedMotionLocal}
-                aria-labelledby="lbl-reduced"
-                onclick={() => setReducedMotion(!reducedMotionLocal)}
-              >
-                <span class="knob"></span>
-              </button>
-            </div>
-  
-            <div class="row">
-              <div class="body">
-                <span class="label" id="lbl-lyrics">Show Lyrics Panel</span>
-                <span class="hint">Display lyrics in the player</span>
-              </div>
-              <button
-                class="switch"
-                class:on={showLyrics}
-                role="switch"
-                aria-checked={showLyrics}
-                aria-labelledby="lbl-lyrics"
-                onclick={() => setLyricsSetting(!showLyrics)}
-              >
-                <span class="knob"></span>
-              </button>
-            </div>
-  
-            <div class="row">
-              <div class="body">
-                <span class="label" id="lbl-mini">Mini Player</span>
-                <span class="hint">Show compact player pill</span>
-              </div>
-              <button
-                class="switch"
-                class:on={showMiniPlayer}
-                role="switch"
-                aria-checked={showMiniPlayer}
-                aria-labelledby="lbl-mini"
-                onclick={() => setMiniSetting(!showMiniPlayer)}
-              >
-                <span class="knob"></span>
-              </button>
-            </div>
-  
-            <div class="row">
-              <div class="body">
-                <span class="label" id="lbl-compact">Compact Mode</span>
-                <span class="hint">Denser list layouts</span>
-              </div>
-              <button
-                class="switch"
-                class:on={compactMode}
-                role="switch"
-                aria-checked={compactMode}
-                aria-labelledby="lbl-compact"
-                onclick={() => { compactMode = !compactMode; save("compactMode", compactMode); }}
-              >
-                <span class="knob"></span>
-              </button>
-            </div>
-          </div>
-        </section>
-      {:else if activeTab === "customize"}
-        {#if customizeNote}
-          <div class="banner" role="status">{customizeNote}</div>
-        {/if}
+      {#key activeTab}
+        <div
+          class="settings-panel"
+          class:single-group={activeTab === "about" || activeTab === "logs"}
+          id="panel-{activeTab}"
+          role="tabpanel"
+          aria-labelledby="tab-{activeTab}"
+          tabindex="0"
+        >
+          {#if activeTab === "appearance"}
+            <section class="settings-group">
+              <h3 class="group-title">Look</h3>
+              <div class="group">
+                <div class="row">
+                  <div class="body">
+                    <span class="label">Theme</span>
+                    <span class="hint">Dark surface palette</span>
+                  </div>
+                  <span class="value-chip">{themeLabel}</span>
+                </div>
 
-        <section class="settings-group">
-          <h3 class="group-title">Lyric Size</h3>
-          <div class="group">
-            <div class="row slider-row">
-              <div class="body row">
-                <div>
-                  <span class="label">Portrait Lyrics</span>
-                  <span class="hint">Lyric text scale in portrait player</span>
-                </div>
-                <div class="slider-meta">
-                  <span class="value-chip">{prefs.lyricScale.portrait.toFixed(1)}×</span>
-                  <button
-                    type="button"
-                    class="mini-btn"
-                    disabled={prefs.lyricScale.portrait === 1}
-                    aria-label="Reset portrait lyric size to 1.0"
-                    onclick={() => resetLyricScale("portrait")}
-                  >
-                    Reset
-                  </button>
+                <div class="row">
+                  <div class="body">
+                    <span class="label">Backdrop Blur</span>
+                    <span class="hint">Intensity of blurred surfaces</span>
+                  </div>
+                  {@render dropdown("bgBlur", "Backdrop blur", bgBlur, blurOptions, (value) => {
+                    bgBlur = value;
+                    void save("bgBlur", value);
+                  })}
                 </div>
               </div>
-              <input
-                type="range"
-                min="0.7"
-                max="2"
-                step="0.1"
-                aria-label="Portrait lyric size"
-                value={prefs.lyricScale.portrait}
-                oninput={(e) => setLyricScale("portrait", Number(e.currentTarget.value))}
-                class="range-input"
-                style="--fill:{fillPercent(prefs.lyricScale.portrait, 0.7, 2)}%"
-              />
-            </div>
-  
-            <div class="row slider-row">
-              <div class="body row">
-                <div>
-                  <span class="label">Landscape / Fullscreen Lyrics</span>
-                  <span class="hint">Lyric text scale in landscape and fullscreen player</span>
-                </div>
-                <div class="slider-meta">
-                  <span class="value-chip">{prefs.lyricScale.landscape.toFixed(1)}×</span>
-                  <button
-                    type="button"
-                    class="mini-btn"
-                    disabled={prefs.lyricScale.landscape === 1}
-                    aria-label="Reset landscape lyric size to 1.0"
-                    onclick={() => resetLyricScale("landscape")}
-                  >
-                    Reset
-                  </button>
-                </div>
-              </div>
-              <input
-                type="range"
-                min="0.7"
-                max="2"
-                step="0.1"
-                aria-label="Landscape lyric size"
-                value={prefs.lyricScale.landscape}
-                oninput={(e) => setLyricScale("landscape", Number(e.currentTarget.value))}
-                class="range-input"
-                style="--fill:{fillPercent(prefs.lyricScale.landscape, 0.7, 2)}%"
-              />
-            </div>
-          </div>
-        </section>
+            </section>
 
-        <section class="settings-group">
-          <h3 class="group-title">Player</h3>
-          <div class="group">
-            <div class="row">
-              <div class="body">
-                <span class="label">Disc Size</span>
-                <span class="hint">Album art scale in the player</span>
-              </div>
-              {@render segmented("Disc size", prefs.player.discSize, discSizeOptions, (v) => patchPlayer({ discSize: v as PlayerPrefs["discSize"] }))}
-            </div>
-  
-            {@render switchRow("lbl-arc", "Progress Arc", "Show playback progress ring around the disc", prefs.player.showProgressArc, (next) => patchPlayer({ showProgressArc: next }))}
-            {@render switchRow("lbl-tools", "Tools Pill", "Show the quick tools pill in the player", prefs.player.showTools, (next) => patchPlayer({ showTools: next }))}
-            {@render switchRow("lbl-vol-rail", "Volume Rail", "Show the vertical volume rail", prefs.player.showVolRail, (next) => patchPlayer({ showVolRail: next }))}
-            {@render switchRow("lbl-lyrics-default", "Lyrics By Default", "Open the lyrics view when a track starts", prefs.player.showLyricsByDefault, (next) => patchPlayer({ showLyricsByDefault: next }))}
-            {@render switchRow("lbl-word-lyrics", "Word-by-Word Lyrics", "Highlights each timed word. May be inaccurate on some songs.", prefs.player.wordByWordLyrics, (next) => patchPlayer({ wordByWordLyrics: next }))}
-  
-            <div class="row">
-              <div class="body">
-                <span class="label">Lyric Alignment</span>
-                <span class="hint">Horizontal alignment for lyric lines</span>
-              </div>
-              {@render segmented("Lyric alignment", prefs.player.lyricAlign, lyricAlignOptions, (v) => patchPlayer({ lyricAlign: v as PlayerPrefs["lyricAlign"] }))}
-            </div>
-  
-            <div class="row">
-              <div class="body">
-                <span class="label">Lyric Weight</span>
-                <span class="hint">Font weight for active lyrics</span>
-              </div>
-              {@render segmented("Lyric weight", prefs.player.lyricWeight, lyricWeightOptions, (v) => patchPlayer({ lyricWeight: v as PlayerPrefs["lyricWeight"] }))}
-            </div>
-  
-            <div class="row slider-row">
-              <div class="body row">
-                <div>
-                  <span class="label">Background Opacity</span>
-                  <span class="hint">Darkness of the player backdrop</span>
-                </div>
-                <div class="slider-meta">
-                  <span class="value-chip">{Math.round(prefs.player.backgroundOpacity * 100)}%</span>
-                </div>
-              </div>
-              <input
-                type="range"
-                min="0.3"
-                max="1"
-                step="0.01"
-                aria-label="Player background opacity"
-                value={prefs.player.backgroundOpacity}
-                oninput={(e) => patchPlayer({ backgroundOpacity: Number(e.currentTarget.value) })}
-                class="range-input"
-                style="--fill:{fillPercent(prefs.player.backgroundOpacity, 0.3, 1)}%"
-              />
-            </div>
-  
-            <div class="row slider-row">
-              <div class="body row">
-                <div>
-                  <span class="label">Lyric Line Gap</span>
-                  <span class="hint">Spacing between lyric lines</span>
-                </div>
-                <div class="slider-meta">
-                  <span class="value-chip">{prefs.player.lyricLineGap.toFixed(2)}×</span>
-                </div>
-              </div>
-              <input
-                type="range"
-                min="0.8"
-                max="1.4"
-                step="0.05"
-                aria-label="Lyric line gap"
-                value={prefs.player.lyricLineGap}
-                oninput={(e) => patchPlayer({ lyricLineGap: Number(e.currentTarget.value) })}
-                class="range-input"
-                style="--fill:{fillPercent(prefs.player.lyricLineGap, 0.8, 1.4)}%"
-              />
-            </div>
-  
-            {@render switchRow("lbl-spin", "Spin Disc", "Rotate album art while playing", prefs.player.spinDisc, (next) => patchPlayer({ spinDisc: next }))}
-          </div>
-        </section>
-
-        <section class="settings-group">
-          <h3 class="group-title">Home Sections</h3>
-          <div class="group">
-            {#each prefs.home.sectionOrder as section, index (section)}
-              {@const visible = !prefs.home.hiddenSections.includes(section)}
-              <div class="row">
-                <div class="body">
-                  <span class="label" id="home-sec-{section}">{sectionLabels[section]}</span>
-                  <span class="hint">{visible ? "Visible on Home" : "Hidden from Home"}</span>
-                </div>
-                <div class="row-actions">
-                  <button
-                    type="button"
-                    class="mini-btn icon-btn"
-                    disabled={index === 0}
-                    aria-label="Move {sectionLabels[section]} up"
-                    onclick={() => moveHomeSection(section, -1)}
-                  >
-                    <span aria-hidden="true">↑</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="mini-btn icon-btn"
-                    disabled={index === prefs.home.sectionOrder.length - 1}
-                    aria-label="Move {sectionLabels[section]} down"
-                    onclick={() => moveHomeSection(section, 1)}
-                  >
-                    <span aria-hidden="true">↓</span>
-                  </button>
+            <section class="settings-group">
+              <h3 class="group-title">Interface</h3>
+              <div class="group">
+                <div class="row">
+                  <div class="body">
+                    <span class="label" id="lbl-reduced">Reduced Motion</span>
+                    <span class="hint">Disable animations for better performance</span>
+                  </div>
                   <button
                     type="button"
                     class="switch"
-                    class:on={visible}
+                    class:on={reducedMotionLocal}
                     role="switch"
-                    aria-checked={visible}
-                    aria-labelledby="home-sec-{section}"
-                    onclick={() => toggleHomeSection(section)}
+                    aria-checked={reducedMotionLocal}
+                    aria-labelledby="lbl-reduced"
+                    onclick={() => setReducedMotion(!reducedMotionLocal)}
+                  >
+                    <span class="knob"></span>
+                  </button>
+                </div>
+
+                <div class="row">
+                  <div class="body">
+                    <span class="label" id="lbl-lyrics">Show Lyrics Panel</span>
+                    <span class="hint">Display lyrics in the player</span>
+                  </div>
+                  <button
+                    type="button"
+                    class="switch"
+                    class:on={showLyrics}
+                    role="switch"
+                    aria-checked={showLyrics}
+                    aria-labelledby="lbl-lyrics"
+                    onclick={() => setLyricsSetting(!showLyrics)}
+                  >
+                    <span class="knob"></span>
+                  </button>
+                </div>
+
+                <div class="row">
+                  <div class="body">
+                    <span class="label" id="lbl-mini">Mini Player</span>
+                    <span class="hint">Show compact player pill</span>
+                  </div>
+                  <button
+                    type="button"
+                    class="switch"
+                    class:on={showMiniPlayer}
+                    role="switch"
+                    aria-checked={showMiniPlayer}
+                    aria-labelledby="lbl-mini"
+                    onclick={() => setMiniSetting(!showMiniPlayer)}
+                  >
+                    <span class="knob"></span>
+                  </button>
+                </div>
+
+                <div class="row">
+                  <div class="body">
+                    <span class="label" id="lbl-compact">Compact Mode</span>
+                    <span class="hint">Denser list layouts</span>
+                  </div>
+                  <button
+                    type="button"
+                    class="switch"
+                    class:on={compactMode}
+                    role="switch"
+                    aria-checked={compactMode}
+                    aria-labelledby="lbl-compact"
+                    onclick={() => { compactMode = !compactMode; void save("compactMode", compactMode); }}
                   >
                     <span class="knob"></span>
                   </button>
                 </div>
               </div>
-            {/each}
-          </div>
-        </section>
+            </section>
+          {:else if activeTab === "customize"}
+            {#if customizeNote}
+              <div class="banner" role="status">{customizeNote}</div>
+            {/if}
 
-        <section class="settings-group">
-          <h3 class="group-title">Home Layout</h3>
-          <div class="group">
-            <div class="row">
-              <div class="body">
-                <span class="label">Playlist Style</span>
-                <span class="hint">How playlists are arranged on Home</span>
-              </div>
-              {@render segmented("Home playlist style", prefs.home.playlistStyle, playlistStyleOptions, (v) => patchHome({ playlistStyle: v as HomePrefs["playlistStyle"] }))}
-            </div>
-  
-            <div class="row slider-row">
-              <div class="body row">
-                <div>
-                  <span class="label">Columns</span>
-                  <span class="hint">Playlist columns in the Home grid</span>
+            <section class="settings-group">
+              <h3 class="group-title">Lyric Size</h3>
+              <div class="group">
+                <div class="row slider-row">
+                  <div class="body row">
+                    <div>
+                      <span class="label">Portrait Lyrics</span>
+                      <span class="hint">Lyric text scale in portrait player</span>
+                    </div>
+                    <div class="slider-meta">
+                      <span class="value-chip">{prefs.lyricScale.portrait.toFixed(1)}×</span>
+                      <button
+                        type="button"
+                        class="mini-btn"
+                        disabled={prefs.lyricScale.portrait === 1}
+                        aria-label="Reset portrait lyric size to 1.0"
+                        onclick={() => resetLyricScale("portrait")}
+                      >
+                        Reset
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    min="0.7"
+                    max="2"
+                    step="0.1"
+                    aria-label="Portrait lyric size"
+                    value={prefs.lyricScale.portrait}
+                    oninput={(e) => setLyricScale("portrait", Number(e.currentTarget.value))}
+                    class="range-input"
+                    style="--fill:{fillPercent(prefs.lyricScale.portrait, 0.7, 2)}%"
+                  />
                 </div>
-                <div class="slider-meta">
-                  <span class="value-chip">{prefs.home.columns} {prefs.home.columns === 1 ? "col" : "cols"}</span>
-                </div>
-              </div>
-              <input
-                type="range"
-                min="1"
-                max="4"
-                step="1"
-                aria-label="Home playlist columns"
-                value={prefs.home.columns}
-                oninput={(e) => patchHome({ columns: Number(e.currentTarget.value) })}
-                class="range-input"
-                style="--fill:{fillPercent(prefs.home.columns, 1, 4)}%"
-              />
-            </div>
-  
-            <div class="row">
-              <div class="body">
-                <span class="label">Card Size</span>
-                <span class="hint">Size of Home playlist cards</span>
-              </div>
-              {@render segmented("Home card size", prefs.home.cardSize, cardSizeOptions, (v) => patchHome({ cardSize: v as HomePrefs["cardSize"] }))}
-            </div>
-  
-            <div class="row">
-              <div class="body">
-                <span class="label">Hero Size</span>
-                <span class="hint">Height of the Home hero banner</span>
-              </div>
-              {@render segmented("Home hero size", prefs.home.heroSize, heroSizeOptions, (v) => patchHome({ heroSize: v as HomePrefs["heroSize"] }))}
-            </div>
-  
-            {@render switchRow("lbl-quick-actions", "Quick Actions", "Show quick action buttons on Home", prefs.home.showQuickActions, (next) => patchHome({ showQuickActions: next }))}
-            {@render switchRow("lbl-round-art", "Round Album Art", "Use circular artwork on Home cards", prefs.home.roundArt, (next) => patchHome({ roundArt: next }))}
-          </div>
-        </section>
 
-        <section class="settings-group">
-          <h3 class="group-title">Library</h3>
-          <div class="group">
-            <div class="row slider-row">
-              <div class="body row">
-                <div>
-                  <span class="label">Card Scale</span>
-                  <span class="hint">Scale of library playlist cards</span>
+                <div class="row slider-row">
+                  <div class="body row">
+                    <div>
+                      <span class="label">Landscape / Fullscreen Lyrics</span>
+                      <span class="hint">Lyric text scale in landscape and fullscreen player</span>
+                    </div>
+                    <div class="slider-meta">
+                      <span class="value-chip">{prefs.lyricScale.landscape.toFixed(1)}×</span>
+                      <button
+                        type="button"
+                        class="mini-btn"
+                        disabled={prefs.lyricScale.landscape === 1}
+                        aria-label="Reset landscape lyric size to 1.0"
+                        onclick={() => resetLyricScale("landscape")}
+                      >
+                        Reset
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    min="0.7"
+                    max="2"
+                    step="0.1"
+                    aria-label="Landscape lyric size"
+                    value={prefs.lyricScale.landscape}
+                    oninput={(e) => setLyricScale("landscape", Number(e.currentTarget.value))}
+                    class="range-input"
+                    style="--fill:{fillPercent(prefs.lyricScale.landscape, 0.7, 2)}%"
+                  />
                 </div>
-                <div class="slider-meta">
-                  <span class="value-chip">{prefs.library.cardScale.toFixed(2)}×</span>
+              </div>
+            </section>
+            <section class="settings-group">
+              <h3 class="group-title">Player</h3>
+              <div class="group">
+                <div class="row">
+                  <div class="body">
+                    <span class="label">Disc Size</span>
+                    <span class="hint">Album art scale in the player</span>
+                  </div>
+                  {@render segmented("Disc size", prefs.player.discSize, discSizeOptions, (v) => patchPlayer({ discSize: v as PlayerPrefs["discSize"] }))}
                 </div>
-              </div>
-              <input
-                type="range"
-                min="0.85"
-                max="1.25"
-                step="0.05"
-                aria-label="Library card scale"
-                value={prefs.library.cardScale}
-                oninput={(e) => patchLibrary({ cardScale: Number(e.currentTarget.value) })}
-                class="range-input"
-                style="--fill:{fillPercent(prefs.library.cardScale, 0.85, 1.25)}%"
-              />
-            </div>
-  
-            <div class="row">
-              <div class="body">
-                <span class="label">Density</span>
-                <span class="hint">Vertical spacing in the library</span>
-              </div>
-              {@render segmented("Library density", prefs.library.density, densityOptions, (v) => patchLibrary({ density: v as LibraryPrefs["density"] }))}
-            </div>
-  
-            {@render switchRow("lbl-pinned-label", "Pinned Label", "Show the pinned label on pinned items", prefs.library.showPinnedLabel, (next) => patchLibrary({ showPinnedLabel: next }))}
-            {@render switchRow("lbl-subtitles", "Subtitles", "Show artist and track subtitles on cards", prefs.library.showSubtitles, (next) => patchLibrary({ showSubtitles: next }))}
-  
-            <div class="row">
-              <div class="body">
-                <span class="label">Pinned Playlists</span>
-                <span class="hint">Remove every pinned playlist from your library</span>
-              </div>
-              <span class="value-chip">{prefs.library.pinnedPlaylistIds.length}</span>
-              <button
-                type="button"
-                class="pill-btn danger"
-                disabled={prefs.library.pinnedPlaylistIds.length === 0}
-                aria-label="Clear all pinned playlists"
-                onclick={clearPinnedPlaylists}
-              >
-                Clear All
-              </button>
-            </div>
-          </div>
-        </section>
 
-        <section class="settings-group">
-          <h3 class="group-title">Reset</h3>
-          <div class="group">
-            <div class="row">
-              <div class="body">
-                <span class="label">Reset Customization</span>
-                <span class="hint">Restore lyric, player, home, and library preferences</span>
-              </div>
-              <button type="button" class="pill-btn danger" onclick={resetCustomization}>
-                Reset Customization
-              </button>
-            </div>
-          </div>
-        </section>
-      {:else if activeTab === "playback"}
-        <section class="settings-group">
-          <h3 class="group-title">Playback</h3>
-          <div class="group">
-            <div class="row slider-row">
-              <div class="body row">
-                <div>
-                  <span class="label">Crossfade</span>
-                  <span class="hint">Crossfade duration between tracks (seconds)</span>
+                {@render switchRow("lbl-arc", "Progress Arc", "Show playback progress ring around the disc", prefs.player.showProgressArc, (next) => patchPlayer({ showProgressArc: next }))}
+                {@render switchRow("lbl-tools", "Tools Pill", "Show the quick tools pill in the player", prefs.player.showTools, (next) => patchPlayer({ showTools: next }))}
+                {@render switchRow("lbl-vol-rail", "Volume Rail", "Show the vertical volume rail", prefs.player.showVolRail, (next) => patchPlayer({ showVolRail: next }))}
+                {@render switchRow("lbl-lyrics-default", "Lyrics By Default", "Open the lyrics view when a track starts", prefs.player.showLyricsByDefault, (next) => patchPlayer({ showLyricsByDefault: next }))}
+                {@render switchRow("lbl-word-lyrics", "Word-by-Word Lyrics", "Highlights each timed word. May be inaccurate on some songs.", prefs.player.wordByWordLyrics, (next) => patchPlayer({ wordByWordLyrics: next }))}
+
+                <div class="row">
+                  <div class="body">
+                    <span class="label">Lyric Alignment</span>
+                    <span class="hint">Horizontal alignment for lyric lines</span>
+                  </div>
+                  {@render segmented("Lyric alignment", prefs.player.lyricAlign, lyricAlignOptions, (v) => patchPlayer({ lyricAlign: v as PlayerPrefs["lyricAlign"] }))}
                 </div>
-                <span class="value-chip">{crossfade}s</span>
-              </div>
-              <input
-                type="range" min="0" max="12" step="1"
-                aria-label="Crossfade seconds"
-                bind:value={crossfade}
-                onchange={() => save("crossfade", Number(crossfade))}
-                class="range-input"
-                style="--fill:{(crossfade / 12) * 100}%"
-              />
-            </div>
-  
-            <div class="row">
-              <div class="body">
-                <span class="label" id="lbl-gapless">Gapless Playback</span>
-                <span class="hint">Play tracks without gaps</span>
-              </div>
-              <button
-                class="switch"
-                class:on={gapless}
-                role="switch"
-                aria-checked={gapless}
-                aria-labelledby="lbl-gapless"
-                onclick={() => { gapless = !gapless; save("gapless", gapless); }}
-              >
-                <span class="knob"></span>
-              </button>
-            </div>
-  
-            <div class="row">
-              <div class="body">
-                <span class="label" id="lbl-norm">Volume Normalization</span>
-                <span class="hint">Normalize volume across tracks</span>
-              </div>
-              <button
-                class="switch"
-                class:on={normalizeVolume}
-                role="switch"
-                aria-checked={normalizeVolume}
-                aria-labelledby="lbl-norm"
-                onclick={() => { normalizeVolume = !normalizeVolume; save("normalizeVolume", normalizeVolume); }}
-              >
-                <span class="knob"></span>
-              </button>
-            </div>
-  
-            <div class="row slider-row">
-              <div class="body row">
-                <div>
-                  <span class="label">Default Volume</span>
-                  <span class="hint">Volume on app start</span>
+
+                <div class="row">
+                  <div class="body">
+                    <span class="label">Lyric Weight</span>
+                    <span class="hint">Font weight for active lyrics</span>
+                  </div>
+                  {@render segmented("Lyric weight", prefs.player.lyricWeight, lyricWeightOptions, (v) => patchPlayer({ lyricWeight: v as PlayerPrefs["lyricWeight"] }))}
                 </div>
-                <span class="value-chip">{defaultVolume}%</span>
-              </div>
-              <input
-                type="range" min="0" max="100" step="5"
-                aria-label="Default volume percent"
-                bind:value={defaultVolume}
-                onchange={() => save("defaultVolume", Number(defaultVolume))}
-                class="range-input"
-                style="--fill:{defaultVolume}%"
-              />
-            </div>
-          </div>
-        </section>
-      {:else if activeTab === "services"}
-        <section class="settings-group">
-          <h3 class="group-title">Music Services</h3>
-          <div class="group">
-            <div class="row">
-              <div class="body">
-                <div class="service-head">
-                  <span class="label">Spotify</span>
-                  <span class="status">
-                    <span class="status-dot" class:on={spotifyConnected}></span>
-                    <span class="hint">{spotifyConnected ? "Connected" : "Not connected"}</span>
-                  </span>
+
+                <div class="row slider-row">
+                  <div class="body row">
+                    <div>
+                      <span class="label">Background Opacity</span>
+                      <span class="hint">Darkness of the player backdrop</span>
+                    </div>
+                    <div class="slider-meta">
+                      <span class="value-chip">{Math.round(prefs.player.backgroundOpacity * 100)}%</span>
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    min="0.3"
+                    max="1"
+                    step="0.01"
+                    aria-label="Player background opacity"
+                    value={prefs.player.backgroundOpacity}
+                    oninput={(e) => patchPlayer({ backgroundOpacity: Number(e.currentTarget.value) })}
+                    class="range-input"
+                    style="--fill:{fillPercent(prefs.player.backgroundOpacity, 0.3, 1)}%"
+                  />
                 </div>
-                <span class="hint">
-                  {spotifyConnected && spotifyAccountName
-                    ? spotifyAccountName
-                    : "Import your liked songs and playlists"}
-                </span>
+
+                <div class="row slider-row">
+                  <div class="body row">
+                    <div>
+                      <span class="label">Lyric Line Gap</span>
+                      <span class="hint">Spacing between lyric lines</span>
+                    </div>
+                    <div class="slider-meta">
+                      <span class="value-chip">{prefs.player.lyricLineGap.toFixed(2)}×</span>
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    min="0.8"
+                    max="1.4"
+                    step="0.05"
+                    aria-label="Lyric line gap"
+                    value={prefs.player.lyricLineGap}
+                    oninput={(e) => patchPlayer({ lyricLineGap: Number(e.currentTarget.value) })}
+                    class="range-input"
+                    style="--fill:{fillPercent(prefs.player.lyricLineGap, 0.8, 1.4)}%"
+                  />
+                </div>
+
+                {@render switchRow("lbl-spin", "Spin Disc", "Rotate album art while playing", prefs.player.spinDisc, (next) => patchPlayer({ spinDisc: next }))}
               </div>
-              {#if spotifyConnected}
-                <div class="service-actions">
+            </section>
+
+            <section class="settings-group">
+              <h3 class="group-title">Home Sections</h3>
+              <div class="group">
+                {#each prefs.home.sectionOrder as section, index (section)}
+                  {@const visible = !prefs.home.hiddenSections.includes(section)}
+                  <div class="row">
+                    <div class="body">
+                      <span class="label" id="home-sec-{section}">{sectionLabels[section]}</span>
+                      <span class="hint">{visible ? "Visible on Home" : "Hidden from Home"}</span>
+                    </div>
+                    <div class="row-actions">
+                      <button
+                        type="button"
+                        class="mini-btn icon-btn"
+                        disabled={index === 0}
+                        aria-label="Move {sectionLabels[section]} up"
+                        onclick={() => moveHomeSection(section, -1)}
+                      >
+                        <span aria-hidden="true">↑</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="mini-btn icon-btn"
+                        disabled={index === prefs.home.sectionOrder.length - 1}
+                        aria-label="Move {sectionLabels[section]} down"
+                        onclick={() => moveHomeSection(section, 1)}
+                      >
+                        <span aria-hidden="true">↓</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="switch"
+                        class:on={visible}
+                        role="switch"
+                        aria-checked={visible}
+                        aria-labelledby="home-sec-{section}"
+                        onclick={() => toggleHomeSection(section)}
+                      >
+                        <span class="knob"></span>
+                      </button>
+                    </div>
+                  </div>
+                {/each}
+              </div>
+            </section>
+
+            <section class="settings-group">
+              <h3 class="group-title">Home Layout</h3>
+              <div class="group">
+                <div class="row">
+                  <div class="body">
+                    <span class="label">Playlist Style</span>
+                    <span class="hint">How playlists are arranged on Home</span>
+                  </div>
+                  {@render segmented("Home playlist style", prefs.home.playlistStyle, playlistStyleOptions, (v) => patchHome({ playlistStyle: v as HomePrefs["playlistStyle"] }))}
+                </div>
+
+                <div class="row slider-row">
+                  <div class="body row">
+                    <div>
+                      <span class="label">Columns</span>
+                      <span class="hint">Playlist columns in the Home grid</span>
+                    </div>
+                    <div class="slider-meta">
+                      <span class="value-chip">{prefs.home.columns} {prefs.home.columns === 1 ? "col" : "cols"}</span>
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    min="1"
+                    max="4"
+                    step="1"
+                    aria-label="Home playlist columns"
+                    value={prefs.home.columns}
+                    oninput={(e) => patchHome({ columns: Number(e.currentTarget.value) })}
+                    class="range-input"
+                    style="--fill:{fillPercent(prefs.home.columns, 1, 4)}%"
+                  />
+                </div>
+
+                <div class="row">
+                  <div class="body">
+                    <span class="label">Card Size</span>
+                    <span class="hint">Size of Home playlist cards</span>
+                  </div>
+                  {@render segmented("Home card size", prefs.home.cardSize, cardSizeOptions, (v) => patchHome({ cardSize: v as HomePrefs["cardSize"] }))}
+                </div>
+
+                <div class="row">
+                  <div class="body">
+                    <span class="label">Hero Size</span>
+                    <span class="hint">Height of the Home hero banner</span>
+                  </div>
+                  {@render segmented("Home hero size", prefs.home.heroSize, heroSizeOptions, (v) => patchHome({ heroSize: v as HomePrefs["heroSize"] }))}
+                </div>
+
+                {@render switchRow("lbl-quick-actions", "Quick Actions", "Show quick action buttons on Home", prefs.home.showQuickActions, (next) => patchHome({ showQuickActions: next }))}
+                {@render switchRow("lbl-round-art", "Round Album Art", "Use circular artwork on Home cards", prefs.home.roundArt, (next) => patchHome({ roundArt: next }))}
+              </div>
+            </section>
+
+            <section class="settings-group">
+              <h3 class="group-title">Library</h3>
+              <div class="group">
+                <div class="row slider-row">
+                  <div class="body row">
+                    <div>
+                      <span class="label">Card Scale</span>
+                      <span class="hint">Scale of library playlist cards</span>
+                    </div>
+                    <div class="slider-meta">
+                      <span class="value-chip">{prefs.library.cardScale.toFixed(2)}×</span>
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    min="0.85"
+                    max="1.25"
+                    step="0.05"
+                    aria-label="Library card scale"
+                    value={prefs.library.cardScale}
+                    oninput={(e) => patchLibrary({ cardScale: Number(e.currentTarget.value) })}
+                    class="range-input"
+                    style="--fill:{fillPercent(prefs.library.cardScale, 0.85, 1.25)}%"
+                  />
+                </div>
+
+                <div class="row">
+                  <div class="body">
+                    <span class="label">Density</span>
+                    <span class="hint">Vertical spacing in the library</span>
+                  </div>
+                  {@render segmented("Library density", prefs.library.density, densityOptions, (v) => patchLibrary({ density: v as LibraryPrefs["density"] }))}
+                </div>
+
+                {@render switchRow("lbl-pinned-label", "Pinned Label", "Show the pinned label on pinned items", prefs.library.showPinnedLabel, (next) => patchLibrary({ showPinnedLabel: next }))}
+                {@render switchRow("lbl-subtitles", "Subtitles", "Show artist and track subtitles on cards", prefs.library.showSubtitles, (next) => patchLibrary({ showSubtitles: next }))}
+
+                <div class="row">
+                  <div class="body">
+                    <span class="label">Pinned Playlists</span>
+                    <span class="hint">Remove every pinned playlist from your library</span>
+                  </div>
+                  <span class="value-chip">{prefs.library.pinnedPlaylistIds.length}</span>
                   <button
-                    class="pill-btn accent"
-                    onclick={openSpotifyImport}
-                  >
-                    Playlists
-                  </button>
-                  <button
+                    type="button"
                     class="pill-btn danger"
-                    disabled={authBusy === "spotify-out"}
-                    onclick={() => disconnect("spotify")}
+                    disabled={prefs.library.pinnedPlaylistIds.length === 0}
+                    aria-label="Clear all pinned playlists"
+                    onclick={clearPinnedPlaylists}
                   >
-                    {authBusy === "spotify-out" ? "Working…" : "Disconnect"}
+                    Clear All
                   </button>
                 </div>
-              {:else}
-                <button
-                  class="pill-btn accent"
-                  disabled={authBusy === "spotify"}
-                  onclick={() => connect("spotify")}
-                >
-                  Connect
-                </button>
-              {/if}
-            </div>
-  
-            <div class="row">
-              <div class="body">
-                <div class="service-head">
-                  <span class="label">YouTube Music</span>
-                  <span class="status">
-                    <span class="status-dot" class:on={youtubeMusicConnected}></span>
-                    <span class="hint">{youtubeMusicConnected ? "Connected" : "Not connected"}</span>
-                  </span>
+              </div>
+            </section>
+
+            <section class="settings-group">
+              <h3 class="group-title">Reset</h3>
+              <div class="group">
+                <div class="row">
+                  <div class="body">
+                    <span class="label">Reset Customization</span>
+                    <span class="hint">Restore lyric, player, home, and library preferences</span>
+                  </div>
+                  <button type="button" class="pill-btn danger" onclick={resetCustomization}>
+                    Reset Customization
+                  </button>
                 </div>
-                <span class="hint">
-                  {youtubeMusicConnected && youtubeAccountName
-                    ? youtubeAccountName
-                    : "Import your library and playlists"}
-                </span>
               </div>
-              {#if youtubeMusicConnected}
-                <button
-                  class="pill-btn danger"
-                  disabled={authBusy === "google-out"}
-                  onclick={() => disconnect("google")}
-                >
-                  {authBusy === "google-out" ? "Working…" : "Disconnect"}
-                </button>
-              {:else}
-                <button
-                  class="pill-btn accent"
-                  disabled={authBusy === "google"}
-                  onclick={() => connect("google")}
-                >
-                  Connect
-                </button>
-              {/if}
-            </div>
-          </div>
-        </section>
+            </section>
+          {:else if activeTab === "playback"}
+            <section class="settings-group">
+              <h3 class="group-title">Playback</h3>
+              <div class="group">
+                <div class="row slider-row">
+                  <div class="body row">
+                    <div>
+                      <span class="label">Crossfade</span>
+                      <span class="hint">Crossfade duration between tracks (seconds)</span>
+                    </div>
+                    <span class="value-chip">{crossfade}s</span>
+                  </div>
+                  <input
+                    type="range" min="0" max="12" step="1"
+                    aria-label="Crossfade seconds"
+                    bind:value={crossfade}
+                    onchange={() => save("crossfade", Number(crossfade))}
+                    class="range-input"
+                    style="--fill:{(crossfade / 12) * 100}%"
+                  />
+                </div>
 
-        {#if authError || loginError}
-          <div class="banner error" role="alert">{authError || loginError}</div>
-        {/if}
+                <div class="row">
+                  <div class="body">
+                    <span class="label" id="lbl-gapless">Gapless Playback</span>
+                    <span class="hint">Play tracks without gaps</span>
+                  </div>
+                  <button
+                    type="button"
+                    class="switch"
+                    class:on={gapless}
+                    role="switch"
+                    aria-checked={gapless}
+                    aria-labelledby="lbl-gapless"
+                    onclick={() => { gapless = !gapless; void save("gapless", gapless); }}
+                  >
+                    <span class="knob"></span>
+                  </button>
+                </div>
 
-        <section class="settings-group">
-          <h3 class="group-title">Sync</h3>
-          <div class="group">
-            <div class="row">
-              <div class="body">
-                <span class="label" id="lbl-sync">Auto Sync</span>
-                <span class="hint">Auto-sync providers every 30 minutes</span>
-              </div>
-              <button
-                class="switch"
-                class:on={autoSync}
-                role="switch"
-                aria-checked={autoSync}
-                aria-labelledby="lbl-sync"
-                onclick={() => { autoSync = !autoSync; save("autoSync", autoSync); }}
-              >
-                <span class="knob"></span>
-              </button>
-            </div>
-  
-            <div class="row">
-              <div class="body">
-                <span class="label" id="lbl-import">Import Playlists</span>
-                <span class="hint">Import provider playlists into library</span>
-              </div>
-              <button
-                class="switch"
-                class:on={importPlaylists}
-                role="switch"
-                aria-checked={importPlaylists}
-                aria-labelledby="lbl-import"
-                onclick={() => { importPlaylists = !importPlaylists; save("importPlaylists", importPlaylists); }}
-              >
-                <span class="knob"></span>
-              </button>
-            </div>
-  
-            <div class="row">
-              <div class="body">
-                <span class="label">Last Sync</span>
-                <span class="hint">
-                  {lastSyncLabel ? formatTimestamp(lastSyncLabel) : "Never synced"}
-                  {#if syncState && syncState.spotify_tracks + syncState.youtube_music_tracks > 0}
-                    · {syncState.spotify_tracks + syncState.youtube_music_tracks} tracks
-                  {/if}
-                </span>
-              </div>
-              <button class="pill-btn accent" disabled={syncing} onclick={runSync}>
-                {syncing ? "Syncing…" : "Sync Now"}
-              </button>
-            </div>
-          </div>
-        </section>
-        {#if syncMessage}
-          <div class="banner" class:error={syncError} role={syncError ? "alert" : "status"}>{syncMessage}</div>
-        {/if}
-      {:else if activeTab === "storage"}
-        <section class="settings-group">
-          <h3 class="group-title">Storage</h3>
-          <div class="group">
-            <div class="row">
-              <div class="body">
-                <span class="label">Download Quality</span>
-                <span class="hint">Quality for downloaded tracks</span>
-              </div>
-              {@render dropdown("downloadQuality", "Download quality", downloadQuality, qualityOptions, (value) => {
-                downloadQuality = value;
-                save("downloadQuality", value);
-              })}
-            </div>
-  
-            <div class="row">
-              <div class="body">
-                <span class="label">Cache Size</span>
-                <span class="hint">
-                  {storage
-                    ? `${storage.track_count} ${storage.track_count === 1 ? "track" : "tracks"} cached`
-                    : "Offline cache storage"}
-                </span>
-              </div>
-              <span class="value-chip">{storage ? formatBytes(storage.bytes) : "—"}</span>
-              <button class="pill-btn" disabled={clearing} onclick={clearCacheNow}>
-                {clearing ? "Clearing…" : "Clear Cache"}
-              </button>
-            </div>
-  
-            <div class="row">
-              <div class="body">
-                <span class="label" id="lbl-dl">Auto Download</span>
-                <span class="hint">Download tracks for offline listening</span>
-              </div>
-              <button
-                class="switch"
-                class:on={autoDownload}
-                role="switch"
-                aria-checked={autoDownload}
-                aria-labelledby="lbl-dl"
-                onclick={() => { autoDownload = !autoDownload; save("autoDownload", autoDownload); }}
-              >
-                <span class="knob"></span>
-              </button>
-            </div>
-          </div>
-        </section>
-        {#if storageError}
-          <div class="banner error" role="alert">{storageError}</div>
-        {/if}
-      {:else if activeTab === "logs"}
-        <LogsPanel />
-      {:else if activeTab === "about"}
-        <section class="settings-group">
-          <h3 class="group-title">About</h3>
-          <div class="group">
-            <div class="row">
-              <div class="body">
-                <span class="label">Version</span>
-                <span class="hint">Divine music player</span>
-              </div>
-              <span class="value-chip">v{appVersion}</span>
-            </div>
+                <div class="row">
+                  <div class="body">
+                    <span class="label" id="lbl-norm">Volume Normalization</span>
+                    <span class="hint">Normalize volume across tracks</span>
+                  </div>
+                  <button
+                    type="button"
+                    class="switch"
+                    class:on={normalizeVolume}
+                    role="switch"
+                    aria-checked={normalizeVolume}
+                    aria-labelledby="lbl-norm"
+                    onclick={() => { normalizeVolume = !normalizeVolume; void save("normalizeVolume", normalizeVolume); }}
+                  >
+                    <span class="knob"></span>
+                  </button>
+                </div>
 
-            <div class="row">
-              <div class="body">
-                <span class="label">Reset Settings</span>
-                <span class="hint">Restore all settings to defaults</span>
+                <div class="row slider-row">
+                  <div class="body row">
+                    <div>
+                      <span class="label">Default Volume</span>
+                      <span class="hint">Volume on app start</span>
+                    </div>
+                    <span class="value-chip">{defaultVolume}%</span>
+                  </div>
+                  <input
+                    type="range" min="0" max="100" step="5"
+                    aria-label="Default volume percent"
+                    bind:value={defaultVolume}
+                    onchange={() => save("defaultVolume", Number(defaultVolume))}
+                    class="range-input"
+                    style="--fill:{defaultVolume}%"
+                  />
+                </div>
               </div>
-              <button class="pill-btn danger" disabled={resetting} onclick={resetAll}>
-                {resetting ? "Resetting…" : "Reset All"}
-              </button>
-            </div>
-          </div>
-        </section>
+            </section>
 
-        <section class="settings-group">
-          <h3 class="group-title">Update checker</h3>
-          <div class="group update-panel">
-            <div class="update-head">
-              <span
-                class="update-icon"
-                class:spinning={checkingUpdate || updateBusy}
-                class:available={hasUpdate && !updateBusy && !checkingUpdate}
-                class:ready={!hasUpdate && !updateBusy && !checkingUpdate && updateState.lastCheckedAt > 0}
-                aria-hidden="true"
-              >
-                <Icon
-                  name={!hasUpdate && !updateBusy && !checkingUpdate && updateState.lastCheckedAt > 0
-                    ? "check"
-                    : "sync"}
-                  size={20}
-                />
-              </span>
-
-              <div class="update-copy">
-                <div class="update-title-row">
-                  <span class="update-title">{updateTitle}</span>
-                  {#if hasUpdate && targetVersion}
-                    <span class="update-version-chip">v{targetVersion}</span>
+            <section class="settings-group">
+              <h3 class="group-title">Offline</h3>
+              <div class="group">
+                <div class="row">
+                  <div class="body">
+                    <span class="label">Offline Display</span>
+                    <span class="hint">How downloaded tracks are marked in playlists and albums</span>
+                  </div>
+                  {@render segmented("Offline display", offlineDisplay, offlineDisplayOptions, (value) => {
+                    offlineDisplay = value as OfflineDisplayMode;
+                    void save("offline_display", value);
+                  })}
+                </div>
+              </div>
+            </section>
+          {:else if activeTab === "services"}
+            <section class="settings-group">
+              <h3 class="group-title">Music Services</h3>
+              <div class="group">
+                <div class="row">
+                  <div class="body">
+                    <div class="service-head">
+                      <span class="label">Spotify</span>
+                      <span class="status">
+                        <span class="status-dot" class:on={spotifyConnected}></span>
+                        <span class="hint">{spotifyConnected ? "Connected" : "Not connected"}</span>
+                      </span>
+                    </div>
+                    <span class="hint">
+                      {spotifyConnected && spotifyAccountName
+                        ? spotifyAccountName
+                        : "Import your liked songs and playlists"}
+                    </span>
+                  </div>
+                  {#if spotifyConnected}
+                    <div class="service-actions">
+                      <button type="button" class="pill-btn accent" onclick={openSpotifyImport}>
+                        Playlists
+                      </button>
+                      <button
+                        type="button"
+                        class="pill-btn danger"
+                        disabled={authBusy === "spotify-out"}
+                        onclick={() => disconnect("spotify")}
+                      >
+                        {authBusy === "spotify-out" ? "Working…" : "Disconnect"}
+                      </button>
+                    </div>
+                  {:else}
+                    <button
+                      type="button"
+                      class="pill-btn accent"
+                      disabled={authBusy === "spotify"}
+                      onclick={() => connect("spotify")}
+                    >
+                      Connect
+                    </button>
                   {/if}
                 </div>
-                <span class="update-subtitle">{updateSubtitle}</span>
-              </div>
 
-              <div class="update-actions">
-                {#if hasUpdate}
-                  <button
-                    class="update-btn accent"
-                    type="button"
-                    disabled={updateBusy || checkingUpdate}
-                    onclick={() => void acceptUpdate()}
-                  >
-                    {updatePrimaryLabel}
-                  </button>
-                  <button
-                    class="update-btn"
-                    type="button"
-                    disabled={updateBusy || checkingUpdate || !updaterAvailable}
-                    onclick={() => void checkForUpdates()}
-                  >
-                    Check again
-                  </button>
-                {:else}
-                  <button
-                    class="update-btn"
-                    type="button"
-                    disabled={checkingUpdate || updateBusy || !updaterAvailable}
-                    onclick={() => void checkForUpdates()}
-                  >
-                    {checkingUpdate ? "Checking…" : "Check for updates"}
-                  </button>
-                {/if}
+                <div class="row">
+                  <div class="body">
+                    <div class="service-head">
+                      <span class="label">YouTube Music</span>
+                      <span class="status">
+                        <span class="status-dot" class:on={youtubeMusicConnected}></span>
+                        <span class="hint">{youtubeMusicConnected ? "Connected" : "Not connected"}</span>
+                      </span>
+                    </div>
+                    <span class="hint">
+                      {youtubeMusicConnected && youtubeAccountName
+                        ? youtubeAccountName
+                        : "Import your library and playlists"}
+                    </span>
+                  </div>
+                  {#if youtubeMusicConnected}
+                    <button
+                      type="button"
+                      class="pill-btn danger"
+                      disabled={authBusy === "google-out"}
+                      onclick={() => disconnect("google")}
+                    >
+                      {authBusy === "google-out" ? "Working…" : "Disconnect"}
+                    </button>
+                  {:else}
+                    <button
+                      type="button"
+                      class="pill-btn accent"
+                      disabled={authBusy === "google"}
+                      onclick={() => connect("google")}
+                    >
+                      Connect
+                    </button>
+                  {/if}
+                </div>
               </div>
-            </div>
+            </section>
 
-            {#if hasUpdate && updateInfo}
-              <div class="update-versions">
-                <div class="update-ver">
-                  <span class="update-ver-label">Installed</span>
-                  <span class="update-ver-value">v{updateDisplayVersion || "—"}</span>
-                </div>
-                <span class="update-arrow" aria-hidden="true"><Icon name="chevron-right" size={16} /></span>
-                <div class="update-ver next">
-                  <span class="update-ver-label">Available</span>
-                  <span class="update-ver-value">v{targetVersion}</span>
-                </div>
-                {#if updateSizeLabel}
-                  <span class="update-size">{updateSizeLabel}</span>
-                {/if}
-              </div>
+            {#if authError || loginError}
+              <div class="banner error" role="alert">{authError || loginError}</div>
             {/if}
 
-            {#if updateState.phase === "downloading" || updateState.phase === "installing"}
-              <div class="update-progress">
-                <div class="update-progress-head">
-                  <span>{updateState.phase === "downloading" ? "Download progress" : "Install progress"}</span>
-                  <span class="update-progress-value">
-                    {#if updateState.phase === "downloading"}
-                      {#if updateState.total > 0}
-                        {formatUpdateSize(updateState.downloaded) || "0 B"} / {formatUpdateSize(updateState.total)}
-                      {:else if updateState.downloaded > 0}
-                        {formatUpdateSize(updateState.downloaded)}
+            <section class="settings-group">
+              <h3 class="group-title">Sync</h3>
+              <div class="group">
+                <div class="row">
+                  <div class="body">
+                    <span class="label" id="lbl-sync">Auto Sync</span>
+                    <span class="hint">Auto-sync providers every 30 minutes</span>
+                  </div>
+                  <button
+                    type="button"
+                    class="switch"
+                    class:on={autoSync}
+                    role="switch"
+                    aria-checked={autoSync}
+                    aria-labelledby="lbl-sync"
+                    onclick={() => { autoSync = !autoSync; void save("autoSync", autoSync); }}
+                  >
+                    <span class="knob"></span>
+                  </button>
+                </div>
+
+                <div class="row">
+                  <div class="body">
+                    <span class="label" id="lbl-import">Import Playlists</span>
+                    <span class="hint">Import provider playlists into library</span>
+                  </div>
+                  <button
+                    type="button"
+                    class="switch"
+                    class:on={importPlaylists}
+                    role="switch"
+                    aria-checked={importPlaylists}
+                    aria-labelledby="lbl-import"
+                    onclick={() => { importPlaylists = !importPlaylists; void save("importPlaylists", importPlaylists); }}
+                  >
+                    <span class="knob"></span>
+                  </button>
+                </div>
+
+                <div class="row">
+                  <div class="body">
+                    <span class="label">Last Sync</span>
+                    <span class="hint">
+                      {lastSyncLabel ? formatTimestamp(lastSyncLabel) : "Never synced"}
+                      {#if syncState && syncState.spotify_tracks + syncState.youtube_music_tracks > 0}
+                        · {syncState.spotify_tracks + syncState.youtube_music_tracks} tracks
                       {/if}
-                      · {Math.round(updatePercent)}%
-                    {:else}
-                      Installing…
-                    {/if}
+                    </span>
+                  </div>
+                  <button type="button" class="pill-btn accent" disabled={syncing} onclick={runSync}>
+                    {syncing ? "Syncing…" : "Sync Now"}
+                  </button>
+                </div>
+              </div>
+            </section>
+            {#if syncMessage}
+              <div class="banner" class:error={syncError} role={syncError ? "alert" : "status"}>{syncMessage}</div>
+            {/if}
+          {:else if activeTab === "storage"}
+            {#if storageNote}
+              <div class="banner" role="status">{storageNote}</div>
+            {/if}
+
+            <section class="settings-group">
+              <h3 class="group-title">Offline Downloads</h3>
+              <div class="group">
+                <div class="storage-summary">
+                  <div class="stat-card">
+                    <span class="stat-icon" aria-hidden="true"><Icon name="download-done" size={18} /></span>
+                    <div class="stat-copy">
+                      <span class="stat-value">{downloadCount}</span>
+                      <span class="stat-label">{downloadCount === 1 ? "Offline track" : "Offline tracks"}</span>
+                    </div>
+                  </div>
+                  <div class="stat-card">
+                    <span class="stat-icon" aria-hidden="true"><Icon name="hard-drive" size={18} /></span>
+                    <div class="stat-copy">
+                      <span class="stat-value">{formatBytes(downloadBytes)}</span>
+                      <span class="stat-label">Offline storage</span>
+                    </div>
+                  </div>
+                  <div class="stat-card">
+                    <span class="stat-icon" aria-hidden="true"><Icon name="download" size={18} /></span>
+                    <div class="stat-copy">
+                      <span class="stat-value">{activeDownloads}</span>
+                      <span class="stat-label">Active</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="row">
+                  <div class="body">
+                    <span class="label">Download Quality</span>
+                    <span class="hint">Quality for downloaded tracks</span>
+                  </div>
+                  {@render dropdown("downloadQuality", "Download quality", downloadQuality, qualityOptions, (value) => {
+                    downloadQuality = value;
+                    void save("downloadQuality", value);
+                  })}
+                </div>
+
+                <div class="row">
+                  <div class="body">
+                    <span class="label" id="lbl-dl">Auto Download</span>
+                    <span class="hint">Download tracks for offline listening</span>
+                  </div>
+                  <button
+                    type="button"
+                    class="switch"
+                    class:on={autoDownload}
+                    role="switch"
+                    aria-checked={autoDownload}
+                    aria-labelledby="lbl-dl"
+                    onclick={() => { autoDownload = !autoDownload; void save("autoDownload", autoDownload); }}
+                  >
+                    <span class="knob"></span>
+                  </button>
+                </div>
+
+                {#if activeDownloadEntries.length > 0}
+                  <div class="download-panel">
+                    <div class="download-panel-head">
+                      <span class="label">Active Downloads</span>
+                      <span class="hint">{activeDownloadEntries.length} in progress</span>
+                    </div>
+                    <div class="download-list">
+                      {#each activeDownloadEntries as entry (entry.track_id)}
+                        {@const prog = displayProgress(entry, downloadState.progress[entry.track_id])}
+                        <div class="download-item">
+                          {#if entry.thumbnail}
+                            <img class="download-art" src={entry.thumbnail} alt="" loading="lazy" />
+                          {:else}
+                            <span class="download-art placeholder" aria-hidden="true"><Icon name="music" size={16} /></span>
+                          {/if}
+                          <div class="download-copy">
+                            <span class="download-title">{entry.title || "Track"}</span>
+                            <span class="download-sub">{entry.artist || "Unknown artist"} · {Math.round(prog.percent)}%</span>
+                            <div
+                              class="download-bar"
+                              role="progressbar"
+                              aria-label="Download progress for {entry.title || "track"}"
+                              aria-valuemin="0"
+                              aria-valuemax="100"
+                              aria-valuenow={Math.round(prog.percent)}
+                            >
+                              <span style="width:{Math.max(2, Math.min(100, prog.percent))}%"></span>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            class="mini-btn"
+                            disabled={cancellingId === entry.track_id}
+                            onclick={() => cancelDownloadEntry(entry.track_id)}
+                          >
+                            {cancellingId === entry.track_id ? "…" : "Cancel"}
+                          </button>
+                        </div>
+                      {/each}
+                    </div>
+                  </div>
+                {/if}
+
+                <div class="row">
+                  <div class="body">
+                    <span class="label">Clear Downloads</span>
+                    <span class="hint">Remove every offline track from this device</span>
+                  </div>
+                  {#if confirmClearDownloads}
+                    <div class="row-actions">
+                      <button
+                        type="button"
+                        class="mini-btn"
+                        disabled={clearingDownloads}
+                        onclick={() => { confirmClearDownloads = false; }}
+                      >
+                        Keep
+                      </button>
+                      <button
+                        type="button"
+                        class="pill-btn danger-solid"
+                        disabled={clearingDownloads}
+                        onclick={clearDownloadsNow}
+                      >
+                        {clearingDownloads ? "Clearing…" : "Confirm Clear"}
+                      </button>
+                    </div>
+                  {:else}
+                    <button
+                      type="button"
+                      class="pill-btn danger"
+                      disabled={clearingDownloads || (downloadCount === 0 && activeDownloads === 0)}
+                      onclick={() => { confirmClearDownloads = true; }}
+                    >
+                      Clear Downloads
+                    </button>
+                  {/if}
+                </div>
+              </div>
+            </section>
+
+            <section class="settings-group">
+              <h3 class="group-title">Cache</h3>
+              <div class="group">
+                <div class="row">
+                  <div class="body">
+                    <span class="label">Cache Size</span>
+                    <span class="hint">
+                      {storage
+                        ? `${storage.track_count} ${storage.track_count === 1 ? "track" : "tracks"} cached`
+                        : "Offline cache storage"}
+                    </span>
+                  </div>
+                  <span class="value-chip">{storage ? formatBytes(storage.bytes) : "—"}</span>
+                  <button type="button" class="pill-btn" disabled={clearing} onclick={clearCacheNow}>
+                    {clearing ? "Clearing…" : "Clear Cache"}
+                  </button>
+                </div>
+
+                <div class="row">
+                  <div class="body">
+                    <span class="label">Refresh Storage</span>
+                    <span class="hint">Reload cache and offline download totals</span>
+                  </div>
+                  <button
+                    type="button"
+                    class="pill-btn"
+                    disabled={refreshingStorage}
+                    onclick={refreshStorage}
+                  >
+                    {refreshingStorage ? "Refreshing…" : "Refresh"}
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            {#if storageError}
+              <div class="banner error" role="alert">{storageError}</div>
+            {/if}
+          {:else if activeTab === "logs"}
+            <LogsPanel />
+          {:else if activeTab === "about"}
+            <section class="settings-group">
+              <h3 class="group-title">About</h3>
+              <div class="group">
+                <div class="row">
+                  <div class="body">
+                    <span class="label">Version</span>
+                    <span class="hint">Divine music player</span>
+                  </div>
+                  <span class="value-chip">v{appVersion}</span>
+                </div>
+
+                <div class="row">
+                  <div class="body">
+                    <span class="label">Reset Settings</span>
+                    <span class="hint">Restore all settings to defaults</span>
+                  </div>
+                  <button type="button" class="pill-btn danger" disabled={resetting} onclick={resetAll}>
+                    {resetting ? "Resetting…" : "Reset All"}
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            <section class="settings-group">
+              <h3 class="group-title">Update checker</h3>
+              <div class="group update-panel">
+                <div class="update-head">
+                  <span
+                    class="update-icon"
+                    class:spinning={checkingUpdate || updateBusy}
+                    class:available={hasUpdate && !updateBusy && !checkingUpdate}
+                    class:ready={!hasUpdate && !updateBusy && !checkingUpdate && updateState.lastCheckedAt > 0}
+                    aria-hidden="true"
+                  >
+                    <Icon
+                      name={!hasUpdate && !updateBusy && !checkingUpdate && updateState.lastCheckedAt > 0
+                        ? "check"
+                        : "sync"}
+                      size={20}
+                    />
                   </span>
-                </div>
-                <div
-                  class="update-progress-track"
-                  class:indeterminate={updateState.phase === "downloading" && updateState.total <= 0 && updatePercent <= 0}
-                  role="progressbar"
-                  aria-label={updateState.phase === "downloading" ? "Update download progress" : "Update install progress"}
-                  aria-valuemin="0"
-                  aria-valuemax="100"
-                  aria-valuenow={updateState.phase === "installing" ? 100 : Math.round(updatePercent)}
-                >
-                  <span style={`width:${updateState.phase === "installing" ? 100 : updatePercent}%`}></span>
-                </div>
-              </div>
-            {/if}
 
-            {#if updateNotes || updateInfo?.title}
-              <div class="update-notes">
-                <span class="update-notes-label">What's new{targetVersion ? ` in v${targetVersion}` : ""}</span>
-                <p class="update-notes-body">{updateNotes || updateInfo?.title}</p>
-              </div>
-            {/if}
+                  <div class="update-copy">
+                    <div class="update-title-row">
+                      <span class="update-title">{updateTitle}</span>
+                      {#if hasUpdate && targetVersion}
+                        <span class="update-version-chip">v{targetVersion}</span>
+                      {/if}
+                    </div>
+                    <span class="update-subtitle">{updateSubtitle}</span>
+                  </div>
 
-            {#if updateState.error}
-              <div class="update-alert" role="alert">
-                <span class="update-alert-mark" aria-hidden="true">!</span>
-                <span>{updateState.error}</span>
+                  <div class="update-actions">
+                    {#if hasUpdate}
+                      <button
+                        class="update-btn accent"
+                        type="button"
+                        disabled={updateBusy || checkingUpdate}
+                        onclick={() => void acceptUpdate()}
+                      >
+                        {updatePrimaryLabel}
+                      </button>
+                      <button
+                        class="update-btn"
+                        type="button"
+                        disabled={updateBusy || checkingUpdate || !updaterAvailable}
+                        onclick={() => void checkForUpdates()}
+                      >
+                        Check again
+                      </button>
+                    {:else}
+                      <button
+                        class="update-btn"
+                        type="button"
+                        disabled={checkingUpdate || updateBusy || !updaterAvailable}
+                        onclick={() => void checkForUpdates()}
+                      >
+                        {checkingUpdate ? "Checking…" : "Check for updates"}
+                      </button>
+                    {/if}
+                  </div>
+                </div>
+
+                {#if hasUpdate && updateInfo}
+                  <div class="update-versions">
+                    <div class="update-ver">
+                      <span class="update-ver-label">Installed</span>
+                      <span class="update-ver-value">v{updateDisplayVersion || "—"}</span>
+                    </div>
+                    <span class="update-arrow" aria-hidden="true"><Icon name="chevron-right" size={16} /></span>
+                    <div class="update-ver next">
+                      <span class="update-ver-label">Available</span>
+                      <span class="update-ver-value">v{targetVersion}</span>
+                    </div>
+                    {#if updateSizeLabel}
+                      <span class="update-size">{updateSizeLabel}</span>
+                    {/if}
+                  </div>
+                {/if}
+
+                {#if updateState.phase === "downloading" || updateState.phase === "installing"}
+                  <div class="update-progress">
+                    <div class="update-progress-head">
+                      <span>{updateState.phase === "downloading" ? "Download progress" : "Install progress"}</span>
+                      <span class="update-progress-value">
+                        {#if updateState.phase === "downloading"}
+                          {#if updateState.total > 0}
+                            {formatUpdateSize(updateState.downloaded) || "0 B"} / {formatUpdateSize(updateState.total)}
+                          {:else if updateState.downloaded > 0}
+                            {formatUpdateSize(updateState.downloaded)}
+                          {/if}
+                          · {Math.round(updatePercent)}%
+                        {:else}
+                          Installing…
+                        {/if}
+                      </span>
+                    </div>
+                    <div
+                      class="update-progress-track"
+                      class:indeterminate={updateState.phase === "downloading" && updateState.total <= 0 && updatePercent <= 0}
+                      role="progressbar"
+                      aria-label={updateState.phase === "downloading" ? "Update download progress" : "Update install progress"}
+                      aria-valuemin="0"
+                      aria-valuemax="100"
+                      aria-valuenow={updateState.phase === "installing" ? 100 : Math.round(updatePercent)}
+                    >
+                      <span style={`width:${updateState.phase === "installing" ? 100 : updatePercent}%`}></span>
+                    </div>
+                  </div>
+                {/if}
+
+                {#if updateNotes || updateInfo?.title}
+                  <div class="update-notes">
+                    <span class="update-notes-label">What's new{targetVersion ? ` in v${targetVersion}` : ""}</span>
+                    <p class="update-notes-body">{updateNotes || updateInfo?.title}</p>
+                  </div>
+                {/if}
+
+                {#if updateState.error}
+                  <div class="update-alert" role="alert">
+                    <span class="update-alert-mark" aria-hidden="true">!</span>
+                    <span>{updateState.error}</span>
+                  </div>
+                {:else if updateState.checkError}
+                  <div class="update-alert" role="alert">
+                    <span class="update-alert-mark" aria-hidden="true">!</span>
+                    <span>{updateState.checkError}</span>
+                  </div>
+                {/if}
               </div>
-            {:else if updateState.checkError}
-              <div class="update-alert" role="alert">
-                <span class="update-alert-mark" aria-hidden="true">!</span>
-                <span>{updateState.checkError}</span>
-              </div>
-            {/if}
-          </div>
-        </section>
-      {/if}
+            </section>
+          {/if}
+        </div>
+      {/key}
     </div>
-  {/key}
-
+  </div>
   {#if spotifyImportOpen}
     <div
       class="spotify-import-backdrop"
@@ -1714,7 +2011,7 @@
               {spotifyAccountName ? spotifyAccountName + " · " : ""}Pick what lands in your Divine library.
             </span>
           </div>
-          <button class="si-close" aria-label="Close" disabled={spotifyImportRunning} onclick={closeSpotifyImport}>
+          <button type="button" class="si-close" aria-label="Close" disabled={spotifyImportRunning} onclick={closeSpotifyImport}>
             <Icon name="close" size={18} />
           </button>
         </div>
@@ -1749,16 +2046,16 @@
         {:else if spotifyImportError}
           <div class="si-state">
             <span>{spotifyImportError}</span>
-            <button class="pill-btn accent" onclick={() => loadSpotifyPlaylists()}>Try again</button>
+            <button type="button" class="pill-btn accent" onclick={() => loadSpotifyPlaylists()}>Try again</button>
           </div>
         {:else if spotifyImportItems.length === 0}
           <div class="si-state">
             <span>No playlists found on this Spotify account.</span>
-            <button class="pill-btn accent" onclick={() => loadSpotifyPlaylists()}>Refresh</button>
+            <button type="button" class="pill-btn accent" onclick={() => loadSpotifyPlaylists()}>Refresh</button>
           </div>
         {:else}
           <div class="si-toolbar">
-            <button class="si-select-all" onclick={toggleAllSpotifyPlaylists} disabled={spotifyImportRunning}>
+            <button type="button" class="si-select-all" onclick={toggleAllSpotifyPlaylists} disabled={spotifyImportRunning}>
               {spotifySelected.length === spotifyImportItems.length ? "Deselect all" : "Select all"}
             </button>
             <span class="si-selected-count">{spotifySelected.length} selected</span>
@@ -1766,6 +2063,7 @@
           <div class="si-list">
             {#each spotifyImportItems as item, i (item.id)}
               <button
+                type="button"
                 class="si-item"
                 class:selected={spotifySelected.includes(item.id)}
                 class:done={item.status === "done"}
@@ -1811,10 +2109,11 @@
             <span class="si-footer-note">
               {spotifyImportCompleted} of {spotifyImportTotal} playlists imported.
             </span>
-            <button class="pill-btn accent" onclick={closeSpotifyImport}>Done</button>
+            <button type="button" class="pill-btn accent" onclick={closeSpotifyImport}>Done</button>
           {:else}
-            <button class="pill-btn" disabled={spotifyImportRunning} onclick={closeSpotifyImport}>Skip</button>
+            <button type="button" class="pill-btn" disabled={spotifyImportRunning} onclick={closeSpotifyImport}>Skip</button>
             <button
+              type="button"
               class="pill-btn accent"
               disabled={spotifyImportLoading || spotifyImportRunning || spotifySelected.length === 0}
               onclick={runSpotifyImport}
@@ -1843,7 +2142,7 @@
       class="dropdown-panel"
       role="listbox"
       aria-label={openDropdown.label}
-      style="top: {openDropdown.top}px; right: {openDropdown.right}px;"
+      style="top: {openDropdown.top}px; left: {openDropdown.left}px; width: {openDropdown.width}px;"
     >
       {#each openDropdown.options as option (option.value)}
         <button
@@ -1871,41 +2170,84 @@
 
 <style>
   .settings-view {
-    padding: calc(18px + env(safe-area-inset-top, 0px)) 16px 220px;
+    padding: calc(18px + env(safe-area-inset-top, 0px)) 16px calc(220px + env(safe-area-inset-bottom, 0px));
     max-width: 760px;
     margin: 0 auto;
+    color: var(--text, #f2f2ee);
+  }
+
+  .settings-view.reduced *,
+  .settings-view.reduced *::before,
+  .settings-view.reduced *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .settings-frame {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    min-width: 0;
   }
 
   .settings-header {
-    margin-bottom: 12px;
-    padding: 0 2px;
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 2px 2px 0;
+    min-width: 0;
+  }
+
+  .header-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .header-eyebrow {
+    font-size: 10.5px;
+    font-weight: 800;
+    letter-spacing: 1.6px;
+    text-transform: uppercase;
+    color: var(--text-2, #8c8c87);
   }
 
   .settings-header h1 {
-    font-size: 34px;
-    font-weight: 700;
     margin: 0;
-    line-height: 1.1;
+    font-size: 32px;
+    font-weight: 800;
+    line-height: 1.08;
+    letter-spacing: -0.02em;
   }
 
   .settings-header p {
-    font-size: 16px;
+    margin: 2px 0 0;
+    font-size: 13.5px;
+    line-height: 1.35;
     color: var(--text-2, #8c8c87);
-    margin: 3px 0 0;
+    max-width: 62ch;
+  }
+
+  .rail-hero {
+    display: none;
   }
 
   .settings-tabs {
     display: flex;
     align-items: center;
-    gap: 2px;
+    gap: 4px;
     padding: 5px;
-    margin-bottom: 18px;
     border-radius: 24px;
     background: var(--surface, #1a1a1a);
     box-shadow: var(--shadow-up);
     overflow-x: auto;
     scrollbar-width: none;
-    animation: rise 360ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+    -webkit-overflow-scrolling: touch;
+    animation: rise 320ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
   }
 
   .settings-tabs::-webkit-scrollbar {
@@ -1915,12 +2257,17 @@
   .settings-tab {
     flex: 1 0 auto;
     min-height: 44px;
-    padding: 0 8px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    padding: 0 13px;
     border: none;
     border-radius: 19px;
     background: transparent;
     color: var(--text-2, #8c8c87);
-    font-size: 14px;
+    font: inherit;
+    font-size: 13.5px;
     font-weight: 700;
     white-space: nowrap;
     cursor: pointer;
@@ -1935,10 +2282,55 @@
     transform: scale(0.96);
   }
 
+  .tab-icon {
+    width: 24px;
+    height: 24px;
+    flex: 0 0 24px;
+    display: grid;
+    place-items: center;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--text-2, #8c8c87);
+    transition:
+      background-color 200ms ease,
+      color 200ms ease;
+  }
+
+  .tab-copy {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1px;
+    min-width: 0;
+    text-align: left;
+  }
+
+  .tab-label {
+    line-height: 1.1;
+  }
+
+  .tab-desc {
+    display: none;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.25;
+    color: var(--text-2, #8c8c87);
+    white-space: normal;
+  }
+
   .settings-tab.active {
     background: var(--accent, #f2f2ee);
     color: var(--on-accent, #0a0a0a);
     box-shadow: var(--shadow-knob);
+  }
+
+  .settings-tab.active .tab-icon {
+    background: rgba(10, 10, 10, 0.1);
+    color: var(--on-accent, #0a0a0a);
+  }
+
+  .settings-tab.active .tab-desc {
+    color: rgba(10, 10, 10, 0.68);
   }
 
   @media (hover: hover) and (pointer: fine) {
@@ -1946,390 +2338,308 @@
       color: var(--text, #f2f2ee);
       background: rgba(255, 255, 255, 0.05);
     }
+    .settings-tab:not(.active):hover .tab-icon {
+      color: var(--text, #f2f2ee);
+    }
   }
 
-  .service-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-
-  .spotify-import-backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: 1250;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 16px;
-    background: rgba(0, 0, 0, 0.6);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
-  }
-
-  .spotify-import-sheet {
-    width: min(620px, 100%);
-    max-height: min(84vh, 720px);
+  .settings-body {
     display: flex;
     flex-direction: column;
-    gap: 12px;
-    padding: 18px;
-    border-radius: 26px;
-    background: var(--surface, #1a1a1a);
-    border: 1px solid rgba(255, 255, 255, 0.09);
-    box-shadow: 0 30px 90px rgba(0, 0, 0, 0.6);
-    animation: rise 240ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
-  }
-
-  .si-head {
-    display: flex;
-    align-items: flex-start;
-    gap: 12px;
-  }
-
-  .si-icon {
-    width: 44px;
-    height: 44px;
-    flex: 0 0 44px;
-    border-radius: 14px;
-    display: grid;
-    place-items: center;
-    background: rgba(30, 215, 96, 0.14);
-    color: #1ed760;
-  }
-
-  .si-head-copy {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    flex: 1;
-    min-width: 0;
-  }
-
-  .si-eyebrow {
-    font-size: 10.5px;
-    font-weight: 700;
-    letter-spacing: 1.4px;
-    text-transform: uppercase;
-    color: var(--text-2, #8c8c87);
-  }
-
-  .si-head-copy h2 {
-    margin: 0;
-    font-size: 20px;
-    line-height: 1.15;
-    font-weight: 750;
-    letter-spacing: -0.01em;
-    color: var(--text, #f2f2ee);
-  }
-
-  .si-sub {
-    font-size: 12.5px;
-    color: var(--text-2, #8c8c87);
-    line-height: 1.35;
-  }
-
-  .si-close {
-    width: 36px;
-    height: 36px;
-    flex: 0 0 36px;
-    display: grid;
-    place-items: center;
-    border: none;
-    border-radius: 50%;
-    background: rgba(255, 255, 255, 0.06);
-    color: var(--text, #f2f2ee);
-    cursor: pointer;
-  }
-
-  .si-close:disabled {
-    opacity: 0.4;
-    cursor: default;
-  }
-
-  .si-progress {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    padding: 10px 12px;
-    border-radius: 14px;
-    background: rgba(255, 255, 255, 0.04);
-  }
-
-  .si-progress-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
     gap: 10px;
-    font-size: 12px;
-  }
-
-  .si-progress-label {
-    color: var(--text, #f2f2ee);
-    font-weight: 600;
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .si-progress-count {
-    color: var(--text-2, #8c8c87);
-    font-variant-numeric: tabular-nums;
-    flex: 0 0 auto;
-  }
-
-  .si-bar {
-    height: 6px;
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.08);
-    overflow: hidden;
-  }
-
-  .si-bar-fill {
-    display: block;
-    height: 100%;
-    border-radius: inherit;
-    background: linear-gradient(90deg, #1ed760, #69f0a0);
-    transition: width 240ms cubic-bezier(0.22, 1, 0.36, 1);
-  }
-
-  .si-toolbar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    padding: 0 2px;
-  }
-
-  .si-select-all {
-    border: none;
-    background: none;
-    padding: 4px 2px;
-    font: inherit;
-    font-size: 12.5px;
-    font-weight: 650;
-    color: var(--text, #f2f2ee);
-    cursor: pointer;
-  }
-
-  .si-select-all:disabled {
-    opacity: 0.5;
-    cursor: default;
-  }
-
-  .si-selected-count {
-    font-size: 12px;
-    color: var(--text-2, #8c8c87);
-  }
-
-  .si-list {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    overflow-y: auto;
-    min-height: 80px;
-    padding: 2px;
-    margin: 0 -2px;
-  }
-
-  .si-item {
-    width: 100%;
-    display: flex;
-    align-items: center;
-    gap: 11px;
-    padding: 10px 10px;
-    border: 1px solid transparent;
-    border-radius: 14px;
-    background: transparent;
-    color: var(--text, #f2f2ee);
-    font: inherit;
-    text-align: left;
-    cursor: pointer;
-    animation: rise 240ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
-    animation-delay: calc(var(--i, 0) * 24ms);
-    transition: background 140ms ease, border-color 140ms ease;
-  }
-
-  .si-item:hover:not(:disabled) {
-    background: rgba(255, 255, 255, 0.05);
-  }
-
-  .si-item.selected {
-    background: rgba(255, 255, 255, 0.055);
-  }
-
-  .si-item.done {
-    background: rgba(30, 215, 96, 0.07);
-  }
-
-  .si-item.failed {
-    background: rgba(255, 69, 58, 0.07);
-  }
-
-  .si-item:disabled {
-    cursor: default;
-  }
-
-  .si-check {
-    width: 24px;
-    height: 24px;
-    flex: 0 0 24px;
-    border-radius: 8px;
-    border: 1.5px solid rgba(255, 255, 255, 0.2);
-    display: grid;
-    place-items: center;
-    color: #121214;
-    background: transparent;
-    transition: background 140ms ease, border-color 140ms ease;
-  }
-
-  .si-item.selected .si-check {
-    background: #f2f2ee;
-    border-color: #f2f2ee;
-  }
-
-  .si-item.done .si-check {
-    background: #1ed760;
-    border-color: #1ed760;
-    color: #0b2414;
-  }
-
-  .si-item.failed .si-check {
-    background: #ff453a;
-    border-color: #ff453a;
-    color: #fff;
-  }
-
-  .si-item-copy {
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-    flex: 1;
-    min-width: 0;
-  }
-
-  .si-item-name {
-    font-size: 13.5px;
-    font-weight: 600;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .si-item-sub {
-    font-size: 11.5px;
-    color: var(--text-2, #8c8c87);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .si-badge {
-    flex: 0 0 auto;
-    padding: 4px 9px;
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.08);
-    font-size: 10.5px;
-    font-weight: 700;
-    letter-spacing: 0.3px;
-    color: var(--text-2, #c8c8c2);
-  }
-
-  .si-badge.done {
-    background: rgba(30, 215, 96, 0.16);
-    color: #7cf0a8;
-  }
-
-  .si-badge.failed {
-    background: rgba(255, 69, 58, 0.16);
-    color: #ff8a84;
-  }
-
-  .si-spinner {
-    width: 14px;
-    height: 14px;
-    border-radius: 50%;
-    border: 2px solid rgba(255, 255, 255, 0.25);
-    border-top-color: #f2f2ee;
-    animation: si-spin 700ms linear infinite;
-  }
-
-  .si-loading {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  .si-skeleton {
-    display: flex;
-    align-items: center;
-    gap: 11px;
-    padding: 11px 10px;
-    animation: rise 240ms ease both;
-  }
-
-  .si-sk-check {
-    width: 24px;
-    height: 24px;
-    border-radius: 8px;
-    background: rgba(255, 255, 255, 0.07);
-  }
-
-  .si-sk-copy {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    flex: 1;
-  }
-
-  .si-sk-copy i,
-  .si-sk-copy b {
-    display: block;
-    height: 10px;
-    border-radius: 5px;
-    background: rgba(255, 255, 255, 0.07);
-  }
-
-  .si-sk-copy i { width: 42%; }
-  .si-sk-copy b { width: 22%; opacity: 0.7; }
-
-  .si-state {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 10px;
-    padding: 34px 12px;
-    text-align: center;
-    font-size: 13px;
-    color: var(--text-2, #8c8c87);
-  }
-
-  .si-footer {
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 8px;
-    padding-top: 2px;
-  }
-
-  .si-footer-note {
-    flex: 1;
-    font-size: 12.5px;
-    color: var(--text-2, #8c8c87);
-  }
-
-  @keyframes si-spin {
-    to { transform: rotate(360deg); }
   }
 
   .settings-panel {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    animation: rise 280ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+    gap: 10px;
+    min-width: 0;
+    animation: panel-in 260ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
     outline: none;
+  }
+
+  @keyframes panel-in {
+    from {
+      opacity: 0;
+      transform: translateY(10px) scale(0.995);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  @keyframes dropdown-in {
+    from {
+      opacity: 0;
+      transform: translateY(-6px) scale(0.97);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+
+  @media (min-width: 720px) {
+    .settings-view {
+      padding: calc(22px + env(safe-area-inset-top, 0px)) 28px calc(220px + env(safe-area-inset-bottom, 0px));
+    }
+    .settings-header h1 {
+      font-size: 36px;
+    }
+    .settings-tab {
+      padding: 0 16px;
+    }
+  }
+
+  /* Wide / landscape: left rail + right content */
+  @media (orientation: landscape) and (min-width: 1000px) {
+    .settings-view {
+      max-width: 1440px;
+      padding: calc(24px + env(safe-area-inset-top, 0px)) 36px calc(112px + env(safe-area-inset-bottom, 0px));
+    }
+
+    .settings-frame {
+      display: grid;
+      grid-template-columns: 292px minmax(0, 1fr);
+      grid-template-areas:
+        "hero header"
+        "tabs body";
+      column-gap: 30px;
+      row-gap: 14px;
+      align-items: start;
+    }
+
+    .settings-header {
+      grid-area: header;
+      padding: 8px 2px 0;
+      min-height: 92px;
+      align-items: flex-start;
+    }
+
+    .settings-header h1 {
+      font-size: 42px;
+      letter-spacing: -0.025em;
+    }
+
+    .settings-header p {
+      font-size: 14px;
+    }
+
+    .rail-hero {
+      grid-area: hero;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding: 18px;
+      border-radius: 24px;
+      background: var(--surface, #1a1a1a);
+      box-shadow: var(--shadow-up);
+      border: 1px solid rgba(255, 255, 255, 0.04);
+    }
+
+    .hero-top {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+    }
+
+    .hero-mark {
+      width: 44px;
+      height: 44px;
+      flex: 0 0 44px;
+      display: grid;
+      place-items: center;
+      border-radius: 14px;
+      background: var(--accent-red, #ff453a);
+      color: #ffffff;
+      box-shadow: var(--shadow-knob);
+    }
+
+    .hero-title {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      min-width: 0;
+    }
+
+    .hero-name {
+      font-size: 20px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      line-height: 1.1;
+    }
+
+    .hero-version {
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--text-2, #8c8c87);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .hero-tagline {
+      margin: 0;
+      font-size: 12.5px;
+      line-height: 1.35;
+      color: var(--text-2, #8c8c87);
+    }
+
+    .hero-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .hero-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 9px;
+      border-radius: 999px;
+      background: var(--recessed, #030303);
+      box-shadow: var(--shadow-dn);
+      color: var(--text-2, #8c8c87);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.01em;
+    }
+
+    .hero-chip.on {
+      color: var(--text, #f2f2ee);
+    }
+
+    .hero-account {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding-top: 10px;
+      border-top: 1px solid rgba(255, 255, 255, 0.06);
+      min-width: 0;
+    }
+
+    .hero-avatar {
+      width: 28px;
+      height: 28px;
+      flex: 0 0 28px;
+      display: grid;
+      place-items: center;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--text-2, #8c8c87);
+    }
+
+    .hero-account-name {
+      flex: 1;
+      min-width: 0;
+      font-size: 12.5px;
+      font-weight: 700;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .hero-account-count {
+      flex: 0 0 auto;
+      font-size: 11px;
+      font-weight: 800;
+      color: var(--text-2, #8c8c87);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .settings-tabs {
+      grid-area: tabs;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 4px;
+      padding: 8px;
+      border-radius: 24px;
+      overflow: visible;
+      position: sticky;
+      top: 20px;
+      animation: none;
+    }
+
+    .settings-tab {
+      flex: 0 0 auto;
+      width: 100%;
+      min-height: 58px;
+      justify-content: flex-start;
+      gap: 11px;
+      padding: 8px 10px;
+      border-radius: 16px;
+      text-align: left;
+      white-space: normal;
+    }
+
+    .tab-icon {
+      width: 34px;
+      height: 34px;
+      flex: 0 0 34px;
+      border-radius: 11px;
+    }
+
+    .tab-copy {
+      flex: 1;
+      gap: 2px;
+    }
+
+    .tab-label {
+      font-size: 14px;
+    }
+
+    .tab-desc {
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .settings-body {
+      grid-area: body;
+      padding-top: 6px;
+    }
+
+    .settings-panel {
+      display: block;
+      columns: 2;
+      column-gap: 24px;
+    }
+
+    .settings-panel.single-group {
+      columns: 1;
+      max-width: 880px;
+    }
+
+    .settings-panel > .banner {
+      column-span: all;
+      margin-bottom: 14px;
+    }
+
+    .settings-group {
+      break-inside: avoid;
+      margin-bottom: 22px;
+    }
+
+    .settings-group .group-title {
+      margin: 0 4px 8px;
+    }
+
+    .settings-group .group {
+      margin-bottom: 0;
+      border: 1px solid rgba(255, 255, 255, 0.04);
+    }
   }
 
   .banner {
@@ -2338,36 +2648,41 @@
     background: var(--surface, #1a1a1a);
     box-shadow: var(--shadow-up);
     color: var(--text, #f2f2ee);
-    font-size: 14px;
-    line-height: 1.3;
-    margin-bottom: 10px;
+    font-size: 13.5px;
+    line-height: 1.35;
     animation: rise 220ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
   }
 
   .banner.error {
     color: var(--accent-red, #ff453a);
+    border: 1px solid rgba(255, 69, 58, 0.18);
+    background: rgba(255, 69, 58, 0.08);
+    box-shadow: none;
+  }
+
+  .settings-group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
   }
 
   .group-title {
-    font-size: 12px;
-    font-weight: 700;
-    letter-spacing: 1.6px;
+    margin: 2px 4px 0;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 1.5px;
     text-transform: uppercase;
     color: var(--text-2, #8c8c87);
-    margin: 10px 4px 0;
-  }
-
-  .group-title:first-child {
-    margin-top: 0;
   }
 
   .group {
+    padding: 2px 0;
     border-radius: 18px;
     background: var(--surface, #1a1a1a);
     box-shadow: var(--shadow-up);
-    padding: 2px 0;
     overflow: hidden;
-    margin-bottom: 6px;
+    margin-bottom: 2px;
   }
 
   .row {
@@ -2375,12 +2690,13 @@
     display: flex;
     align-items: center;
     gap: 12px;
-    padding: 12px 14px;
     min-height: 64px;
+    padding: 12px 14px;
     flex-wrap: wrap;
   }
 
-  .row + .row::before {
+  .row + .row::before,
+  .storage-summary + .row::before {
     content: "";
     position: absolute;
     top: 0;
@@ -2412,11 +2728,58 @@
     gap: 10px;
   }
 
-  .body.row > div {
+  .body.row > div:not(.slider-meta) {
     display: flex;
     flex-direction: column;
     gap: 2px;
     min-width: 0;
+  }
+
+  .body.row > .slider-meta {
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .label {
+    font-size: 17px;
+    font-weight: 700;
+    line-height: 1.15;
+    letter-spacing: -0.01em;
+  }
+
+  .hint {
+    font-size: 12.5px;
+    line-height: 1.3;
+    color: var(--text-2, #8c8c87);
+  }
+
+  .value-chip {
+    flex-shrink: 0;
+    padding: 5px 10px;
+    border-radius: 10px;
+    background: var(--recessed, #030303);
+    box-shadow: var(--shadow-dn);
+    color: var(--text, #f2f2ee);
+    font-size: 13.5px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .row-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+    flex-wrap: wrap;
+  }
+
+  .slider-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
   }
 
   .service-head {
@@ -2435,6 +2798,7 @@
   .status-dot {
     width: 8px;
     height: 8px;
+    flex: 0 0 8px;
     border-radius: 50%;
     background: var(--text-2, #8c8c87);
     box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.4);
@@ -2442,20 +2806,537 @@
 
   .status-dot.on {
     background: var(--accent-red, #ff453a);
+    box-shadow:
+      0 0 0 2px rgba(0, 0, 0, 0.4),
+      0 0 10px rgba(255, 69, 58, 0.55);
   }
 
-  .label {
-    font-size: 18px;
+  .service-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  /* Buttons */
+  .pill-btn {
+    flex-shrink: 0;
+    min-height: 44px;
+    padding: 0 16px;
+    border: none;
+    border-radius: 22px;
+    background: var(--recessed, #030303);
+    box-shadow: var(--shadow-dn);
+    color: var(--text, #f2f2ee);
+    font: inherit;
+    font-size: 14px;
     font-weight: 700;
-    line-height: 1.15;
+    cursor: pointer;
+    transition:
+      transform 120ms cubic-bezier(0.2, 0, 0, 1),
+      opacity 140ms ease,
+      background-color 160ms ease,
+      color 160ms ease;
   }
 
-  .hint {
-    font-size: 13px;
+  .pill-btn.accent {
+    background: var(--accent-red, #ff453a);
+    color: #ffffff;
+    box-shadow: var(--shadow-knob);
+  }
+
+  .pill-btn.danger {
+    color: var(--accent-red, #ff453a);
+  }
+
+  .pill-btn.danger-solid {
+    background: var(--accent-red, #ff453a);
+    color: #ffffff;
+    box-shadow: var(--shadow-knob);
+  }
+
+  .pill-btn:active:not(:disabled) {
+    transform: scale(0.95);
+  }
+
+  .pill-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+    pointer-events: none;
+  }
+
+  .mini-btn {
+    flex-shrink: 0;
+    min-height: 36px;
+    padding: 0 11px;
+    border: none;
+    border-radius: 10px;
+    background: var(--recessed, #030303);
+    box-shadow: var(--shadow-dn);
     color: var(--text-2, #8c8c87);
-    line-height: 1.25;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    transition:
+      color 140ms ease,
+      transform 120ms cubic-bezier(0.2, 0, 0, 1);
   }
 
+  .mini-btn.icon-btn {
+    width: 36px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 16px;
+    line-height: 1;
+  }
+
+  .mini-btn:active:not(:disabled) {
+    transform: scale(0.94);
+  }
+
+  .mini-btn:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+
+  /* Switch */
+  .switch {
+    position: relative;
+    width: 58px;
+    height: 32px;
+    flex-shrink: 0;
+    padding: 0;
+    border: none;
+    border-radius: 16px;
+    background: var(--recessed, #030303);
+    box-shadow: var(--shadow-dn);
+    cursor: pointer;
+    transition:
+      background-color 200ms cubic-bezier(0.23, 1, 0.32, 1),
+      box-shadow 200ms ease;
+  }
+
+  .switch .knob {
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 26px;
+    height: 26px;
+    border-radius: 13px;
+    background: var(--knob, #242424);
+    box-shadow: var(--shadow-knob);
+    transition:
+      transform 260ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
+      background-color 200ms ease,
+      box-shadow 200ms ease;
+  }
+
+  .switch.on {
+    background: var(--accent-red, #ff453a);
+    box-shadow:
+      inset 0px 1px 0px rgba(255, 255, 255, 0.35),
+      0px 3px 10px rgba(0, 0, 0, 0.55);
+  }
+
+  .switch.on .knob {
+    transform: translateX(26px);
+    background: #0a0a0a;
+    box-shadow: 0 2px 5px rgba(0, 0, 0, 0.4);
+  }
+
+  .switch:active .knob {
+    transform: scale(0.92);
+  }
+
+  .switch.on:active .knob {
+    transform: translateX(26px) scale(0.92);
+  }
+
+  /* Range */
+  .range-input {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 100%;
+    height: 14px;
+    margin: 12px 0 10px;
+    border-radius: 7px;
+    background: linear-gradient(
+      to right,
+      var(--accent-red, #ff453a) 0 var(--fill, 0%),
+      var(--recessed, #030303) var(--fill, 0%) 100%
+    );
+    box-shadow: var(--shadow-dn);
+    outline: none;
+    cursor: pointer;
+  }
+
+  .range-input::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 26px;
+    height: 26px;
+    border-radius: 13px;
+    background: var(--knob, #242424);
+    box-shadow: var(--shadow-knob);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    cursor: pointer;
+  }
+
+  .range-input::-moz-range-thumb {
+    width: 26px;
+    height: 26px;
+    border-radius: 13px;
+    background: var(--knob, #242424);
+    box-shadow: var(--shadow-knob);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    cursor: pointer;
+  }
+
+  /* Segmented control */
+  .segmented {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+    max-width: 100%;
+    padding: 3px;
+    border-radius: 14px;
+    background: var(--recessed, #030303);
+    box-shadow: var(--shadow-dn);
+  }
+
+  .segment {
+    min-height: 38px;
+    padding: 0 12px;
+    border: none;
+    border-radius: 11px;
+    background: transparent;
+    color: var(--text-2, #8c8c87);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 700;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      background-color 160ms ease,
+      color 160ms ease,
+      box-shadow 160ms ease,
+      transform 120ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .segment.active {
+    background: var(--accent, #f2f2ee);
+    color: var(--on-accent, #0a0a0a);
+    box-shadow: var(--shadow-knob);
+  }
+
+  .segment:active {
+    transform: scale(0.95);
+  }
+
+  /* Dropdown */
+  .dropdown-trigger {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 44px;
+    padding: 0 12px 0 14px;
+    border: none;
+    border-radius: 12px;
+    background: var(--recessed, #030303);
+    box-shadow: var(--shadow-dn);
+    color: var(--text, #f2f2ee);
+    font: inherit;
+    font-size: 14px;
+    font-weight: 700;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      color 140ms ease,
+      transform 120ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .dropdown-trigger :global(svg) {
+    color: var(--text-2, #8c8c87);
+    transition: transform 200ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .dropdown-trigger[aria-expanded="true"] :global(svg) {
+    transform: rotate(180deg);
+  }
+
+  .dropdown-trigger:active {
+    transform: scale(0.97);
+  }
+
+  .dropdown-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 1199;
+    padding: 0;
+    border: none;
+    background: transparent;
+    cursor: default;
+  }
+
+  .dropdown-panel {
+    position: fixed;
+    z-index: 1200;
+    max-height: min(340px, calc(100vh - 24px));
+    display: grid;
+    gap: 2px;
+    padding: 6px;
+    overflow-y: auto;
+    border-radius: 16px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(24, 24, 24, 0.94);
+    -webkit-backdrop-filter: blur(26px) saturate(170%);
+    backdrop-filter: blur(26px) saturate(170%);
+    box-shadow:
+      0 26px 60px rgba(0, 0, 0, 0.6),
+      0 1px 0 rgba(255, 255, 255, 0.05) inset;
+    transform-origin: top right;
+    animation: dropdown-in 160ms cubic-bezier(0.2, 0, 0, 1);
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+  }
+
+  .dropdown-option {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 40px;
+    padding: 0 12px;
+    border: none;
+    border-radius: 11px;
+    background: transparent;
+    color: var(--text-2, #8c8c87);
+    font: inherit;
+    font-size: 14px;
+    font-weight: 700;
+    text-align: left;
+    cursor: pointer;
+    transition:
+      background-color 140ms ease,
+      color 140ms ease;
+  }
+
+  .dropdown-option :global(svg) {
+    flex-shrink: 0;
+    color: var(--accent-red, #ff453a);
+  }
+
+  .dropdown-option.active {
+    color: var(--text, #f2f2ee);
+    background: rgba(255, 255, 255, 0.07);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .pill-btn.accent:hover:not(:disabled),
+    .pill-btn.danger-solid:hover:not(:disabled) {
+      background: #ff5c52;
+    }
+    .pill-btn:not(.accent):not(.danger):not(.danger-solid):hover:not(:disabled) {
+      color: var(--accent-red, #ff453a);
+    }
+    .pill-btn.danger:hover:not(:disabled) {
+      background: rgba(255, 69, 58, 0.12);
+    }
+    .mini-btn:not(:disabled):hover {
+      color: var(--accent-red, #ff453a);
+    }
+    .segment:not(.active):hover {
+      color: var(--text, #f2f2ee);
+      background: rgba(255, 255, 255, 0.05);
+    }
+    .dropdown-trigger:hover {
+      color: var(--accent, #f2f2ee);
+    }
+    .dropdown-option:not(.active):hover {
+      color: var(--text, #f2f2ee);
+      background: rgba(255, 255, 255, 0.05);
+    }
+  }
+
+  /* Storage */
+  .storage-summary {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+    gap: 8px;
+    padding: 12px;
+  }
+
+  .stat-card {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+    padding: 10px;
+    border-radius: 14px;
+    background: var(--recessed, #030303);
+    box-shadow: var(--shadow-dn);
+  }
+
+  .stat-icon {
+    width: 32px;
+    height: 32px;
+    flex: 0 0 32px;
+    display: grid;
+    place-items: center;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--text-2, #8c8c87);
+  }
+
+  .stat-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+  }
+
+  .stat-value {
+    font-size: 15px;
+    font-weight: 800;
+    line-height: 1.15;
+    letter-spacing: -0.01em;
+    color: var(--text, #f2f2ee);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .stat-label {
+    font-size: 10.5px;
+    font-weight: 700;
+    line-height: 1.2;
+    color: var(--text-2, #8c8c87);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .download-panel {
+    margin: 8px 12px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    border-radius: 14px;
+    background: rgba(255, 255, 255, 0.025);
+    border: 1px solid rgba(255, 255, 255, 0.05);
+  }
+
+  .download-panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .download-panel-head .label {
+    font-size: 14px;
+  }
+
+  .download-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .download-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .download-art {
+    width: 40px;
+    height: 40px;
+    flex: 0 0 40px;
+    border-radius: 10px;
+    object-fit: cover;
+    background: var(--recessed, #030303);
+  }
+
+  .download-art.placeholder {
+    display: grid;
+    place-items: center;
+    color: var(--text-2, #8c8c87);
+    box-shadow: var(--shadow-dn);
+  }
+
+  .download-copy {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .download-title {
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1.2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .download-sub {
+    font-size: 11.5px;
+    color: var(--text-2, #8c8c87);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .download-bar {
+    height: 5px;
+    border-radius: 999px;
+    background: var(--recessed, #030303);
+    box-shadow: var(--shadow-dn);
+    overflow: hidden;
+  }
+
+  .download-bar > span {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: linear-gradient(90deg, var(--accent-red, #ff453a), #ff8a7f);
+    transition: width 180ms linear;
+  }
+
+  /* Focus rings */
+  .settings-tab:focus-visible,
+  .segment:focus-visible,
+  .mini-btn:focus-visible,
+  .switch:focus-visible,
+  .pill-btn:focus-visible,
+  .dropdown-trigger:focus-visible,
+  .dropdown-option:focus-visible,
+  .si-close:focus-visible,
+  .si-select-all:focus-visible,
+  .si-item:focus-visible,
+  .update-btn:focus-visible {
+    outline: 2px solid var(--accent, #f2f2ee);
+    outline-offset: 2px;
+  }
+
+  .range-input:focus-visible {
+    outline: 2px solid var(--accent, #f2f2ee);
+    outline-offset: 4px;
+  }
+
+  /* Update panel */
   .update-panel {
     display: flex;
     flex-direction: column;
@@ -2585,11 +3466,6 @@
   .update-btn:disabled {
     opacity: 0.55;
     cursor: default;
-  }
-
-  .update-btn:focus-visible {
-    outline: 2px solid var(--accent, #f2f2ee);
-    outline-offset: 2px;
   }
 
   @media (hover: hover) and (pointer: fine) {
@@ -2775,6 +3651,389 @@
     }
   }
 
+  @keyframes si-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  /* Spotify import sheet */
+  .spotify-import-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 1250;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    background: rgba(0, 0, 0, 0.6);
+    -webkit-backdrop-filter: blur(10px);
+    backdrop-filter: blur(10px);
+  }
+
+  .spotify-import-sheet {
+    width: min(620px, 100%);
+    max-height: min(84vh, 720px);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 18px;
+    border-radius: 26px;
+    background: var(--surface, #1a1a1a);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    box-shadow: 0 30px 90px rgba(0, 0, 0, 0.6);
+    animation: rise 240ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+  }
+
+  .si-head {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+  }
+
+  .si-icon {
+    width: 44px;
+    height: 44px;
+    flex: 0 0 44px;
+    border-radius: 14px;
+    display: grid;
+    place-items: center;
+    background: rgba(30, 215, 96, 0.14);
+    color: #1ed760;
+  }
+
+  .si-head-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .si-eyebrow {
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 1.4px;
+    text-transform: uppercase;
+    color: var(--text-2, #8c8c87);
+  }
+
+  .si-head-copy h2 {
+    margin: 0;
+    font-size: 20px;
+    line-height: 1.15;
+    font-weight: 750;
+    letter-spacing: -0.01em;
+    color: var(--text, #f2f2ee);
+  }
+
+  .si-sub {
+    font-size: 12.5px;
+    color: var(--text-2, #8c8c87);
+    line-height: 1.35;
+  }
+
+  .si-close {
+    width: 36px;
+    height: 36px;
+    flex: 0 0 36px;
+    display: grid;
+    place-items: center;
+    border: none;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text, #f2f2ee);
+    cursor: pointer;
+    transition: background-color 140ms ease;
+  }
+
+  .si-close:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+
+  .si-progress {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+    border-radius: 14px;
+    background: rgba(255, 255, 255, 0.04);
+  }
+
+  .si-progress-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 12px;
+  }
+
+  .si-progress-label {
+    color: var(--text, #f2f2ee);
+    font-weight: 600;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .si-progress-count {
+    color: var(--text-2, #8c8c87);
+    font-variant-numeric: tabular-nums;
+    flex: 0 0 auto;
+  }
+
+  .si-bar {
+    height: 6px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+  }
+
+  .si-bar-fill {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: linear-gradient(90deg, #1ed760, #69f0a0);
+    transition: width 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .si-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 0 2px;
+  }
+
+  .si-select-all {
+    border: none;
+    background: none;
+    padding: 4px 2px;
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 650;
+    color: var(--text, #f2f2ee);
+    cursor: pointer;
+  }
+
+  .si-select-all:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  .si-selected-count {
+    font-size: 12px;
+    color: var(--text-2, #8c8c87);
+  }
+
+  .si-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    overflow-y: auto;
+    min-height: 80px;
+    padding: 2px;
+    margin: 0 -2px;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+  }
+
+  .si-item {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    padding: 10px 10px;
+    border: 1px solid transparent;
+    border-radius: 14px;
+    background: transparent;
+    color: var(--text, #f2f2ee);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    animation: rise 240ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+    animation-delay: calc(var(--i, 0) * 24ms);
+    transition: background-color 140ms ease, border-color 140ms ease;
+  }
+
+  .si-item:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.05);
+  }
+
+  .si-item.selected {
+    background: rgba(255, 255, 255, 0.055);
+  }
+
+  .si-item.done {
+    background: rgba(30, 215, 96, 0.07);
+  }
+
+  .si-item.failed {
+    background: rgba(255, 69, 58, 0.07);
+  }
+
+  .si-item:disabled {
+    cursor: default;
+  }
+
+  .si-check {
+    width: 24px;
+    height: 24px;
+    flex: 0 0 24px;
+    border-radius: 8px;
+    border: 1.5px solid rgba(255, 255, 255, 0.2);
+    display: grid;
+    place-items: center;
+    color: #121214;
+    background: transparent;
+    transition: background-color 140ms ease, border-color 140ms ease;
+  }
+
+  .si-item.selected .si-check {
+    background: #f2f2ee;
+    border-color: #f2f2ee;
+  }
+
+  .si-item.done .si-check {
+    background: #1ed760;
+    border-color: #1ed760;
+    color: #0b2414;
+  }
+
+  .si-item.failed .si-check {
+    background: #ff453a;
+    border-color: #ff453a;
+    color: #fff;
+  }
+
+  .si-item-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .si-item-name {
+    font-size: 13.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .si-item-sub {
+    font-size: 11.5px;
+    color: var(--text-2, #8c8c87);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .si-badge {
+    flex: 0 0 auto;
+    padding: 4px 9px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.3px;
+    color: var(--text-2, #c8c8c2);
+  }
+
+  .si-badge.done {
+    background: rgba(30, 215, 96, 0.16);
+    color: #7cf0a8;
+  }
+
+  .si-badge.failed {
+    background: rgba(255, 69, 58, 0.16);
+    color: #ff8a84;
+  }
+
+  .si-spinner {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    border: 2px solid rgba(255, 255, 255, 0.25);
+    border-top-color: #f2f2ee;
+    animation: si-spin 700ms linear infinite;
+  }
+
+  .si-loading {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .si-skeleton {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    padding: 11px 10px;
+    animation: rise 240ms ease both;
+  }
+
+  .si-sk-check {
+    width: 24px;
+    height: 24px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.07);
+  }
+
+  .si-sk-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    flex: 1;
+  }
+
+  .si-sk-copy i,
+  .si-sk-copy b {
+    display: block;
+    height: 10px;
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.07);
+  }
+
+  .si-sk-copy i {
+    width: 42%;
+  }
+
+  .si-sk-copy b {
+    width: 22%;
+    opacity: 0.7;
+  }
+
+  .si-state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    padding: 34px 12px;
+    text-align: center;
+    font-size: 13px;
+    color: var(--text-2, #8c8c87);
+  }
+
+  .si-footer {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    padding-top: 2px;
+    flex-wrap: wrap;
+  }
+
+  .si-footer-note {
+    flex: 1;
+    font-size: 12.5px;
+    color: var(--text-2, #8c8c87);
+  }
+
+  /* Responsive */
   @media (max-width: 560px) {
     .update-panel {
       padding: 14px;
@@ -2798,421 +4057,6 @@
     }
   }
 
-  .value-chip {
-    flex-shrink: 0;
-    font-size: 14px;
-    font-weight: 700;
-    padding: 5px 10px;
-    border-radius: 10px;
-    background: var(--recessed, #030303);
-    box-shadow: var(--shadow-dn);
-    color: var(--text, #f2f2ee);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .switch {
-    position: relative;
-    width: 58px;
-    height: 32px;
-    flex-shrink: 0;
-    padding: 0;
-    border: none;
-    border-radius: 16px;
-    background: var(--recessed, #030303);
-    box-shadow: var(--shadow-dn);
-    cursor: pointer;
-    transition:
-      background-color 200ms cubic-bezier(0.23, 1, 0.32, 1),
-      box-shadow 200ms ease;
-  }
-
-  .switch .knob {
-    position: absolute;
-    top: 3px;
-    left: 3px;
-    width: 26px;
-    height: 26px;
-    border-radius: 13px;
-    background: var(--knob, #242424);
-    box-shadow: var(--shadow-knob);
-    transition:
-      transform 260ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
-      background-color 200ms ease,
-      box-shadow 200ms ease;
-  }
-
-  .switch.on {
-    background: var(--accent-red, #ff453a);
-    box-shadow:
-      inset 0px 1px 0px rgba(255, 255, 255, 0.35),
-      0px 3px 10px rgba(0, 0, 0, 0.55);
-  }
-
-  .switch.on .knob {
-    transform: translateX(26px);
-    background: #0a0a0a;
-    box-shadow: 0 2px 5px rgba(0, 0, 0, 0.4);
-  }
-
-  .switch:active .knob {
-    transform: scale(0.92);
-  }
-
-  .switch.on:active .knob {
-    transform: translateX(26px) scale(0.92);
-  }
-
-  .pill-btn {
-    flex-shrink: 0;
-    min-height: 44px;
-    padding: 0 16px;
-    border: none;
-    border-radius: 22px;
-    background: var(--recessed, #030303);
-    box-shadow: var(--shadow-dn);
-    color: var(--text, #f2f2ee);
-    font-size: 15px;
-    font-weight: 700;
-    cursor: pointer;
-    transition:
-      transform 120ms cubic-bezier(0.2, 0, 0, 1),
-      opacity 140ms ease,
-      background-color 160ms ease,
-      color 160ms ease;
-  }
-
-  .pill-btn.accent {
-    background: var(--accent-red, #ff453a);
-    color: #ffffff;
-    box-shadow: var(--shadow-knob);
-  }
-
-  .pill-btn.danger {
-    color: var(--accent-red, #ff453a);
-  }
-
-  .pill-btn:active {
-    transform: scale(0.95);
-  }
-
-  .pill-btn:disabled {
-    opacity: 0.55;
-    pointer-events: none;
-  }
-
-  @media (hover: hover) and (pointer: fine) {
-    .pill-btn.accent:hover {
-      background: #ff5c52;
-    }
-    .pill-btn:not(.accent):not(.danger):hover {
-      color: var(--accent-red, #ff453a);
-    }
-  }
-
-  .range-input {
-    -webkit-appearance: none;
-    appearance: none;
-    width: 100%;
-    height: 14px;
-    border-radius: 7px;
-    background: linear-gradient(
-      to right,
-      var(--accent-red, #ff453a) 0 var(--fill, 0%),
-      var(--recessed, #030303) var(--fill, 0%) 100%
-    );
-    box-shadow: var(--shadow-dn);
-    outline: none;
-    cursor: pointer;
-    margin: 12px 0 10px;
-  }
-
-  .range-input::-webkit-slider-thumb {
-    -webkit-appearance: none;
-    appearance: none;
-    width: 26px;
-    height: 26px;
-    border-radius: 13px;
-    background: var(--knob, #242424);
-    box-shadow: var(--shadow-knob);
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    cursor: pointer;
-  }
-
-  .range-input::-moz-range-thumb {
-    width: 26px;
-    height: 26px;
-    border-radius: 13px;
-    background: var(--knob, #242424);
-    box-shadow: var(--shadow-knob);
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    cursor: pointer;
-  }
-
-  .dropdown-trigger {
-    flex-shrink: 0;
-    display: inline-flex;
-    align-items: center;
-    gap: 10px;
-    min-height: 44px;
-    padding: 0 12px 0 14px;
-    border: none;
-    border-radius: 12px;
-    background: var(--recessed, #030303);
-    box-shadow: var(--shadow-dn);
-    color: var(--text, #f2f2ee);
-    font-size: 14px;
-    font-weight: 700;
-    white-space: nowrap;
-    cursor: pointer;
-    transition:
-      color 140ms ease,
-      transform 120ms cubic-bezier(0.2, 0, 0, 1);
-  }
-
-  .dropdown-trigger svg {
-    color: var(--text-2, #8c8c87);
-    transition: transform 200ms cubic-bezier(0.2, 0, 0, 1);
-  }
-
-  .dropdown-trigger[aria-expanded="true"] svg {
-    transform: rotate(180deg);
-  }
-
-  .dropdown-trigger:active {
-    transform: scale(0.97);
-  }
-
-  .dropdown-scrim {
-    position: fixed;
-    inset: 0;
-    z-index: 1199;
-    padding: 0;
-    border: none;
-    background: transparent;
-    cursor: default;
-  }
-
-  .dropdown-panel {
-    position: fixed;
-    z-index: 1200;
-    min-width: 208px;
-    max-width: min(300px, calc(100vw - 24px));
-    display: grid;
-    gap: 2px;
-    padding: 6px;
-    border-radius: 16px;
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    background: rgba(24, 24, 24, 0.94);
-    -webkit-backdrop-filter: blur(26px) saturate(170%);
-    backdrop-filter: blur(26px) saturate(170%);
-    box-shadow:
-      0 26px 60px rgba(0, 0, 0, 0.6),
-      0 1px 0 rgba(255, 255, 255, 0.05) inset;
-    transform-origin: top right;
-    animation: dropdown-in 160ms cubic-bezier(0.2, 0, 0, 1);
-  }
-
-  .dropdown-option {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    min-height: 40px;
-    padding: 0 12px;
-    border: none;
-    border-radius: 11px;
-    background: transparent;
-    color: var(--text-2, #8c8c87);
-    font-size: 14px;
-    font-weight: 700;
-    text-align: left;
-    cursor: pointer;
-    transition:
-      background-color 140ms ease,
-      color 140ms ease;
-  }
-
-  .dropdown-option svg {
-    flex-shrink: 0;
-    color: var(--accent-red, #ff453a);
-  }
-
-  .dropdown-option.active {
-    color: var(--text, #f2f2ee);
-    background: rgba(255, 255, 255, 0.07);
-  }
-
-  @keyframes dropdown-in {
-    from {
-      opacity: 0;
-      transform: translateY(-6px) scale(0.97);
-    }
-    to {
-      opacity: 1;
-      transform: translateY(0) scale(1);
-    }
-  }
-
-  .slider-meta {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-shrink: 0;
-  }
-
-  .body.row > .slider-meta {
-    flex-direction: row;
-    align-items: center;
-    gap: 6px;
-    flex-shrink: 0;
-  }
-
-  .segmented {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    flex-shrink: 0;
-    max-width: 100%;
-    padding: 3px;
-    border-radius: 14px;
-    background: var(--recessed, #030303);
-    box-shadow: var(--shadow-dn);
-  }
-
-  .segment {
-    min-height: 38px;
-    padding: 0 12px;
-    border: none;
-    border-radius: 11px;
-    background: transparent;
-    color: var(--text-2, #8c8c87);
-    font-size: 13px;
-    font-weight: 700;
-    white-space: nowrap;
-    cursor: pointer;
-    transition:
-      background-color 160ms ease,
-      color 160ms ease,
-      box-shadow 160ms ease,
-      transform 120ms cubic-bezier(0.2, 0, 0, 1);
-  }
-
-  .segment.active {
-    background: var(--accent, #f2f2ee);
-    color: var(--on-accent, #0a0a0a);
-    box-shadow: var(--shadow-knob);
-  }
-
-  .segment:active {
-    transform: scale(0.95);
-  }
-
-  .mini-btn {
-    flex-shrink: 0;
-    min-height: 36px;
-    padding: 0 10px;
-    border: none;
-    border-radius: 10px;
-    background: var(--recessed, #030303);
-    box-shadow: var(--shadow-dn);
-    color: var(--text-2, #8c8c87);
-    font-size: 12px;
-    font-weight: 700;
-    cursor: pointer;
-    transition:
-      color 140ms ease,
-      transform 120ms cubic-bezier(0.2, 0, 0, 1);
-  }
-
-  .mini-btn.icon-btn {
-    width: 36px;
-    padding: 0;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 16px;
-    line-height: 1;
-  }
-
-  .mini-btn:active {
-    transform: scale(0.94);
-  }
-
-  .mini-btn:disabled {
-    opacity: 0.4;
-    cursor: default;
-  }
-
-  .row-actions {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-shrink: 0;
-  }
-
-  .segment:focus-visible,
-  .mini-btn:focus-visible,
-  .switch:focus-visible,
-  .pill-btn:focus-visible,
-  .dropdown-trigger:focus-visible,
-  .dropdown-option:focus-visible {
-    outline: 2px solid var(--accent, #f2f2ee);
-    outline-offset: 2px;
-  }
-
-  .range-input:focus-visible {
-    outline: 2px solid var(--accent, #f2f2ee);
-    outline-offset: 4px;
-  }
-
-  @media (hover: hover) and (pointer: fine) {
-    .segment:not(.active):hover {
-      color: var(--text, #f2f2ee);
-      background: rgba(255, 255, 255, 0.05);
-    }
-    .mini-btn:not(:disabled):hover {
-      color: var(--accent-red, #ff453a);
-    }
-    .dropdown-trigger:hover {
-      color: var(--accent, #f2f2ee);
-    }
-    .dropdown-option:not(.active):hover {
-      color: var(--text, #f2f2ee);
-      background: rgba(255, 255, 255, 0.05);
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .si-spinner,
-    .si-item,
-    .si-skeleton,
-    .spotify-import-sheet,
-    .update-icon.spinning :global(svg),
-    .update-progress-track.indeterminate > span {
-      animation: none;
-    }
-
-    .dropdown-panel {
-      animation: none;
-    }
-    .dropdown-trigger,
-    .dropdown-trigger svg,
-    .dropdown-option {
-      transition: none;
-    }
-  }
-
-  @keyframes rise {
-    from {
-      opacity: 0;
-      transform: translateY(10px);
-    }
-    to {
-      opacity: 1;
-      transform: translateY(0);
-    }
-  }
-
   @media (max-width: 520px) {
     .spotify-import-backdrop {
       align-items: flex-end;
@@ -3233,106 +4077,51 @@
     .segmented {
       width: 100%;
     }
+
     .segment {
       flex: 1 1 0;
       padding: 0 8px;
     }
+
     .dropdown-panel {
-      min-width: 188px;
-      max-width: calc(100vw - 48px);
+      min-width: 0;
+    }
+
+    .download-panel {
+      margin: 8px 10px;
     }
   }
 
-  @media (min-width: 720px) {
-    .settings-view {
-      padding: calc(20px + env(safe-area-inset-top, 0px)) 28px 220px;
-    }
-    .settings-tab {
-      padding: 0 18px;
-    }
-  }
-
-  /* Desktop / fullscreen landscape */
-  @media (orientation: landscape) and (min-width: 1000px) {
-    .settings-view {
-      max-width: 1480px;
-      padding: calc(24px + env(safe-area-inset-top, 0px)) 36px 96px;
+  @media (prefers-reduced-motion: reduce) {
+    .settings-tabs,
+    .settings-panel,
+    .banner,
+    .si-spinner,
+    .si-item,
+    .si-skeleton,
+    .spotify-import-sheet,
+    .update-icon.spinning :global(svg),
+    .update-progress-track.indeterminate > span {
+      animation: none;
     }
 
-    .settings-header h1 {
-      font-size: 40px;
-      letter-spacing: -0.01em;
+    .dropdown-panel {
+      animation: none;
     }
 
-    .settings-tabs {
-      width: fit-content;
-      max-width: 100%;
-      margin-bottom: 20px;
-    }
-
-    .settings-tab {
-      flex: 0 0 auto;
-      padding: 0 18px;
-    }
-
-    .settings-panel {
-      display: block;
-      columns: 2;
-      column-gap: 24px;
-      margin-top: 20px;
-    }
-
-    .settings-panel.single-group {
-      columns: 1;
-      max-width: 860px;
-    }
-
-    .settings-group {
-      break-inside: avoid;
-      margin-bottom: 22px;
-    }
-
-    .settings-group .group-title {
-      margin: 0 4px 8px;
-    }
-
-    .settings-group .group {
-      margin-bottom: 0;
-      border: 1px solid rgba(255, 255, 255, 0.04);
-    }
-  }
-
-  @media (orientation: landscape) and (min-width: 1280px) {
-    .settings-view {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
-      align-items: center;
-      column-gap: 28px;
-    }
-
-    .settings-header {
-      grid-column: 1;
-      grid-row: 1;
-      margin-bottom: 0;
-    }
-
-    .settings-tabs {
-      grid-column: 2;
-      grid-row: 1;
-      justify-self: end;
-      width: auto;
-      margin-bottom: 0;
-    }
-
-    .banner {
-      grid-column: 1 / -1;
-      margin-top: 16px;
-      margin-bottom: 0;
-    }
-
-    .settings-panel {
-      grid-column: 1 / -1;
-      margin-top: 22px;
+    .settings-tab,
+    .dropdown-trigger,
+    .dropdown-trigger :global(svg),
+    .dropdown-option,
+    .switch,
+    .switch .knob,
+    .segment,
+    .pill-btn,
+    .mini-btn,
+    .range-input,
+    .si-bar-fill,
+    .download-bar > span {
+      transition: none;
     }
   }
 </style>

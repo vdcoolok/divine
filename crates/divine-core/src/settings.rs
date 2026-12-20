@@ -29,6 +29,7 @@ pub struct Settings {
     pub import_playlists: bool,
     pub download_quality: String,
     pub auto_download: bool,
+    pub offline_display: String,
 }
 
 impl Default for Settings {
@@ -53,6 +54,7 @@ impl Default for Settings {
             import_playlists: true,
             download_quality: "High (320kbps)".to_string(),
             auto_download: false,
+            offline_display: "badges".to_string(),
         }
     }
 }
@@ -170,6 +172,15 @@ impl Settings {
                     return true;
                 }
             }
+            "offlinedisplay" => {
+                if let Some(v) = value.as_str() {
+                    self.offline_display = match v {
+                        "badges" | "subtle" | "hidden" => v.to_string(),
+                        _ => "badges".to_string(),
+                    };
+                    return true;
+                }
+            }
             "spotifyclientid" => {
                 self.spotify_client_id = value.as_str().map(|s| s.to_string());
                 return true;
@@ -228,6 +239,10 @@ pub fn settings_to_map(settings: &Settings) -> HashMap<String, serde_json::Value
         "reduced_motion".to_string(),
         serde_json::to_value(&settings.reduced_motion).unwrap(),
     );
+    map.insert(
+        "offline_display".to_string(),
+        serde_json::to_value(&settings.offline_display).unwrap(),
+    );
     if let Some(v) = &settings.spotify_client_id {
         map.insert("spotify_client_id".to_string(), serde_json::to_value(v).unwrap());
     }
@@ -266,6 +281,9 @@ pub fn settings_from_map(map: &HashMap<String, serde_json::Value>) -> Settings {
     if let Some(v) = map.get("reduced_motion").and_then(|v| v.as_bool()) {
         s.reduced_motion = v;
     }
+    if let Some(v) = map.get("offline_display") {
+        s.set("offline_display", v);
+    }
     s.spotify_client_id = map.get("spotify_client_id").and_then(|v| v.as_str()).map(|v| v.to_string());
     s.spotify_access_token = map.get("spotify_access_token").and_then(|v| v.as_str()).map(|v| v.to_string());
     s.spotify_refresh_token = map.get("spotify_refresh_token").and_then(|v| v.as_str()).map(|v| v.to_string());
@@ -275,4 +293,39 @@ pub fn settings_from_map(map: &HashMap<String, serde_json::Value>) -> Settings {
         s.set(k, v);
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offline_display_accepts_only_known_modes() {
+        let mut settings = Settings::new();
+        assert_eq!(settings.offline_display, "badges");
+
+        assert!(settings.set("offlineDisplay", &serde_json::json!("subtle")));
+        assert_eq!(settings.offline_display, "subtle");
+
+        assert!(settings.set("offline_display", &serde_json::json!("hidden")));
+        assert_eq!(settings.offline_display, "hidden");
+
+        assert!(settings.set("offline_display", &serde_json::json!("nonsense")));
+        assert_eq!(settings.offline_display, "badges");
+
+        assert!(!settings.set("offline_display", &serde_json::json!(42)));
+        assert_eq!(settings.offline_display, "badges");
+    }
+
+    #[test]
+    fn offline_display_round_trips_through_settings_map() {
+        let mut settings = Settings::new();
+        settings.set("offline_display", &serde_json::json!("subtle"));
+        let mut map = settings_to_map(&settings);
+        assert_eq!(map.get("offline_display"), Some(&serde_json::json!("subtle")));
+
+        map.insert("offline_display".to_string(), serde_json::json!("hidden"));
+        let restored = settings_from_map(&map);
+        assert_eq!(restored.offline_display, "hidden");
+    }
 }

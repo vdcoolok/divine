@@ -33,7 +33,7 @@ export function openTrackMenu(
   opts: Omit<TrackMenuTarget, "track"> = {},
 ) {
   const width = 252;
-  const height = 452;
+  const height = 500;
   const vw = typeof window !== "undefined" ? window.innerWidth : 1024;
   const vh = typeof window !== "undefined" ? window.innerHeight : 768;
   trackMenu.x = Math.max(10, Math.min(x, vw - width - 10));

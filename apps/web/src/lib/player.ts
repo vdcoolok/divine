@@ -31,6 +31,7 @@ import { readPlaylistTracks, writePlaylistTracks } from "./cache.ts";
 import type { DivineTrack, PlaybackInfo } from "./api.ts";
 import type { QueueSource, SpeedId } from "./state.ts";
 import { log, logError, errorMessage, errorDetail } from "./logger.ts";
+import { maybeAutoDownload } from "./downloads.svelte.ts";
 
 export const SPEED_RATES: Record<SpeedId, number> = {
   slowed: 0.85,
@@ -301,6 +302,7 @@ async function startNativeTrack(track: DivineTrack, positionMs = 0): Promise<voi
   if (!bridge) throw new Error("native playback bridge unavailable");
   const token = ++loadToken;
   setCurrentTrack(track);
+  void maybeAutoDownload(track);
   setPlaying(false);
   const cachedUrl = cachedStreamFor(track.id);
   const requestTrack = cachedUrl && !track.stream_url ? { ...track, stream_url: cachedUrl } : track;
@@ -882,6 +884,22 @@ function attachAudioEvents(el: HTMLAudioElement) {
   el.addEventListener("error", audioErrorFallback);
 }
 
+function forgetCachedStream(trackId: string): void {
+  if (!trackId) return;
+  streamCache.delete(trackId);
+  releasePreload(trackId);
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("divine:download-removed", (event) => {
+    const trackId = (event as CustomEvent<{ track_id?: string }>).detail?.track_id ?? "";
+    forgetCachedStream(trackId);
+  });
+  window.addEventListener("divine:downloads-cleared", () => {
+    for (const id of Array.from(streamCache.keys())) forgetCachedStream(id);
+  });
+}
+
 export function initPlayer(): void {
   if (initialized || typeof window === "undefined") return;
   initialized = true;
@@ -1082,6 +1100,7 @@ export async function playNow(
   const token = ++loadToken;
   teardownCurrent();
   setCurrentTrack(track);
+  void maybeAutoDownload(track);
   setPlaying(false);
 
   try {
