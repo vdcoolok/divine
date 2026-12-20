@@ -41,13 +41,13 @@ It's built on **Tauri 2**, **Svelte 5**, and **Rust**: a small native shell, a f
 | **All your music in one queue** | Sign in to YouTube Music and Spotify, import playlists, and play across sources without switching apps. |
 | **Offline downloads** | Save individual tracks or an entire playlist at 96, 160, or 320 kbps. Pause, resume, retry, and clear downloads from the built-in manager — downloaded tracks play from disk with no connection. |
 | **Lyrics that keep up** | Time-synced lyrics, word-by-word highlighting, per-track offset tuning, and multiple lyric sources. |
-| **Real player controls** | 10-band equalizer with 17 presets, tone pad, channel balance, playback speed, 8D audio, queue management, skip and play controls, and a draggable scrubber on the mini player. |
+| **Real player controls** | 10-band equalizer with 17 presets, tone pad, channel balance, playback speed, 8D audio, queue management, and skip and play controls. |
 | **Bit-perfect audio path** | Output device selection, PCM mode and sample-rate policy, USB DAC preference, DSD64–512 playback pipeline, six-stage pipeline inspector, and bit-perfect DSP bypass. |
 | **Lyrics engine** | Provider catalog with ordering and enable/disable, syllable-sync preference, word-by-word highlighting, global and per-track offset tuning, translation language, and multiple lyric sources. |
 | **Scrobbling and presence** | Last.fm/Libre.fm, ListenBrainz, and Resonance scrobbling with a durable outbox, configurable thresholds, now-playing updates, and Discord Rich Presence previews. |
 | **Proxy, addons, and remote libraries** | Stream quality policies, HTTP/HTTPS/SOCKS5 proxy resolution, WebDAV and SMB library settings, validated addon sources, and a resolved source registry. |
 | **Backup and restore** | Versioned JSON backup export/import for settings and listening stats with secrets stripped, plus settings-only export and local library/cache controls. |
-| **A mini player that stays out of the way** | A bottom pill on mobile, a side rail on desktop: artwork, title, artist, transport controls, and a seekable progress bar that animates into place. |
+| **A mini player that stays out of the way** | A bottom pill on mobile, a side rail on desktop: artwork, title, artist, transport controls, and a white light-streak sweep that reveals track text as it passes. |
 | **Adapts to the artwork** | Background palette sampled from the current cover, optional surface blur, reduced-motion mode, and a home layout you can reorder. |
 | **Library and listening stats** | Liked songs, playlists, artists, albums, recent history, search, and listening stats in your profile. |
 | **Built-in updates** | In-app update checks with direct download and install on Linux AppImage and Android APK builds. |
