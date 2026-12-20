@@ -49,7 +49,7 @@ export interface LyricsPrefPatch {
   offsetMs?: number;
 }
 
-export const DEFAULT_LYRIC_OFFSET_MS = 750;
+export const DEFAULT_LYRIC_OFFSET_MS = 0;
 const PREFS_KEY = "divine:lyrics-prefs:v1";
 const CACHE_PREFIX = "divine:lyrics-cache:v4:";
 const PROVIDER_IDS = [

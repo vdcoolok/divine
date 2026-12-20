@@ -468,7 +468,7 @@
     <p class="pl-meta">
       <span class="meta-pill">{meta?.owner || sourceLabel(meta?.source ?? "youtube_music")}</span>
       <span class="meta-pill">{displayCount} songs</span>
-      {#if totalLabel}
+      {#if totalLabel && settingsStore.value?.show_total_duration !== false}
         <span class="meta-pill">{totalLabel}</span>
       {/if}
       {#if meta}

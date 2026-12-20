@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 const LRCLIB: &str = "https://lrclib.net/api";
 const SIMPMUSIC: &str = "https://api-lyrics.simpmusic.org/v1";
+const SIMPMUSIC_UA: &str = "SimpMusicLyrics/1.0";
 const ZING_URL: &str = "https://zingmp3.vn";
 const ZING_VERSION: &str = "1.6.34";
 const ZING_SECRET: &str = "2aa2d1c561e809b267f3638c4a307aab";
@@ -110,7 +111,7 @@ pub fn provider_catalog() -> Vec<LyricsProviderInfo> {
         .map(|(id, label, _)| LyricsProviderInfo {
             id,
             label,
-            word_sync: *id == "netease",
+            word_sync: matches!(*id, "simpmusic" | "zing" | "netease"),
         })
         .collect()
 }
@@ -490,6 +491,116 @@ fn parse_lrc(lrc: &str) -> Vec<LyricLine> {
     out
 }
 
+fn parse_rich_lrc(rich: &str) -> Vec<LyricLine> {
+    let mut out = Vec::new();
+    for raw in rich.lines() {
+        let line = raw.trim_start_matches('\u{feff}').trim_start();
+        if !line.starts_with('[') {
+            continue;
+        }
+        let Some(close) = line.find(']') else {
+            continue;
+        };
+        let header = &line[1..close];
+        let Some((min, sec)) = header.split_once(':') else {
+            continue;
+        };
+        let (Ok(m), Ok(s)) = (min.trim().parse::<f64>(), sec.trim().parse::<f64>()) else {
+            continue;
+        };
+        let line_start = m * 60.0 + s;
+        let mut segments: Vec<(f64, String)> = Vec::new();
+        let mut cursor = &line[close + 1..];
+        let mut current_t = line_start;
+        let mut current_text = String::new();
+        while let Some(open) = cursor.find('<') {
+            current_text.push_str(&cursor[..open]);
+            let Some(rel_close) = cursor[open..].find('>') else {
+                current_text.push_str(&cursor[open..]);
+                cursor = "";
+                break;
+            };
+            let stamp = &cursor[open + 1..open + rel_close];
+            let parsed = stamp.split_once(':').and_then(|(m, s)| {
+                Some((
+                    m.trim().parse::<f64>().ok()?,
+                    s.trim().parse::<f64>().ok()?,
+                ))
+            });
+            if let Some((m, s)) = parsed {
+                if !current_text.is_empty() || segments.is_empty() {
+                    segments.push((current_t, std::mem::take(&mut current_text)));
+                }
+                current_t = m * 60.0 + s;
+            } else {
+                current_text.push_str(&cursor[open..open + rel_close + 1]);
+            }
+            cursor = &cursor[open + rel_close + 1..];
+        }
+        current_text.push_str(cursor);
+        if !current_text.is_empty() || segments.is_empty() {
+            segments.push((current_t, current_text));
+        }
+        let mut raw_words: Vec<LyricWord> = Vec::with_capacity(segments.len());
+        for (index, (t, text)) in segments.iter().enumerate() {
+            let end = segments
+                .get(index + 1)
+                .map(|(next, _)| *next)
+                .filter(|next| *next > *t);
+            raw_words.push(LyricWord {
+                t: t.max(0.0),
+                end,
+                text: text.clone(),
+            });
+        }
+        let (main_words, backgrounds) = split_parenthetical_timed(raw_words);
+        let joined = main_words
+            .iter()
+            .map(|word| word.text.as_str())
+            .collect::<String>();
+        let text = normalize_line_text(&joined);
+        if text.is_empty() && backgrounds.is_empty() {
+            continue;
+        }
+        if !text.is_empty() && is_credit_line(&text) {
+            continue;
+        }
+        let mut parsed = LyricLine::new(Some(line_start.max(0.0)), text);
+        parsed.words = main_words;
+        parsed.background = backgrounds;
+        out.push(parsed);
+    }
+    out.sort_by(|a, b| {
+        a.t.unwrap_or(0.0)
+            .partial_cmp(&b.t.unwrap_or(0.0))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    attach_orphan_backgrounds(&mut out);
+    assign_line_ends(&mut out);
+    assign_word_ends(&mut out);
+    out
+}
+
+fn assign_word_ends(lines: &mut [LyricLine]) {
+    for line in lines.iter_mut() {
+        let line_end = line.end;
+        let word_count = line.words.len();
+        for index in 0..word_count {
+            if line.words[index].end.is_some() {
+                continue;
+            }
+            let start = line.words[index].t;
+            let end = line
+                .words
+                .get(index + 1)
+                .map(|word| word.t)
+                .filter(|next| *next > start)
+                .or_else(|| line_end.filter(|next| *next > start));
+            line.words[index].end = end;
+        }
+    }
+}
+
 fn trim_word_edges(words: &mut Vec<LyricWord>) {
     words.retain(|word| !word.text.is_empty());
     if let Some(first) = words.first_mut() {
@@ -775,6 +886,357 @@ fn force_plain(mut result: LyricsResult) -> LyricsResult {
     result
 }
 
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|window| window == needle)
+}
+
+fn syncsafe_to_usize(bytes: &[u8]) -> Option<usize> {
+    if bytes.len() < 4 {
+        return None;
+    }
+    if bytes[..4].iter().any(|b| b & 0x80 != 0) {
+        return None;
+    }
+    Some(
+        ((bytes[0] as usize & 0x7f) << 21)
+            | ((bytes[1] as usize & 0x7f) << 14)
+            | ((bytes[2] as usize & 0x7f) << 7)
+            | (bytes[3] as usize & 0x7f),
+    )
+}
+
+fn decode_utf16_units(units: &[u16]) -> String {
+    String::from_utf16_lossy(units)
+}
+
+fn decode_id3_text(encoding: u8, data: &[u8]) -> String {
+    match encoding {
+        0 => data.iter().map(|&b| b as char).collect(),
+        1 => {
+            let (units, little_endian) = if data.starts_with(&[0xff, 0xfe]) {
+                (&data[2..], true)
+            } else if data.starts_with(&[0xfe, 0xff]) {
+                (&data[2..], false)
+            } else {
+                (data, true)
+            };
+            let mut values = Vec::with_capacity(units.len() / 2);
+            for pair in units.chunks_exact(2) {
+                let value = if little_endian {
+                    u16::from_le_bytes([pair[0], pair[1]])
+                } else {
+                    u16::from_be_bytes([pair[0], pair[1]])
+                };
+                values.push(value);
+            }
+            decode_utf16_units(&values)
+        }
+        2 => {
+            let values = data
+                .chunks_exact(2)
+                .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+                .collect::<Vec<_>>();
+            decode_utf16_units(&values)
+        }
+        3 => String::from_utf8_lossy(data).into_owned(),
+        _ => String::new(),
+    }
+}
+
+fn decode_uslt(data: &[u8]) -> Option<String> {
+    if data.len() < 4 {
+        return None;
+    }
+    let encoding = data[0];
+    let rest = &data[4..];
+    let lyrics_start = match encoding {
+        0 | 3 => rest.iter().position(|&b| b == 0)? + 1,
+        1 | 2 => {
+            let mut pos = None;
+            let mut i = 0;
+            while i + 1 < rest.len() {
+                if rest[i] == 0 && rest[i + 1] == 0 {
+                    pos = Some(i + 2);
+                    break;
+                }
+                i += 2;
+            }
+            pos?
+        }
+        _ => return None,
+    };
+    let lyrics = rest.get(lyrics_start..)?;
+    Some(
+        decode_id3_text(encoding, lyrics)
+            .trim_matches('\0')
+            .trim()
+            .to_string(),
+    )
+}
+
+fn extract_id3_uslt(bytes: &[u8]) -> Vec<String> {
+    let mut out = Vec::new();
+    if bytes.len() < 10 || &bytes[..3] != b"ID3" {
+        return out;
+    }
+    let version = bytes[3];
+    if version != 3 && version != 4 {
+        return out;
+    }
+    let Some(tag_size) = syncsafe_to_usize(&bytes[6..10]) else {
+        return out;
+    };
+    let tag_end = 10usize.saturating_add(tag_size).min(bytes.len());
+    let mut pos = 10usize;
+    while pos + 10 <= tag_end {
+        let frame_id = &bytes[pos..pos + 4];
+        if frame_id == [0, 0, 0, 0] {
+            break;
+        }
+        if !frame_id
+            .iter()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        {
+            break;
+        }
+        let size = if version == 4 {
+            match syncsafe_to_usize(&bytes[pos + 4..pos + 8]) {
+                Some(size) => size,
+                None => break,
+            }
+        } else {
+            u32::from_be_bytes([
+                bytes[pos + 4],
+                bytes[pos + 5],
+                bytes[pos + 6],
+                bytes[pos + 7],
+            ]) as usize
+        };
+        let data_start = pos + 10;
+        let Some(data_end) = data_start.checked_add(size) else {
+            break;
+        };
+        if data_end > tag_end {
+            break;
+        }
+        if size > 0 && frame_id == b"USLT" {
+            if let Some(text) = decode_uslt(&bytes[data_start..data_end]) {
+                if !text.is_empty() {
+                    out.push(text);
+                }
+            }
+        }
+        pos = data_end;
+    }
+    out
+}
+
+fn extract_vorbis_lyrics(bytes: &[u8]) -> Vec<String> {
+    let mut out = Vec::new();
+    const NAMES: &[&[u8]] = &[b"LYRICS", b"UNSYNCEDLYRICS", b"UNSYNCED LYRICS"];
+    for (i, &byte) in bytes.iter().enumerate() {
+        if byte != b'=' {
+            continue;
+        }
+        for name in NAMES {
+            let Some(start) = i.checked_sub(name.len()) else {
+                continue;
+            };
+            if !bytes[start..i].eq_ignore_ascii_case(name) {
+                continue;
+            }
+            if start > 0 {
+                let prev = bytes[start - 1];
+                if prev.is_ascii_alphanumeric() || prev == b' ' {
+                    continue;
+                }
+            }
+            let value_start = i + 1;
+            let mut value_end = value_start;
+            while value_end < bytes.len()
+                && bytes[value_end] != 0
+                && bytes[value_end] != b'\n'
+                && bytes[value_end] != b'\r'
+            {
+                value_end += 1;
+            }
+            let value = String::from_utf8_lossy(&bytes[value_start..value_end])
+                .trim()
+                .to_string();
+            if !value.is_empty() {
+                out.push(value);
+            }
+        }
+    }
+    out
+}
+
+fn extract_mp4_lyrics(bytes: &[u8]) -> Vec<String> {
+    let mut out = Vec::new();
+    let marker = b"\xa9lyr";
+    let mut pos = 0usize;
+    while let Some(rel) = find_subslice(&bytes[pos..], marker) {
+        let after_marker = pos + rel + marker.len();
+        let search_end = (after_marker + 256).min(bytes.len());
+        let mut cursor = after_marker;
+        if let Some(data_rel) = find_subslice(&bytes[after_marker..search_end], b"data") {
+            let data_type_pos = after_marker + data_rel;
+            if data_type_pos >= 4 {
+                let size_pos = data_type_pos - 4;
+                let atom_size = u32::from_be_bytes([
+                    bytes[size_pos],
+                    bytes[size_pos + 1],
+                    bytes[size_pos + 2],
+                    bytes[size_pos + 3],
+                ]) as usize;
+                let payload_start = data_type_pos + 12;
+                if atom_size >= 16 {
+                    if let Some(atom_end) = size_pos.checked_add(atom_size) {
+                        if atom_end <= bytes.len() && payload_start <= atom_end {
+                            let text = String::from_utf8_lossy(&bytes[payload_start..atom_end])
+                                .trim_matches('\0')
+                                .trim()
+                                .to_string();
+                            if !text.is_empty() {
+                                out.push(text);
+                            }
+                            cursor = atom_end;
+                            pos = cursor;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        pos = cursor.max(after_marker);
+    }
+    out
+}
+
+fn parse_embedded_text(text: &str) -> Option<LyricsResult> {
+    let mut lines = parse_lrc(text);
+    if lines.is_empty() {
+        lines = plain_lines(text);
+    }
+    if !has_text(&lines) {
+        return None;
+    }
+    let synced = lines.iter().any(|line| line.t.is_some());
+    Some(LyricsResult {
+        provider: "embedded".to_string(),
+        label: "Embedded lyrics".to_string(),
+        synced,
+        lines,
+        source: Some("local file".to_string()),
+    })
+}
+
+pub fn read_embedded_lyrics(path: &str) -> Option<LyricsResult> {
+    let bytes = std::fs::read(path).ok()?;
+    let mut candidates = Vec::new();
+    candidates.extend(extract_id3_uslt(&bytes));
+    candidates.extend(extract_vorbis_lyrics(&bytes));
+    candidates.extend(extract_mp4_lyrics(&bytes));
+    let best = candidates
+        .into_iter()
+        .filter(|text| !text.trim().is_empty())
+        .max_by_key(|text| text.len())?;
+    parse_embedded_text(&best)
+}
+
+fn collect_translatable_texts(result: &LyricsResult) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in &result.lines {
+        if !line.text.trim().is_empty() {
+            out.push(line.text.clone());
+        }
+        for group in &line.background {
+            if !group.text.trim().is_empty() {
+                out.push(group.text.clone());
+            }
+        }
+    }
+    out
+}
+
+fn translated_chunks(value: &Value) -> Option<String> {
+    let segments = value.get(0)?.as_array()?;
+    let mut out = String::new();
+    for segment in segments {
+        if let Some(text) = segment.get(0).and_then(Value::as_str) {
+            out.push_str(text);
+        }
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+fn apply_translated_texts(
+    result: &mut LyricsResult,
+    input_count: usize,
+    translated_joined: &str,
+) -> bool {
+    if input_count == 0 {
+        return false;
+    }
+    let parts: Vec<&str> = translated_joined.split('\n').collect();
+    if parts.len() != input_count {
+        return false;
+    }
+    if collect_translatable_texts(result).len() != input_count {
+        return false;
+    }
+    let mut index = 0usize;
+    for line in &mut result.lines {
+        if !line.text.trim().is_empty() {
+            line.text = parts[index].to_string();
+            line.words.clear();
+            index += 1;
+        }
+        for group in &mut line.background {
+            if !group.text.trim().is_empty() {
+                group.text = parts[index].to_string();
+                group.words.clear();
+                index += 1;
+            }
+        }
+    }
+    index == input_count
+}
+
+pub fn translate_lyrics_result(result: &mut LyricsResult, language: &str) -> bool {
+    let language = language.trim();
+    if language.is_empty() {
+        return false;
+    }
+    let texts = collect_translatable_texts(result);
+    if texts.is_empty() {
+        return false;
+    }
+    let joined = texts.join("\n");
+    let url = format!(
+        "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl={}&dt=t&q={}",
+        urlencoding::encode(language),
+        urlencoding::encode(&joined)
+    );
+    let Some(body) = get_text(&client(), &url, &[]) else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&body) else {
+        return false;
+    };
+    let Some(translated) = translated_chunks(&value) else {
+        return false;
+    };
+    apply_translated_texts(result, texts.len(), &translated)
+}
+
 fn video_id_of(track_id: &str) -> Option<&str> {
     let id = track_id.strip_prefix("ytmusic:").unwrap_or(track_id);
     if id.is_empty() || id.contains(':') || track_id.starts_with("spotify:") || track_id.starts_with("local:") {
@@ -988,12 +1450,25 @@ fn provider_simpmusic(
 ) -> Option<LyricsResult> {
     let video_id = video_id_of(track_id)?;
     let url = format!("{SIMPMUSIC}/{}", urlencoding::encode(video_id));
-    let raw = get_json(client, &url, &[("Accept", "application/json")])?;
+    let raw = get_json(
+        client,
+        &url,
+        &[
+            ("Accept", "application/json"),
+            ("User-Agent", SIMPMUSIC_UA),
+        ],
+    )?;
     let item = match raw.get("data") {
         Some(Value::Array(arr)) => arr.first()?,
         Some(other) => other,
         None => return None,
     };
+    if let Some(rich) = item.get("richSyncLyrics").and_then(|v| v.as_str()) {
+        let lines = parse_rich_lrc(rich);
+        if has_text(&lines) {
+            return make_result("simpmusic", "SimpMusic", lines, None);
+        }
+    }
     if let Some(synced) = item.get("syncedLyrics").and_then(|v| v.as_str()) {
         let lines = parse_lrc(synced);
         if has_text(&lines) {
@@ -1431,28 +1906,7 @@ fn decode_qq_lyric(raw: &str) -> String {
     trimmed.to_string()
 }
 
-fn provider_qqmusic(
-    client: &reqwest::blocking::Client,
-    _track_id: &str,
-    title: &str,
-    artist: &str,
-    duration: f64,
-) -> Option<LyricsResult> {
-    let search_headers = [("Referer", "https://y.qq.com/")];
-    let query = format!(
-        "w={}&format=json&p=1&n=6",
-        urlencoding::encode(&format!("{} {}", title, artist).trim())
-    );
-    let search = get_json(
-        client,
-        &format!("https://c.y.qq.com/soso/fcgi-bin/client_search_cp?{query}"),
-        &search_headers,
-    )?;
-    let songs = search
-        .get("data")
-        .and_then(|d| d.get("song"))
-        .and_then(|s| s.get("list"))
-        .and_then(|v| v.as_array())?;
+fn qq_search_candidates(songs: &[Value], title: &str, artist: &str, duration: f64) -> Vec<String> {
     let mut candidates: Vec<String> = Vec::new();
     for song in songs {
         let Some(mid) = song.get("songmid").and_then(|v| v.as_str()) else {
@@ -1485,6 +1939,75 @@ fn provider_qqmusic(
                 }
             }
         }
+    }
+    candidates
+}
+
+fn qq_smartbox_candidates(items: &[Value], title: &str, artist: &str) -> Vec<String> {
+    let mut candidates: Vec<String> = Vec::new();
+    for item in items {
+        let Some(mid) = item.get("mid").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let name = str_value(item.get("name")).unwrap_or("");
+        let artist_name = str_value(item.get("singer")).unwrap_or("");
+        if title_artist_match(name, artist_name, title, artist) {
+            candidates.push(mid.to_string());
+        }
+    }
+    if candidates.is_empty() {
+        for item in items {
+            if let Some(mid) = item.get("mid").and_then(|v| v.as_str()) {
+                candidates.push(mid.to_string());
+            }
+        }
+    }
+    candidates
+}
+
+fn provider_qqmusic(
+    client: &reqwest::blocking::Client,
+    _track_id: &str,
+    title: &str,
+    artist: &str,
+    duration: f64,
+) -> Option<LyricsResult> {
+    let search_headers = [("Referer", "https://y.qq.com/")];
+    let keyword = format!("{} {}", title, artist).trim().to_string();
+    let query = format!("w={}&format=json&p=1&n=6", urlencoding::encode(&keyword));
+    let songs: Vec<Value> = get_json(
+        client,
+        &format!("https://c.y.qq.com/soso/fcgi-bin/client_search_cp?{query}"),
+        &search_headers,
+    )
+    .and_then(|search| {
+        search
+            .get("data")?
+            .get("song")?
+            .get("list")?
+            .as_array()
+            .cloned()
+    })
+    .unwrap_or_default();
+    let mut candidates = qq_search_candidates(&songs, title, artist, duration);
+    if candidates.is_empty() {
+        let smart_url = format!(
+            "https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg?key={}&format=json",
+            urlencoding::encode(&keyword)
+        );
+        if let Some(items) = get_json(client, &smart_url, &search_headers).and_then(|smart| {
+            smart
+                .get("data")?
+                .get("song")?
+                .get("itemlist")?
+                .as_array()
+                .cloned()
+        }) {
+            candidates = qq_smartbox_candidates(&items, title, artist);
+        }
+    }
+    if candidates.is_empty() {
+        return None;
     }
     let lyric_headers = [("Referer", "https://y.qq.com/portal/player.html")];
     for mid in candidates.into_iter().take(2) {
@@ -1670,21 +2193,54 @@ fn provider_lyricsovh(
 
 // ---------- public API ----------
 
-pub fn fetch_lyrics_with_provider(
+fn has_word_sync(result: &LyricsResult) -> bool {
+    result.lines.iter().any(|line| {
+        !line.words.is_empty()
+            || line
+                .background
+                .iter()
+                .any(|group| !group.words.is_empty())
+    })
+}
+
+fn synced_outranks(
+    candidate_idx: usize,
+    candidate_words: bool,
+    best_idx: usize,
+    best_words: bool,
+    prioritize_word_sync: bool,
+) -> bool {
+    if prioritize_word_sync && candidate_words != best_words {
+        candidate_words
+    } else {
+        candidate_idx < best_idx
+    }
+}
+
+fn fetch_lyrics_selected(
     track_id: &str,
     title: &str,
     artist: &str,
     duration_seconds: f64,
-    provider: Option<&str>,
+    selected: &[&'static str],
+    prioritize_word_sync: bool,
 ) -> Option<LyricsResult> {
-    let client = client();
-    if let Some(wanted) = provider.filter(|p| !p.trim().is_empty()) {
-        let (_, _, func) = PROVIDERS.iter().find(|(id, _, _)| *id == wanted)?;
-        let result = func(&client, track_id, title, artist, duration_seconds)?;
-        return Some(result);
+    let funcs: Vec<ProviderFn> = selected
+        .iter()
+        .filter_map(|id| {
+            PROVIDERS
+                .iter()
+                .find(|(provider_id, _, _)| provider_id == id)
+                .map(|(_, _, func)| *func)
+        })
+        .collect();
+    if funcs.is_empty() {
+        return None;
     }
+    let client = client();
     let (tx, rx) = mpsc::channel::<(usize, Option<LyricsResult>)>();
-    for (idx, (_, _, func)) in PROVIDERS.iter().enumerate() {
+    for (idx, func) in funcs.iter().enumerate() {
+        let func = *func;
         let tx = tx.clone();
         let client = client.clone();
         let track_id = track_id.to_string();
@@ -1697,10 +2253,11 @@ pub fn fetch_lyrics_with_provider(
     }
     drop(tx);
 
-    let total = PROVIDERS.len();
+    let total = funcs.len();
     let mut pending = total;
-    let mut best_synced: Option<(usize, LyricsResult)> = None;
-    let mut plain_fallback: Option<LyricsResult> = None;
+    let mut answered = vec![false; total];
+    let mut best_synced: Option<(usize, bool, LyricsResult)> = None;
+    let mut plain_fallback: Option<(usize, LyricsResult)> = None;
     let mut deadline: Option<Instant> = None;
     while pending > 0 {
         let received = match deadline {
@@ -1724,48 +2281,64 @@ pub fn fetch_lyrics_with_provider(
             break;
         };
         pending -= 1;
+        answered[idx] = true;
         let Some(result) = maybe_result else {
             continue;
         };
         if result.synced {
-            let has_words = result.lines.iter().any(|line| {
-                !line.words.is_empty()
-                    || line
-                        .background
-                        .iter()
-                        .any(|group| !group.words.is_empty())
-            });
-            if has_words {
-                return Some(result);
+            let words = has_word_sync(&result);
+            let replace = match &best_synced {
+                Some((best_idx, best_words, _)) => synced_outranks(
+                    idx,
+                    words,
+                    *best_idx,
+                    *best_words,
+                    prioritize_word_sync,
+                ),
+                None => true,
+            };
+            if replace {
+                best_synced = Some((idx, words, result));
             }
             if deadline.is_none() {
                 deadline = Some(Instant::now() + Duration::from_millis(2000));
             }
-            let replace = match &best_synced {
-                Some((best_idx, _)) => idx < *best_idx,
-                None => true,
-            };
-            if replace {
-                best_synced = Some((idx, result));
+            let ready = best_synced.as_ref().is_some_and(|(best_idx, best_words, _)| {
+                (!prioritize_word_sync || *best_words)
+                    && answered[..*best_idx].iter().all(|done| *done)
+            });
+            if ready {
+                return best_synced.map(|(_, _, result)| result);
             }
-        } else if plain_fallback.is_none() {
-            plain_fallback = Some(force_plain(result));
+        } else {
+            let replace = plain_fallback
+                .as_ref()
+                .map(|(best_idx, _)| idx < *best_idx)
+                .unwrap_or(true);
+            if replace {
+                plain_fallback = Some((idx, force_plain(result)));
+            }
         }
     }
-    if let Some((_, result)) = best_synced {
-        return Some(result);
-    }
-    plain_fallback
+    best_synced
+        .map(|(_, _, result)| result)
+        .or_else(|| plain_fallback.map(|(_, result)| result))
 }
 
-fn has_word_sync(result: &LyricsResult) -> bool {
-    result.lines.iter().any(|line| {
-        !line.words.is_empty()
-            || line
-                .background
-                .iter()
-                .any(|group| !group.words.is_empty())
-    })
+pub fn fetch_lyrics_with_provider(
+    track_id: &str,
+    title: &str,
+    artist: &str,
+    duration_seconds: f64,
+    provider: Option<&str>,
+) -> Option<LyricsResult> {
+    if let Some(wanted) = provider.map(str::trim).filter(|p| !p.is_empty()) {
+        let (_, _, func) = PROVIDERS.iter().find(|(id, _, _)| *id == wanted)?;
+        let client = client();
+        return func(&client, track_id, title, artist, duration_seconds);
+    }
+    let selected: Vec<&'static str> = PROVIDERS.iter().map(|(id, _, _)| *id).collect();
+    fetch_lyrics_selected(track_id, title, artist, duration_seconds, &selected, true)
 }
 
 pub fn fetch_lyrics_with_options(
@@ -1778,79 +2351,14 @@ pub fn fetch_lyrics_with_options(
     prioritize_syllable_sync: bool,
 ) -> Option<LyricsResult> {
     let selected = ordered_provider_ids(enabled, order);
-    if selected.is_empty() {
-        return None;
-    }
-    let client = client();
-    let (tx, rx) = mpsc::channel::<(usize, Option<LyricsResult>)>();
-    for (idx, id) in selected.iter().enumerate() {
-        let Some((_, _, func)) = PROVIDERS.iter().find(|(pid, _, _)| pid == id) else {
-            continue;
-        };
-        let tx = tx.clone();
-        let client = client.clone();
-        let track_id = track_id.to_string();
-        let title = title.to_string();
-        let artist = artist.to_string();
-        std::thread::spawn(move || {
-            let result = func(&client, &track_id, &title, &artist, duration_seconds);
-            let _ = tx.send((idx, result));
-        });
-    }
-    drop(tx);
-
-    let total = selected.len();
-    let mut pending = total;
-    let mut best_synced: Option<(usize, LyricsResult)> = None;
-    let mut plain_fallback: Option<LyricsResult> = None;
-    let mut deadline: Option<Instant> = None;
-    while pending > 0 {
-        let received = match deadline {
-            Some(limit) => {
-                let remaining = limit.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    break;
-                }
-                match rx.recv_timeout(remaining) {
-                    Ok(value) => Some(value),
-                    Err(mpsc::RecvTimeoutError::Timeout) => break,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => None,
-                }
-            }
-            None => match rx.recv() {
-                Ok(value) => Some(value),
-                Err(_) => None,
-            },
-        };
-        let Some((idx, maybe_result)) = received else {
-            break;
-        };
-        pending -= 1;
-        let Some(result) = maybe_result else {
-            continue;
-        };
-        if result.synced {
-            if prioritize_syllable_sync && has_word_sync(&result) {
-                return Some(result);
-            }
-            if deadline.is_none() {
-                deadline = Some(Instant::now() + Duration::from_millis(2000));
-            }
-            let replace = match &best_synced {
-                Some((best_idx, _)) => idx < *best_idx,
-                None => true,
-            };
-            if replace {
-                best_synced = Some((idx, result));
-            }
-        } else if plain_fallback.is_none() {
-            plain_fallback = Some(force_plain(result));
-        }
-    }
-    if let Some((_, result)) = best_synced {
-        return Some(result);
-    }
-    plain_fallback
+    fetch_lyrics_selected(
+        track_id,
+        title,
+        artist,
+        duration_seconds,
+        &selected,
+        prioritize_syllable_sync,
+    )
 }
 
 pub fn fetch_lyrics(
@@ -1887,6 +2395,190 @@ pub fn fetch_lyrics_options(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_file(extension: &str) -> PathBuf {
+        let unique = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "divine-lyrics-{}-{}.{}",
+            std::process::id(),
+            unique,
+            extension
+        ))
+    }
+
+    fn syncsafe_bytes(value: usize) -> [u8; 4] {
+        [
+            ((value >> 21) & 0x7f) as u8,
+            ((value >> 14) & 0x7f) as u8,
+            ((value >> 7) & 0x7f) as u8,
+            (value & 0x7f) as u8,
+        ]
+    }
+
+    fn id3v23_uslt_tag(language: &str, text: &str) -> Vec<u8> {
+        let mut payload = Vec::new();
+        payload.push(3u8);
+        let mut lang = [b' '; 3];
+        for (slot, byte) in lang.iter_mut().zip(language.bytes()) {
+            *slot = byte;
+        }
+        payload.extend_from_slice(&lang);
+        payload.push(0u8);
+        payload.extend_from_slice(text.as_bytes());
+        let mut frame = Vec::new();
+        frame.extend_from_slice(b"USLT");
+        frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        frame.extend_from_slice(&[0, 0]);
+        frame.extend_from_slice(&payload);
+        let mut tag = Vec::new();
+        tag.extend_from_slice(b"ID3");
+        tag.extend_from_slice(&[3, 0]);
+        tag.push(0);
+        tag.extend_from_slice(&syncsafe_bytes(frame.len()));
+        tag.extend_from_slice(&frame);
+        tag
+    }
+
+    #[test]
+    fn embedded_parse_timed_lrc_handles_stamps_and_metadata() {
+        let text = "[ar:Someone]\n[ti:Title]\n[00:01.50][00:12.250]Hello\n[00:05]World\nplain line";
+        let result = parse_embedded_text(text).expect("embedded result");
+        assert_eq!(result.provider, "embedded");
+        assert_eq!(result.label, "Embedded lyrics");
+        assert_eq!(result.source.as_deref(), Some("local file"));
+        assert!(result.synced);
+        assert_eq!(result.lines.len(), 3);
+        assert_eq!(result.lines[0].t, Some(1.5));
+        assert_eq!(result.lines[0].text, "Hello");
+        assert_eq!(result.lines[1].t, Some(5.0));
+        assert_eq!(result.lines[1].text, "World");
+        assert_eq!(result.lines[2].t, Some(12.25));
+        assert_eq!(result.lines[2].text, "Hello");
+        assert_eq!(result.lines[0].end, Some(5.0));
+        assert_eq!(result.lines[1].end, Some(12.25));
+    }
+
+    #[test]
+    fn embedded_parse_plain_text_is_unsynced() {
+        let result = parse_embedded_text("First line\n\nSecond line\nThird line").expect("result");
+        assert!(!result.synced);
+        assert_eq!(result.lines.len(), 3);
+        assert!(result.lines.iter().all(|line| line.t.is_none()));
+        assert_eq!(result.lines[0].text, "First line");
+        assert_eq!(result.lines[2].text, "Third line");
+    }
+
+    #[test]
+    fn embedded_reads_id3v23_uslt_lyrics() {
+        let path = temp_file("mp3");
+        let tag = id3v23_uslt_tag("eng", "[00:10.00]Hello\n[00:20.50]World");
+        std::fs::write(&path, &tag).expect("write temp file");
+        let result = read_embedded_lyrics(path.to_str().expect("path")).expect("embedded lyrics");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(result.provider, "embedded");
+        assert_eq!(result.label, "Embedded lyrics");
+        assert_eq!(result.source.as_deref(), Some("local file"));
+        assert!(result.synced);
+        assert_eq!(result.lines.len(), 2);
+        assert_eq!(result.lines[0].t, Some(10.0));
+        assert_eq!(result.lines[0].text, "Hello");
+        assert_eq!(result.lines[1].t, Some(20.5));
+        assert_eq!(result.lines[1].text, "World");
+    }
+
+    #[test]
+    fn embedded_extracts_vorbis_and_mp4_lyrics() {
+        let vorbis = b"\x08\x00\x00\x00LYRICS=Plain vorbis line\x00TITLE=Song";
+        assert_eq!(extract_vorbis_lyrics(vorbis), vec!["Plain vorbis line"]);
+        let unsynced = b"UNSYNCEDLYRICS=Other line\n";
+        assert_eq!(extract_vorbis_lyrics(unsynced), vec!["Other line"]);
+        let spaced = b"UNSYNCED LYRICS=Spaced line\x00";
+        assert_eq!(extract_vorbis_lyrics(spaced), vec!["Spaced line"]);
+
+        let payload = b"MP4 lyrics line";
+        let atom_size = (16 + payload.len()) as u32;
+        let mut mp4 = Vec::new();
+        mp4.extend_from_slice(&[(32 + payload.len()) as u8]);
+        mp4.extend_from_slice(b"\xa9lyr");
+        mp4.extend_from_slice(&atom_size.to_be_bytes());
+        mp4.extend_from_slice(b"data");
+        mp4.extend_from_slice(&[0, 0, 0, 1]);
+        mp4.extend_from_slice(&[0, 0, 0, 0]);
+        mp4.extend_from_slice(payload);
+        assert_eq!(
+            extract_mp4_lyrics(&mp4),
+            vec!["MP4 lyrics line"]
+        );
+    }
+
+    #[test]
+    fn apply_translated_texts_updates_lines_and_background_groups() {
+        let synthetic = r#"[[["你好\n","Hello\n",null,null,10],["哦\n","ooh\n",null,null,10],["世界","World",null,null,10]],null,"en"]"#;
+        let value: Value = serde_json::from_str(synthetic).expect("json");
+        let joined = translated_chunks(&value).expect("chunks");
+        let mut result = LyricsResult {
+            provider: "test".to_string(),
+            label: "Test".to_string(),
+            synced: true,
+            source: None,
+            lines: vec![
+                LyricLine {
+                    t: Some(1.0),
+                    end: Some(2.0),
+                    text: "Hello".to_string(),
+                    words: vec![LyricWord {
+                        t: 1.0,
+                        end: Some(1.5),
+                        text: "Hello".to_string(),
+                    }],
+                    background: vec![LyricBackground {
+                        t: 1.2,
+                        end: Some(1.8),
+                        text: "ooh".to_string(),
+                        words: vec![LyricWord {
+                            t: 1.2,
+                            end: Some(1.4),
+                            text: "ooh".to_string(),
+                        }],
+                    }],
+                },
+                LyricLine {
+                    t: Some(3.0),
+                    end: Some(4.0),
+                    text: "World".to_string(),
+                    words: vec![LyricWord {
+                        t: 3.0,
+                        end: Some(3.5),
+                        text: "World".to_string(),
+                    }],
+                    background: Vec::new(),
+                },
+            ],
+        };
+        assert!(apply_translated_texts(&mut result, 3, &joined));
+        assert_eq!(result.lines[0].text, "你好");
+        assert_eq!(result.lines[0].background[0].text, "哦");
+        assert_eq!(result.lines[1].text, "世界");
+        assert!(result.lines[0].words.is_empty());
+        assert!(result.lines[0].background[0].words.is_empty());
+        assert!(result.lines[1].words.is_empty());
+        assert_eq!(result.lines[0].t, Some(1.0));
+        assert_eq!(result.lines[0].end, Some(2.0));
+        assert_eq!(result.lines[0].background[0].t, 1.2);
+        assert_eq!(result.lines[1].t, Some(3.0));
+        assert_eq!(result.lines[1].end, Some(4.0));
+        assert!(result.synced);
+
+        let mut untouched = result.clone();
+        assert!(!apply_translated_texts(&mut untouched, 2, "only one"));
+        assert_eq!(untouched.lines[0].text, "你好");
+        assert!(!translate_lyrics_result(&mut untouched, "  "));
+        assert_eq!(untouched.lines[0].text, "你好");
+    }
 
     #[test]
     fn parse_lrc_attaches_parenthetical_background() {
@@ -1952,11 +2644,79 @@ mod tests {
     }
 
     #[test]
+    fn parse_rich_lrc_builds_word_timed_lines() {
+        let rich = "[00:16.13] <00:16.13>Let <00:16.55>me <00:17.00>know\n[00:19.50] <00:19.50>When";
+        let lines = parse_rich_lrc(rich);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].text, "Let me know");
+        assert_eq!(lines[0].end, Some(19.5));
+        assert_eq!(lines[0].words.len(), 3);
+        assert!((lines[0].words[0].t - 16.13).abs() < 1e-6);
+        assert!((lines[0].words[1].t - 16.55).abs() < 1e-6);
+        assert!((lines[0].words[2].t - 17.0).abs() < 1e-6);
+        assert_eq!(lines[0].words[2].end, Some(19.5));
+        assert_eq!(lines[1].text, "When");
+    }
+
+    #[test]
     fn provider_catalog_marks_word_sync_sources() {
         let catalog = provider_catalog();
         assert_eq!(catalog.len(), PROVIDERS.len());
         assert!(catalog.iter().find(|p| p.id == "netease").unwrap().word_sync);
+        assert!(catalog.iter().find(|p| p.id == "simpmusic").unwrap().word_sync);
+        assert!(catalog.iter().find(|p| p.id == "zing").unwrap().word_sync);
         assert!(!catalog.iter().find(|p| p.id == "lrclib").unwrap().word_sync);
+    }
+
+    #[test]
+    fn provider_catalog_matches_settings_ids() {
+        let ids = provider_ids();
+        assert_eq!(ids, divine_core::settings::LYRICS_SOURCE_ORDER.to_vec());
+        let catalog_ids: Vec<&str> = provider_catalog().into_iter().map(|p| p.id).collect();
+        assert_eq!(catalog_ids, ids);
+    }
+
+    #[test]
+    fn ordered_provider_ids_supports_reported_toggles() {
+        let enabled: Vec<String> = ["zing", "netease", "qqmusic", "lyricsovh"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let order: Vec<String> = ["lyricsovh", "qqmusic", "netease", "zing"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(
+            ordered_provider_ids(&enabled, &order),
+            vec!["lyricsovh", "qqmusic", "netease", "zing"]
+        );
+    }
+
+    #[test]
+    fn synced_outranks_prefers_word_sync_then_priority() {
+        assert!(synced_outranks(4, true, 1, false, true));
+        assert!(!synced_outranks(4, false, 1, true, true));
+        assert!(synced_outranks(1, false, 4, false, true));
+        assert!(synced_outranks(1, true, 4, true, true));
+        assert!(synced_outranks(1, false, 4, true, false));
+        assert!(!synced_outranks(5, false, 2, false, false));
+    }
+
+    #[test]
+    fn qq_candidates_match_search_and_smartbox_results() {
+        let songs = vec![
+            serde_json::json!({"songmid":"bad","songname":"Other","singer":[{"name":"X"}],"interval":200}),
+            serde_json::json!({"songmid":"good","songname":"Bohemian Rhapsody","singer":[{"name":"Queen"}],"interval":355}),
+        ];
+        assert_eq!(
+            qq_search_candidates(&songs, "Bohemian Rhapsody", "Queen", 355.0),
+            vec!["good"]
+        );
+        let smart = vec![serde_json::json!({"mid":"m1","name":"Bohemian Rhapsody","singer":"Queen"})];
+        assert_eq!(
+            qq_smartbox_candidates(&smart, "Bohemian Rhapsody", "Queen"),
+            vec!["m1"]
+        );
     }
 
     #[test]

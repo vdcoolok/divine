@@ -25,19 +25,14 @@ pub const SECRET_KEYS: &[&str] = &[
 ];
 
 pub const LYRICS_SOURCE_ORDER: &[&str] = &[
-    "lrc_red",
-    "bini_lyrics",
-    "better_lyrics",
-    "better_lyrics_portato",
-    "lyrics_plus",
-    "unison",
-    "youtube_transcript",
     "youtube_music",
-    "kugou",
-    "lrclib",
-    "genius",
     "simpmusic",
-    "megalobiz",
+    "lrclib",
+    "zing",
+    "netease",
+    "qqmusic",
+    "kugou",
+    "lyricsovh",
 ];
 
 const EQ_PRESETS: &[&str] = &[
@@ -97,11 +92,7 @@ fn default_eq_gains() -> Vec<f64> {
 }
 
 fn default_lyrics_sources() -> Vec<String> {
-    LYRICS_SOURCE_ORDER
-        .iter()
-        .filter(|id| !matches!(**id, "simpmusic" | "megalobiz"))
-        .map(|id| id.to_string())
-        .collect()
+    LYRICS_SOURCE_ORDER.iter().map(|id| id.to_string()).collect()
 }
 
 fn default_lyrics_order() -> Vec<String> {
@@ -377,7 +368,7 @@ impl Default for Settings {
             import_playlists: true,
             crossfade: 0.0,
             gapless: true,
-            normalize_volume: true,
+            normalize_volume: false,
             default_volume: 80.0,
             download_quality: "High (320kbps)".to_string(),
             auto_download: false,
@@ -641,9 +632,6 @@ impl Settings {
                 true
             }
         });
-        if self.lyrics_source_order.len() != LYRICS_SOURCE_ORDER.len() {
-            self.lyrics_source_order = default_lyrics_order();
-        }
         let mut order = Vec::new();
         for id in &self.lyrics_source_order {
             if valid_lyrics.contains(&id.as_str()) && !order.contains(id) {
@@ -877,6 +865,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn normalize_volume_defaults_off_for_direct_playback() {
+        assert!(!Settings::new().normalize_volume);
+        let mut settings = Settings::new();
+        settings.sanitize();
+        assert!(!settings.normalize_volume);
+        assert!(settings.set("normalizeVolume", &serde_json::json!(true)));
+        assert!(settings.normalize_volume);
+    }
+
+    #[test]
     fn offline_display_accepts_only_known_modes() {
         let mut settings = Settings::new();
         assert_eq!(settings.offline_display, "badges");
@@ -943,10 +941,23 @@ mod tests {
         assert_eq!(settings.download_quality, "High (320kbps)");
         assert_eq!(settings.bit_perfect_mode, "off");
         assert_eq!(settings.eq_gains.len(), 10);
-        assert_eq!(settings.lyrics_sources.len(), 11);
+        assert_eq!(settings.lyrics_sources, default_lyrics_sources());
+        assert_eq!(settings.lyrics_sources.len(), 8);
         assert!(settings.direct_source_stream);
         assert_eq!(settings.stream_quality_wifi, "lossless");
         assert_eq!(settings.audio_cache_limit_bytes, 2 * 1024 * 1024 * 1024);
+    }
+
+    #[test]
+    fn default_lyrics_sources_enable_all_providers() {
+        let settings = Settings::new();
+        let expected: Vec<String> = LYRICS_SOURCE_ORDER.iter().map(|id| id.to_string()).collect();
+        assert_eq!(settings.lyrics_sources, expected);
+        assert_eq!(settings.lyrics_source_order, expected);
+        assert_eq!(settings.lyrics_sources.len(), 8);
+        for id in ["zing", "netease", "qqmusic", "lyricsovh", "simpmusic"] {
+            assert!(settings.lyrics_sources.iter().any(|s| s == id));
+        }
     }
 
     #[test]
@@ -957,8 +968,80 @@ mod tests {
             &serde_json::json!(["lrclib", "bogus", "lrclib", "kugou"])
         ));
         assert_eq!(settings.lyrics_sources, vec!["lrclib", "kugou"]);
+        assert_eq!(settings.lyrics_source_order, default_lyrics_order());
         assert_eq!(settings.lyrics_source_order.len(), LYRICS_SOURCE_ORDER.len());
-        assert_eq!(settings.lyrics_source_order[0], "lrc_red");
+        assert_eq!(settings.lyrics_source_order[0], "youtube_music");
+
+        assert!(settings.set(
+            "lyricsSourceOrder",
+            &serde_json::json!(["zing", "bogus", "zing", "lrclib"])
+        ));
+        assert_eq!(
+            settings.lyrics_source_order,
+            vec![
+                "zing",
+                "lrclib",
+                "youtube_music",
+                "simpmusic",
+                "netease",
+                "qqmusic",
+                "kugou",
+                "lyricsovh",
+            ]
+        );
+    }
+
+    #[test]
+    fn legacy_lyrics_sources_sanitize_to_full_catalog_order() {
+        let legacy = serde_json::json!({
+            "lyrics_sources": [
+                "lrc_red",
+                "bini_lyrics",
+                "youtube_music",
+                "kugou",
+                "lrclib",
+                "simpmusic",
+                "megalobiz"
+            ],
+            "lyrics_source_order": [
+                "lrc_red",
+                "youtube_music",
+                "kugou",
+                "lrclib",
+                "simpmusic",
+                "megalobiz",
+                "genius",
+                "unison"
+            ]
+        });
+        let mut settings: Settings = serde_json::from_value(legacy).expect("legacy parse");
+        settings.sanitize();
+        assert_eq!(settings.lyrics_sources, vec!["youtube_music", "kugou", "lrclib", "simpmusic"]);
+        assert_eq!(
+            settings.lyrics_source_order,
+            vec![
+                "youtube_music",
+                "kugou",
+                "lrclib",
+                "simpmusic",
+                "zing",
+                "netease",
+                "qqmusic",
+                "lyricsovh",
+            ]
+        );
+    }
+
+    #[test]
+    fn lyrics_sources_and_order_round_trip_through_settings_map() {
+        let reversed: Vec<String> = LYRICS_SOURCE_ORDER.iter().rev().map(|id| id.to_string()).collect();
+        let mut settings = Settings::new();
+        assert!(settings.set("lyricsSources", &serde_json::json!(["lyricsovh", "zing"])));
+        assert!(settings.set("lyricsSourceOrder", &serde_json::json!(reversed)));
+        let map = settings_to_map(&settings);
+        let restored = settings_from_map(&map);
+        assert_eq!(restored.lyrics_sources, vec!["lyricsovh", "zing"]);
+        assert_eq!(restored.lyrics_source_order, reversed);
     }
 
     #[test]

@@ -13,10 +13,10 @@
   import { setLiked, scrobbleNowPlaying, scrobbleTrack } from "../api.ts";
   import {
     playNow, togglePlayback, stopPlaybackNow, seekToMs, setVolumeLevel,
-    setSpeed, set8D, setEqGains, currentPlaybackMs, loadMoreQueue,
-    fadeOutAndPause,
+    setSpeed, set8D, setEqGains, setSpatialAudio, SPEED_RATES, currentPlaybackMs, loadMoreQueue,
+    fadeOutAndPause, getPlaybackDiagnostics, resumePlayback,
   } from "../player.ts";
-  import { settingsStore } from "../settings.svelte.ts";
+  import { saveSetting, settingsStore } from "../settings.svelte.ts";
   import {
     closePlayer, isPlayerSettled, onPlayerSettled,
     beginPlayerDrag, movePlayerDrag, endPlayerDrag, cancelPlayerDrag,
@@ -77,13 +77,58 @@
   type SpeedId = (typeof SPEED_STOPS)[number]["id"];
   const SLEEP_PRESETS = [15, 30, 45, 60] as const;
   const EQ_FREQS = ["60Hz", "170Hz", "310Hz", "600Hz", "1kHz", "3kHz", "6kHz", "12kHz", "14kHz", "16kHz"];
-  const EQ_PRESETS: { name: string; gains: number[] }[] = [
-    { name: "Flat", gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
-    { name: "Bass Boost", gains: [6, 5, 4, 2, 0, -1, -2, -1, 0, 0] },
-    { name: "Vocal", gains: [-2, -1, 0, 2, 4, 4, 3, 1, 0, 0] },
-    { name: "Classical", gains: [4, 3, 2, 0, -1, 0, 1, 2, 4, 5] },
-    { name: "Rock", gains: [4, 3, 1, -1, -2, 0, 2, 3, 4, 4] },
+  const EQ_PRESETS: { value: string; name: string; gains: number[] }[] = [
+    { value: "flat", name: "Flat", gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
+    { value: "acoustic", name: "Acoustic", gains: [4, 3, 2, 0, 1, 1, 2, 3, 3, 2] },
+    { value: "bass_boost", name: "Bass Boost", gains: [6, 5, 4, 2, 0, -1, -2, -1, 0, 0] },
+    { value: "bass_cut", name: "Bass Cut", gains: [-5, -4, -3, -1, 0, 1, 2, 1, 0, 0] },
+    { value: "vocal", name: "Vocal", gains: [-2, -1, 0, 2, 4, 4, 3, 1, 0, 0] },
+    { value: "treble_boost", name: "Treble Boost", gains: [0, 0, 0, 0, 1, 2, 4, 5, 5, 5] },
+    { value: "treble_cut", name: "Treble Cut", gains: [0, 0, 0, 0, -1, -2, -4, -5, -5, -5] },
+    { value: "loudness", name: "Loudness", gains: [5, 4, 2, 1, 0, -1, -2, -2, -1, 0] },
+    { value: "spoken_word", name: "Spoken Word", gains: [-1, 0, 1, 2, 3, 3, 2, 1, 0, 0] },
+    { value: "electronic", name: "Electronic", gains: [4, 3, 1, 0, 1, 2, 3, 4, 5, 5] },
+    { value: "rock", name: "Rock", gains: [4, 3, 1, -1, -2, 0, 2, 3, 4, 4] },
+    { value: "hip_hop", name: "Hip-Hop", gains: [5, 4, 3, 1, 0, -1, 1, 2, 3, 3] },
+    { value: "jazz", name: "Jazz", gains: [3, 2, 1, 2, -1, -1, 0, 2, 3, 4] },
+    { value: "classical", name: "Classical", gains: [4, 3, 2, 0, -1, 0, 1, 2, 4, 5] },
+    { value: "small_speakers", name: "Small Speakers", gains: [5, 4, 3, 2, 1, 0, -2, -3, -4, -4] },
+    { value: "late_night", name: "Late Night", gains: [2, 1, 0, 0, -1, -2, -3, -4, -5, -5] },
+    { value: "custom", name: "Custom", gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
   ];
+
+  const DEFAULT_SPATIAL_WIDTH = 0.35;
+
+  function normalizeEqGains(value: unknown): number[] {
+    const source = Array.isArray(value) ? value : [];
+    return EQ_FREQS.map((_, i) => {
+      const gain = Number(source[i] ?? 0);
+      return Number.isFinite(gain) ? Math.max(-12, Math.min(12, gain)) : 0;
+    });
+  }
+
+  function sameEqGains(a: number[], b: number[]) {
+    return a.length === b.length && a.every((gain, i) => gain === b[i]);
+  }
+
+  function speedIdForRate(rate: number | null | undefined): SpeedId | null {
+    if (typeof rate !== "number" || !Number.isFinite(rate)) return null;
+    let best: SpeedId | null = null;
+    let bestDelta = Number.POSITIVE_INFINITY;
+    for (const stop of SPEED_STOPS) {
+      const delta = Math.abs((SPEED_RATES[stop.id] ?? 1) - rate);
+      if (delta < bestDelta) {
+        best = stop.id;
+        bestDelta = delta;
+      }
+    }
+    return best;
+  }
+
+  function clampSpatialWidth(value: unknown): number {
+    const width = Number(value);
+    return Number.isFinite(width) ? Math.max(0, Math.min(1, width)) : DEFAULT_SPATIAL_WIDTH;
+  }
 
   let isPlaying = $state(appState.isPlaying);
   let foreground = $state(typeof document === "undefined" ? true : !document.hidden);
@@ -103,15 +148,29 @@
   let landLyrics = $state(true);
   const showLyrics = $derived(geo.land ? landLyrics : portLyrics);
   let lastLyricsDefault = readPreferences().player.showLyricsByDefault;
+  let lastShowLyricsSetting: boolean | null = null;
 
   function setLyrics(open: boolean) {
     if (geo.land) {
       landLyrics = open;
-      return;
+    } else {
+      portLyrics = open;
+      portLyricsSaved = open;
     }
-    portLyrics = open;
-    portLyricsSaved = open;
+    if (typeof saveSetting === "function" && settingsStore.value) {
+      lastShowLyricsSetting = open;
+      void saveSetting("show_lyrics", open).catch(() => {});
+    }
   }
+
+  $effect(() => {
+    const value = settingsStore.value?.show_lyrics;
+    if (typeof value !== "boolean" || value === lastShowLyricsSetting) return;
+    lastShowLyricsSetting = value;
+    portLyrics = value;
+    portLyricsSaved = value;
+    landLyrics = value;
+  });
 
   $effect(() => {
     const next = prefs.player.showLyricsByDefault;
@@ -126,16 +185,28 @@
   let showEqualizer = $state(false);
 
   let queue: any[] = $state(appState.queue.slice());
+  let recentTracks = $state<any[]>(appState.recentTracks.slice());
   let queueIndex = $state(appState.queueIndex);
   let queueSource = $state(appState.queueSource);
   let shuffleOn = $state(appState.shuffle);
   let repeatMode = $state<"off" | "all" | "one">(appState.repeat);
 
-  let fx8d = $state(appState.fx8d);
-  let fxSpeed = $state<SpeedId>(appState.speed);
+  const bootSpeedId: SpeedId = speedIdForRate(settingsStore.value?.playback_speed) ?? appState.speed;
+  let fx8d = $state(Boolean(settingsStore.value?.spatial_audio ?? appState.fx8d));
+  let fxSpeed = $state<SpeedId>(bootSpeedId);
+  let spatialWidth = $state(clampSpatialWidth(settingsStore.value?.spatial_width));
+  let persistedSpeedRate = typeof settingsStore.value?.playback_speed === "number"
+    ? settingsStore.value.playback_speed
+    : (SPEED_RATES[bootSpeedId] ?? 1);
   let speedPreview = $state<number | null>(null);
   let speedTrackEl: HTMLDivElement | undefined = $state();
   let detentPointer: number | null = null;
+  let pendingAudioWrites = $state(0);
+  let spatialWidthPending = $state(false);
+  let eqWrite: Promise<void> = Promise.resolve();
+  let speedWrite: Promise<void> = Promise.resolve();
+  let spatialWrite: Promise<void> = Promise.resolve();
+  let spatialWidthTimer: ReturnType<typeof setTimeout> | undefined;
 
   let sleepKind = $state<"off" | "time" | "end">("off");
   let sleepMinutes = $state(0);
@@ -143,7 +214,8 @@
   let sleepOpen = $state(false);
   let sleepInterval: ReturnType<typeof setInterval> | undefined;
 
-  let eqGains = $state<number[]>(appState.eqGains.slice());
+  let eqGains = $state<number[]>(normalizeEqGains(settingsStore.value?.eq_gains ?? appState.eqGains));
+  let eqPreset = $state<string>(settingsStore.value?.eq_preset || "flat");
   let scrobbledTrackId = "";
   let nowPlayingTrackId = "";
 
@@ -153,6 +225,124 @@
       eqGains = next.slice();
     }
   });
+
+  $effect(() => {
+    const s = settingsStore.value;
+    if (!s) return;
+    if (pendingAudioWrites > 0 || spatialWidthPending) return;
+
+    if (Array.isArray(s.eq_gains)) {
+      const nextEq = normalizeEqGains(s.eq_gains);
+      if (!sameEqGains(nextEq, eqGains)) {
+        eqGains = nextEq;
+        setEqGains(nextEq);
+      }
+    }
+    if (typeof s.eq_preset === "string" && s.eq_preset && s.eq_preset !== eqPreset) {
+      eqPreset = s.eq_preset;
+    }
+
+    const nextSpeed = speedIdForRate(s.playback_speed);
+    if (nextSpeed) {
+      if (typeof s.playback_speed === "number" && Number.isFinite(s.playback_speed)) {
+        persistedSpeedRate = s.playback_speed;
+      }
+      if (nextSpeed !== fxSpeed) {
+        fxSpeed = nextSpeed;
+        setSpeed(nextSpeed);
+      }
+    }
+
+    const nextWidth = typeof s.spatial_width === "number" && Number.isFinite(s.spatial_width)
+      ? clampSpatialWidth(s.spatial_width)
+      : spatialWidth;
+    if (Math.abs(nextWidth - spatialWidth) > 0.0005) spatialWidth = nextWidth;
+
+    const nextSpatial = typeof s.spatial_audio === "boolean" ? s.spatial_audio : fx8d;
+    if (nextSpatial !== fx8d) {
+      fx8d = nextSpatial;
+      set8D(nextSpatial);
+    }
+    setSpatialAudio(nextSpatial, nextWidth);
+  });
+
+  function queueSpatialWrite(run: () => Promise<unknown>) {
+    pendingAudioWrites += 1;
+    spatialWrite = spatialWrite
+      .then(run)
+      .catch(() => {})
+      .finally(() => {
+        pendingAudioWrites = Math.max(0, pendingAudioWrites - 1);
+      });
+  }
+
+  function persistSpatialAudio(next: boolean) {
+    queueSpatialWrite(() => saveSetting("spatial_audio", next));
+  }
+
+  function persistSpatialWidth(next: number) {
+    queueSpatialWrite(() => saveSetting("spatial_width", next));
+  }
+
+  function persistEqPreset(preset: string, gains: number[]) {
+    const nextPreset = preset;
+    const nextGains = normalizeEqGains(gains);
+    pendingAudioWrites += 1;
+    eqWrite = eqWrite
+      .then(async () => {
+        await saveSetting("eq_preset", nextPreset);
+        await saveSetting("eq_gains", nextGains);
+      })
+      .catch(() => {})
+      .finally(() => {
+        pendingAudioWrites = Math.max(0, pendingAudioWrites - 1);
+      });
+  }
+
+  function persistSpeedPreset(id: SpeedId) {
+    const rate = SPEED_RATES[id] ?? 1;
+    if (Math.abs(rate - persistedSpeedRate) < 0.0001) return;
+    persistedSpeedRate = rate;
+    pendingAudioWrites += 1;
+    speedWrite = speedWrite
+      .then(() => saveSetting("playback_speed", rate))
+      .catch(() => {})
+      .finally(() => {
+        pendingAudioWrites = Math.max(0, pendingAudioWrites - 1);
+      });
+  }
+
+  function applySpatialState(next: boolean) {
+    fx8d = next;
+    set8D(next);
+    setSpatialAudio(next, spatialWidth);
+    persistSpatialAudio(next);
+  }
+
+  function commitSpatialWidth(value: number) {
+    const next = clampSpatialWidth(value / 100);
+    spatialWidth = next;
+    setSpatialAudio(fx8d, next);
+    if (spatialWidthTimer !== undefined) {
+      clearTimeout(spatialWidthTimer);
+      spatialWidthTimer = undefined;
+    }
+    spatialWidthPending = false;
+    persistSpatialWidth(next);
+  }
+
+  function previewSpatialWidth(value: number) {
+    const next = clampSpatialWidth(value / 100);
+    spatialWidth = next;
+    setSpatialAudio(fx8d, next);
+    spatialWidthPending = true;
+    if (spatialWidthTimer !== undefined) clearTimeout(spatialWidthTimer);
+    spatialWidthTimer = setTimeout(() => {
+      spatialWidthTimer = undefined;
+      spatialWidthPending = false;
+      persistSpatialWidth(next);
+    }, 90);
+  }
 
   let audioDragY = $state(0);
   let audioDragging = $state(false);
@@ -267,6 +457,9 @@
       ...current,
       player: { ...current.player, wordByWordLyrics: next },
     }));
+    if (settingsStore.value) {
+      void saveSetting("lyrics_word_by_word", next).catch(() => {});
+    }
   }
 
   const wide = $derived(geo.land && winW >= 1200 && winW >= winH * 1.35);
@@ -357,8 +550,15 @@
       .filter(Boolean)
       .join(" · ") || "Off"
   );
+  const activeEqPreset = $derived.by(() => {
+    if (eqPreset === "custom") return "custom";
+    const exact = EQ_PRESETS.find((p) => p.value === eqPreset);
+    if (exact && sameEqGains(exact.gains, eqGains)) return exact.value;
+    const matched = EQ_PRESETS.find((p) => p.value !== "custom" && sameEqGains(p.gains, eqGains));
+    return matched ? matched.value : "custom";
+  });
   const eqPresetName = $derived(
-    EQ_PRESETS.find((p) => p.gains.every((g, i) => g === eqGains[i]))?.name ?? "Custom"
+    EQ_PRESETS.find((p) => p.value === activeEqPreset)?.name ?? "Custom"
   );
   const sleepOn = $derived(sleepKind !== "off");
   const sleepShort = $derived(
@@ -459,6 +659,7 @@
         .filter((line) => line.text.trim().length > 0)
         .map((line) => ({ t: null as number | null, text: line.text }));
     }
+    const showBackground = settingsStore.value?.background_vocals !== false;
     const src = source.lines.filter(
       (line): line is LyricLine & { t: number } => line.t != null,
     );
@@ -481,7 +682,7 @@
           ? line.words
           : synthesizeWords(line.text, line.t, fallbackEnd);
       const background =
-        line.background && line.background.length
+        showBackground && line.background && line.background.length
           ? line.background.map((group) => {
               if (group.words && group.words.length) return group;
               const groupWords = synthesizeWords(group.text, group.t, group.end ?? fallbackEnd);
@@ -506,6 +707,28 @@
   }
 
   const lyricsActiveId = $derived(currentTrack?.id ?? "");
+  let lyricsOffsetWrite: Promise<void> = Promise.resolve();
+  let lastGlobalLyricOffset = settingsStore.value?.lyrics_offset_ms ?? 0;
+
+  function persistTrackLyricOffset(trackId: string, offsetMs: number) {
+    if (!trackId) return;
+    const map = { ...(settingsStore.value?.lyrics_offsets ?? {}) };
+    const value = Math.max(-10000, Math.min(10000, Math.round(offsetMs)));
+    if (value === 0) delete map[trackId];
+    else map[trackId] = value;
+    lyricsOffsetWrite = lyricsOffsetWrite
+      .then(() => saveSetting("lyrics_offsets", map))
+      .catch(() => {});
+  }
+
+  $effect(() => {
+    const globalOffset = settingsStore.value?.lyrics_offset_ms;
+    if (typeof globalOffset !== "number" || !Number.isFinite(globalOffset)) return;
+    if (globalOffset === lastGlobalLyricOffset) return;
+    const delta = globalOffset - lastGlobalLyricOffset;
+    lastGlobalLyricOffset = globalOffset;
+    lyricOffsetMs = Math.max(-10000, Math.min(10000, lyricOffsetMs + delta));
+  });
 
   function lyricsDurationFor(track: any) {
     if (!track) return 0;
@@ -526,8 +749,12 @@
       const track = currentTrack;
       const pref = id ? getLyricsPref(id) : { offsetMs: DEFAULT_LYRIC_OFFSET_MS };
       const globalOffset = settingsStore.value?.lyrics_offset_ms ?? 0;
+      const savedTrackOffset = id ? settingsStore.value?.lyrics_offsets?.[id] : undefined;
       lyricProvider = pref.provider;
-      lyricOffsetMs = Math.max(-10000, Math.min(10000, pref.offsetMs + globalOffset));
+      lyricOffsetMs = Math.max(
+        -10000,
+        Math.min(10000, (typeof savedTrackOffset === "number" ? savedTrackOffset : pref.offsetMs) + globalOffset),
+      );
       const cached = id ? cachedLyrics(id, pref.provider) : undefined;
       lyrics = cached ?? null;
       lyricsLoading = false;
@@ -639,6 +866,7 @@
     lyricOffsetMs = Math.max(-10000, Math.min(10000, lyricOffsetMs + deltaMs));
     const localOffset = Math.max(-10000, Math.min(10000, lyricOffsetMs - globalOffset));
     setLyricsOffset(currentTrack.id, localOffset);
+    persistTrackLyricOffset(currentTrack.id, localOffset);
     lyricLastActive = -1;
     if (showLyrics || geo.land) {
       requestAnimationFrame(() => scrollToActiveLyric(true));
@@ -650,6 +878,7 @@
     const globalOffset = settingsStore.value?.lyrics_offset_ms ?? 0;
     lyricOffsetMs = Math.max(-10000, Math.min(10000, DEFAULT_LYRIC_OFFSET_MS + globalOffset));
     setLyricsOffset(currentTrack.id, DEFAULT_LYRIC_OFFSET_MS);
+    persistTrackLyricOffset(currentTrack.id, DEFAULT_LYRIC_OFFSET_MS);
     lyricLastActive = -1;
     if (showLyrics || geo.land) {
       requestAnimationFrame(() => scrollToActiveLyric(true));
@@ -791,8 +1020,14 @@
   }
 
   const lyricRows = $derived.by<LyricRow[]>(() => buildLyricRows(lyrics, durMs / 1000));
-  const wordByWord = $derived(playerPrefs.wordByWordLyrics === true);
-  const lyricsSynced = $derived(!!lyrics?.synced);
+  const wordByWord = $derived(
+    typeof settingsStore.value?.lyrics_word_by_word === "boolean"
+      ? settingsStore.value.lyrics_word_by_word
+      : playerPrefs.wordByWordLyrics === true,
+  );
+  const lyricsSynced = $derived(
+    !!lyrics?.synced && settingsStore.value?.synced_lyrics !== false,
+  );
   const lyricWaiting = $derived(lyricsLoading && !lyrics);
 
   $effect(() => {
@@ -988,6 +1223,7 @@
           if (nextDur !== durationMs) durationMs = nextDur;
         }
         queue = appState.queue.slice();
+        recentTracks = appState.recentTracks.slice();
         queueIndex = appState.queueIndex;
         queueSource = appState.queueSource;
         shuffleOn = appState.shuffle;
@@ -1321,6 +1557,8 @@
     return () => {
       if (spinStartTimer) clearTimeout(spinStartTimer);
       spinStartTimer = undefined;
+      if (spatialWidthTimer !== undefined) clearTimeout(spatialWidthTimer);
+      spatialWidthTimer = undefined;
       spinning = false;
       cancelAnimationFrame(rafId);
       cancelAnimationFrame(coastRaf);
@@ -1328,6 +1566,7 @@
   });
 
   function togglePlay() {
+    haptic(8);
     togglePlayback().catch(() => {});
   }
 
@@ -1563,6 +1802,13 @@
     else if (e.key === "End") { e.preventDefault(); seekTo(durMs); }
   }
 
+  const queueTotalMs = $derived(
+    queue.reduce((sum, t) => sum + (Number(t?.duration_ms) > 0 ? Number(t.duration_ms) : 0), 0),
+  );
+  const recentHistory = $derived(
+    recentTracks.filter((t) => t && t.id !== currentTrack?.id).slice(0, 8),
+  );
+
   function formatTime(ms: number) {
     if (!ms || ms < 0) return "0:00";
     const totalSeconds = Math.floor(ms / 1000);
@@ -1602,6 +1848,7 @@
   }
 
   function stepQueue(dir: 1 | -1) {
+    haptic(8);
     const n = appState.queue.length;
     if (n === 0) return;
     let idx: number | null;
@@ -1638,14 +1885,17 @@
   }
 
   function toggleShuffle() {
+    haptic(8);
     setShuffle(!appState.shuffle);
   }
 
   function cycleRepeat() {
+    haptic(8);
     cycleRepeatState();
   }
 
   function queueRemoveAt(i: number) {
+    haptic(10);
     removeQueueIndex(i);
   }
 
@@ -1757,16 +2007,23 @@
     showEqualizer = true;
   }
 
-  function applyEqPreset(preset: { name: string; gains: number[] }) {
-    eqGains = preset.gains.slice();
-    setEqGains(eqGains);
+  function applyEqPreset(preset: { value: string; name: string; gains: number[] }) {
+    haptic(8);
+    const next = normalizeEqGains(preset.gains);
+    eqPreset = preset.value;
+    eqGains = next.slice();
+    setEqGains(next);
+    persistEqPreset(preset.value, next);
   }
 
   function updateEqBand(i: number, value: number) {
     const next = eqGains.slice();
-    next[i] = Number(value);
+    const gain = Number(value);
+    next[i] = Number.isFinite(gain) ? Math.max(-12, Math.min(12, gain)) : 0;
+    eqPreset = "custom";
     eqGains = next;
     setEqGains(next);
+    persistEqPreset("custom", next);
   }
 
   function speedIndexFromX(clientX: number): number | null {
@@ -1785,6 +2042,7 @@
     speedPreview = i;
     fxSpeed = SPEED_STOPS[i].id;
     setSpeed(fxSpeed);
+    persistSpeedPreset(fxSpeed);
     e.preventDefault();
   }
 
@@ -1795,6 +2053,7 @@
     speedPreview = i;
     fxSpeed = SPEED_STOPS[i].id;
     setSpeed(fxSpeed);
+    persistSpeedPreset(fxSpeed);
   }
 
   function onDetentUp(e: PointerEvent) {
@@ -1804,6 +2063,7 @@
     if (speedPreview !== null) {
       fxSpeed = SPEED_STOPS[speedPreview].id;
       setSpeed(fxSpeed);
+      persistSpeedPreset(fxSpeed);
     }
     speedPreview = null;
   }
@@ -1820,6 +2080,7 @@
     speedPreview = null;
     fxSpeed = SPEED_STOPS[next].id;
     setSpeed(fxSpeed);
+    persistSpeedPreset(fxSpeed);
   }
 
   function onAudioDragDown(e: PointerEvent) {
@@ -1949,6 +2210,143 @@
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
+
+  // --- Keep screen on ---
+  let wakeLockSentinel: any = null;
+  $effect(() => {
+    const want = settingsStore.value?.keep_screen_on === true && isPlaying;
+    if (typeof navigator === "undefined") return;
+    const wl = (navigator as any).wakeLock;
+    if (!wl || typeof wl.request !== "function") return;
+    let cancelled = false;
+    const acquire = () => {
+      if (cancelled || wakeLockSentinel) return;
+      try {
+        wl.request("screen").then((sentinel: any) => {
+          if (cancelled) {
+            try { sentinel?.release?.(); } catch {}
+            return;
+          }
+          wakeLockSentinel = sentinel;
+        }).catch(() => {});
+      } catch {}
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") acquire();
+    };
+    if (want) acquire();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", onVisibility);
+      const sentinel = wakeLockSentinel;
+      wakeLockSentinel = null;
+      try { sentinel?.release?.()?.catch?.(() => {}); } catch {}
+    };
+  });
+
+  // --- Haptics ---
+  function haptic(ms = 8) {
+    if (settingsStore.value?.haptic_feedback === false) return;
+    try {
+      if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") navigator.vibrate(ms);
+    } catch {}
+  }
+
+  // --- Auto-play when an audio output connects ---
+  $effect(() => {
+    const md = typeof navigator !== "undefined" ? navigator.mediaDevices : undefined;
+    if (!md || typeof md.addEventListener !== "function") return;
+    const onDeviceChange = () => {
+      if (settingsStore.value?.auto_play_on_bluetooth !== true) return;
+      if (!appState.currentTrack || appState.isPlaying) return;
+      resumePlayback();
+    };
+    md.addEventListener("devicechange", onDeviceChange);
+    return () => md.removeEventListener("devicechange", onDeviceChange);
+  });
+
+  // --- Stats for nerds ---
+  let statsDiag = $state<ReturnType<typeof getPlaybackDiagnostics> | null>(null);
+  $effect(() => {
+    if (settingsStore.value?.stats_for_nerds !== true) {
+      statsDiag = null;
+      return;
+    }
+    let alive = true;
+    const tick = () => {
+      if (alive) statsDiag = getPlaybackDiagnostics();
+    };
+    tick();
+    const timer = setInterval(tick, 1000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  });
+
+  // --- Lyrics sharing ---
+  let lyricsCopied = $state(false);
+  function lyricsPlainText(): string {
+    if (!lyrics) return "";
+    return lyrics.lines.map((line) => line.text).filter((line) => line.trim().length > 0).join("\n");
+  }
+  async function copyLyrics() {
+    const text = lyricsPlainText();
+    if (!text) return;
+    const payload = settingsStore.value?.lyrics_share_logo !== false ? `${text}\n\n— Divine` : text;
+    try {
+      await navigator.clipboard.writeText(payload);
+      lyricsCopied = true;
+      setTimeout(() => { lyricsCopied = false; }, 1800);
+    } catch {}
+  }
+  async function shareLyrics() {
+    const text = lyricsPlainText();
+    if (!text) return;
+    const logo = settingsStore.value?.lyrics_share_logo !== false ? "\n\n— Divine" : "";
+    const share = typeof navigator !== "undefined" ? (navigator as any).share : undefined;
+    if (typeof share === "function") {
+      try {
+        await share.call(navigator, {
+          title: `${currentTrack?.title ?? "Lyrics"} — ${currentTrack?.artist ?? ""}`,
+          text: `${text}${logo}`,
+        });
+        return;
+      } catch {}
+    }
+    await copyLyrics();
+  }
+
+  // --- Queue swipe: move a row to play next ---
+  let queueSwipe: { id: number; x: number; y: number; from: number } | null = null;
+  function onQueueSwipeDown(e: PointerEvent, i: number) {
+    if (settingsStore.value?.swipe_to_play_next !== true) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    const target = e.target as Element | null;
+    if (target?.closest(".queue-grip, .queue-remove")) return;
+    if (i === appState.queueIndex) return;
+    queueSwipe = { id: e.pointerId, x: e.clientX, y: e.clientY, from: i };
+  }
+  function onQueueSwipeUp(e: PointerEvent) {
+    const swipe = queueSwipe;
+    if (!swipe || swipe.id !== e.pointerId) return;
+    queueSwipe = null;
+    if (settingsStore.value?.swipe_to_play_next !== true) return;
+    const dx = e.clientX - swipe.x;
+    const dy = e.clientY - swipe.y;
+    if (Math.abs(dx) < 56 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
+    const n = appState.queue.length;
+    if (n < 2) return;
+    const target = appState.queueIndex < 0 ? 0 : Math.min(n - 1, appState.queueIndex + 1);
+    if (swipe.from === target || swipe.from === appState.queueIndex) return;
+    moveQueueIndex(swipe.from, target);
+    haptic(12);
+  }
+  function onQueueSwipeCancel(e: PointerEvent) {
+    if (queueSwipe && queueSwipe.id === e.pointerId) queueSwipe = null;
+  }
+
 </script>
 
 {#snippet iconButtons()}
@@ -2139,6 +2537,7 @@
   class:landscape={geo.land}
   class:wide={wide}
   class:reduce-motion={reducedMotion}
+  class:lyrics-blur={settingsStore.value?.lyrics_blur !== false}
   style="--lyric-scale:{lyricsScale}; --disc-scale:{discScale}; --lyric-gap:{playerPrefs.lyricLineGap}"
   bind:this={rootEl}
   onpointerdown={onCloseDragDown}
@@ -2386,11 +2785,11 @@
             <button
               type="button"
               class="lo-switch"
-              class:on={playerPrefs.wordByWordLyrics}
+              class:on={wordByWord}
               role="switch"
-              aria-checked={playerPrefs.wordByWordLyrics}
+              aria-checked={wordByWord}
               aria-labelledby="lbl-word-by-word"
-              onclick={() => setWordByWord(!playerPrefs.wordByWordLyrics)}
+              onclick={() => setWordByWord(!wordByWord)}
             >
               <span class="lo-switch-knob"></span>
             </button>
@@ -2434,6 +2833,12 @@
           {/if}
         </div>
 
+        <div class="lo-section lo-share-row">
+          <button type="button" class="lo-share-btn" onclick={() => void shareLyrics()}>
+            {lyricsCopied ? "Copied to clipboard" : "Share lyrics"}
+          </button>
+        </div>
+
         <div class="lo-section lo-timing">
           <div class="lo-section-head">
             <span>Timing offset</span>
@@ -2442,7 +2847,7 @@
           <div class="lo-offset-row">
             <button class="lo-offset-btn" aria-label="Shift lyrics 0.5 seconds earlier" onclick={() => nudgeLyricOffset(-500)}>−0.5s</button>
             <button class="lo-offset-btn" aria-label="Shift lyrics 0.25 seconds earlier" onclick={() => nudgeLyricOffset(-250)}>−0.25s</button>
-            <button class="lo-offset-btn reset" class:active={lyricOffsetMs === DEFAULT_LYRIC_OFFSET_MS} onclick={resetLyricOffset}>Reset</button>
+            <button class="lo-offset-btn reset" class:active={lyricOffsetMs === Math.max(-10000, Math.min(10000, DEFAULT_LYRIC_OFFSET_MS + (settingsStore.value?.lyrics_offset_ms ?? 0)))} onclick={resetLyricOffset}>Reset</button>
             <button class="lo-offset-btn" aria-label="Shift lyrics 0.25 seconds later" onclick={() => nudgeLyricOffset(250)}>+0.25s</button>
             <button class="lo-offset-btn" aria-label="Shift lyrics 0.5 seconds later" onclick={() => nudgeLyricOffset(500)}>+0.5s</button>
           </div>
@@ -2461,7 +2866,9 @@
           <div class="queue-title-row">
             <h2 class="overlay-title">Queue</h2>
             {#if queue.length > 0}
-              <span class="queue-count">{queue.length} {queue.length === 1 ? "track" : "tracks"}</span>
+              <span class="queue-count">
+                {queue.length} {queue.length === 1 ? "track" : "tracks"}{#if settingsStore.value?.show_total_duration !== false && queueTotalMs > 0} · {formatTime(queueTotalMs)}{/if}
+              </span>
             {/if}
           </div>
         </div>
@@ -2489,6 +2896,9 @@
               data-qidx={i}
               role="listitem"
               aria-current={i === queueIndex ? "true" : undefined}
+              onpointerdown={(e) => onQueueSwipeDown(e, i)}
+              onpointerup={onQueueSwipeUp}
+              onpointercancel={onQueueSwipeCancel}
             >
               <button
                 class="queue-grip"
@@ -2538,6 +2948,32 @@
           {/if}
         {/if}
       </div>
+      {#if settingsStore.value?.queue_history !== false && recentHistory.length > 0}
+        <div class="queue-history">
+          <span class="queue-history-title">Recently played</span>
+          <div class="queue-history-list">
+            {#each recentHistory as track (track.id)}
+              <button
+                class="queue-history-item"
+                aria-label={`Play ${track.title} by ${track.artist}`}
+                onclick={() => playTrackItem(track)}
+              >
+                <span class="queue-history-art">
+                  {#if track.thumbnail}
+                    <img src={track.thumbnail} alt="" draggable="false" loading="lazy" />
+                  {:else}
+                    <span class="queue-art-fallback" aria-hidden="true"><Icon name="music" size={16} /></span>
+                  {/if}
+                </span>
+                <span class="queue-history-copy">
+                  <span class="queue-history-name">{track.title}</span>
+                  <span class="queue-history-artist">{track.artist}</span>
+                </span>
+              </button>
+            {/each}
+          </div>
+        </div>
+      {/if}
     </div>
   {/if}
 
@@ -2561,8 +2997,8 @@
           {#each EQ_PRESETS as preset}
             <button
               class="chip-btn eq-chip"
-              class:active={eqPresetName === preset.name}
-              aria-pressed={eqPresetName === preset.name}
+              class:active={activeEqPreset === preset.value}
+              aria-pressed={activeEqPreset === preset.value}
               onclick={() => applyEqPreset(preset)}
             >
               {preset.name}
@@ -2577,7 +3013,7 @@
                 type="range"
                 min="-12"
                 max="12"
-                step="1"
+                step="0.5"
                 value={eqGains[i]}
                 aria-label={`${freq} gain`}
                 aria-valuetext={`${eqGains[i] > 0 ? "+" : ""}${eqGains[i]} dB`}
@@ -2598,6 +3034,17 @@
         </div>
       </div>
     </div>
+  {/if}
+
+  {#if statsDiag && settingsStore.value?.stats_for_nerds === true}
+    <aside class="nerds-stats" aria-label="Playback diagnostics">
+      <span class="nerds-title">Stats for nerds</span>
+      <span class="nerds-row"><b>Track</b> {statsDiag.track}</span>
+      <span class="nerds-row"><b>Audio</b> {statsDiag.audio}</span>
+      <span class="nerds-row"><b>Graph</b> {statsDiag.graph}</span>
+      <span class="nerds-row"><b>Playback</b> {statsDiag.playback}</span>
+      <span class="nerds-row"><b>Volume</b> {statsDiag.volume}</span>
+    </aside>
   {/if}
 
   {#if showEffects}
@@ -2650,7 +3097,7 @@
             role="switch"
             aria-checked={fx8d}
             aria-label="8D audio"
-            onclick={() => { fx8d = !fx8d; set8D(fx8d); }}
+            onclick={() => applySpatialState(!fx8d)}
           >
             <span class="audio-tile-top">
               <span class="audio-icon-well"><Icon name="radio-outline" size={20} /></span>
@@ -2735,7 +3182,37 @@
         </div>
       </div>
 
-      <button class="audio-piece audio-eq-tile" style="--i:5" onclick={openEqualizer}>
+      <div class="audio-piece audio-spatial-tile" style="--i:5">
+        <div class="audio-spatial-head">
+          <span class="audio-icon-well"><Icon name="headset" size={20} /></span>
+          <div class="audio-spatial-copy">
+            <span class="audio-tile-title">Spatial width</span>
+            <span class="audio-tile-sub">{fx8d ? `${Math.round(spatialWidth * 100)}% stereo widening` : `Off · ${Math.round(spatialWidth * 100)}% preset`}</span>
+          </div>
+        </div>
+        <div class="audio-spatial-slider-row">
+          <span class="audio-spatial-edge" aria-hidden="true">0%</span>
+          <input
+            type="range"
+            class="audio-spatial-slider"
+            min="0"
+            max="100"
+            step="1"
+            value={Math.round(spatialWidth * 100)}
+            aria-label="Spatial width"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(spatialWidth * 100)}
+            aria-valuetext={`${Math.round(spatialWidth * 100)}%`}
+            style="--spatial-fill:{spatialWidth * 100}%"
+            oninput={(e) => previewSpatialWidth(Number((e.currentTarget as HTMLInputElement).value))}
+            onchange={(e) => commitSpatialWidth(Number((e.currentTarget as HTMLInputElement).value))}
+          />
+          <span class="audio-spatial-value">{Math.round(spatialWidth * 100)}%</span>
+        </div>
+      </div>
+
+      <button class="audio-piece audio-eq-tile" style="--i:6" onclick={openEqualizer}>
         <span class="audio-icon-well"><Icon name="sliders" size={20} /></span>
         <span class="audio-eq-copy">
           <span class="audio-tile-title">Equalizer</span>
@@ -3684,7 +4161,7 @@
     border: 1px solid var(--border, #262626);
     border-bottom: none;
     background: var(--float, #1c1c1c);
-    box-shadow: var(--shadow-float);
+    box-shadow: var(--shadow-float), 0 -18px 48px rgba(0, 0, 0, 0.42);
     animation: sheet 280ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
   }
 
@@ -4333,8 +4810,8 @@
     scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
     display: flex;
     flex-direction: column;
-    gap: 5px;
-    padding: 6px;
+    gap: 6px;
+    padding: 10px 12px 14px;
     border-radius: 20px;
     background: rgba(0, 0, 0, 0.22);
     border: 1px solid rgba(255, 255, 255, 0.07);
@@ -4362,7 +4839,7 @@
     flex-shrink: 0;
     min-height: 62px;
     padding: 4px 4px 4px 0;
-    border-radius: 16px;
+    border-radius: 18px;
     border: 1px solid rgba(255, 255, 255, 0.06);
     background: rgba(255, 255, 255, 0.045);
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
@@ -4387,7 +4864,7 @@
       rgba(255, 255, 255, 0.035)
     );
     box-shadow:
-      0 8px 22px rgba(0, 0, 0, 0.28),
+      0 6px 16px rgba(0, 0, 0, 0.26),
       inset 0 1px 0 rgba(255, 255, 255, 0.1);
   }
 
@@ -4693,7 +5170,7 @@
   @media (min-width: 820px) {
     .queue-list {
       gap: 6px;
-      padding: 8px;
+      padding: 10px 12px 14px;
       border-radius: 22px;
     }
 
@@ -4752,7 +5229,7 @@
 
     .queue-list {
       gap: 4px;
-      padding: 5px;
+      padding: 6px 8px 10px;
       border-radius: 18px;
     }
 
@@ -4760,6 +5237,12 @@
       min-height: 54px;
       padding: 3px 4px 3px 0;
       border-radius: 14px;
+    }
+
+    .queue-item.current {
+      box-shadow:
+        0 4px 12px rgba(0, 0, 0, 0.24),
+        inset 0 1px 0 rgba(255, 255, 255, 0.1);
     }
 
     .queue-art {
@@ -4867,7 +5350,8 @@
     flex-direction: column;
     gap: 14px;
     overflow-y: auto;
-    padding: 2px 2px 6px;
+    overscroll-behavior: contain;
+    padding: 4px 6px 12px;
   }
 
   .eq-presets {
@@ -4875,7 +5359,8 @@
     flex-wrap: nowrap;
     gap: 8px;
     overflow-x: auto;
-    padding: 2px 2px 4px;
+    overflow-y: visible;
+    padding: 4px 4px 14px;
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
   }
@@ -4899,8 +5384,8 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
-    padding: 10px 12px;
-    border-radius: 18px;
+    padding: 12px 14px;
+    border-radius: 20px;
     background: var(--recessed, #030303);
     box-shadow: var(--shadow-dn);
   }
@@ -4999,15 +5484,16 @@
     bottom: 0;
     z-index: 55;
     width: 100%;
-    max-width: 430px;
+    max-width: 438px;
     max-height: 100dvh;
     margin: 0 auto;
     box-sizing: border-box;
-    padding: 8px 14px calc(16px + env(safe-area-inset-bottom, 0px));
+    padding: 10px 20px calc(30px + env(safe-area-inset-bottom, 0px));
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 12px;
     overflow-y: auto;
+    overscroll-behavior: contain;
     scrollbar-width: none;
     animation: fadeIn 180ms ease-out both;
   }
@@ -5066,7 +5552,7 @@
     border-radius: 28px;
     border: 1px solid var(--border, #262626);
     background: var(--surface, #1a1a1a);
-    box-shadow: var(--shadow-up);
+    box-shadow: var(--shadow-up), 0 8px 20px rgba(0, 0, 0, 0.22);
     touch-action: none;
     cursor: grab;
   }
@@ -5137,7 +5623,7 @@
     border-radius: 28px;
     border: 1px solid var(--border, #262626);
     background: var(--surface, #1a1a1a);
-    box-shadow: var(--shadow-up);
+    box-shadow: var(--shadow-up), 0 8px 20px rgba(0, 0, 0, 0.22);
     color: var(--text, #f2f2ee);
     display: flex;
     flex-direction: column;
@@ -5275,12 +5761,13 @@
     width: min(320px, calc(100vw - 32px));
     max-height: 76dvh;
     overflow-y: auto;
+    overscroll-behavior: contain;
     box-sizing: border-box;
-    padding: 8px;
-    border-radius: 22px;
+    padding: 10px;
+    border-radius: 24px;
     border: 1px solid var(--border, #262626);
     background: var(--float, #1c1c1c);
-    box-shadow: var(--shadow-float);
+    box-shadow: var(--shadow-float), 0 22px 60px rgba(0, 0, 0, 0.45);
     display: flex;
     flex-direction: column;
     gap: 2px;
@@ -5290,9 +5777,9 @@
 
   .sleep-row {
     min-height: 44px;
-    padding: 0 10px;
+    padding: 0 12px;
     border: none;
-    border-radius: 12px;
+    border-radius: 16px;
     background: transparent;
     color: var(--text, #f2f2ee);
     display: flex;
@@ -5335,7 +5822,7 @@
     border-radius: 28px;
     border: 1px solid var(--border, #262626);
     background: var(--surface, #1a1a1a);
-    box-shadow: var(--shadow-up);
+    box-shadow: var(--shadow-up), 0 8px 20px rgba(0, 0, 0, 0.22);
     display: flex;
     flex-direction: column;
     gap: 6px;
@@ -5465,11 +5952,11 @@
     width: 100%;
     min-height: 64px;
     box-sizing: border-box;
-    padding: 10px 16px;
-    border-radius: 22px;
+    padding: 12px 16px;
+    border-radius: 24px;
     border: 1px solid var(--border, #262626);
     background: var(--surface, #1a1a1a);
-    box-shadow: var(--shadow-up);
+    box-shadow: var(--shadow-up), 0 8px 20px rgba(0, 0, 0, 0.22);
     color: var(--text, #f2f2ee);
     display: flex;
     align-items: center;
@@ -5480,6 +5967,105 @@
       transform 140ms cubic-bezier(0.2, 0, 0, 1),
       background-color 160ms ease,
       box-shadow 160ms ease;
+  }
+
+  .audio-spatial-tile {
+    box-sizing: border-box;
+    padding: 14px 16px;
+    border-radius: 24px;
+    border: 1px solid var(--border, #262626);
+    background: var(--surface, #1a1a1a);
+    box-shadow: var(--shadow-up), 0 8px 20px rgba(0, 0, 0, 0.22);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-height: 64px;
+  }
+
+  .audio-spatial-head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+  }
+
+  .audio-spatial-copy {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .audio-spatial-slider-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    padding-left: 54px;
+  }
+
+  .audio-spatial-edge {
+    flex-shrink: 0;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-2, #8c8c87);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .audio-spatial-slider {
+    -webkit-appearance: none;
+    appearance: none;
+    flex: 1;
+    min-width: 0;
+    height: 6px;
+    border-radius: 3px;
+    background: linear-gradient(
+      to right,
+      var(--accent, #f2f2ee) 0%,
+      var(--accent, #f2f2ee) var(--spatial-fill, 35%),
+      rgba(255, 255, 255, 0.16) var(--spatial-fill, 35%),
+      rgba(255, 255, 255, 0.16) 100%
+    );
+    outline: none;
+    cursor: pointer;
+  }
+
+  .audio-spatial-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 18px;
+    height: 18px;
+    border-radius: 9px;
+    background: var(--knob, #242424);
+    box-shadow: var(--shadow-knob), 0 0 0 1px rgba(255, 255, 255, 0.1);
+    border: none;
+    cursor: pointer;
+  }
+
+  .audio-spatial-slider::-moz-range-thumb {
+    width: 18px;
+    height: 18px;
+    border-radius: 9px;
+    background: var(--knob, #242424);
+    box-shadow: var(--shadow-knob), 0 0 0 1px rgba(255, 255, 255, 0.1);
+    border: none;
+    cursor: pointer;
+  }
+
+  .audio-spatial-slider:focus-visible {
+    outline: 2px solid rgba(255, 69, 58, 0.7);
+    outline-offset: 4px;
+  }
+
+  .audio-spatial-value {
+    width: 38px;
+    flex-shrink: 0;
+    text-align: right;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--text, #f2f2ee);
+    font-variant-numeric: tabular-nums;
   }
 
   .audio-eq-tile:active {
@@ -5591,14 +6177,14 @@
 
   @media (orientation: landscape) and (max-height: 520px) {
     .audio-stack {
-      max-width: 760px;
+      max-width: 780px;
       display: grid;
       grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.15fr);
       gap: 8px;
       align-items: stretch;
-      padding: 6px calc(14px + env(safe-area-inset-right, 0px)) calc(8px + env(safe-area-inset-bottom, 0px))
-        calc(14px + env(safe-area-inset-left, 0px));
-      overflow-y: visible;
+      padding: 8px calc(20px + env(safe-area-inset-right, 0px)) calc(12px + env(safe-area-inset-bottom, 0px))
+        calc(20px + env(safe-area-inset-left, 0px));
+      overflow-y: auto;
       max-height: 100dvh;
     }
 
@@ -5667,12 +6253,38 @@
       height: 36px;
     }
 
+    .audio-spatial-tile {
+      grid-column: 1 / 3;
+      min-height: 0;
+      padding: 10px 12px;
+      border-radius: 20px;
+      gap: 8px;
+    }
+
     .audio-eq-tile {
-      grid-column: 1 / -1;
+      grid-column: 3;
       min-height: 48px;
-      padding: 6px 14px;
+      padding: 8px 12px;
       border-radius: 20px;
     }
+
+    .audio-spatial-head {
+      gap: 10px;
+    }
+
+    .audio-spatial-slider-row {
+      padding-left: 46px;
+      gap: 8px;
+    }
+
+    .audio-spatial-tile .audio-tile-title {
+      font-size: 15px;
+    }
+
+    .audio-spatial-tile .audio-tile-sub {
+      font-size: 12px;
+    }
+
   }
 
   @media (min-width: 820px) {
@@ -5722,7 +6334,7 @@
       0 -14px 56px rgba(0, 0, 0, 0.56),
       inset 0 1px 0 rgba(255, 255, 255, 0.16);
     animation: queueDrawerUp 300ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
-    overflow: hidden;
+    overflow: visible;
   }
 
   @media (orientation: landscape) {
@@ -5759,7 +6371,7 @@
     overscroll-behavior: contain;
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
-    padding: 0 1px 2px;
+    padding: 4px 6px 12px;
   }
 
   .lyrics-options-body::-webkit-scrollbar {
@@ -5771,7 +6383,7 @@
     flex-direction: column;
     gap: 2px;
     padding: 10px 14px;
-    border-radius: 16px;
+    border-radius: 20px;
     background: var(--surface, #1a1a1a);
     box-shadow: var(--shadow-dn);
     min-width: 0;
@@ -5797,7 +6409,7 @@
 
   .lo-word-section {
     padding: 12px 14px;
-    border-radius: 16px;
+    border-radius: 20px;
     background: var(--surface, #1a1a1a);
     box-shadow: var(--shadow-dn);
   }
@@ -5937,7 +6549,7 @@
     gap: 10px;
     min-height: 64px;
     padding: 12px 14px;
-    border-radius: 16px;
+    border-radius: 20px;
     background: var(--surface, #1a1a1a);
     box-shadow: var(--shadow-dn);
     font-size: 13px;
@@ -5952,7 +6564,7 @@
     overflow-y: auto;
     overscroll-behavior: contain;
     scrollbar-width: none;
-    padding: 2px 1px;
+    padding: 6px 8px 10px;
   }
 
   .lo-options-list::-webkit-scrollbar {
@@ -5968,7 +6580,7 @@
     min-height: 54px;
     padding: 9px 12px;
     border: 1px solid transparent;
-    border-radius: 16px;
+    border-radius: 20px;
     background: var(--surface, #1a1a1a);
     box-shadow: var(--shadow-up);
     color: var(--text, #f2f2ee);
@@ -6043,7 +6655,7 @@
     min-height: 42px;
     padding: 6px 4px;
     border: none;
-    border-radius: 14px;
+    border-radius: 16px;
     background: var(--surface, #1a1a1a);
     box-shadow: var(--shadow-up);
     color: var(--text, #f2f2ee);
@@ -6115,7 +6727,7 @@
 
     .lo-current {
       padding: 12px 16px;
-      border-radius: 18px;
+      border-radius: 20px;
       gap: 3px;
     }
 
@@ -6129,7 +6741,7 @@
 
     .lo-word-section {
       padding: 13px 16px;
-      border-radius: 18px;
+      border-radius: 20px;
     }
 
     .lo-toggle-title {
@@ -6158,7 +6770,7 @@
     .lo-empty {
       min-height: 66px;
       padding: 14px 16px;
-      border-radius: 18px;
+      border-radius: 20px;
       font-size: 14px;
     }
 
@@ -6170,7 +6782,7 @@
     .lo-option {
       min-height: 60px;
       padding: 10px 14px;
-      border-radius: 18px;
+      border-radius: 20px;
       gap: 12px;
     }
 
@@ -6199,7 +6811,7 @@
 
     .lo-offset-btn {
       min-height: 46px;
-      border-radius: 15px;
+      border-radius: 16px;
       font-size: 13px;
     }
 
@@ -6228,6 +6840,7 @@
       flex-direction: column;
       gap: 8px;
       overflow-y: auto;
+      padding: 2px 6px 10px;
     }
 
     .lo-current {
@@ -6243,6 +6856,7 @@
 
     .lo-options-list {
       max-height: 140px;
+      padding: 4px 6px 8px;
     }
 
     .lo-option {
@@ -6263,4 +6877,178 @@
       display: none;
     }
   }
+
+  @media (max-width: 380px) and (orientation: portrait) {
+    .audio-stack {
+      padding: 8px 14px calc(24px + env(safe-area-inset-bottom, 0px));
+      gap: 10px;
+    }
+
+    .audio-mode-pill {
+      min-height: 62px;
+      padding: 10px 14px;
+    }
+
+    .audio-tile {
+      height: 156px;
+      padding: 14px;
+    }
+
+    .audio-speed-tile {
+      min-height: 154px;
+      padding: 14px 14px 12px;
+    }
+
+    .audio-spatial-tile {
+      padding: 12px 14px;
+    }
+
+    .audio-spatial-slider-row {
+      padding-left: 0;
+      gap: 8px;
+    }
+
+    .audio-eq-tile {
+      min-height: 58px;
+      padding: 10px 14px;
+    }
+
+    .overlay-panel,
+    .lyrics-options-panel,
+    .queue-panel {
+      padding-left: 14px;
+      padding-right: 14px;
+    }
+  }
+
+  .lyrics-blur .lyric-row:not(.active):not(.near):not(.browse) .lyric-base {
+    filter: blur(0.8px);
+    opacity: 0.72;
+  }
+
+  .queue-history {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .queue-history-title {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    color: rgba(255, 255, 255, 0.5);
+  }
+  .queue-history-list {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    padding-bottom: 4px;
+  }
+  .queue-history-item {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    flex: 0 0 auto;
+    max-width: 210px;
+    padding: 7px 12px 7px 7px;
+    border-radius: 14px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.05);
+    color: inherit;
+    text-align: left;
+  }
+  .queue-history-art {
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+    overflow: hidden;
+    display: grid;
+    place-items: center;
+    background: rgba(255, 255, 255, 0.08);
+    flex-shrink: 0;
+  }
+  .queue-history-art img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .queue-history-copy {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .queue-history-name,
+  .queue-history-artist {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .queue-history-name {
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+  .queue-history-artist {
+    font-size: 11px;
+    color: rgba(255, 255, 255, 0.5);
+  }
+
+  .nerds-stats {
+    position: fixed;
+    top: calc(env(safe-area-inset-top, 0px) + 16px);
+    left: calc(env(safe-area-inset-left, 0px) + 68px);
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-width: min(420px, 60vw);
+    padding: 12px 14px;
+    border-radius: 14px;
+    background: rgba(10, 10, 12, 0.82);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.4);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    font-size: 10.5px;
+    line-height: 1.4;
+    color: rgba(255, 255, 255, 0.78);
+    pointer-events: none;
+  }
+  .nerds-title {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.6px;
+    text-transform: uppercase;
+    color: rgba(255, 255, 255, 0.5);
+    margin-bottom: 2px;
+  }
+  .nerds-row {
+    overflow-wrap: anywhere;
+    font-variant-numeric: tabular-nums;
+  }
+  .nerds-row b {
+    color: rgba(255, 255, 255, 0.95);
+    margin-right: 6px;
+  }
+
+  .lo-share-row {
+    display: flex;
+    justify-content: flex-end;
+  }
+  .lo-share-btn {
+    min-height: 36px;
+    padding: 0 16px;
+    border-radius: 12px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.07);
+    color: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+  .lo-share-btn:hover {
+    background: rgba(255, 255, 255, 0.12);
+  }
+
 </style>

@@ -37,8 +37,11 @@ export const SPEED_RATES: Record<SpeedId, number> = {
   slowed: 0.85,
   normal: 1,
   spedUp: 1.15,
-  nightcore: 1.3,
+  nightcore: 1.25,
 };
+
+const MIN_PLAYBACK_RATE = 0.25;
+const MAX_PLAYBACK_RATE = 4;
 
 export const EQ_FREQUENCIES = [60, 170, 310, 600, 1000, 3000, 6000, 12000, 14000, 16000];
 
@@ -93,6 +96,10 @@ let audio: HTMLAudioElement | null = null;
 let audioCtx: AudioContext | null = null;
 let sourceNode: MediaElementAudioSourceNode | null = null;
 let filterNodes: BiquadFilterNode[] = [];
+let spatialSidePos: GainNode | null = null;
+let spatialSideNeg: GainNode | null = null;
+let spatialMid: GainNode | null = null;
+let compressorNode: DynamicsCompressorNode | null = null;
 let pannerNode: StereoPannerNode | null = null;
 let gainNode: GainNode | null = null;
 let lfoOsc: OscillatorNode | null = null;
@@ -106,6 +113,18 @@ let tonePadY = 0;
 let tonePadBandwidth = "broad";
 let balanceValue = 0;
 let bitPerfectBypass = false;
+let spatialEnabled = false;
+let spatialWidth = 0.35;
+let normalizeEnabled = false;
+let dynamicStage = false;
+let karaokeEnabled = false;
+let karaokeVocals = 1;
+let outputDevice = "";
+let autoplaySimilar = true;
+let dontRepeatSuggestions = false;
+const suggestedIds = new Set<string>();
+let livePlaybackRate = 1;
+let lastSettingsPlaybackSpeed: number | null = null;
 
 let allowCors = true;
 let corsFallbackUsed = false;
@@ -273,6 +292,31 @@ async function nativeResolveUrl(track: DivineTrack): Promise<string> {
   return finalUrl;
 }
 
+function clampPlaybackRate(rate: number): number {
+  if (!Number.isFinite(rate)) return 1;
+  return Math.max(MIN_PLAYBACK_RATE, Math.min(MAX_PLAYBACK_RATE, rate));
+}
+
+function effectivePlaybackRate(): number {
+  return clampPlaybackRate(bitPerfectBypass ? 1 : livePlaybackRate);
+}
+
+function presetForRate(rate: number): SpeedId | null {
+  for (const id of Object.keys(SPEED_RATES) as SpeedId[]) {
+    if (Math.abs(SPEED_RATES[id] - rate) < 0.0001) return id;
+  }
+  return null;
+}
+
+function applyNativeSpeed(): void {
+  if (!nativeMode) return;
+  const rate = effectivePlaybackRate();
+  try {
+    nativeBridge()?.setSpeed(rate);
+  } catch {}
+  if (nativeSnapshot.id || nativeSnapshot.mediaId) nativeSnapshot.speed = rate;
+}
+
 async function startNativeTrack(track: DivineTrack, positionMs = 0): Promise<void> {
   const bridge = nativeBridge();
   if (!bridge) throw new Error("native playback bridge unavailable");
@@ -298,7 +342,7 @@ async function startNativeTrack(track: DivineTrack, positionMs = 0): Promise<voi
   nativeLastPushedRepeat = appState.repeat;
   nativeErrorStreak = 0;
   streamCache.set(resolved.id, { url, at: Date.now() });
-  const speed = SPEED_RATES[appState.speed] ?? 1;
+  const speed = effectivePlaybackRate();
   const volume = clamp01(appState.volume);
   const startPos = Math.max(0, positionMs);
   bridge.setPlaylist(JSON.stringify({
@@ -610,12 +654,13 @@ function updateMediaSession(track: DivineTrack | null) {
 
 function applySpeed() {
   if (!audio) return;
-  const rate = SPEED_RATES[appState.speed] ?? 1;
+  const rate = effectivePlaybackRate();
+  const anyAudio = audio as any;
+  anyAudio.preservesPitch = false;
+  anyAudio.webkitPreservesPitch = false;
+  anyAudio.mozPreservesPitch = false;
   audio.defaultPlaybackRate = rate;
   audio.playbackRate = rate;
-  const anyAudio = audio as any;
-  if ("preservesPitch" in anyAudio) anyAudio.preservesPitch = true;
-  if ("webkitPreservesPitch" in anyAudio) anyAudio.webkitPreservesPitch = true;
 }
 
 function applyVolume() {
@@ -662,13 +707,79 @@ function applyEqToGraph() {
   if (!graphReady) return;
   const gains = effectiveEqGains();
   for (let i = 0; i < filterNodes.length; i += 1) {
-    filterNodes[i].gain.value = gains[i] ?? 0;
+    setAudioParam(filterNodes[i].gain, gains[i] ?? 0);
   }
 }
 
+function setAudioParam(param: AudioParam, value: number, smooth = true): void {
+  try {
+    if (smooth && audioCtx && audioCtx.state === "running" && typeof param.setTargetAtTime === "function") {
+      const now = audioCtx.currentTime;
+      if (typeof param.cancelScheduledValues === "function") param.cancelScheduledValues(now);
+      param.setTargetAtTime(value, now, 0.015);
+      return;
+    }
+  } catch {}
+  try {
+    param.value = value;
+  } catch {}
+}
+
+function normalizeEqGains(gains: number[]): number[] {
+  const next = gains.map((g) => Math.max(-12, Math.min(12, Number(g) || 0)));
+  while (next.length < EQ_FREQUENCIES.length) next.push(0);
+  return next.slice(0, EQ_FREQUENCIES.length);
+}
+
+function storeEqGains(gains: number[]): void {
+  setEqGainList(normalizeEqGains(gains));
+}
+
+function spatialSideScale(): number {
+  if (bitPerfectBypass || !spatialEnabled) return 1;
+  return 1 + clamp01(spatialWidth);
+}
+
+function applySpatialToGraph(smooth = true): void {
+  if (!spatialSidePos || !spatialSideNeg) return;
+  const k = spatialSideScale();
+  setAudioParam(spatialSidePos.gain, k, smooth);
+  setAudioParam(spatialSideNeg.gain, -k, smooth);
+}
+
 function applyBalanceToGraph() {
-  if (!pannerNode || appState.fx8d) return;
-  pannerNode.pan.value = bitPerfectBypass ? 0 : Math.max(-1, Math.min(1, balanceValue));
+  if (!pannerNode) return;
+  if (appState.fx8d && !bitPerfectBypass) return;
+  const pan = bitPerfectBypass ? 0 : Math.max(-1, Math.min(1, balanceValue));
+  setAudioParam(pannerNode.pan, pan);
+}
+
+function applyKaraokeToGraph() {
+  if (!spatialMid) return;
+  const level = bitPerfectBypass ? 1 : karaokeEnabled ? Math.max(0, Math.min(1, karaokeVocals)) : 1;
+  setAudioParam(spatialMid.gain, level);
+}
+
+function applyNormalizationToGraph(smooth = true) {
+  if (!compressorNode) return;
+  const active = !bitPerfectBypass;
+  if (active && normalizeEnabled) {
+    setAudioParam(compressorNode.threshold, -24, smooth);
+    setAudioParam(compressorNode.knee, 30, smooth);
+    setAudioParam(compressorNode.ratio, 12, smooth);
+    setAudioParam(compressorNode.attack, 0.003, smooth);
+    setAudioParam(compressorNode.release, 0.25, smooth);
+  } else if (active && dynamicStage) {
+    setAudioParam(compressorNode.threshold, -20, smooth);
+    setAudioParam(compressorNode.knee, 20, smooth);
+    setAudioParam(compressorNode.ratio, 4, smooth);
+    setAudioParam(compressorNode.attack, 0.01, smooth);
+    setAudioParam(compressorNode.release, 0.3, smooth);
+  } else {
+    setAudioParam(compressorNode.threshold, 0, smooth);
+    setAudioParam(compressorNode.knee, 0, smooth);
+    setAudioParam(compressorNode.ratio, 1, smooth);
+  }
 }
 
 export function configureAudioDsp(options: {
@@ -678,77 +789,186 @@ export function configureAudioDsp(options: {
   tonePadBandwidth?: string;
   balance?: number;
   bitPerfectBypass?: boolean;
+  spatialAudio?: boolean;
+  spatialWidth?: number;
+  normalizeVolume?: boolean;
+  eqMode?: string;
+  karaokeEnabled?: boolean;
+  karaokeVocals?: number;
 }): void {
+  const previousBitPerfect = bitPerfectBypass;
   if (typeof options.eqEnabled === "boolean") eqEnabled = options.eqEnabled;
-  if (typeof options.tonePadX === "number") tonePadX = options.tonePadX;
-  if (typeof options.tonePadY === "number") tonePadY = options.tonePadY;
+  if (typeof options.tonePadX === "number" && Number.isFinite(options.tonePadX)) tonePadX = options.tonePadX;
+  if (typeof options.tonePadY === "number" && Number.isFinite(options.tonePadY)) tonePadY = options.tonePadY;
   if (typeof options.tonePadBandwidth === "string") tonePadBandwidth = options.tonePadBandwidth;
-  if (typeof options.balance === "number") balanceValue = options.balance;
+  if (typeof options.balance === "number" && Number.isFinite(options.balance)) balanceValue = options.balance;
   if (typeof options.bitPerfectBypass === "boolean") bitPerfectBypass = options.bitPerfectBypass;
+  if (typeof options.spatialAudio === "boolean") spatialEnabled = options.spatialAudio;
+  if (typeof options.spatialWidth === "number" && Number.isFinite(options.spatialWidth)) {
+    spatialWidth = clamp01(options.spatialWidth);
+  }
+  if (typeof options.normalizeVolume === "boolean") normalizeEnabled = options.normalizeVolume;
+  if (typeof options.eqMode === "string") dynamicStage = options.eqMode === "dynamic";
+  if (typeof options.karaokeEnabled === "boolean") karaokeEnabled = options.karaokeEnabled;
+  if (typeof options.karaokeVocals === "number" && Number.isFinite(options.karaokeVocals)) {
+    karaokeVocals = clamp01(options.karaokeVocals);
+  }
+  if (audio && allowCors && dspGraphRequired() && !graphReady) ensureGraph();
+  if (graphReady && dspGraphRequired()) resumeAudioContext();
+  applySpeed();
+  if (nativeMode && previousBitPerfect !== bitPerfectBypass) applyNativeSpeed();
   applyEqToGraph();
+  applySpatialToGraph();
+  applyKaraokeToGraph();
+  applyNormalizationToGraph();
+  apply8DToGraph();
   applyBalanceToGraph();
-  if (audio && allowCors && dspGraphRequired()) ensureGraph();
   applyVolume();
+}
+
+function stop8DLfo(): void {
+  const osc = lfoOsc;
+  const gain = lfoGain;
+  lfoOsc = null;
+  lfoGain = null;
+  if (osc) {
+    try {
+      osc.stop();
+    } catch {}
+    try {
+      osc.disconnect();
+    } catch {}
+  }
+  if (gain) {
+    try {
+      gain.disconnect();
+    } catch {}
+  }
+}
+
+function start8DLfo(): void {
+  if (!audioCtx || !pannerNode || lfoOsc) return;
+  let osc: OscillatorNode | null = null;
+  let gain: GainNode | null = null;
+  try {
+    osc = audioCtx.createOscillator();
+    osc.type = "sine";
+    osc.frequency.value = 0.11;
+    gain = audioCtx.createGain();
+    gain.gain.value = 0.85;
+    osc.connect(gain);
+    gain.connect(pannerNode.pan);
+    osc.start();
+    lfoOsc = osc;
+    lfoGain = gain;
+  } catch {
+    try {
+      osc?.disconnect();
+    } catch {}
+    try {
+      gain?.disconnect();
+    } catch {}
+    lfoOsc = null;
+    lfoGain = null;
+  }
 }
 
 function apply8DToGraph() {
   if (!audioCtx || !pannerNode) return;
-  if (appState.fx8d) {
-    if (!lfoOsc) {
-      try {
-        lfoOsc = audioCtx.createOscillator();
-        lfoOsc.type = "sine";
-        lfoOsc.frequency.value = 0.11;
-        lfoGain = audioCtx.createGain();
-        lfoGain.gain.value = 0.85;
-        lfoOsc.connect(lfoGain);
-        lfoGain.connect(pannerNode.pan);
-        lfoOsc.start();
-      } catch {
-        lfoOsc = null;
-        lfoGain = null;
-      }
-    }
+  const active = appState.fx8d && !bitPerfectBypass;
+  if (active) {
+    setAudioParam(pannerNode.pan, 0);
+    start8DLfo();
   } else {
-    if (lfoOsc) {
-      try {
-        lfoOsc.stop();
-      } catch {}
-      try {
-        lfoOsc.disconnect();
-      } catch {}
-      lfoOsc = null;
-    }
-    if (lfoGain) {
-      try {
-        lfoGain.disconnect();
-      } catch {}
-      lfoGain = null;
-    }
-    pannerNode.pan.value = bitPerfectBypass ? 0 : Math.max(-1, Math.min(1, balanceValue));
+    stop8DLfo();
+    applyBalanceToGraph();
   }
 }
 
 export function applyAudioSettings(settings: {
   eq_enabled?: boolean;
+  eq_mode?: string;
   tone_pad_x?: number;
   tone_pad_y?: number;
   tone_pad_bandwidth?: string;
   balance?: number;
-  bit_perfect_mode?: string;
+  bit_perfect_mode?: string | boolean;
   eq_gains?: number[];
+  spatial_audio?: boolean;
+  spatial_width?: number;
+  playback_speed?: number;
+  normalize_volume?: boolean;
+  karaoke_enabled?: boolean;
+  karaoke_vocals?: number;
+  output_device?: string;
+  autoplay_similar?: boolean;
+  dont_repeat_suggestions?: boolean;
+  dolby_atmos?: boolean;
+  loudness_off_on_speaker?: boolean;
 }): void {
-  if (Array.isArray(settings.eq_gains)) {
-    setEqGains(settings.eq_gains);
+  if (typeof settings.autoplay_similar === "boolean") autoplaySimilar = settings.autoplay_similar;
+  if (typeof settings.dont_repeat_suggestions === "boolean") {
+    dontRepeatSuggestions = settings.dont_repeat_suggestions;
   }
-  configureAudioDsp({
-    eqEnabled: settings.eq_enabled ?? true,
-    tonePadX: settings.tone_pad_x ?? 0,
-    tonePadY: settings.tone_pad_y ?? 0,
-    tonePadBandwidth: settings.tone_pad_bandwidth ?? "broad",
-    balance: settings.balance ?? 0,
-    bitPerfectBypass: !!settings.bit_perfect_mode && settings.bit_perfect_mode !== "off",
-  });
+  // dolby_atmos and loudness_off_on_speaker are schema-compatible no-ops on
+  // the browser output path; neither forces a Web Audio graph.
+  if (typeof settings.output_device === "string" && settings.output_device !== outputDevice) {
+    void setOutputDevice(settings.output_device);
+  }
+  if (Array.isArray(settings.eq_gains)) {
+    storeEqGains(settings.eq_gains);
+  }
+  let playbackSpeedChanged = false;
+  if (typeof settings.playback_speed === "number" && Number.isFinite(settings.playback_speed)) {
+    const nextRate = clampPlaybackRate(settings.playback_speed);
+    if (lastSettingsPlaybackSpeed === null || Math.abs(nextRate - lastSettingsPlaybackSpeed) > 0.0001) {
+      lastSettingsPlaybackSpeed = nextRate;
+      livePlaybackRate = nextRate;
+      const preset = presetForRate(nextRate);
+      if (preset) setSpeedMode(preset);
+      playbackSpeedChanged = true;
+    } else {
+      lastSettingsPlaybackSpeed = nextRate;
+    }
+  }
+  const dspOptions: Parameters<typeof configureAudioDsp>[0] = {};
+  if (typeof settings.eq_enabled === "boolean") dspOptions.eqEnabled = settings.eq_enabled;
+  if (typeof settings.tone_pad_x === "number" && Number.isFinite(settings.tone_pad_x)) dspOptions.tonePadX = settings.tone_pad_x;
+  if (typeof settings.tone_pad_y === "number" && Number.isFinite(settings.tone_pad_y)) dspOptions.tonePadY = settings.tone_pad_y;
+  if (typeof settings.tone_pad_bandwidth === "string") dspOptions.tonePadBandwidth = settings.tone_pad_bandwidth;
+  if (typeof settings.balance === "number" && Number.isFinite(settings.balance)) dspOptions.balance = settings.balance;
+  if (typeof settings.bit_perfect_mode === "string") {
+    dspOptions.bitPerfectBypass = !!settings.bit_perfect_mode && settings.bit_perfect_mode !== "off";
+  } else if (typeof settings.bit_perfect_mode === "boolean") {
+    dspOptions.bitPerfectBypass = settings.bit_perfect_mode;
+  }
+  if (typeof settings.spatial_audio === "boolean") dspOptions.spatialAudio = settings.spatial_audio;
+  if (typeof settings.spatial_width === "number" && Number.isFinite(settings.spatial_width)) {
+    dspOptions.spatialWidth = settings.spatial_width;
+  }
+  if (typeof settings.normalize_volume === "boolean") dspOptions.normalizeVolume = settings.normalize_volume;
+  if (typeof settings.eq_mode === "string") dspOptions.eqMode = settings.eq_mode;
+  if (typeof settings.karaoke_enabled === "boolean") dspOptions.karaokeEnabled = settings.karaoke_enabled;
+  if (typeof settings.karaoke_vocals === "number" && Number.isFinite(settings.karaoke_vocals)) {
+    dspOptions.karaokeVocals = settings.karaoke_vocals;
+  }
+  configureAudioDsp(dspOptions);
+  if (nativeMode && playbackSpeedChanged) applyNativeSpeed();
+}
+
+export async function setOutputDevice(deviceId: string): Promise<boolean> {
+  outputDevice = typeof deviceId === "string" ? deviceId : "";
+  if (!audio) return false;
+  const el = audio as any;
+  if (typeof el.setSinkId !== "function") return false;
+  try {
+    await el.setSinkId(outputDevice);
+    log("info", "Player", "output device set", outputDevice || "default");
+    return true;
+  } catch (err) {
+    log("warn", "Player", "output device selection failed", outputDevice || "default", errorDetail(err));
+    return false;
+  }
 }
 
 export async function fadeOutAndPause(durationMs: number): Promise<void> {
@@ -780,14 +1000,106 @@ export async function fadeOutAndPause(durationMs: number): Promise<void> {
   applyVolume();
 }
 
+function resumeAudioContext(): void {
+  if (!audioCtx) return;
+  const state = audioCtx.state as string;
+  if (state === "suspended" || state === "interrupted") {
+    try {
+      const pending = audioCtx.resume();
+      if (pending && typeof pending.catch === "function") pending.catch(() => {});
+    } catch {}
+  }
+}
+
+function configureMonoNode(node: GainNode): void {
+  node.channelCount = 1;
+  node.channelCountMode = "explicit";
+  node.channelInterpretation = "discrete";
+}
+
+function buildSpatialStage(ctx: AudioContext, input: AudioNode): AudioNode {
+  if (typeof ctx.createChannelSplitter !== "function" || typeof ctx.createChannelMerger !== "function") {
+    return input;
+  }
+  const pre = ctx.createGain();
+  pre.channelCount = 2;
+  pre.channelCountMode = "explicit";
+  pre.channelInterpretation = "speakers";
+  input.connect(pre);
+
+  const splitter = ctx.createChannelSplitter(2);
+  pre.connect(splitter);
+
+  const toMidL = ctx.createGain();
+  toMidL.gain.value = 0.5;
+  configureMonoNode(toMidL);
+  const toMidR = ctx.createGain();
+  toMidR.gain.value = 0.5;
+  configureMonoNode(toMidR);
+  splitter.connect(toMidL, 0);
+  splitter.connect(toMidR, 1);
+  const mid = ctx.createGain();
+  mid.gain.value = 1;
+  configureMonoNode(mid);
+  toMidL.connect(mid);
+  toMidR.connect(mid);
+
+  const toSideL = ctx.createGain();
+  toSideL.gain.value = 0.5;
+  configureMonoNode(toSideL);
+  const toSideR = ctx.createGain();
+  toSideR.gain.value = -0.5;
+  configureMonoNode(toSideR);
+  splitter.connect(toSideL, 0);
+  splitter.connect(toSideR, 1);
+  const side = ctx.createGain();
+  side.gain.value = 1;
+  configureMonoNode(side);
+  toSideL.connect(side);
+  toSideR.connect(side);
+
+  const sidePos = ctx.createGain();
+  sidePos.gain.value = 1;
+  configureMonoNode(sidePos);
+  const sideNeg = ctx.createGain();
+  sideNeg.gain.value = -1;
+  configureMonoNode(sideNeg);
+  side.connect(sidePos);
+  side.connect(sideNeg);
+
+  const outL = ctx.createGain();
+  outL.gain.value = 1;
+  configureMonoNode(outL);
+  const outR = ctx.createGain();
+  outR.gain.value = 1;
+  configureMonoNode(outR);
+  mid.connect(outL);
+  sidePos.connect(outL);
+  mid.connect(outR);
+  sideNeg.connect(outR);
+
+  const merger = ctx.createChannelMerger(2);
+  outL.connect(merger, 0, 0);
+  outR.connect(merger, 0, 1);
+  spatialSidePos = sidePos;
+  spatialSideNeg = sideNeg;
+  spatialMid = mid;
+  return merger;
+}
+
 function dspGraphRequired(): boolean {
   if (bitPerfectBypass) return false;
   if (appState.fx8d) return true;
+  if (spatialEnabled && spatialWidth > 0.0001) return true;
   if (Math.abs(balanceValue) > 0.0001) return true;
+  if (normalizeEnabled) return true;
+  if (dynamicStage) return true;
+  if (karaokeEnabled && karaokeVocals < 0.999) return true;
   return effectiveEqGains().some((g) => Math.abs(g) > 0.0001);
 }
 
 function ensureGraph(): boolean {
+  resumeAudioContext();
   if (graphReady) return true;
   if (!dspGraphRequired()) return false;
   if (graphFailed || !allowCors || !audio) return false;
@@ -795,13 +1107,9 @@ function ensureGraph(): boolean {
   if (!Ctx) return false;
   try {
     if (!audioCtx) audioCtx = new Ctx() as AudioContext;
-    if (audioCtx.state === "suspended") {
-      audioCtx.resume().catch(() => {});
-    }
-    if (audioCtx.state !== "running") return false;
-    if (!sourceNode) {
-      sourceNode = audioCtx.createMediaElementSource(audio);
-    }
+    if (!sourceNode) sourceNode = audioCtx.createMediaElementSource(audio);
+    const src = sourceNode;
+    if (!src) return false;
     if (filterNodes.length === 0) {
       filterNodes = EQ_FREQUENCIES.map((freq, i) => {
         const filter = audioCtx!.createBiquadFilter();
@@ -811,28 +1119,37 @@ function ensureGraph(): boolean {
         filter.gain.value = appState.eqGains[i] ?? 0;
         return filter;
       });
-      let node: AudioNode = sourceNode;
+      let node: AudioNode = src;
       for (const filter of filterNodes) {
         node.connect(filter);
         node = filter;
       }
+      node = buildSpatialStage(audioCtx, node);
       if (typeof audioCtx.createStereoPanner === "function") {
         pannerNode = audioCtx.createStereoPanner();
         node.connect(pannerNode);
         node = pannerNode;
       }
+      if (typeof audioCtx.createDynamicsCompressor === "function") {
+        compressorNode = audioCtx.createDynamicsCompressor();
+        node.connect(compressorNode);
+        node = compressorNode;
+      }
       gainNode = audioCtx.createGain();
       gainNode.gain.value = clamp01(appState.volume);
       node.connect(gainNode);
-      node = gainNode;
-      node.connect(audioCtx.destination);
+      gainNode.connect(audioCtx.destination);
     }
     graphReady = true;
     audio.volume = 1;
     applyEqToGraph();
-    applyBalanceToGraph();
+    applySpatialToGraph(false);
+    applyKaraokeToGraph();
+    applyNormalizationToGraph(false);
     apply8DToGraph();
+    applyBalanceToGraph();
     applyVolume();
+    resumeAudioContext();
     return true;
   } catch {
     graphFailed = true;
@@ -903,6 +1220,7 @@ function onPlaying() {
   if (!audio || switchingTrack || audio.paused) return;
   hasPlayed = true;
   if (allowCors) ensureGraph();
+  resumeAudioContext();
   applySpeed();
   setPlaying(true);
   updateMediaSession(appState.currentTrack);
@@ -919,6 +1237,12 @@ async function onEnded() {
   }
   let next = nextQueueIndex(1);
   if (next === null && appState.queueSource?.hasMore) {
+    await loadMoreQueue();
+    next = nextQueueIndex(1);
+  }
+  if (next === null && autoplaySimilar && appState.currentTrack) {
+    const seed = appState.currentTrack;
+    setQueueSource(createRadioSource(seed));
     await loadMoreQueue();
     next = nextQueueIndex(1);
   }
@@ -1001,8 +1325,10 @@ export function initPlayer(): void {
   audio.preload = "auto";
   audio.setAttribute("playsinline", "");
   attachAudioEvents(audio);
+  if (outputDevice) void setOutputDevice(outputDevice);
   applySpeed();
   applyVolume();
+  if (allowCors && dspGraphRequired()) ensureGraph();
   log("info", "Player", "audio element initialized");
   getPlaybackState()
     .then((info) => {
@@ -1072,8 +1398,12 @@ export async function loadMoreQueue(): Promise<number> {
           continuation = null;
           break;
         }
-        const incoming = page.tracks ?? [];
-        loaded += incoming.length;
+        const incomingAll = page.tracks ?? [];
+        const incoming = dontRepeatSuggestions
+          ? incomingAll.filter((t) => !suggestedIds.has(t.id))
+          : incomingAll;
+        for (const t of incomingAll) suggestedIds.add(t.id);
+        loaded += incomingAll.length;
         const queueIds = new Set(appState.queue.map((t) => t.id));
         const additions = incoming.filter((t) => !queueIds.has(t.id));
         if (additions.length > 0) {
@@ -1187,6 +1517,8 @@ export async function playNow(
     return;
   }
 
+  const el = audio;
+  if (!el) return;
   const token = ++loadToken;
   teardownCurrent();
   setCurrentTrack(track);
@@ -1210,22 +1542,24 @@ export async function playNow(
     prefetchQueueTracks();
 
     if (allowCors) {
-      audio.setAttribute("crossorigin", "anonymous");
+      el.setAttribute("crossorigin", "anonymous");
     } else {
-      audio.removeAttribute("crossorigin");
+      el.removeAttribute("crossorigin");
     }
     log("info", "Player", "stream resolved", `url=${safeUrl(url)} mode=${allowCors ? "cors-anonymous" : "no-cors"} id=${resolved.id}`);
-    audio.src = url;
-    audio.load();
+    el.src = url;
+    el.load();
     applySpeed();
     applyVolume();
     switchingTrack = false;
-    if (audioCtx && audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
-    await audio.play();
-    if (token !== loadToken) return;
-    log("debug", "Player", "audio.play() resolved", describeAudioElement(audio));
-    if (!audio.paused) setPlaying(true);
     if (allowCors) ensureGraph();
+    resumeAudioContext();
+    await el.play();
+    if (token !== loadToken) return;
+    log("debug", "Player", "audio.play() resolved", describeAudioElement(el));
+    if (!el.paused) setPlaying(true);
+    if (allowCors) ensureGraph();
+    resumeAudioContext();
     updateMediaSession(resolved);
   } catch (e) {
     if (token !== loadToken) return;
@@ -1258,10 +1592,12 @@ export async function togglePlayback(): Promise<void> {
       return;
     }
     try {
-      if (audioCtx && audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+      if (allowCors) ensureGraph();
+      resumeAudioContext();
       await audio.play();
       if (!audio.paused) setPlaying(true);
       if (allowCors) ensureGraph();
+      resumeAudioContext();
       apiResumeTrack().catch(() => {});
     } catch (e) {
       log("error", "Player", `resume failed; reloading stream: ${errorMessage(e)}`, [errorDetail(e), describeAudioElement(audio)].join("\n"));
@@ -1329,11 +1665,13 @@ export function resumePlayback(): void {
     togglePlayback().catch(() => {});
     return;
   }
-  if (audioCtx && audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+  if (allowCors) ensureGraph();
+  resumeAudioContext();
   audio.play().then(() => {
     if (!audio || audio.paused) return;
     setPlaying(true);
     if (allowCors) ensureGraph();
+    resumeAudioContext();
     apiResumeTrack().catch(() => {});
   }).catch((e) => {
     logError("Player", "resume playback failed", e);
@@ -1381,7 +1719,7 @@ export function currentPlaybackMs(): number {
       let pos = Math.max(0, nativeSnapshot.positionMs ?? 0);
       if (nativeEffectivePlaying(nativeSnapshot)) {
         const elapsed = Math.max(0, nowMs() - nativeSnapshotAt);
-        const rate = SPEED_RATES[appState.speed] ?? 1;
+        const rate = effectivePlaybackRate();
         pos += elapsed * rate;
       }
       const dur = (nativeSnapshot.durationMs ?? 0) > 0
@@ -1448,10 +1786,9 @@ export function setVolumeLevel(v: number): void {
 
 export function setSpeed(id: SpeedId): void {
   setSpeedMode(id);
+  livePlaybackRate = clampPlaybackRate(SPEED_RATES[id] ?? 1);
   if (nativeMode) {
-    try {
-      nativeBridge()?.setSpeed(SPEED_RATES[id] ?? 1);
-    } catch {}
+    applyNativeSpeed();
     return;
   }
   applySpeed();
@@ -1459,24 +1796,29 @@ export function setSpeed(id: SpeedId): void {
 
 export function set8D(on: boolean): void {
   set8DMode(on);
+  if (nativeMode) return;
   if (on) {
-    const ready = ensureGraph();
-    if (!ready) {
-      const resume = audioCtx?.resume();
-      resume?.then(() => {
-        ensureGraph();
-        apply8DToGraph();
-      }).catch(() => {});
-    }
+    ensureGraph();
+    resumeAudioContext();
   }
   apply8DToGraph();
+  applyBalanceToGraph();
+}
+
+export function setSpatialAudio(enabled: boolean, width?: number): void {
+  spatialEnabled = !!enabled;
+  if (typeof width === "number" && Number.isFinite(width)) spatialWidth = clamp01(width);
+  if (spatialEnabled) {
+    ensureGraph();
+    resumeAudioContext();
+  }
+  applySpatialToGraph();
 }
 
 export function setEqGains(gains: number[]): void {
-  const next = gains.map((g) => Math.max(-12, Math.min(12, Number(g) || 0)));
-  while (next.length < EQ_FREQUENCIES.length) next.push(0);
-  setEqGainList(next.slice(0, EQ_FREQUENCIES.length));
+  storeEqGains(gains);
   if (audio && allowCors && dspGraphRequired()) ensureGraph();
+  resumeAudioContext();
   applyEqToGraph();
 }
 

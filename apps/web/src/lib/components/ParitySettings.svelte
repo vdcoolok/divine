@@ -34,13 +34,15 @@
   let note = $state("");
   let error = $state("");
 
-  async function save(key: string, value: unknown) {
+  async function save(key: string, value: unknown): Promise<boolean> {
     error = "";
     try {
       await saveSetting(key, value);
       note = "";
+      return true;
     } catch (e: any) {
       error = typeof e === "string" ? e : e?.message ?? "Could not save setting.";
+      return false;
     }
   }
 
@@ -144,22 +146,27 @@
   ];
   const eqPresetOptions = EQ_PRESETS.map(({ value, label }) => ({ value, label }));
 
+  let eqWrite: Promise<void> = Promise.resolve();
+
   function applyPreset(name: string) {
     const preset = EQ_PRESETS.find((p) => p.value === name);
     if (!preset) return;
-    note = `EQ preset: ${preset.label}`;
-    if (preset.value === "custom") {
-      void save("eq_preset", "custom");
-      return;
-    }
-    void save("eq_preset", preset.value).then(() => save("eq_gains", preset.gains.slice()));
+    eqWrite = eqWrite.then(async () => {
+      if (!(await save("eq_preset", preset.value))) return;
+      if (preset.value !== "custom" && !(await save("eq_gains", preset.gains.slice()))) return;
+      note = `EQ preset: ${preset.label}`;
+    });
   }
 
   function setEqBand(index: number, value: number) {
-    const next = ((s?.eq_gains as number[] | undefined) ?? EQ_BANDS.map(() => 0)).slice();
-    while (next.length < EQ_BANDS.length) next.push(0);
-    next[index] = clampedNumber(value, -12, 12);
-    void save("eq_preset", "custom").then(() => save("eq_gains", next));
+    const gain = clampedNumber(value, -12, 12);
+    eqWrite = eqWrite.then(async () => {
+      const next = ((settingsStore.value?.eq_gains as number[] | undefined) ?? EQ_BANDS.map(() => 0)).slice();
+      while (next.length < EQ_BANDS.length) next.push(0);
+      next[index] = gain;
+      if (!(await save("eq_preset", "custom"))) return;
+      await save("eq_gains", next);
+    });
   }
 
   // --- Lyrics providers ---
@@ -181,27 +188,50 @@
   const orderedProviders = $derived.by(() => {
     const order = (s?.lyrics_source_order as string[] | undefined) ?? [];
     const catalogIds = providerCatalog.map((p) => p.id);
+    const catalog = new Set(catalogIds);
     const out: string[] = [];
-    for (const id of order) if (!out.includes(id)) out.push(id);
-    for (const id of catalogIds) if (!out.includes(id)) out.push(id);
+    const push = (id: string) => {
+      if (!out.includes(id)) out.push(id);
+    };
+    if (catalog.size === 0) {
+      for (const id of order) push(id);
+      return out;
+    }
+    for (const id of order) if (catalog.has(id)) push(id);
+    for (const id of catalogIds) push(id);
     return out;
   });
 
+  const enabledProviders = $derived.by(() => {
+    const known = new Set(orderedProviders);
+    const raw = (s?.lyrics_sources as string[] | undefined) ?? null;
+    if (raw === null) return new Set(orderedProviders);
+    const saved = raw.filter((id) => known.has(id));
+    if (saved.length === 0 && raw.length > 0) return new Set(orderedProviders);
+    return new Set(saved);
+  });
+
+  let providerWrite: Promise<void> = Promise.resolve();
+
   function toggleLyricsSource(id: string) {
-    const enabled = new Set((s?.lyrics_sources as string[] | undefined) ?? []);
-    if (enabled.has(id)) enabled.delete(id);
-    else enabled.add(id);
-    const next = orderedProviders.filter((p) => enabled.has(p));
-    void save("lyrics_sources", next);
+    providerWrite = providerWrite.then(async () => {
+      const enabled = new Set(enabledProviders);
+      if (enabled.has(id)) enabled.delete(id);
+      else enabled.add(id);
+      const next = orderedProviders.filter((p) => enabled.has(p));
+      await save("lyrics_sources", next);
+    });
   }
 
   function moveProvider(id: string, delta: -1 | 1) {
-    const order = orderedProviders.slice();
-    const index = order.indexOf(id);
-    const target = index + delta;
-    if (index < 0 || target < 0 || target >= order.length) return;
-    [order[index], order[target]] = [order[target], order[index]];
-    void save("lyrics_source_order", order);
+    providerWrite = providerWrite.then(async () => {
+      const order = orderedProviders.slice();
+      const index = order.indexOf(id);
+      const target = index + delta;
+      if (index < 0 || target < 0 || target >= order.length) return;
+      [order[index], order[target]] = [order[target], order[index]];
+      await save("lyrics_source_order", order);
+    });
   }
 
   // --- Sources / proxy ---
@@ -611,7 +641,6 @@
         {@render selectRow("output_pcm_mode", "Output PCM format", "32-bit float or packed 16-bit PCM.", pcmModes)}
         {@render selectRow("sample_rate_policy", "Sample rate policy", "Follow the source rate or resample to the device rate.", ratePolicies)}
         {@render toggle("prefer_usb_dac", "Prefer USB DAC", "Choose a USB DAC over the system default output when present.")}
-        {@render toggle("dsd_enabled", "DSD playback", "Enable DSF/DFF decoding with PCM decimation for output.")}
         {@render toggle("convert_for_limited_dac", "Convert for limited DAC", "Convert unsupported rates instead of refusing playback.")}
         {@render toggle("usb_allow_fixed_volume", "USB fixed volume", "Allow bit-exact output on DACs with fixed hardware volume.")}
         {@render sliderRow("dac_volume", "DAC volume", "Hardware output level", 0, 100, 1, (v) => `${Math.round(v)}%`)}
@@ -717,18 +746,9 @@
     <section class="settings-group">
       <h3 class="group-title">Playback Processing</h3>
       <div class="group">
-        {@render sliderRow("playback_speed", "Playback speed", "Preserves pitch while changing tempo", 0.25, 4, 0.05, (v) => `${v.toFixed(2)}×`)}
+        {@render sliderRow("playback_speed", "Playback speed", "Tape-style rate: tempo and pitch change together (0.85× slowed, 1.15× sped up)", 0.25, 4, 0.05, (v) => `${v.toFixed(2)}×`)}
         {@render toggle("spatial_audio", "Spatial audio", "Widen the stereo field.")}
         {@render sliderRow("spatial_width", "Spatial width", "Stereo widening amount", 0, 1, 0.05, (v) => `${Math.round(v * 100)}%`)}
-        {@render toggle("automix_enabled", "Automix", "Blend transitions between queued tracks.")}
-        {@render selectRow("automix_performance", "Automix performance", "CPU budget for transition rendering.", [
-          { value: "efficient", label: "Efficient" },
-          { value: "balanced", label: "Balanced" },
-          { value: "performance", label: "Performance" },
-        ])}
-        {@render toggle("loop_mix_transitions", "Loop transitions", "Loop the outgoing track during a mix.")}
-        {@render toggle("mix_popup", "Mix popup", "Show a transition preview while mixing.")}
-        {@render toggle("skip_silence", "Skip silence", "Skip silent gaps at the start and end of tracks.")}
         {@render toggle("sleep_timer_fade", "Sleep timer fade", "Fade out before the sleep timer pauses playback.")}
         {@render sliderRow("sleep_timer_fade_seconds", "Fade duration", "Sleep timer fade length", 0.5, 30, 0.5, (v) => `${v.toFixed(1)}s`)}
         {@render toggle("auto_play_on_bluetooth", "Auto-play on Bluetooth", "Resume playback when a Bluetooth output connects.")}
@@ -737,8 +757,6 @@
         {@render toggle("haptic_feedback", "Haptic feedback", "Vibrate on playback controls where supported.")}
         {@render toggle("stats_for_nerds", "Stats for nerds", "Show codec, bitrate, and buffer details.")}
         {@render toggle("show_total_duration", "Show total duration", "Display queue and playlist total durations.")}
-        {@render toggle("best_part_button", "Best part button", "Jump to the most energetic section of a track.")}
-        {@render toggle("version_alignment", "Version alignment", "Align alternate versions of the same track.")}
         {@render toggle("autoplay_similar", "Autoplay similar", "Continue with similar tracks when the queue ends.")}
         {@render toggle("dont_repeat_suggestions", "Don't repeat suggestions", "Skip tracks already suggested this session.")}
       </div>
@@ -747,13 +765,8 @@
     <section class="settings-group">
       <h3 class="group-title">Karaoke</h3>
       <div class="group">
-        {@render toggle("karaoke_feature", "Karaoke controls", "Enable the karaoke feature surface.")}
-        {@render toggle("karaoke_enabled", "Karaoke processing", "Apply vocal and stem levels during playback.")}
-        {@render sliderRow("karaoke_vocals", "Vocals", "Vocal stem level", 0, 1, 0.05, (v) => `${Math.round(v * 100)}%`)}
-        {@render sliderRow("karaoke_drums", "Drums", "Drum stem level", 0, 1, 0.05, (v) => `${Math.round(v * 100)}%`)}
-        {@render sliderRow("karaoke_bass", "Bass", "Bass stem level", 0, 1, 0.05, (v) => `${Math.round(v * 100)}%`)}
-        {@render sliderRow("karaoke_other", "Other", "Other stems level", 0, 1, 0.05, (v) => `${Math.round(v * 100)}%`)}
-        {@render toggle("loudness_off_on_speaker", "Loudness off on speaker", "Disable loudness normalization on external speakers.")}
+        {@render toggle("karaoke_enabled", "Center vocal reduction", "Attenuate center-panned vocals on stereo tracks.")}
+        {@render sliderRow("karaoke_vocals", "Center channel level", "0% removes center-panned vocals; 100% leaves the mix unchanged.", 0, 1, 0.05, (v) => `${Math.round(v * 100)}%`)}
       </div>
     </section>
   {/if}
@@ -766,7 +779,6 @@
         {@render toggle("lyrics_word_by_word", "Word-by-word lyrics", "Highlight each timed word.")}
         {@render toggle("prioritize_syllable_sync", "Prioritize syllable sync", "Prefer syllable or word-timed providers over line-timed sources.")}
         {@render toggle("lyrics_blur", "Lyrics blur", "Blur upcoming lyric lines.")}
-        {@render toggle("hide_lyrics_preview", "Hide lyrics preview", "Hide lyric snippets in lists and home cards.")}
         {@render toggle("lyrics_share_logo", "Lyrics share logo", "Include the Divine mark on shared lyric cards.")}
         {@render toggle("background_vocals", "Background vocals", "Show background vocal lines alongside lead lines.")}
         {@render toggle("embedded_lyrics", "Embedded lyrics", "Prefer lyrics embedded in local track tags.")}
@@ -789,7 +801,7 @@
           <div class="row"><div class="body"><span class="hint danger-text">{providersError}</span></div></div>
         {/if}
         {#each orderedProviders as id, i (id)}
-          {@const enabled = ((s?.lyrics_sources as string[] | undefined) ?? []).includes(id)}
+          {@const enabled = enabledProviders.has(id)}
           {@const info = providerCatalog.find((p) => p.id === id)}
           <div class="row">
             <div class="body">
@@ -826,7 +838,6 @@
         {@render selectRow("stream_quality_wifi", "Wi-Fi quality", "Preferred stream quality on Wi-Fi.", qualityOptions)}
         {@render selectRow("stream_quality_cellular", "Cellular quality", "Preferred stream quality on cellular.", qualityOptions)}
         {@render toggle("youtube_premium_audio", "YouTube Premium audio", "Request higher-bitrate streams when available.")}
-        {@render toggle("dolby_atmos", "Dolby Atmos", "Request spatial audio streams where available.")}
         {@render toggle("direct_source_stream", "Direct source streaming", "Stream from the source CDN without proxying.")}
         {@render toggle("prefer_music_only", "Prefer music only", "Filter non-music results from search and radio.")}
         {@render toggle("jiosaavn_enabled", "JioSaavn", "Enable JioSaavn as a search and playback source.")}
@@ -1135,157 +1146,189 @@
     flex-direction: column;
     gap: 22px;
     min-width: 0;
+    width: 100%;
   }
   .banner {
-    padding: 11px 14px;
-    border-radius: 14px;
+    padding: 11px 15px;
+    border-radius: 16px;
+    border: 1px solid rgba(255, 255, 255, 0.06);
     background: var(--surface, #1a1a1a);
-    box-shadow: var(--shadow-up);
+    box-shadow: var(--raise-shadow, var(--shadow-up));
     color: var(--text, #f2f2ee);
     font-size: 13.5px;
-    line-height: 1.35;
+    line-height: 1.4;
   }
   .banner.error {
     color: var(--accent-red, #ff453a);
-    border: 1px solid rgba(255, 69, 58, 0.18);
+    border-color: rgba(255, 69, 58, 0.22);
     background: rgba(255, 69, 58, 0.08);
     box-shadow: none;
   }
   .settings-group {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 9px;
     min-width: 0;
-    break-inside: avoid;
   }
   .group-title {
-    margin: 2px 4px 0;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin: 2px 8px 0;
     font-size: 11px;
     font-weight: 800;
     letter-spacing: 1.5px;
     text-transform: uppercase;
     color: var(--text-2, #8c8c87);
   }
+  .group-title::before {
+    content: "";
+    width: 5px;
+    height: 5px;
+    flex: 0 0 5px;
+    border-radius: 50%;
+    background: var(--accent-red, #ff453a);
+    box-shadow: 0 0 8px rgba(255, 69, 58, 0.55);
+  }
   .group {
-    padding: 2px 0;
-    border-radius: 18px;
-    background: var(--surface, #1a1a1a);
-    box-shadow: var(--shadow-up);
-    border: 1px solid rgba(255, 255, 255, 0.04);
-    overflow: hidden;
+    padding: 5px;
+    border-radius: 22px;
+    background:
+      linear-gradient(180deg, rgba(255, 255, 255, 0.03), rgba(255, 255, 255, 0) 46%),
+      var(--surface, #1a1a1a);
+    border: 1px solid rgba(255, 255, 255, 0.055);
+    box-shadow: var(--card-shadow, var(--shadow-up));
+    min-width: 0;
   }
   .row {
     position: relative;
     display: flex;
     align-items: center;
-    gap: 12px;
-    min-height: 64px;
+    gap: 12px 14px;
+    min-height: 62px;
     padding: 12px 14px;
     flex-wrap: wrap;
+    min-width: 0;
+    border-radius: 15px;
+    transition: background-color 160ms ease;
   }
-  .row + .row::before {
-    content: "";
-    position: absolute;
-    top: 0;
-    left: 14px;
-    right: 14px;
-    height: 1px;
-    background: rgba(255, 255, 255, 0.06);
+  .row + .row {
+    box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.055);
   }
   .slider-row {
     flex-direction: column;
     align-items: stretch;
-    gap: 8px;
-    padding-bottom: 16px;
+    gap: 2px;
+    padding-bottom: 15px;
   }
   .body {
     flex: 1;
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 3px;
+  }
+  .row > .body {
+    flex: 1 1 150px;
+  }
+  .slider-row > .body {
+    flex: 0 0 auto;
   }
   .body.row {
     flex-direction: row;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    gap: 8px 10px;
+    flex-wrap: wrap;
   }
   .body.row > div {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 3px;
     min-width: 0;
   }
   .label {
-    font-size: 17px;
-    font-weight: 700;
-    line-height: 1.15;
-    letter-spacing: -0.01em;
+    font-size: 15.5px;
+    font-weight: 780;
+    line-height: 1.22;
+    letter-spacing: -0.012em;
+    overflow-wrap: break-word;
   }
   .hint {
     font-size: 12.5px;
-    line-height: 1.3;
+    line-height: 1.4;
     color: var(--text-2, #8c8c87);
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
   }
   .danger-text {
     color: var(--accent-red, #ff453a);
   }
   .chip {
     flex-shrink: 0;
-    padding: 5px 10px;
-    border-radius: 10px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 28px;
+    padding: 3px 11px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.045);
     background: var(--recessed, #030303);
     box-shadow: var(--shadow-dn);
-    font-size: 13.5px;
-    font-weight: 700;
+    color: var(--text, #f2f2ee);
+    font-size: 12.5px;
+    font-weight: 800;
+    line-height: 1;
+    white-space: nowrap;
     font-variant-numeric: tabular-nums;
   }
   .row-actions {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
     flex-shrink: 0;
     flex-wrap: wrap;
+    margin-left: auto;
   }
   .field {
     flex-shrink: 0;
-    min-height: 44px;
-    padding: 0 12px;
-    border: none;
+    min-height: 40px;
+    max-width: 100%;
+    padding: 0 14px;
+    border: 1px solid rgba(255, 255, 255, 0.055);
     border-radius: 12px;
     background: var(--recessed, #030303);
     box-shadow: var(--shadow-dn);
     color: var(--text, #f2f2ee);
     font: inherit;
-    font-size: 14px;
-    font-weight: 600;
-    max-width: 240px;
+    font-size: 13.5px;
+    font-weight: 650;
   }
   .field.text {
     min-width: 200px;
     font-weight: 500;
   }
   .field.number {
-    width: 110px;
+    width: 112px;
   }
   .dropdown-trigger {
     display: inline-flex;
     align-items: center;
+    justify-content: space-between;
     gap: 10px;
-    padding-right: 12px;
-    font-weight: 700;
+    padding: 0 10px 0 14px;
+    font-weight: 750;
     white-space: nowrap;
     cursor: pointer;
     transition:
       color 140ms ease,
+      border-color 160ms ease,
       transform 120ms cubic-bezier(0.2, 0, 0, 1);
   }
   .dropdown-trigger > span {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .dropdown-trigger :global(svg) {
     flex-shrink: 0;
@@ -1302,9 +1345,13 @@
   .dropdown-trigger:focus-visible,
   .range:focus-visible,
   .pill-btn:focus-visible,
-  .switch:focus-visible {
-    outline: 2px solid var(--accent-red, #ff453a);
+  .switch:focus-visible,
+  input[type="file"]:focus-visible {
+    outline: 2px solid var(--accent, #f2f2ee);
     outline-offset: 2px;
+  }
+  .range:focus-visible {
+    outline-offset: 4px;
   }
   .unit {
     font-size: 12.5px;
@@ -1313,93 +1360,144 @@
   }
   .switch {
     position: relative;
-    width: 52px;
-    height: 30px;
-    flex: 0 0 52px;
+    width: 56px;
+    height: 32px;
+    flex: 0 0 56px;
+    padding: 0;
     border: none;
     border-radius: 999px;
     background: var(--recessed, #030303);
-    box-shadow: var(--shadow-dn);
+    box-shadow:
+      var(--shadow-dn),
+      inset 0 0 0 1px rgba(255, 255, 255, 0.045);
     cursor: pointer;
-    transition: background 180ms ease;
+    transition:
+      background-color 200ms cubic-bezier(0.23, 1, 0.32, 1),
+      box-shadow 200ms ease;
   }
   .switch .knob {
     position: absolute;
     top: 3px;
     left: 3px;
-    width: 24px;
-    height: 24px;
+    width: 26px;
+    height: 26px;
     border-radius: 50%;
-    background: var(--text-2, #8c8c87);
+    background: linear-gradient(180deg, #343434, var(--knob, #242424));
+    box-shadow: var(--shadow-knob);
     transition:
-      transform 180ms cubic-bezier(0.2, 0, 0, 1),
-      background 180ms ease;
+      transform 260ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
+      background-color 200ms ease,
+      box-shadow 200ms ease;
   }
   .switch.on {
     background: var(--accent-red, #ff453a);
+    box-shadow:
+      inset 0 1px 2px rgba(0, 0, 0, 0.25),
+      inset 0 0 0 1px rgba(255, 255, 255, 0.16),
+      0 4px 12px -5px rgba(255, 69, 58, 0.65);
   }
   .switch.on .knob {
-    transform: translateX(22px);
-    background: #fff;
+    transform: translateX(24px);
+    background: linear-gradient(180deg, #ffffff, #e9e9e4);
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+  }
+  .switch:active .knob {
+    transform: scale(0.92);
+  }
+  .switch.on:active .knob {
+    transform: translateX(24px) scale(0.92);
   }
   .pill-btn {
-    min-height: 40px;
-    padding: 0 14px;
-    border: none;
-    border-radius: 12px;
-    background: var(--surface, #1a1a1a);
-    box-shadow: var(--shadow-up);
+    flex-shrink: 0;
+    min-height: 42px;
+    padding: 0 18px;
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 999px;
+    background:
+      linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.01)),
+      var(--surface, #1a1a1a);
+    box-shadow: var(--shadow-knob);
     color: var(--text, #f2f2ee);
     font: inherit;
     font-size: 13.5px;
-    font-weight: 700;
+    font-weight: 750;
+    line-height: 1;
     cursor: pointer;
-    white-space: nowrap;
+    transition:
+      transform 120ms cubic-bezier(0.2, 0, 0, 1),
+      opacity 140ms ease,
+      background-color 160ms ease,
+      border-color 160ms ease,
+      color 160ms ease;
   }
   .pill-btn.accent {
-    background: var(--accent-red, #ff453a);
-    color: #fff;
+    border-color: rgba(255, 255, 255, 0.18);
+    background:
+      linear-gradient(180deg, rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0) 58%),
+      var(--accent-red, #ff453a);
+    color: #ffffff;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.22),
+      0 6px 14px -8px rgba(255, 69, 58, 0.7);
   }
   .pill-btn.danger {
     color: var(--accent-red, #ff453a);
   }
+  .pill-btn:active:not(:disabled) {
+    transform: scale(0.96);
+  }
   .pill-btn:disabled {
-    opacity: 0.5;
+    opacity: 0.45;
     cursor: default;
+    pointer-events: none;
   }
   .range {
     width: 100%;
+    height: 24px;
+    margin: 4px 0 0;
+    padding: 0;
     accent-color: var(--accent-red, #ff453a);
+    cursor: pointer;
   }
   .eq-grid {
     display: grid;
-    grid-template-columns: repeat(10, minmax(32px, 1fr));
-    gap: 6px;
-    padding: 14px;
-    overflow-x: auto;
+    grid-template-columns: repeat(10, minmax(0, 1fr));
+    gap: 2px;
+    padding: 12px 2px 10px;
+    border-radius: 16px;
+    background: var(--recessed, #030303);
+    box-shadow:
+      var(--shadow-dn),
+      inset 0 0 0 1px rgba(255, 255, 255, 0.035);
+    overflow: visible;
+    min-width: 0;
   }
   .eq-band {
     display: flex;
     flex-direction: column;
     align-items: center;
     gap: 6px;
-    min-width: 40px;
+    min-width: 0;
   }
   .eq-band .range.vertical {
     writing-mode: vertical-lr;
     direction: rtl;
-    width: 28px;
-    height: 130px;
+    width: min(30px, 100%);
+    height: 118px;
+    margin: 0;
   }
   .eq-value {
-    font-size: 10.5px;
+    font-size: clamp(8.5px, 0.78vw, 10.5px);
+    font-weight: 700;
+    letter-spacing: -0.02em;
     font-variant-numeric: tabular-nums;
     color: var(--text-2, #8c8c87);
     white-space: nowrap;
   }
   .eq-freq {
-    font-size: 11px;
-    font-weight: 700;
+    font-size: clamp(9px, 0.8vw, 11px);
+    font-weight: 750;
+    letter-spacing: -0.02em;
   }
   .stage-list {
     display: flex;
@@ -1408,11 +1506,13 @@
     margin-top: 6px;
   }
   .stage {
-    padding: 4px 8px;
-    border-radius: 8px;
-    font-size: 11.5px;
+    padding: 5px 9px;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.045);
     background: var(--recessed, #030303);
     color: var(--text-2, #8c8c87);
+    font-size: 11px;
+    line-height: 1.3;
   }
   .stage.off {
     opacity: 0.55;
@@ -1426,15 +1526,91 @@
   .addon-fields {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;
+    gap: 8px;
     margin-top: 8px;
+    min-width: 0;
   }
   .addon-fields .field {
+    flex: 1 1 160px;
+    min-width: 0;
     max-width: 100%;
   }
   input[type="file"] {
+    min-width: 0;
+    max-width: 100%;
     color: var(--text-2, #8c8c87);
+    font: inherit;
     font-size: 12.5px;
-    max-width: 220px;
+  }
+  input[type="file"]::file-selector-button {
+    min-height: 34px;
+    margin-right: 10px;
+    padding: 0 13px;
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 999px;
+    background:
+      linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.01)),
+      var(--surface, #1a1a1a);
+    box-shadow: var(--shadow-knob);
+    color: var(--text, #f2f2ee);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 750;
+    cursor: pointer;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .row:hover {
+      background: rgba(255, 255, 255, 0.022);
+    }
+    .pill-btn.accent:hover:not(:disabled) {
+      border-color: rgba(255, 255, 255, 0.3);
+      background:
+        linear-gradient(180deg, rgba(255, 255, 255, 0.24), rgba(255, 255, 255, 0.02) 58%),
+        var(--accent-red, #ff453a);
+    }
+    .pill-btn:not(.accent):not(.danger):hover:not(:disabled) {
+      border-color: rgba(255, 255, 255, 0.14);
+      color: var(--accent-red, #ff453a);
+    }
+    .pill-btn.danger:hover:not(:disabled) {
+      border-color: rgba(255, 69, 58, 0.28);
+      background: rgba(255, 69, 58, 0.12);
+    }
+    .dropdown-trigger:hover,
+    .field:hover {
+      border-color: rgba(255, 255, 255, 0.16);
+      color: var(--text, #f2f2ee);
+    }
+    .dropdown-trigger:hover :global(svg) {
+      color: var(--text, #f2f2ee);
+    }
+  }
+  @media (orientation: landscape) and (min-width: 1000px) {
+    .parity {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      column-gap: 24px;
+      row-gap: 22px;
+      align-items: start;
+      grid-column: 1 / -1;
+      width: 100%;
+    }
+    .parity > .banner {
+      grid-column: 1 / -1;
+    }
+    .parity > .settings-group {
+      min-width: 0;
+    }
+    .parity .row {
+      min-height: 58px;
+      padding: 11px 13px;
+      gap: 10px 12px;
+    }
+    .parity .label {
+      font-size: 14.5px;
+    }
+    .parity .hint {
+      font-size: 12px;
+    }
   }
 </style>

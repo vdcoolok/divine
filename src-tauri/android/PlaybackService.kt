@@ -202,6 +202,12 @@ class PlaybackService : MediaSessionService() {
   private val mainHandler = Handler(Looper.getMainLooper())
   private var player: ExoPlayer? = null
   private var session: MediaSession? = null
+  private var speedRate: Float = 1f
+
+  private fun applySpeed(p: ExoPlayer?) {
+    val rate = if (speedRate > 0f && speedRate.isFinite()) speedRate else 1f
+    p?.setPlaybackParameters(PlaybackParameters(rate, rate))
+  }
 
   private val ticker =
     object : Runnable {
@@ -217,6 +223,7 @@ class PlaybackService : MediaSessionService() {
   private val playerListener =
     object : Player.Listener {
       override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+        applySpeed(player)
         publishState("track")
       }
 
@@ -292,6 +299,7 @@ class PlaybackService : MediaSessionService() {
         .build()
         .also { it.addListener(playerListener) }
     player = exo
+    applySpeed(exo)
 
     val launch = packageManager.getLaunchIntentForPackage(packageName)
     if (launch != null) {
@@ -382,7 +390,8 @@ class PlaybackService : MediaSessionService() {
       p.setMediaItems(items, startIndex, startPos)
       p.repeatMode = repeatModeFor(root.optString("repeat", "off"))
       val speed = root.optDouble("speed", 1.0).toFloat()
-      p.setPlaybackSpeed(if (speed > 0f) speed else 1f)
+      speedRate = if (speed > 0f && speed.isFinite()) speed else 1f
+      applySpeed(p)
       p.volume = root.optDouble("volume", 1.0).toFloat().coerceIn(0f, 1f)
       p.prepare()
       if (root.optBoolean("autoplay", true)) p.play() else p.pause()
@@ -526,8 +535,8 @@ class PlaybackService : MediaSessionService() {
   }
 
   private fun handleSpeed(rate: Float) {
-    val p = player ?: return
-    p.setPlaybackSpeed(if (rate > 0f) rate else 1f)
+    speedRate = if (rate > 0f && rate.isFinite()) rate else 1f
+    applySpeed(player)
     publishState("state")
   }
 
