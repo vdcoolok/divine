@@ -1,6 +1,6 @@
 [package]
 name = "divine"
-version = "1.122.0"
+version = "1.142.0"
 edition = "2024"
 
 [lib]
@@ -22,6 +22,7 @@ divine-audio = { path = "../crates/divine-audio" }
 divine-providers = { path = "../crates/divine-providers" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-webpki-roots"] }
 sha2 = "0.10"
+md5 = "0.8"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

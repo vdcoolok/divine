@@ -100,6 +100,13 @@ let lfoGain: GainNode | null = null;
 let graphReady = false;
 let graphFailed = false;
 
+let eqEnabled = true;
+let tonePadX = 0;
+let tonePadY = 0;
+let tonePadBandwidth = "broad";
+let balanceValue = 0;
+let bitPerfectBypass = false;
+
 let allowCors = true;
 let corsFallbackUsed = false;
 let currentStreamUrl = "";
@@ -653,11 +660,65 @@ function applyVolume() {
   audio.volume = volume;
 }
 
+function tonePadGains(): number[] {
+  if (tonePadX === 0 && tonePadY === 0) return EQ_FREQUENCIES.map(() => 0);
+  const tiltWeight = (freq: number) =>
+    Math.max(-1, Math.min(1, Math.log2(freq / 1000) / Math.log2(16000 / 1000)));
+  const peakWeight = (freq: number) => {
+    if (freq <= 250) return 0;
+    if (freq <= 1000) return Math.log2(freq / 250) / Math.log2(1000 / 250);
+    if (freq >= 8000) return 0;
+    return 1 - Math.log2(freq / 1000) / Math.log2(8000 / 1000);
+  };
+  return EQ_FREQUENCIES.map((freq) => {
+    const tilt = tonePadX * 1.2 * tiltWeight(freq);
+    let peak = peakWeight(freq);
+    if (tonePadBandwidth === "focused") peak = Math.max(0, peak);
+    if (tonePadBandwidth === "focused" && peak > 0) peak *= peak;
+    const mid = tonePadY * 1.2 * peak;
+    return Math.max(-12, Math.min(12, tilt + mid));
+  });
+}
+
+export function effectiveEqGains(): number[] {
+  if (bitPerfectBypass || !eqEnabled) return EQ_FREQUENCIES.map(() => 0);
+  const pad = tonePadGains();
+  return EQ_FREQUENCIES.map((_, i) => {
+    const base = appState.eqGains[i] ?? 0;
+    return Math.max(-12, Math.min(12, base + (pad[i] ?? 0)));
+  });
+}
+
 function applyEqToGraph() {
   if (!graphReady) return;
+  const gains = effectiveEqGains();
   for (let i = 0; i < filterNodes.length; i += 1) {
-    filterNodes[i].gain.value = Math.max(-12, Math.min(12, appState.eqGains[i] ?? 0));
+    filterNodes[i].gain.value = gains[i] ?? 0;
   }
+}
+
+function applyBalanceToGraph() {
+  if (!pannerNode || appState.fx8d) return;
+  pannerNode.pan.value = bitPerfectBypass ? 0 : Math.max(-1, Math.min(1, balanceValue));
+}
+
+export function configureAudioDsp(options: {
+  eqEnabled?: boolean;
+  tonePadX?: number;
+  tonePadY?: number;
+  tonePadBandwidth?: string;
+  balance?: number;
+  bitPerfectBypass?: boolean;
+}): void {
+  if (typeof options.eqEnabled === "boolean") eqEnabled = options.eqEnabled;
+  if (typeof options.tonePadX === "number") tonePadX = options.tonePadX;
+  if (typeof options.tonePadY === "number") tonePadY = options.tonePadY;
+  if (typeof options.tonePadBandwidth === "string") tonePadBandwidth = options.tonePadBandwidth;
+  if (typeof options.balance === "number") balanceValue = options.balance;
+  if (typeof options.bitPerfectBypass === "boolean") bitPerfectBypass = options.bitPerfectBypass;
+  applyEqToGraph();
+  applyBalanceToGraph();
+  applyVolume();
 }
 
 function apply8DToGraph() {
@@ -694,8 +755,59 @@ function apply8DToGraph() {
       } catch {}
       lfoGain = null;
     }
-    pannerNode.pan.value = 0;
+    pannerNode.pan.value = bitPerfectBypass ? 0 : Math.max(-1, Math.min(1, balanceValue));
   }
+}
+
+export function applyAudioSettings(settings: {
+  eq_enabled?: boolean;
+  tone_pad_x?: number;
+  tone_pad_y?: number;
+  tone_pad_bandwidth?: string;
+  balance?: number;
+  bit_perfect_mode?: string;
+  eq_gains?: number[];
+}): void {
+  if (Array.isArray(settings.eq_gains)) {
+    setEqGains(settings.eq_gains);
+  }
+  configureAudioDsp({
+    eqEnabled: settings.eq_enabled ?? true,
+    tonePadX: settings.tone_pad_x ?? 0,
+    tonePadY: settings.tone_pad_y ?? 0,
+    tonePadBandwidth: settings.tone_pad_bandwidth ?? "broad",
+    balance: settings.balance ?? 0,
+    bitPerfectBypass: !!settings.bit_perfect_mode && settings.bit_perfect_mode !== "off",
+  });
+}
+
+export async function fadeOutAndPause(durationMs: number): Promise<void> {
+  if (!audio) return;
+  const ms = Math.max(0, Math.min(30_000, Number(durationMs) || 0));
+  if (graphReady && gainNode && audioCtx) {
+    const now = audioCtx.currentTime;
+    try {
+      gainNode.gain.cancelScheduledValues(now);
+      gainNode.gain.setValueAtTime(gainNode.gain.value, now);
+      gainNode.gain.linearRampToValueAtTime(0, now + ms / 1000);
+    } catch {}
+    await new Promise((resolve) => setTimeout(resolve, ms));
+    pausePlayback();
+    try {
+      gainNode.gain.cancelScheduledValues(audioCtx.currentTime);
+      gainNode.gain.setValueAtTime(gainNode.gain.value, audioCtx.currentTime);
+    } catch {}
+    applyVolume();
+    return;
+  }
+  const startVolume = audio.volume;
+  const steps = Math.max(1, Math.round(ms / 50));
+  for (let step = 1; step <= steps; step += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    audio.volume = Math.max(0, startVolume * (1 - step / steps));
+  }
+  pausePlayback();
+  applyVolume();
 }
 
 function ensureGraph(): boolean {
@@ -740,6 +852,7 @@ function ensureGraph(): boolean {
     graphReady = true;
     audio.volume = 1;
     applyEqToGraph();
+    applyBalanceToGraph();
     apply8DToGraph();
     applyVolume();
     return true;

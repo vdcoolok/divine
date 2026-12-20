@@ -7,11 +7,16 @@ use divine_core::settings::SettingsState;
 use std::sync::{Arc, Mutex};
 use tauri::Manager;
 
+mod audio_cmds;
+mod backup;
 mod commands;
 mod downloads;
+mod integration_cmds;
+mod lyrics_cmds;
 mod logging;
 mod profile;
 mod provider_login;
+mod scrobble_cmds;
 mod stream_proxy;
 mod updater;
 
@@ -54,6 +59,11 @@ pub fn run() {
             });
 
             app.manage(stream_proxy::StreamProxy::start());
+            app.manage(scrobble_cmds::ScrobbleState {
+                outbox: Arc::new(divine_core::scrobble::ScrobbleOutbox::open(
+                    data_dir.join("scrobble-outbox.json"),
+                )),
+            });
             updater::start_background_checks(app.handle().clone());
             Ok(())
         })
@@ -120,6 +130,25 @@ pub fn run() {
             updater::check_for_update,
             updater::download_update,
             updater::apply_update,
+            audio_cmds::get_output_devices,
+            audio_cmds::get_audio_pipeline,
+            audio_cmds::negotiate_audio_output,
+            audio_cmds::probe_dsd_file,
+            backup::export_backup,
+            backup::import_backup,
+            backup::export_settings_only,
+            backup::import_settings_only,
+            lyrics_cmds::get_lyrics_providers,
+            lyrics_cmds::fetch_lyrics_configured,
+            scrobble_cmds::get_scrobble_outbox,
+            scrobble_cmds::clear_scrobble_outbox,
+            scrobble_cmds::scrobble_now_playing,
+            scrobble_cmds::scrobble_track,
+            scrobble_cmds::flush_scrobble_outbox,
+            integration_cmds::get_source_registry,
+            integration_cmds::get_effective_proxy,
+            integration_cmds::validate_addon,
+            integration_cmds::build_discord_presence,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

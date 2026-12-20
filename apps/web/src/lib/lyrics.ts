@@ -4,7 +4,7 @@
 // per-track source + timing choice.
 
 import {
-  fetchLyricsRust,
+  fetchLyricsConfigured,
   fetchLyricsProviderRust,
   fetchLyricsOptionsRust,
   type RustLyrics,
@@ -363,7 +363,9 @@ export async function fetchLyrics(
     const seconds = lyricDuration(track, durationSeconds);
     job = (provider
       ? fetchLyricsProviderRust(track.id, track.title || "", track.artist || "", seconds, provider)
-      : fetchLyricsRust(track.id, track.title || "", track.artist || "", seconds)
+      : fetchLyricsConfigured(track.id, track.title || "", track.artist || "", seconds, {
+          applyOffset: false,
+        })
     )
       .then((res): Lyrics | null => toLyrics(res))
       .catch(() => null)

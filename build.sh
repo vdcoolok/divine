@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Divine local release builder. Detects what the current host can build, runs
-# selected targets in parallel, caches Rust/Bun work, and collects artifacts
-# into dist/.
 set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -20,6 +17,132 @@ FORCE=0
 FULL_OPT=0
 CARGO_XWIN_BIN=""
 WINDOWS_NSIS_BIN=""
+
+IS_TTY=0
+if [ -t 1 ] && [ "${TERM:-dumb}" != "dumb" ]; then
+  IS_TTY=1
+fi
+
+if [ "$IS_TTY" = "1" ]; then
+  C_RESET=$'\033[0m'
+  C_BOLD=$'\033[1m'
+  C_DIM=$'\033[2m'
+  C_RED=$'\033[31m'
+  C_GREEN=$'\033[32m'
+  C_YELLOW=$'\033[33m'
+  C_BLUE=$'\033[34m'
+  C_MAGENTA=$'\033[35m'
+  C_CYAN=$'\033[36m'
+  C_GRAY=$'\033[90m'
+  C_BRED=$'\033[91m'
+  C_BGREEN=$'\033[92m'
+  C_BYELLOW=$'\033[93m'
+  C_BCYAN=$'\033[96m'
+else
+  C_RESET=""
+  C_BOLD=""
+  C_DIM=""
+  C_RED=""
+  C_GREEN=""
+  C_YELLOW=""
+  C_BLUE=""
+  C_MAGENTA=""
+  C_CYAN=""
+  C_GRAY=""
+  C_BRED=""
+  C_BGREEN=""
+  C_BYELLOW=""
+  C_BCYAN=""
+fi
+
+export CARGO_TERM_PROGRESS_WHEN="${CARGO_TERM_PROGRESS_WHEN:-always}"
+export CARGO_TERM_PROGRESS_INTERVAL="${CARGO_TERM_PROGRESS_INTERVAL:-0.5}"
+export CARGO_TERM_PROGRESS_WIDTH="${CARGO_TERM_PROGRESS_WIDTH:-40}"
+
+TUI_ACTIVE=0
+T_START=0
+FRONT_PID=""
+declare -A PIDS=()
+
+cleanup_screen() {
+  if [ "$TUI_ACTIVE" = "1" ]; then
+    printf '\033[?25h\033[?1049l'
+    TUI_ACTIVE=0
+  fi
+}
+
+fmt_duration() {
+  local s="$1"
+  [ "$s" -lt 0 ] && s=0
+  if [ "$s" -lt 60 ]; then
+    printf '%ds' "$s"
+  elif [ "$s" -lt 3600 ]; then
+    printf '%dm %02ds' $((s / 60)) $((s % 60))
+  else
+    printf '%dh %02dm' $((s / 3600)) $(((s % 3600) / 60))
+  fi
+}
+
+render_bar() {
+  local pct="$1" width="$2" color="$3"
+  [ "$pct" -lt 0 ] && pct=0
+  [ "$pct" -gt 100 ] && pct=100
+  local eighths=$((pct * width * 8 / 100))
+  local full=$((eighths / 8))
+  local rem=$((eighths % 8))
+  local filled="" empty="" i=0
+  while [ "$i" -lt "$full" ]; do
+    filled+="█"
+    i=$((i + 1))
+  done
+  if [ "$rem" -gt 0 ] && [ "$full" -lt "$width" ]; then
+    case "$rem" in
+      1) filled+="▏" ;;
+      2) filled+="▎" ;;
+      3) filled+="▍" ;;
+      4) filled+="▌" ;;
+      5) filled+="▋" ;;
+      6) filled+="▊" ;;
+      7) filled+="▉" ;;
+    esac
+    full=$((full + 1))
+  fi
+  i="$full"
+  while [ "$i" -lt "$width" ]; do
+    empty+="░"
+    i=$((i + 1))
+  done
+  printf '%s%s%s%s%s' "$color" "$filled" "$C_DIM" "$empty" "$C_RESET"
+}
+
+truncate_text() {
+  local text="$1" max="$2"
+  if [ "$max" -le 0 ]; then
+    return 0
+  fi
+  if [ "${#text}" -gt "$max" ]; then
+    printf '%s…' "${text:0:$((max - 1))}"
+  else
+    printf '%s' "$text"
+  fi
+}
+
+on_interrupt() {
+  local t pid
+  if [ -n "${FRONT_PID:-}" ]; then
+    kill "$FRONT_PID" 2>/dev/null || true
+  fi
+  if [ "${#PIDS[@]}" -gt 0 ]; then
+    for t in "${!PIDS[@]}"; do
+      pid="${PIDS[$t]:-}"
+      [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
+    done
+  fi
+  exit 130
+}
+
+trap cleanup_screen EXIT
+trap on_interrupt INT TERM
 
 if [ -n "${RUSTC_WRAPPER:-}" ]; then
   :
@@ -415,11 +538,6 @@ ensure_rust_target() {
       rustup target add "$triple"
     fi
   fi
-}
-
-mark_modified_time_older_than_target() {
-  # Touch helper kept for shells without -nt? All supported bash versions have -nt.
-  true
 }
 
 build_android() {
@@ -911,9 +1029,9 @@ show_targets() {
   local i=1
   for t in "${MENU_TARGETS[@]}"; do
     if host_supports "$t"; then
-      printf '  %d) %-8s ready\n' "$i" "$t"
+      printf '  %s%d%s  %s%-8s%s  %sready%s\n' "$C_BCYAN" "$i" "$C_RESET" "$C_BOLD" "$t" "$C_RESET" "$C_GREEN" "$C_RESET"
     else
-      printf '  %d) %-8s unavailable (%s)\n' "$i" "$t" "$REASON"
+      printf '  %s%d%s  %-8s  %s%s%s (%s)\n' "$C_GRAY" "$i" "$C_RESET" "$t" "$C_GRAY" "unavailable" "$C_RESET" "$REASON"
     fi
     i=$((i + 1))
   done
@@ -1004,11 +1122,24 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 
+if [ -n "$JOBS" ]; then
+  case "$JOBS" in
+    *[!0-9]*|"")
+      echo "Invalid --jobs value: $JOBS" >&2
+      exit 2
+      ;;
+  esac
+  if [ "$JOBS" -lt 1 ]; then
+    echo "Invalid --jobs value: $JOBS" >&2
+    exit 2
+  fi
+fi
+
 if [ "$SEEN_ARGS" = "0" ] && [ "${#SELECTED[@]}" -eq 0 ]; then
   if [ -t 0 ]; then
-    echo "Divine local build - choose targets:"
+    printf '\n  %sDivine build%s  %sselect targets%s\n\n' "$C_BOLD$C_CYAN" "$C_RESET" "$C_DIM" "$C_RESET"
     show_targets
-    printf 'Select targets (e.g. 1,2 or "all"; Enter = all ready): '
+    printf '\n  %sTargets [1,2 / all / Enter = all ready]:%s ' "$C_BOLD" "$C_RESET"
     read -r selection || selection=""
     if [ -z "$selection" ]; then
       for t in "${MENU_TARGETS[@]}"; do
@@ -1066,6 +1197,11 @@ BASE_HASH="$(compute_source_hash)"
 declare -A TARGET_HASH=()
 declare -A STATUS=()
 declare -A LOGS=()
+declare -A START_TS=()
+declare -A END_TS=()
+declare -A PROG=()
+declare -A PHASE=()
+declare -A DETAIL=()
 PENDING=()
 CACHED=()
 
@@ -1077,23 +1213,323 @@ for t in "${READY[@]}"; do
     CACHED+=("$t")
     STATUS["$t"]="cached"
     LOGS["$t"]="$LOGDIR/$t.log"
-    printf '[cached] %-8s up to date\n' "$t"
+    PROG["$t"]=100
+    PHASE["$t"]="cached"
+    DETAIL["$t"]=""
+    if [ "$IS_TTY" != "1" ]; then
+      printf '[cached] %-8s up to date\n' "$t"
+    fi
   else
     PENDING+=("$t")
+    STATUS["$t"]="queued"
+    PROG["$t"]=0
+    PHASE["$t"]="queued"
+    DETAIL["$t"]=""
   fi
 done
 
-if [ "${#PENDING[@]}" -gt 0 ]; then
-  echo "Preparing frontend once for ${PENDING[*]}…"
-  if ! prepare_frontend > "$LOGDIR/frontend.log" 2>&1; then
-    echo "[fail] frontend build (see $LOGDIR/frontend.log)" >&2
-    tail -n 60 "$LOGDIR/frontend.log" >&2
-    exit 1
-  fi
-  echo "[ok]   frontend"
-fi
+compute_progress() {
+  local t="$1"
+  local st="${STATUS[$t]:-queued}"
+  local log="${LOGS[$t]:-}"
+  case "$st" in
+    cached)
+      PROG["$t"]=100
+      PHASE["$t"]="cached"
+      return 0
+      ;;
+    ok)
+      PROG["$t"]=100
+      PHASE["$t"]="done"
+      return 0
+      ;;
+    queued)
+      PROG["$t"]=0
+      PHASE["$t"]="queued"
+      DETAIL["$t"]=""
+      return 0
+      ;;
+    failed)
+      PROG["$t"]="${PROG[$t]:-0}"
+      PHASE["$t"]="failed"
+      return 0
+      ;;
+  esac
 
-declare -A PIDS=()
+  local cand="${PROG[$t]:-0}"
+  local phase="${PHASE[$t]:-working}"
+  local detail="${DETAIL[$t]:-}"
+  local out=""
+  if [ -n "$log" ] && [ -f "$log" ]; then
+    out="$(tail -c 32768 "$log" 2>/dev/null | tr '\r' '\n' | awk '
+      {
+        clean=$0
+        gsub(/\033\[[0-9;?]*[A-Za-z]/,"",clean)
+        sub(/^[[:space:]]+/,"",clean)
+        sub(/[[:space:]]+$/,"",clean)
+        if (clean ~ /Building \[[^]]*\] *[0-9]+\/[0-9]+/) {
+          match(clean, /[0-9]+\/[0-9]+/)
+          s=substr(clean,RSTART,RLENGTH)
+          split(s,a,"/")
+          cnum=a[1]
+          cden=a[2]
+          has=1
+        }
+        if (clean ~ /Compiling /) compilings++
+        if (clean ~ /Finished /) finished=1
+        if (clean ~ /Bundling /) bundlings++
+        if (clean ~ /^> Task /) tasks++
+        if (clean ~ /BUILD SUCCESSFUL/) gradle_ok=1
+        if (clean ~ /CompileSwift|SwiftCompile|CompileC|^Ld |xcodebuild/) xcode++
+        if (clean ~ /built in|✓ built/) vite_done=1
+        if (clean ~ /vite/) vite_seen=1
+        if (clean != "" && clean !~ /^Building \[/) last=clean
+      }
+      END {
+        printf "%d %d %d %d %d %d %d %d %d %d %d\n%s\n", cnum+0, cden+0, has+0, compilings+0, finished+0, bundlings+0, tasks+0, gradle_ok+0, xcode+0, vite_done+0, vite_seen+0, last
+      }')" || out=""
+  fi
+
+  if [ -n "$out" ]; then
+    local metrics="${out%%$'\n'*}"
+    local lastline=""
+    if [ "$out" != "$metrics" ]; then
+      lastline="${out#*$'\n'}"
+    fi
+    local cnum=0 cden=0 has=0 compilings=0 finished=0 bundlings=0 tasks=0 gradle_ok=0 xcode=0 vite_done=0 vite_seen=0
+    read -r cnum cden has compilings finished bundlings tasks gradle_ok xcode vite_done vite_seen <<< "$metrics"
+    if [ -n "$lastline" ]; then
+      detail="$lastline"
+    fi
+    local frac=0
+    if [ "${cden:-0}" -gt 0 ]; then
+      frac=$((cnum * 1000 / cden))
+    fi
+    local p=0 n=0 b=0
+
+    case "$t" in
+      frontend)
+        if [ "$vite_done" = "1" ]; then
+          p=93
+          phase="finalizing"
+        elif [ "$vite_seen" = "1" ]; then
+          p=55
+          phase="vite build"
+        else
+          p=12
+          phase="deps + build"
+        fi
+        [ "$p" -gt "$cand" ] && cand=$p
+        ;;
+      linux)
+        if [ "$bundlings" -gt 0 ]; then
+          phase="bundling"
+          b="$bundlings"
+          [ "$b" -gt 2 ] && b=2
+          p=$((88 + 5 * b))
+          [ "$p" -gt "$cand" ] && cand=$p
+        elif [ "$finished" = "1" ] || [ "$has" = "1" ] || [ "$compilings" -gt 0 ]; then
+          phase="compiling"
+          if [ "$finished" = "1" ]; then
+            p=88
+          else
+            p=$((3 + (85 * frac) / 1000))
+            [ "$p" -lt 3 ] && p=3
+          fi
+          [ "$p" -gt "$cand" ] && cand=$p
+        else
+          phase="preparing"
+          [ "$cand" -lt 1 ] && cand=1
+        fi
+        ;;
+      android)
+        if [ "$tasks" -gt 0 ] || [ "$gradle_ok" = "1" ]; then
+          phase="gradle"
+          if [ "$gradle_ok" = "1" ]; then
+            p=93
+          else
+            n="$tasks"
+            [ "$n" -gt 500 ] && n=500
+            p=$((65 + (27 * n) / (n + 60)))
+          fi
+          [ "$p" -gt "$cand" ] && cand=$p
+        elif [ "$finished" = "1" ] || [ "$has" = "1" ] || [ "$compilings" -gt 0 ]; then
+          phase="compiling android"
+          if [ "$finished" = "1" ]; then
+            p=65
+          else
+            p=$((5 + (60 * frac) / 1000))
+            [ "$p" -lt 5 ] && p=5
+          fi
+          [ "$p" -gt "$cand" ] && cand=$p
+        else
+          phase="preparing sdk"
+          [ "$cand" -lt 1 ] && cand=1
+        fi
+        ;;
+      windows)
+        if [ "$bundlings" -gt 0 ]; then
+          phase="packaging installer"
+          p=98
+          [ "$p" -gt "$cand" ] && cand=$p
+        elif [ "$finished" = "1" ] || [ "$has" = "1" ] || [ "$compilings" -gt 0 ]; then
+          phase="compiling windows"
+          if [ "$finished" = "1" ]; then
+            p=86
+          else
+            p=$((3 + (83 * frac) / 1000))
+            [ "$p" -lt 3 ] && p=3
+          fi
+          [ "$p" -gt "$cand" ] && cand=$p
+        else
+          phase="preparing"
+          [ "$cand" -lt 1 ] && cand=1
+        fi
+        ;;
+      ios)
+        if [ "$xcode" -gt 0 ]; then
+          phase="xcodebuild"
+          n="$xcode"
+          [ "$n" -gt 300 ] && n=300
+          p=$((70 + (24 * n) / (n + 50)))
+          [ "$p" -gt "$cand" ] && cand=$p
+        elif [ "$finished" = "1" ] || [ "$has" = "1" ] || [ "$compilings" -gt 0 ]; then
+          phase="compiling ios"
+          if [ "$finished" = "1" ]; then
+            p=70
+          else
+            p=$((5 + (65 * frac) / 1000))
+            [ "$p" -lt 5 ] && p=5
+          fi
+          [ "$p" -gt "$cand" ] && cand=$p
+        else
+          phase="preparing"
+          [ "$cand" -lt 1 ] && cand=1
+        fi
+        ;;
+      macos)
+        if [ "$bundlings" -gt 0 ]; then
+          phase="bundling dmg"
+          p=98
+          [ "$p" -gt "$cand" ] && cand=$p
+        elif [ "$finished" = "1" ] || [ "$has" = "1" ] || [ "$compilings" -gt 0 ]; then
+          phase="compiling macos"
+          if [ "$finished" = "1" ]; then
+            p=80
+          else
+            p=$((3 + (77 * frac) / 1000))
+            [ "$p" -lt 3 ] && p=3
+          fi
+          [ "$p" -gt "$cand" ] && cand=$p
+        else
+          phase="preparing"
+          [ "$cand" -lt 1 ] && cand=1
+        fi
+        ;;
+    esac
+  fi
+
+  [ "$cand" -gt 99 ] && cand=99
+  local prev="${PROG[$t]:-0}"
+  [ "$cand" -lt "$prev" ] && cand="$prev"
+  PROG["$t"]=$cand
+  PHASE["$t"]=$phase
+  DETAIL["$t"]=$detail
+}
+
+render_tui() {
+  local cols=100
+  cols="$(tput cols 2>/dev/null || printf '100')"
+  if ! [ "$cols" -ge 60 ] 2>/dev/null; then
+    cols=60
+  fi
+  local barw=$((cols - 52))
+  [ "$barw" -lt 12 ] && barw=12
+  [ "$barw" -gt 36 ] && barw=36
+  local ow=$((barw + 6))
+  [ "$ow" -gt 44 ] && ow=44
+  local now=0 elapsed=0
+  now="$(date +%s)"
+  elapsed=$((now - T_START))
+  local overall=0
+  local total=0 count=0 t st pct
+  for t in "${ORDER[@]}"; do
+    compute_progress "$t"
+    st="${STATUS[$t]:-queued}"
+    if [ "$st" != "cached" ]; then
+      total=$((total + ${PROG[$t]:-0}))
+      count=$((count + 1))
+    fi
+  done
+  if [ "$count" -gt 0 ]; then
+    overall=$((total / count))
+  else
+    overall=100
+  fi
+  local parallel_label="sequential"
+  if [ "$MAX_JOBS" -gt 1 ]; then
+    parallel_label="${MAX_JOBS} parallel"
+  fi
+  local frame=$'\033[H'
+  frame+="  ${C_BOLD}${C_BCYAN}DIVINE BUILD${C_RESET}   ${C_DIM}$(host_os) · ${#READY[@]} target(s) · ${parallel_label} · $(fmt_duration "$elapsed")${C_RESET}"$'\033[K\n'
+  frame+="  ${C_GRAY}$(printf '%*s' "$((cols - 4))" '' | tr ' ' '─')${C_RESET}"$'\033[K\n'
+  frame+="  ${C_BOLD}OVERALL${C_RESET}  $(render_bar "$overall" "$ow" "$C_BGREEN")  ${C_BOLD}$(printf '%3d' "$overall")%${C_RESET}"$'\033[K\n\n'
+
+  local glyph="" color="" name_color="" bar_color="" phase=""
+  for t in "${ORDER[@]}"; do
+    st="${STATUS[$t]:-queued}"
+    pct="${PROG[$t]:-0}"
+    phase="${PHASE[$t]:-queued}"
+    case "$st" in
+      running)
+        glyph="●"
+        color="$C_BCYAN"
+        name_color="$C_BOLD"
+        bar_color="$C_BCYAN"
+        ;;
+      ok)
+        glyph="✓"
+        color="$C_BGREEN"
+        name_color="$C_BOLD"
+        bar_color="$C_BGREEN"
+        ;;
+      failed)
+        glyph="✗"
+        color="$C_BRED"
+        name_color="$C_BRED"
+        bar_color="$C_BRED"
+        ;;
+      cached)
+        glyph="◆"
+        color="$C_MAGENTA"
+        name_color="$C_BOLD"
+        bar_color="$C_MAGENTA"
+        ;;
+      *)
+        glyph="○"
+        color="$C_GRAY"
+        name_color="$C_GRAY"
+        bar_color="$C_GRAY"
+        ;;
+    esac
+    local name_pad
+    name_pad="$(printf '%-9s' "$t")"
+    local pct_pad
+    pct_pad="$(printf '%3d' "$pct")"
+    local row="  ${color}${glyph}${C_RESET} ${name_color}${name_pad}${C_RESET} $(render_bar "$pct" "$barw" "$bar_color") ${C_BOLD}${pct_pad}%${C_RESET}  ${C_DIM}${phase}${C_RESET}"
+    frame+="${row}"$'\033[K\n'
+    local detail="${DETAIL[$t]:-}"
+    if [ -n "$detail" ] && { [ "$st" = "running" ] || [ "$st" = "failed" ]; }; then
+      local dcolor="$C_DIM"
+      [ "$st" = "failed" ] && dcolor="$C_RED"
+      local shown
+      shown="$(truncate_text "$detail" "$((cols - 10))")"
+      frame+="      ${dcolor}${shown}${C_RESET}"$'\033[K\n'
+    fi
+  done
+  frame+=$'\n'"  ${C_DIM}logs: .build-logs/${C_RESET}"$'\033[K\n'
+  printf '%s\033[J' "$frame"
+}
 
 start_target() {
   local t="$1"
@@ -1104,90 +1540,166 @@ start_target() {
   PIDS["$t"]=$!
 }
 
+MAX_JOBS=1
 if [ "${#PENDING[@]}" -gt 0 ]; then
-  if [ "$NO_PARALLEL" = "1" ] || [ "${#PENDING[@]}" -eq 1 ]; then
-    for t in "${PENDING[@]}"; do
-      echo "Building $t…"
-      start_target "$t"
-      if wait "${PIDS[$t]}"; then
-        STATUS["$t"]=0
-        echo "[ok]   $t"
-      else
-        STATUS["$t"]=1
-        echo "[fail] $t (see ${LOGS[$t]})"
-        tail -n 50 "${LOGS[$t]}"
-      fi
-    done
+  if [ "$NO_PARALLEL" = "1" ]; then
+    MAX_JOBS=1
+  elif [ -n "$JOBS" ]; then
+    MAX_JOBS="$JOBS"
   else
-    echo "Building ${PENDING[*]} in parallel…"
-    for t in "${PENDING[@]}"; do
-      start_target "$t"
-    done
-    if [ -n "$JOBS" ]; then
-      index=0
-      for t in "${PENDING[@]}"; do
-        index=$((index + 1))
-        if [ $((index % JOBS)) -eq 0 ]; then
-          for u in "${PENDING[@]:$((index - JOBS)):$JOBS}"; do
-            if wait "${PIDS[$u]}"; then STATUS["$u"]=0; else STATUS["$u"]=1; fi
-          done
-        fi
-      done
-      remainder=$((index % JOBS))
-      if [ "$remainder" -ne 0 ]; then
-        for u in "${PENDING[@]:$((index - remainder)):$remainder}"; do
-          if wait "${PIDS[$u]}"; then STATUS["$u"]=0; else STATUS["$u"]=1; fi
-        done
-      fi
-    else
-      for t in "${PENDING[@]}"; do
-        if wait "${PIDS[$t]}"; then
-          STATUS["$t"]=0
-        else
-          STATUS["$t"]=1
-        fi
-      done
-    fi
-    for t in "${PENDING[@]}"; do
-      if [ "${STATUS[$t]}" = "0" ]; then
-        echo "[ok]   $t"
-      else
-        echo "[fail] $t (see ${LOGS[$t]})"
-        tail -n 50 "${LOGS[$t]}"
-      fi
-    done
+    MAX_JOBS="${#PENDING[@]}"
   fi
+fi
+
+ORDER=()
+FRONT_NEEDED=0
+if [ "${#PENDING[@]}" -gt 0 ]; then
+  FRONT_NEEDED=1
+  ORDER+=("frontend")
+fi
+for t in "${READY[@]}"; do
+  ORDER+=("$t")
+done
+
+T_START="$(date +%s)"
+if [ "$IS_TTY" = "1" ] && [ "${#PENDING[@]}" -gt 0 ]; then
+  printf '\033[?1049h\033[?25l\033[2J\033[H'
+  TUI_ACTIVE=1
+fi
+
+if [ "${#PENDING[@]}" -gt 0 ]; then
+  STATUS["frontend"]="running"
+  LOGS["frontend"]="$LOGDIR/frontend.log"
+  : > "${LOGS[frontend]}"
+  START_TS["frontend"]="$(date +%s)"
+  ( set -o pipefail; prepare_frontend ) > "${LOGS[frontend]}" 2>&1 &
+  FRONT_PID=$!
+  if [ "$IS_TTY" = "1" ]; then
+    while kill -0 "$FRONT_PID" 2>/dev/null; do
+      render_tui
+      sleep 0.2
+    done
+    if wait "$FRONT_PID"; then
+      STATUS["frontend"]="ok"
+    else
+      STATUS["frontend"]="failed"
+    fi
+    END_TS["frontend"]="$(date +%s)"
+    if [ "${STATUS[frontend]}" != "ok" ]; then
+      cleanup_screen
+      printf '%s[fail]%s frontend build (see %s)\n' "$C_RED" "$C_RESET" "${LOGS[frontend]}" >&2
+      tail -n 60 "${LOGS[frontend]}" >&2 || true
+      exit 1
+    fi
+  else
+    if wait "$FRONT_PID"; then
+      STATUS["frontend"]="ok"
+    else
+      STATUS["frontend"]="failed"
+    fi
+    END_TS["frontend"]="$(date +%s)"
+    if [ "${STATUS[frontend]}" != "ok" ]; then
+      echo "[fail] frontend build (see ${LOGS[frontend]})" >&2
+      tail -n 60 "${LOGS[frontend]}" >&2 || true
+      exit 1
+    fi
+    echo "[ok]   frontend"
+  fi
+  FRONT_PID=""
+fi
+
+if [ "${#PENDING[@]}" -gt 0 ]; then
+  queue=("${PENDING[@]}")
+  next_idx=0
+  running=0
+  while :; do
+    while [ "$running" -lt "$MAX_JOBS" ] && [ "$next_idx" -lt "${#queue[@]}" ]; do
+      t="${queue[$next_idx]}"
+      next_idx=$((next_idx + 1))
+      start_target "$t"
+      STATUS["$t"]="running"
+      START_TS["$t"]="$(date +%s)"
+      PHASE["$t"]="starting"
+      running=$((running + 1))
+      if [ "$IS_TTY" != "1" ]; then
+        echo "Building $t…"
+      fi
+    done
+    for t in "${PENDING[@]}"; do
+      if [ "${STATUS[$t]:-}" = "running" ]; then
+        pid="${PIDS[$t]:-}"
+        if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+          if wait "$pid" 2>/dev/null; then
+            STATUS["$t"]="ok"
+          else
+            STATUS["$t"]="failed"
+          fi
+          END_TS["$t"]="$(date +%s)"
+          running=$((running - 1))
+          if [ "$IS_TTY" != "1" ]; then
+            if [ "${STATUS[$t]}" = "ok" ]; then
+              echo "[ok]   $t"
+            else
+              echo "[fail] $t (see ${LOGS[$t]})"
+            fi
+          fi
+        fi
+      fi
+    done
+    if [ "$running" -eq 0 ] && [ "$next_idx" -ge "${#queue[@]}" ]; then
+      break
+    fi
+    if [ "$IS_TTY" = "1" ]; then
+      render_tui
+      sleep 0.2
+    else
+      sleep 0.15
+    fi
+  done
   for t in "${PENDING[@]}"; do
-    if [ "${STATUS[$t]}" = "0" ]; then
+    if [ "${STATUS[$t]}" = "ok" ]; then
       printf '%s\n' "${TARGET_HASH[$t]}" > "$STAMPDIR/$t.sha"
     fi
   done
 fi
 
+cleanup_screen
 echo
-echo "Build summary:"
+printf '%sBuild summary%s\n' "$C_BOLD" "$C_RESET"
 FAILED=0
 for t in "${READY[@]}"; do
-  case "${STATUS[$t]:-1}" in
-    0)
-      printf '  %-8s ok\t%s\n' "$t" "${LOGS[$t]}"
+  case "${STATUS[$t]:-failed}" in
+    ok)
+      dur=0
+      if [ -n "${START_TS[$t]:-}" ]; then
+        dur=$(( ${END_TS[$t]:-${START_TS[$t]}} - START_TS[$t] ))
+      fi
+      printf '  %s✓%s %-8s %sok%s  %s\t%s\n' "$C_BGREEN" "$C_RESET" "$t" "$C_GREEN" "$C_RESET" "$(fmt_duration "$dur")" "${LOGS[$t]}"
       ;;
     cached)
-      printf '  %-8s cached\n' "$t"
+      printf '  %s◆%s %-8s %scached%s\n' "$C_MAGENTA" "$C_RESET" "$t" "$C_DIM" "$C_RESET"
       ;;
     *)
-      printf '  %-8s failed\t%s\n' "$t" "${LOGS[$t]:-}"
+      printf '  %s✗%s %-8s %sfailed%s\t%s\n' "$C_BRED" "$C_RESET" "$t" "$C_RED" "$C_RESET" "${LOGS[$t]:-}"
       FAILED=1
       ;;
   esac
 done
 for t in "${SKIPPED[@]}"; do
-  printf '  %-8s skipped\n' "$t"
+  printf '  %s–%s %-8s %sskipped%s\n' "$C_GRAY" "$C_RESET" "$t" "$C_DIM" "$C_RESET"
+done
+
+for t in "${PENDING[@]}"; do
+  if [ "${STATUS[$t]:-}" = "failed" ]; then
+    echo
+    printf '%s--- %s (last 50 lines) ---%s\n' "$C_RED" "${LOGS[$t]}" "$C_RESET"
+    tail -n 50 "${LOGS[$t]}" || true
+  fi
 done
 
 if [ -d "$DIST" ]; then
   echo
-  echo "Artifacts in dist/:"
+  printf '%sArtifacts in dist/%s\n' "$C_BOLD" "$C_RESET"
   ls -lh "$DIST" | sed '1d' || true
 fi
 

@@ -88,6 +88,19 @@ export interface StorageInfo {
   download_count: number;
 }
 
+export interface AddonSource {
+  id: string;
+  label: string;
+  base_url: string;
+  enabled: boolean;
+  allow_downloads: boolean;
+  check_valid_lossless: boolean;
+  quality: string;
+  proxy_mode: string;
+  proxy_url: string;
+  auth_token: string;
+}
+
 export interface DivineSettings {
   theme: string;
   bg_blur: string;
@@ -105,6 +118,191 @@ export interface DivineSettings {
   auto_download: boolean;
   offline_display: string;
   last_sync: string | null;
+  bit_perfect_mode: string;
+  prefer_usb_dac: boolean;
+  output_pcm_mode: string;
+  dac_volume: number;
+  usb_allow_fixed_volume: boolean;
+  convert_for_limited_dac: boolean;
+  sample_rate_policy: string;
+  dsd_enabled: boolean;
+  output_device: string;
+  loudness_off_on_speaker: boolean;
+  automix_enabled: boolean;
+  automix_art_transition: boolean;
+  automix_mini_art_transition: boolean;
+  automix_performance: string;
+  loop_mix_transitions: boolean;
+  mix_popup: boolean;
+  karaoke_feature: boolean;
+  karaoke_enabled: boolean;
+  karaoke_vocals: number;
+  karaoke_drums: number;
+  karaoke_bass: number;
+  karaoke_other: number;
+  spatial_audio: boolean;
+  spatial_width: number;
+  skip_silence: boolean;
+  playback_speed: number;
+  sleep_timer_fade: boolean;
+  sleep_timer_fade_seconds: number;
+  best_part_button: boolean;
+  version_alignment: boolean;
+  autoplay_similar: boolean;
+  dont_repeat_suggestions: boolean;
+  auto_play_on_bluetooth: boolean;
+  queue_history: boolean;
+  swipe_to_play_next: boolean;
+  haptic_feedback: boolean;
+  stats_for_nerds: boolean;
+  show_total_duration: boolean;
+  eq_enabled: boolean;
+  eq_mode: string;
+  eq_gains: number[];
+  eq_preset: string;
+  tone_pad_x: number;
+  tone_pad_y: number;
+  tone_pad_bandwidth: string;
+  balance: number;
+  synced_lyrics: boolean;
+  lyrics_sources: string[];
+  lyrics_source_order: string[];
+  prioritize_syllable_sync: boolean;
+  lyrics_offset_ms: number;
+  lyrics_offsets: Record<string, number>;
+  lyrics_translation_language: string;
+  lyrics_blur: boolean;
+  hide_lyrics_preview: boolean;
+  lyrics_share_logo: boolean;
+  background_vocals: boolean;
+  embedded_lyrics: boolean;
+  lyrics_word_by_word: boolean;
+  stream_quality_wifi: string;
+  stream_quality_cellular: string;
+  youtube_premium_audio: boolean;
+  dolby_atmos: boolean;
+  direct_source_stream: boolean;
+  prefer_music_only: boolean;
+  addon_sources: AddonSource[];
+  jiosaavn_enabled: boolean;
+  youtube_music_enabled: boolean;
+  custom_module_url: string;
+  proxy_enabled: boolean;
+  proxy_protocol: string;
+  proxy_host: string;
+  proxy_port: number;
+  proxy_username: string;
+  proxy_password: string;
+  webdav_url: string;
+  webdav_username: string;
+  webdav_password: string;
+  smb_host: string;
+  smb_share: string;
+  smb_path: string;
+  smb_username: string;
+  smb_password: string;
+  stream_upgrade_length_slack_sec: number;
+  download_wifi_only: boolean;
+  export_downloads: boolean;
+  sync_downloaded_playlists: boolean;
+  download_liked_songs: boolean;
+  tag_downloads: boolean;
+  download_sort: string;
+  download_view: string;
+  theme_mode: string;
+  app_font: string;
+  player_theme: string;
+  restore_last_player_screen: boolean;
+  last_player_screen: string;
+  reduce_dynamic_blur: boolean;
+  disable_blend_effects: boolean;
+  liquid_glass: boolean;
+  glass_performance: boolean;
+  progressive_blur: boolean;
+  full_bleed_artwork: boolean;
+  portrait_cover_art: boolean;
+  full_bleed_detail_artwork: boolean;
+  animated_canvas: boolean;
+  disable_artist_video: boolean;
+  canvas_over_cellular: boolean;
+  disable_spotify_canvas: boolean;
+  spotify_canvas_auto_hide: boolean;
+  prioritize_spotify_canvas: boolean;
+  artist_signature_enabled: boolean;
+  artist_signature_url: string;
+  app_icon: string;
+  app_language: string;
+  hide_volume_bar: boolean;
+  hide_player_handle: boolean;
+  hide_status_bar_in_player: boolean;
+  hide_song_status: boolean;
+  keep_screen_on: boolean;
+  show_listen_together_button: boolean;
+  home_show_recents: boolean;
+  home_hide_videos: boolean;
+  home_hide_top_picks: boolean;
+  home_speed_dial: boolean;
+  home_hide_chips: boolean;
+  home_hide_moods: boolean;
+  home_square_video_thumbnails: boolean;
+  local_music_folder: string;
+  local_use_all_folders: boolean;
+  local_filter_non_music: boolean;
+  local_sort: string;
+  local_view: string;
+  library_sort: string;
+  page_sorts: Record<string, string>;
+  show_cache_folder: boolean;
+  search_history: string[];
+  lastfm_enabled: boolean;
+  lastfm_username: string;
+  lastfm_session_key: string;
+  lastfm_api_key: string;
+  lastfm_api_secret: string;
+  lastfm_endpoint: string;
+  lastfm_scrobble_enabled: boolean;
+  lastfm_now_playing: boolean;
+  lastfm_primary_artist_only: boolean;
+  scrobble_min_duration_sec: number;
+  scrobble_delay_percent: number;
+  scrobble_delay_seconds: number;
+  listenbrainz_enabled: boolean;
+  listenbrainz_token: string;
+  listenbrainz_primary_artist_only: boolean;
+  resonance_enabled: boolean;
+  resonance_server: string;
+  resonance_username: string;
+  resonance_api_key: string;
+  resonance_primary_artist_only: boolean;
+  resonance_threshold_percent: number;
+  discord_rpc_enabled: boolean;
+  discord_token: string;
+  discord_username: string;
+  discord_use_details: boolean;
+  discord_show_audio_quality: boolean;
+  discord_advanced: boolean;
+  discord_status: string;
+  discord_activity_type: string;
+  discord_activity_name: string;
+  discord_button1_text: string;
+  discord_button1_visible: boolean;
+  discord_button2_text: string;
+  discord_button2_visible: boolean;
+  discord_info_dismissed: boolean;
+  listen_together_custom_server: string;
+  listen_together_use_custom: boolean;
+  replay_genres: boolean;
+  backup_frequency: string;
+  backup_over_cellular: boolean;
+  drive_account: string;
+  drive_device_id: string;
+  drive_last_sync: string;
+  drive_last_error: string;
+  audio_cache_limit_bytes: number;
+  cache_unlimited: boolean;
+  high_performance_mode: boolean;
+  performance_refresh_rate: number;
+  stop_on_close: boolean;
 }
 
 export type DownloadStatus = "queued" | "downloading" | "paused" | "completed" | "failed" | "cancelled";
@@ -634,4 +832,253 @@ export function onPlaybackState(listener: PlaybackStateListener) {
   return listen<PlaybackInfo>("playback-state-changed", (event) => {
     listener(event.payload);
   });
+}
+
+// --- Audio output, pipeline, DSD ---
+
+export interface OutputDeviceInfo {
+  id: string;
+  name: string;
+  is_default: boolean;
+  is_usb: boolean;
+  channels: number;
+  min_sample_rate: number;
+  max_sample_rate: number;
+  sample_rates: number[];
+  max_bit_depth: number;
+  sample_formats: string[];
+  default_sample_rate: number;
+  default_bit_depth: number;
+}
+
+export interface NegotiatedOutput {
+  device_id: string;
+  device_name: string;
+  sample_rate: number;
+  bit_depth: number;
+  channels: number;
+  sample_format: string;
+  pcm_mode: string;
+  bit_exact: boolean;
+  fallback_reason: string | null;
+}
+
+export interface PipelineStage {
+  id: string;
+  label: string;
+  status: string;
+  detail: string;
+}
+
+export interface PipelineSnapshot {
+  source: PipelineStage;
+  decoder: PipelineStage;
+  dsp: PipelineStage[];
+  route: PipelineStage;
+  output: PipelineStage;
+  system: PipelineStage;
+  bit_exact: boolean;
+  direct_transport: boolean;
+  altering_stage: string | null;
+  fallback_reason: string | null;
+  source_sample_rate: number;
+  source_bit_depth: number;
+  negotiated_sample_rate: number;
+  negotiated_bit_depth: number;
+  pcm_mode: string;
+  bit_perfect_mode: string;
+  dsd: boolean;
+  status_line: string;
+}
+
+export interface DsdInfo {
+  container: string;
+  format: string;
+  sample_rate: number;
+  channels: number;
+  bits_per_sample: number;
+  sample_count: number;
+  pcm_rate: number;
+  decimation_ratio: number;
+  compressed: boolean;
+}
+
+export function getOutputDevices(): Promise<OutputDeviceInfo[]> {
+  return invoke("get_output_devices");
+}
+
+export function getAudioPipeline(source?: Record<string, unknown>): Promise<PipelineSnapshot> {
+  return invoke("get_audio_pipeline", { source: source ?? null });
+}
+
+export function negotiateAudioOutput(
+  sourceSampleRate?: number,
+  sourceBitDepth?: number,
+  deviceId?: string,
+): Promise<NegotiatedOutput> {
+  return invoke("negotiate_audio_output", {
+    sourceSampleRate: sourceSampleRate ?? null,
+    sourceBitDepth: sourceBitDepth ?? null,
+    deviceId: deviceId ?? null,
+  });
+}
+
+export function probeDsdFile(path: string): Promise<DsdInfo> {
+  return invoke("probe_dsd_file", { path });
+}
+
+// --- Lyrics providers ---
+
+export interface LyricsProviderInfo {
+  id: string;
+  label: string;
+  word_sync: boolean;
+}
+
+export function getLyricsProviders(): Promise<LyricsProviderInfo[]> {
+  return invoke("get_lyrics_providers");
+}
+
+export function fetchLyricsConfigured(
+  trackId: string,
+  title: string,
+  artist: string,
+  durationSeconds: number,
+  options: {
+    provider?: string | null;
+    offsetMs?: number | null;
+    applyOffset?: boolean;
+  } = {},
+): Promise<RustLyrics | null> {
+  return invoke("fetch_lyrics_configured", {
+    trackId,
+    title,
+    artist,
+    durationSeconds,
+    provider: options.provider ?? null,
+    offsetMs: options.offsetMs ?? null,
+    applyOffset: options.applyOffset ?? true,
+  });
+}
+
+// --- Backup ---
+
+export function exportBackup(): Promise<Record<string, unknown>> {
+  return invoke("export_backup");
+}
+
+export function importBackup(payload: Record<string, unknown>): Promise<DivineSettings> {
+  return invoke("import_backup", { payload });
+}
+
+export function exportSettingsOnly(): Promise<Record<string, unknown>> {
+  return invoke("export_settings_only");
+}
+
+export function importSettingsOnly(payload: Record<string, unknown>): Promise<DivineSettings> {
+  return invoke("import_settings_only", { payload });
+}
+
+// --- Scrobbling ---
+
+export interface ScrobbleEntry {
+  id: string;
+  provider: string;
+  artist: string;
+  title: string;
+  album: string;
+  duration_sec: number;
+  played_at: number;
+  attempts: number;
+  last_error: string;
+}
+
+export interface ProviderResult {
+  provider: string;
+  ok: boolean;
+  status: number;
+  detail: string;
+}
+
+export interface ScrobbleReport {
+  eligible: boolean;
+  queued: boolean;
+  results: ProviderResult[];
+}
+
+export interface ScrobbleTrackPayload {
+  artist: string;
+  title: string;
+  album?: string;
+  duration_sec?: number | null;
+  position_sec: number;
+  played_at?: number | null;
+}
+
+export function getScrobbleOutbox(): Promise<ScrobbleEntry[]> {
+  return invoke("get_scrobble_outbox");
+}
+
+export function clearScrobbleOutbox(provider?: string | null): Promise<number> {
+  return invoke("clear_scrobble_outbox", { provider: provider ?? null });
+}
+
+export function scrobbleNowPlaying(payload: ScrobbleTrackPayload): Promise<ProviderResult[]> {
+  return invoke("scrobble_now_playing", { payload });
+}
+
+export function scrobbleTrack(payload: ScrobbleTrackPayload): Promise<ScrobbleReport> {
+  return invoke("scrobble_track", { payload });
+}
+
+export function flushScrobbleOutbox(): Promise<ScrobbleReport> {
+  return invoke("flush_scrobble_outbox");
+}
+
+// --- Sources, proxy, Discord ---
+
+export interface SourceEntry {
+  id: string;
+  label: string;
+  kind: string;
+  enabled: boolean;
+  base_url: string;
+  allow_downloads: boolean;
+  quality: string;
+}
+
+export interface ProxyConfig {
+  protocol: string;
+  host: string;
+  port: number;
+  username: string;
+  has_password: boolean;
+  url: string;
+}
+
+export interface DiscordPresenceInput {
+  artist: string;
+  title: string;
+  album?: string;
+  position_ms?: number;
+  duration_ms?: number;
+  audio_quality?: string;
+  paused?: boolean;
+  pid?: number;
+}
+
+export function getSourceRegistry(): Promise<SourceEntry[]> {
+  return invoke("get_source_registry");
+}
+
+export function getEffectiveProxy(): Promise<ProxyConfig | null> {
+  return invoke("get_effective_proxy");
+}
+
+export function validateAddon(addon: AddonSource): Promise<void> {
+  return invoke("validate_addon", { addon });
+}
+
+export function buildDiscordPresence(input: DiscordPresenceInput): Promise<Record<string, unknown>> {
+  return invoke("build_discord_presence", { input });
 }

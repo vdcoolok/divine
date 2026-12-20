@@ -1,0 +1,1425 @@
+<script lang="ts">
+  import {
+    getOutputDevices,
+    getAudioPipeline,
+    negotiateAudioOutput,
+    getLyricsProviders,
+    exportBackup,
+    exportSettingsOnly,
+    importBackup,
+    importSettingsOnly,
+    getScrobbleOutbox,
+    flushScrobbleOutbox,
+    clearScrobbleOutbox,
+    getSourceRegistry,
+    getEffectiveProxy,
+    validateAddon,
+    buildDiscordPresence,
+    type AddonSource,
+    type OutputDeviceInfo,
+    type PipelineSnapshot,
+    type NegotiatedOutput,
+    type LyricsProviderInfo,
+    type ScrobbleEntry,
+    type SourceEntry,
+    type ProxyConfig,
+  } from "../api.ts";
+  import { saveSetting, settingsStore, syncSettings } from "../settings.svelte.ts";
+
+  let { tab }: { tab: string } = $props();
+
+  const s = $derived(settingsStore.value);
+  let note = $state("");
+  let error = $state("");
+
+  async function save(key: string, value: unknown) {
+    error = "";
+    try {
+      await saveSetting(key, value);
+      note = "";
+    } catch (e: any) {
+      error = typeof e === "string" ? e : e?.message ?? "Could not save setting.";
+    }
+  }
+
+  function val(key: string, fallback: any): any {
+    const value = (s as any)?.[key];
+    return value === undefined || value === null ? fallback : value;
+  }
+  function strVal(key: string): string {
+    return String(val(key, ""));
+  }
+  function numVal(key: string, fallback: number): number {
+    const n = Number(val(key, fallback));
+    return Number.isFinite(n) ? n : fallback;
+  }
+  function boolVal(key: string, fallback = false): boolean {
+    const value = val(key, fallback);
+    return typeof value === "boolean" ? value : !!value;
+  }
+  function inputValue(e: Event): string {
+    return (e.currentTarget as HTMLInputElement | HTMLSelectElement).value;
+  }
+  function inputNumber(e: Event, fallback = 0): number {
+    const n = Number((e.currentTarget as HTMLInputElement).value);
+    return Number.isFinite(n) ? n : fallback;
+  }
+  function clampedNumber(value: number, min: number, max: number): number {
+    return Math.max(min, Math.min(max, value));
+  }
+
+  // --- Audio devices / pipeline ---
+  let devices = $state<OutputDeviceInfo[]>([]);
+  let devicesLoading = $state(false);
+  let pipeline = $state<PipelineSnapshot | null>(null);
+  let negotiated = $state<NegotiatedOutput | null>(null);
+  let pipelineBusy = $state(false);
+  let pipelineError = $state("");
+
+  async function refreshDevices() {
+    devicesLoading = true;
+    pipelineError = "";
+    try {
+      devices = await getOutputDevices();
+    } catch (e: any) {
+      pipelineError = typeof e === "string" ? e : e?.message ?? "Could not list output devices.";
+    } finally {
+      devicesLoading = false;
+    }
+  }
+
+  async function inspectPipeline() {
+    pipelineBusy = true;
+    pipelineError = "";
+    try {
+      pipeline = await getAudioPipeline({ device_id: strVal("output_device") || null });
+    } catch (e: any) {
+      pipelineError = typeof e === "string" ? e : e?.message ?? "Could not inspect pipeline.";
+    } finally {
+      pipelineBusy = false;
+    }
+  }
+
+  async function negotiate() {
+    pipelineBusy = true;
+    pipelineError = "";
+    try {
+      negotiated = await negotiateAudioOutput(44100, 16, strVal("output_device") || undefined);
+    } catch (e: any) {
+      pipelineError = typeof e === "string" ? e : e?.message ?? "Could not negotiate output.";
+    } finally {
+      pipelineBusy = false;
+    }
+  }
+
+  const EQ_BANDS = [60, 170, 310, 600, 1000, 3000, 6000, 12000, 14000, 16000];
+  const EQ_PRESETS: { value: string; label: string; gains: number[] }[] = [
+    { value: "flat", label: "Flat", gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
+    { value: "acoustic", label: "Acoustic", gains: [4, 3, 2, 0, 1, 1, 2, 3, 3, 2] },
+    { value: "bass_boost", label: "Bass Boost", gains: [6, 5, 4, 2, 0, -1, -2, -1, 0, 0] },
+    { value: "bass_cut", label: "Bass Cut", gains: [-5, -4, -3, -1, 0, 1, 2, 1, 0, 0] },
+    { value: "vocal", label: "Vocal", gains: [-2, -1, 0, 2, 4, 4, 3, 1, 0, 0] },
+    { value: "treble_boost", label: "Treble Boost", gains: [0, 0, 0, 0, 1, 2, 4, 5, 5, 5] },
+    { value: "treble_cut", label: "Treble Cut", gains: [0, 0, 0, 0, -1, -2, -4, -5, -5, -5] },
+    { value: "loudness", label: "Loudness", gains: [5, 4, 2, 1, 0, -1, -2, -2, -1, 0] },
+    { value: "spoken_word", label: "Spoken Word", gains: [-1, 0, 1, 2, 3, 3, 2, 1, 0, 0] },
+    { value: "electronic", label: "Electronic", gains: [4, 3, 1, 0, 1, 2, 3, 4, 5, 5] },
+    { value: "rock", label: "Rock", gains: [4, 3, 1, -1, -2, 0, 2, 3, 4, 4] },
+    { value: "hip_hop", label: "Hip-Hop", gains: [5, 4, 3, 1, 0, -1, 1, 2, 3, 3] },
+    { value: "jazz", label: "Jazz", gains: [3, 2, 1, 2, -1, -1, 0, 2, 3, 4] },
+    { value: "classical", label: "Classical", gains: [4, 3, 2, 0, -1, 0, 1, 2, 4, 5] },
+    { value: "small_speakers", label: "Small Speakers", gains: [5, 4, 3, 2, 1, 0, -2, -3, -4, -4] },
+    { value: "late_night", label: "Late Night", gains: [2, 1, 0, 0, -1, -2, -3, -4, -5, -5] },
+    { value: "custom", label: "Custom", gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
+  ];
+
+  function applyPreset(name: string) {
+    const preset = EQ_PRESETS.find((p) => p.value === name);
+    if (!preset) return;
+    note = `EQ preset: ${preset.label}`;
+    if (preset.value === "custom") {
+      void save("eq_preset", "custom");
+      return;
+    }
+    void save("eq_preset", preset.value).then(() => save("eq_gains", preset.gains.slice()));
+  }
+
+  function setEqBand(index: number, value: number) {
+    const next = ((s?.eq_gains as number[] | undefined) ?? EQ_BANDS.map(() => 0)).slice();
+    while (next.length < EQ_BANDS.length) next.push(0);
+    next[index] = clampedNumber(value, -12, 12);
+    void save("eq_preset", "custom").then(() => save("eq_gains", next));
+  }
+
+  // --- Lyrics providers ---
+  let providerCatalog = $state<LyricsProviderInfo[]>([]);
+  let providersError = $state("");
+
+  async function refreshProviders() {
+    providersError = "";
+    try {
+      providerCatalog = await getLyricsProviders();
+    } catch (e: any) {
+      providersError = typeof e === "string" ? e : e?.message ?? "Could not load lyrics providers.";
+    }
+  }
+
+  const providerLabel = (id: string) =>
+    providerCatalog.find((p) => p.id === id)?.label ?? id.replace(/_/g, " ");
+
+  const orderedProviders = $derived.by(() => {
+    const order = (s?.lyrics_source_order as string[] | undefined) ?? [];
+    const catalogIds = providerCatalog.map((p) => p.id);
+    const out: string[] = [];
+    for (const id of order) if (!out.includes(id)) out.push(id);
+    for (const id of catalogIds) if (!out.includes(id)) out.push(id);
+    return out;
+  });
+
+  function toggleLyricsSource(id: string) {
+    const enabled = new Set((s?.lyrics_sources as string[] | undefined) ?? []);
+    if (enabled.has(id)) enabled.delete(id);
+    else enabled.add(id);
+    const next = orderedProviders.filter((p) => enabled.has(p));
+    void save("lyrics_sources", next);
+  }
+
+  function moveProvider(id: string, delta: -1 | 1) {
+    const order = orderedProviders.slice();
+    const index = order.indexOf(id);
+    const target = index + delta;
+    if (index < 0 || target < 0 || target >= order.length) return;
+    [order[index], order[target]] = [order[target], order[index]];
+    void save("lyrics_source_order", order);
+  }
+
+  // --- Sources / proxy ---
+  let sources = $state<SourceEntry[]>([]);
+  let proxyPreview = $state<ProxyConfig | null>(null);
+  let networkError = $state("");
+  let newAddon = $state<AddonSource>({
+    id: "",
+    label: "",
+    base_url: "",
+    enabled: true,
+    allow_downloads: false,
+    check_valid_lossless: false,
+    quality: "lossless",
+    proxy_mode: "inherit",
+    proxy_url: "",
+    auth_token: "",
+  });
+
+  async function refreshSources() {
+    networkError = "";
+    try {
+      sources = await getSourceRegistry();
+    } catch (e: any) {
+      networkError = typeof e === "string" ? e : e?.message ?? "Could not load sources.";
+    }
+  }
+
+  async function checkProxy() {
+    networkError = "";
+    try {
+      proxyPreview = await getEffectiveProxy();
+    } catch (e: any) {
+      proxyPreview = null;
+      networkError = typeof e === "string" ? e : e?.message ?? "Invalid proxy configuration.";
+    }
+  }
+
+  function updateAddon(index: number, patch: Partial<AddonSource>) {
+    const list = ((s?.addon_sources as AddonSource[] | undefined) ?? []).map((addon, i) =>
+      i === index ? { ...addon, ...patch } : addon,
+    );
+    void save("addon_sources", list);
+  }
+
+  function removeAddon(index: number) {
+    const list = ((s?.addon_sources as AddonSource[] | undefined) ?? []).filter((_, i) => i !== index);
+    void save("addon_sources", list);
+  }
+
+  async function addAddon() {
+    networkError = "";
+    const candidate: AddonSource = { ...newAddon, id: newAddon.id.trim(), label: newAddon.label.trim(), base_url: newAddon.base_url.trim() };
+    try {
+      await validateAddon(candidate);
+    } catch (e: any) {
+      networkError = typeof e === "string" ? e : e?.message ?? "Invalid addon source.";
+      return;
+    }
+    const list = [...((s?.addon_sources as AddonSource[] | undefined) ?? []), candidate];
+    await save("addon_sources", list);
+    newAddon = {
+      id: "", label: "", base_url: "", enabled: true, allow_downloads: false,
+      check_valid_lossless: false, quality: "lossless", proxy_mode: "inherit",
+      proxy_url: "", auth_token: "",
+    };
+    await refreshSources();
+  }
+
+  // --- Scrobbling / integrations ---
+  let outbox = $state<ScrobbleEntry[]>([]);
+  let integrationNote = $state("");
+  let integrationError = $state("");
+  let outboxBusy = $state(false);
+
+  async function refreshOutbox() {
+    integrationError = "";
+    try {
+      outbox = await getScrobbleOutbox();
+    } catch (e: any) {
+      integrationError = typeof e === "string" ? e : e?.message ?? "Could not load scrobble outbox.";
+    }
+  }
+
+  async function flushOutbox() {
+    outboxBusy = true;
+    integrationError = "";
+    try {
+      const report = await flushScrobbleOutbox();
+      integrationNote = report.results.length
+        ? `Flushed ${report.results.length} queued ${report.results.length === 1 ? "entry" : "entries"}; ${report.results.filter((r) => r.ok).length} succeeded.`
+        : "Outbox is empty.";
+      await refreshOutbox();
+    } catch (e: any) {
+      integrationError = typeof e === "string" ? e : e?.message ?? "Could not flush outbox.";
+    } finally {
+      outboxBusy = false;
+    }
+  }
+
+  async function clearOutbox(provider?: string) {
+    outboxBusy = true;
+    integrationError = "";
+    try {
+      await clearScrobbleOutbox(provider ?? null);
+      integrationNote = provider ? `Cleared ${provider} entries.` : "Outbox cleared.";
+      await refreshOutbox();
+    } catch (e: any) {
+      integrationError = typeof e === "string" ? e : e?.message ?? "Could not clear outbox.";
+    } finally {
+      outboxBusy = false;
+    }
+  }
+
+  async function previewDiscordPresence() {
+    integrationError = "";
+    try {
+      const payload = await buildDiscordPresence({
+        artist: "Artist",
+        title: "Track",
+        album: "Album",
+        position_ms: 30_000,
+        duration_ms: 200_000,
+        audio_quality: "FLAC 24/96",
+        paused: false,
+      });
+      integrationNote = `Discord payload: ${JSON.stringify(payload)}`;
+    } catch (e: any) {
+      integrationError = typeof e === "string" ? e : e?.message ?? "Could not build Discord presence.";
+    }
+  }
+
+  // --- Backup / system ---
+  let systemNote = $state("");
+  let systemError = $state("");
+  let importing = $state(false);
+
+  function downloadJson(filename: string, data: unknown) {
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  async function doExportBackup() {
+    systemError = "";
+    try {
+      const payload = await exportBackup();
+      downloadJson("divine-backup.json", payload);
+      systemNote = "Backup exported. Secrets stay on this device.";
+    } catch (e: any) {
+      systemError = typeof e === "string" ? e : e?.message ?? "Could not export backup.";
+    }
+  }
+
+  async function doExportSettings() {
+    systemError = "";
+    try {
+      const payload = await exportSettingsOnly();
+      downloadJson("divine-settings.json", payload);
+      systemNote = "Settings exported.";
+    } catch (e: any) {
+      systemError = typeof e === "string" ? e : e?.message ?? "Could not export settings.";
+    }
+  }
+
+  async function handleImport(event: Event, settingsOnly: boolean) {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    importing = true;
+    systemError = "";
+    try {
+      const text = await file.text();
+      const payload = JSON.parse(text);
+      const next = settingsOnly
+        ? await importSettingsOnly(payload)
+        : await importBackup(payload);
+      syncSettings(next);
+      systemNote = settingsOnly ? "Settings imported." : "Backup imported.";
+    } catch (e: any) {
+      systemError = typeof e === "string" ? e : e?.message ?? "Could not import file.";
+    } finally {
+      importing = false;
+      input.value = "";
+    }
+  }
+
+  $effect(() => {
+    if (tab === "audio") void refreshDevices();
+  });
+  $effect(() => {
+    if (tab === "lyrics") void refreshProviders();
+  });
+  $effect(() => {
+    if (tab === "network") void refreshSources();
+  });
+  $effect(() => {
+    if (tab === "integrations") void refreshOutbox();
+  });
+
+  // --- Snippets ---
+  const yesNo = (v: boolean) => (v ? "Enabled" : "Off");
+
+  const bitPerfectModes = [
+    { value: "off", label: "Off" },
+    { value: "usb_direct", label: "USB Direct" },
+    { value: "dap_exclusive", label: "DAP Exclusive" },
+    { value: "usb_android", label: "USB (Android)" },
+  ];
+  const pcmModes = [
+    { value: "float_32", label: "32-bit float" },
+    { value: "pcm_16", label: "16-bit PCM" },
+  ];
+  const ratePolicies = [
+    { value: "native", label: "Native source rate" },
+    { value: "device", label: "Device default rate" },
+  ];
+  const qualityOptions = [
+    { value: "low", label: "Low" },
+    { value: "medium", label: "Medium" },
+    { value: "high", label: "High" },
+    { value: "lossless", label: "Lossless" },
+  ];
+  const proxyModes = [
+    { value: "inherit", label: "Inherit system proxy" },
+    { value: "direct", label: "Direct" },
+    { value: "custom", label: "Custom proxy URL" },
+  ];
+  const proxyProtocols = [
+    { value: "http", label: "HTTP" },
+    { value: "https", label: "HTTPS" },
+    { value: "socks5", label: "SOCKS5" },
+  ];
+  const discordStatuses = [
+    { value: "online", label: "Online" },
+    { value: "idle", label: "Idle" },
+    { value: "dnd", label: "Do Not Disturb" },
+    { value: "invisible", label: "Invisible" },
+  ];
+  const discordActivityTypes = [
+    { value: "listening", label: "Listening" },
+    { value: "playing", label: "Playing" },
+    { value: "watching", label: "Watching" },
+    { value: "competing", label: "Competing" },
+  ];
+  const backupFrequencies = [
+    { value: "off", label: "Off" },
+    { value: "daily", label: "Daily" },
+    { value: "weekly", label: "Weekly" },
+    { value: "monthly", label: "Monthly" },
+  ];
+  const sortOptions = [
+    { value: "title_asc", label: "Title A–Z" },
+    { value: "title_desc", label: "Title Z–A" },
+    { value: "date_added", label: "Date added" },
+    { value: "date_modified", label: "Date modified" },
+  ];
+  const librarySortOptions = [
+    { value: "compact", label: "Compact" },
+    { value: "tracks", label: "Tracks" },
+  ];
+  const viewOptions = [
+    { value: "list", label: "List" },
+    { value: "grid", label: "Grid" },
+  ];
+</script>
+
+{#snippet toggle(key: string, label: string, hint: string)}
+  <div class="row">
+    <div class="body">
+      <span class="label">{label}</span>
+      <span class="hint">{hint}</span>
+    </div>
+    <button
+      type="button"
+      class="switch"
+      class:on={boolVal(key)}
+      role="switch"
+      aria-checked={boolVal(key)}
+      aria-label={label}
+      onclick={() => save(key, !boolVal(key))}
+    >
+      <span class="knob"></span>
+    </button>
+  </div>
+{/snippet}
+
+{#snippet selectRow(key: string, label: string, hint: string, options: { value: string; label: string }[])}
+  <div class="row">
+    <div class="body">
+      <span class="label">{label}</span>
+      <span class="hint">{hint}</span>
+    </div>
+    <select
+      class="field"
+      aria-label={label}
+      value={strVal(key)}
+      onchange={(e) => save(key, inputValue(e))}
+    >
+      {#each options as option (option.value)}
+        <option value={option.value}>{option.label}</option>
+      {/each}
+    </select>
+  </div>
+{/snippet}
+
+{#snippet textRow(key: string, label: string, hint: string, placeholder = "")}
+  <div class="row">
+    <div class="body">
+      <span class="label">{label}</span>
+      <span class="hint">{hint}</span>
+    </div>
+    <input
+      type="text"
+      class="field text"
+      aria-label={label}
+      value={strVal(key)}
+      {placeholder}
+      onchange={(e) => save(key, inputValue(e))}
+    />
+  </div>
+{/snippet}
+
+{#snippet numberRow(key: string, label: string, hint: string, min: number, max: number, step = 1, suffix = "")}
+  <div class="row">
+    <div class="body">
+      <span class="label">{label}</span>
+      <span class="hint">{hint}</span>
+    </div>
+    <input
+      type="number"
+      class="field number"
+      aria-label={label}
+      value={numVal(key, min)}
+      {min}
+      {max}
+      {step}
+      onchange={(e) => save(key, clampedNumber(inputNumber(e, min), min, max))}
+    />
+    {#if suffix}<span class="unit">{suffix}</span>{/if}
+  </div>
+{/snippet}
+
+{#snippet sliderRow(key: string, label: string, hint: string, min: number, max: number, step: number, format: (v: number) => string)}
+  <div class="row slider-row">
+    <div class="body row">
+      <div>
+        <span class="label">{label}</span>
+        <span class="hint">{hint}</span>
+      </div>
+      <span class="chip">{format(numVal(key, min))}</span>
+    </div>
+    <input
+      type="range"
+      class="range"
+      aria-label={label}
+      min={min}
+      max={max}
+      step={step}
+      value={numVal(key, min)}
+      onchange={(e) => save(key, clampedNumber(inputNumber(e, min), min, max))}
+    />
+  </div>
+{/snippet}
+
+<div class="parity">
+  {#if error}
+    <div class="banner error" role="alert">{error}</div>
+  {/if}
+  {#if note}
+    <div class="banner" role="status">{note}</div>
+  {/if}
+
+  {#if tab === "audio"}
+    <section class="settings-group">
+      <h3 class="group-title">Output &amp; Bit-Perfect</h3>
+      <div class="group">
+        {@render selectRow("bit_perfect_mode", "Bit-perfect mode", "Bypass DSP stages and request exclusive direct output.", bitPerfectModes)}
+        <div class="row">
+          <div class="body">
+            <span class="label">Output Device</span>
+            <span class="hint">
+              {devicesLoading ? "Scanning audio devices…" : `${devices.length} output ${devices.length === 1 ? "device" : "devices"} found`}
+            </span>
+          </div>
+          <div class="row-actions">
+            <select
+              class="field"
+              aria-label="Output device"
+              value={strVal("output_device")}
+              onchange={(e) => save("output_device", inputValue(e))}
+            >
+              <option value="">System default</option>
+              {#each devices as device (device.id || device.name)}
+                <option value={device.id || device.name}>
+                  {device.name}{device.is_usb ? " · USB" : ""} · {Math.round(device.max_sample_rate / 1000)}kHz
+                </option>
+              {/each}
+            </select>
+            <button type="button" class="pill-btn" onclick={() => void refreshDevices()}>
+              {devicesLoading ? "Scanning…" : "Refresh"}
+            </button>
+          </div>
+        </div>
+        {@render selectRow("output_pcm_mode", "Output PCM format", "32-bit float or packed 16-bit PCM.", pcmModes)}
+        {@render selectRow("sample_rate_policy", "Sample rate policy", "Follow the source rate or resample to the device rate.", ratePolicies)}
+        {@render toggle("prefer_usb_dac", "Prefer USB DAC", "Choose a USB DAC over the system default output when present.")}
+        {@render toggle("dsd_enabled", "DSD playback", "Enable DSF/DFF decoding with PCM decimation for output.")}
+        {@render toggle("convert_for_limited_dac", "Convert for limited DAC", "Convert unsupported rates instead of refusing playback.")}
+        {@render toggle("usb_allow_fixed_volume", "USB fixed volume", "Allow bit-exact output on DACs with fixed hardware volume.")}
+        {@render sliderRow("dac_volume", "DAC volume", "Hardware output level", 0, 100, 1, (v) => `${Math.round(v)}%`)}
+        <div class="row">
+          <div class="body">
+            <span class="label">Pipeline inspector</span>
+            <span class="hint">
+              {pipeline
+                ? pipeline.status_line
+                : "Inspect the active source → decoder → DSP → route → output chain."}
+            </span>
+          </div>
+          <div class="row-actions">
+            <button type="button" class="pill-btn" disabled={pipelineBusy} onclick={() => void inspectPipeline()}>
+              {pipelineBusy ? "Working…" : "Inspect pipeline"}
+            </button>
+            <button type="button" class="pill-btn accent" disabled={pipelineBusy} onclick={() => void negotiate()}>
+              Negotiate output
+            </button>
+          </div>
+        </div>
+        {#if pipelineError}
+          <div class="row"><div class="body"><span class="hint danger-text">{pipelineError}</span></div></div>
+        {/if}
+        {#if pipeline}
+          <div class="row">
+            <div class="body">
+              <span class="label">{pipeline.bit_exact ? "Bit-exact path" : "Processed path"}</span>
+              <span class="hint">
+                {pipeline.source_sample_rate} Hz / {pipeline.source_bit_depth}-bit →
+                {pipeline.negotiated_sample_rate} Hz / {pipeline.negotiated_bit_depth}-bit
+                {pipeline.fallback_reason ? ` · ${pipeline.fallback_reason}` : ""}
+              </span>
+              <div class="stage-list">
+                {#each [pipeline.source, pipeline.decoder, ...pipeline.dsp, pipeline.route, pipeline.output, pipeline.system] as stage (stage.id)}
+                  <span class="stage" class:off={stage.status === "bypassed" || stage.status === "off"} class:alter={stage.status === "altering"}>
+                    <strong>{stage.label}</strong> · {stage.status}{stage.detail ? ` · ${stage.detail}` : ""}
+                  </span>
+                {/each}
+              </div>
+            </div>
+          </div>
+        {/if}
+        {#if negotiated}
+          <div class="row">
+            <div class="body">
+              <span class="label">Negotiated output</span>
+              <span class="hint">
+                {negotiated.device_name} · {negotiated.sample_rate} Hz · {negotiated.bit_depth}-bit
+                {negotiated.sample_format} · {negotiated.pcm_mode}
+                {negotiated.bit_exact ? " · bit-exact" : ""}
+                {negotiated.fallback_reason ? ` · ${negotiated.fallback_reason}` : ""}
+              </span>
+            </div>
+          </div>
+        {/if}
+      </div>
+    </section>
+
+    <section class="settings-group">
+      <h3 class="group-title">Equalizer</h3>
+      <div class="group">
+        {@render toggle("eq_enabled", "Equalizer", "Apply the 10-band EQ and tone pad to playback.")}
+        {@render selectRow("eq_mode", "EQ mode", "Manual profile or dynamic stage.", [
+          { value: "manual", label: "Manual" },
+          { value: "dynamic", label: "Dynamic" },
+        ])}
+        <div class="row">
+          <div class="body">
+            <span class="label">EQ preset</span>
+            <span class="hint">Load a 10-band profile into the equalizer.</span>
+          </div>
+          <select
+            class="field"
+            aria-label="EQ preset"
+            value={strVal("eq_preset") || "flat"}
+            onchange={(e) => applyPreset(inputValue(e))}
+          >
+            {#each EQ_PRESETS as preset (preset.value)}
+              <option value={preset.value}>{preset.label}</option>
+            {/each}
+          </select>
+        </div>
+        <div class="eq-grid" role="group" aria-label="10-band equalizer">
+          {#each EQ_BANDS as band, i (band)}
+            <div class="eq-band">
+              <span class="eq-value">{((s?.eq_gains as number[] | undefined)?.[i] ?? 0) > 0 ? "+" : ""}{((s?.eq_gains as number[] | undefined)?.[i] ?? 0)} dB</span>
+              <input
+                type="range"
+                class="range vertical"
+                aria-label={`${band} Hz gain`}
+                min="-12"
+                max="12"
+                step="0.5"
+                value={(s?.eq_gains as number[] | undefined)?.[i] ?? 0}
+                onchange={(e) => setEqBand(i, inputNumber(e, 0))}
+              />
+              <span class="eq-freq">{band >= 1000 ? `${band / 1000}k` : band}</span>
+            </div>
+          {/each}
+        </div>
+        {@render sliderRow("tone_pad_x", "Tone pad · tilt", "Low ↔ high frequency tilt", -5, 5, 0.1, (v) => `${v > 0 ? "+" : ""}${v.toFixed(1)}`)}
+        {@render sliderRow("tone_pad_y", "Tone pad · mid", "Midrange emphasis", -5, 5, 0.1, (v) => `${v > 0 ? "+" : ""}${v.toFixed(1)}`)}
+        {@render selectRow("tone_pad_bandwidth", "Tone pad width", "Broad tilt or focused midrange curve.", [
+          { value: "broad", label: "Broad" },
+          { value: "focused", label: "Focused" },
+        ])}
+        {@render sliderRow("balance", "Channel balance", "Left ↔ right", -1, 1, 0.05, (v) => `${v > 0 ? "R" : v < 0 ? "L" : "C"} ${Math.round(Math.abs(v) * 100)}%`)}
+      </div>
+    </section>
+
+    <section class="settings-group">
+      <h3 class="group-title">Playback Processing</h3>
+      <div class="group">
+        {@render sliderRow("playback_speed", "Playback speed", "Preserves pitch while changing tempo", 0.25, 4, 0.05, (v) => `${v.toFixed(2)}×`)}
+        {@render toggle("spatial_audio", "Spatial audio", "Widen the stereo field.")}
+        {@render sliderRow("spatial_width", "Spatial width", "Stereo widening amount", 0, 1, 0.05, (v) => `${Math.round(v * 100)}%`)}
+        {@render toggle("automix_enabled", "Automix", "Blend transitions between queued tracks.")}
+        {@render selectRow("automix_performance", "Automix performance", "CPU budget for transition rendering.", [
+          { value: "efficient", label: "Efficient" },
+          { value: "balanced", label: "Balanced" },
+          { value: "performance", label: "Performance" },
+        ])}
+        {@render toggle("loop_mix_transitions", "Loop transitions", "Loop the outgoing track during a mix.")}
+        {@render toggle("mix_popup", "Mix popup", "Show a transition preview while mixing.")}
+        {@render toggle("skip_silence", "Skip silence", "Skip silent gaps at the start and end of tracks.")}
+        {@render toggle("sleep_timer_fade", "Sleep timer fade", "Fade out before the sleep timer pauses playback.")}
+        {@render sliderRow("sleep_timer_fade_seconds", "Fade duration", "Sleep timer fade length", 0.5, 30, 0.5, (v) => `${v.toFixed(1)}s`)}
+        {@render toggle("auto_play_on_bluetooth", "Auto-play on Bluetooth", "Resume playback when a Bluetooth output connects.")}
+        {@render toggle("queue_history", "Queue history", "Keep recently played tracks in queue history.")}
+        {@render toggle("swipe_to_play_next", "Swipe to play next", "Swipe a queue row to play it next.")}
+        {@render toggle("haptic_feedback", "Haptic feedback", "Vibrate on playback controls where supported.")}
+        {@render toggle("stats_for_nerds", "Stats for nerds", "Show codec, bitrate, and buffer details.")}
+        {@render toggle("show_total_duration", "Show total duration", "Display queue and playlist total durations.")}
+        {@render toggle("best_part_button", "Best part button", "Jump to the most energetic section of a track.")}
+        {@render toggle("version_alignment", "Version alignment", "Align alternate versions of the same track.")}
+        {@render toggle("autoplay_similar", "Autoplay similar", "Continue with similar tracks when the queue ends.")}
+        {@render toggle("dont_repeat_suggestions", "Don't repeat suggestions", "Skip tracks already suggested this session.")}
+      </div>
+    </section>
+
+    <section class="settings-group">
+      <h3 class="group-title">Karaoke</h3>
+      <div class="group">
+        {@render toggle("karaoke_feature", "Karaoke controls", "Enable the karaoke feature surface.")}
+        {@render toggle("karaoke_enabled", "Karaoke processing", "Apply vocal and stem levels during playback.")}
+        {@render sliderRow("karaoke_vocals", "Vocals", "Vocal stem level", 0, 1, 0.05, (v) => `${Math.round(v * 100)}%`)}
+        {@render sliderRow("karaoke_drums", "Drums", "Drum stem level", 0, 1, 0.05, (v) => `${Math.round(v * 100)}%`)}
+        {@render sliderRow("karaoke_bass", "Bass", "Bass stem level", 0, 1, 0.05, (v) => `${Math.round(v * 100)}%`)}
+        {@render sliderRow("karaoke_other", "Other", "Other stems level", 0, 1, 0.05, (v) => `${Math.round(v * 100)}%`)}
+        {@render toggle("loudness_off_on_speaker", "Loudness off on speaker", "Disable loudness normalization on external speakers.")}
+      </div>
+    </section>
+  {/if}
+
+  {#if tab === "lyrics"}
+    <section class="settings-group">
+      <h3 class="group-title">Lyrics</h3>
+      <div class="group">
+        {@render toggle("synced_lyrics", "Synced lyrics", "Prefer time-synced lyrics when available.")}
+        {@render toggle("lyrics_word_by_word", "Word-by-word lyrics", "Highlight each timed word.")}
+        {@render toggle("prioritize_syllable_sync", "Prioritize syllable sync", "Prefer syllable or word-timed providers over line-timed sources.")}
+        {@render toggle("lyrics_blur", "Lyrics blur", "Blur upcoming lyric lines.")}
+        {@render toggle("hide_lyrics_preview", "Hide lyrics preview", "Hide lyric snippets in lists and home cards.")}
+        {@render toggle("lyrics_share_logo", "Lyrics share logo", "Include the Divine mark on shared lyric cards.")}
+        {@render toggle("background_vocals", "Background vocals", "Show background vocal lines alongside lead lines.")}
+        {@render toggle("embedded_lyrics", "Embedded lyrics", "Prefer lyrics embedded in local track tags.")}
+        {@render sliderRow("lyrics_offset_ms", "Global lyric offset", "Shifts every song's lyric timing", -10000, 10000, 50, (v) => `${v > 0 ? "+" : ""}${(v / 1000).toFixed(2)}s`)}
+        {@render textRow("lyrics_translation_language", "Translation language", "Language code for translated lyrics (empty to disable).", "e.g. es, ja")}
+      </div>
+    </section>
+
+    <section class="settings-group">
+      <h3 class="group-title">Lyrics Providers</h3>
+      <div class="group">
+        <div class="row">
+          <div class="body">
+            <span class="label">Provider order</span>
+            <span class="hint">Enabled providers are tried in this order. Syllable-sync preference can promote word-timed results.</span>
+          </div>
+          <button type="button" class="pill-btn" onclick={() => void refreshProviders()}>Refresh</button>
+        </div>
+        {#if providersError}
+          <div class="row"><div class="body"><span class="hint danger-text">{providersError}</span></div></div>
+        {/if}
+        {#each orderedProviders as id, i (id)}
+          {@const enabled = ((s?.lyrics_sources as string[] | undefined) ?? []).includes(id)}
+          {@const info = providerCatalog.find((p) => p.id === id)}
+          <div class="row">
+            <div class="body">
+              <span class="label">{providerLabel(id)}</span>
+              <span class="hint">
+                {id}{info ? ` · ${info.word_sync ? "word/syllable timing" : "line timing"}` : " · configuration entry"}
+              </span>
+            </div>
+            <div class="row-actions">
+              <button type="button" class="pill-btn" disabled={i === 0} onclick={() => moveProvider(id, -1)} aria-label={`Move ${id} up`}>↑</button>
+              <button type="button" class="pill-btn" disabled={i === orderedProviders.length - 1} onclick={() => moveProvider(id, 1)} aria-label={`Move ${id} down`}>↓</button>
+              <button
+                type="button"
+                class="switch"
+                class:on={enabled}
+                role="switch"
+                aria-checked={enabled}
+                aria-label={`Enable ${id}`}
+                onclick={() => toggleLyricsSource(id)}
+              >
+                <span class="knob"></span>
+              </button>
+            </div>
+          </div>
+        {/each}
+      </div>
+    </section>
+  {/if}
+
+  {#if tab === "network"}
+    <section class="settings-group">
+      <h3 class="group-title">Streaming</h3>
+      <div class="group">
+        {@render selectRow("stream_quality_wifi", "Wi-Fi quality", "Preferred stream quality on Wi-Fi.", qualityOptions)}
+        {@render selectRow("stream_quality_cellular", "Cellular quality", "Preferred stream quality on cellular.", qualityOptions)}
+        {@render toggle("youtube_premium_audio", "YouTube Premium audio", "Request higher-bitrate streams when available.")}
+        {@render toggle("dolby_atmos", "Dolby Atmos", "Request spatial audio streams where available.")}
+        {@render toggle("direct_source_stream", "Direct source streaming", "Stream from the source CDN without proxying.")}
+        {@render toggle("prefer_music_only", "Prefer music only", "Filter non-music results from search and radio.")}
+        {@render toggle("jiosaavn_enabled", "JioSaavn", "Enable JioSaavn as a search and playback source.")}
+        {@render toggle("youtube_music_enabled", "YouTube Music", "Enable YouTube Music as a source.")}
+        {@render textRow("custom_module_url", "Custom module URL", "Optional URL for a source module manifest.", "https://…")}
+        {@render numberRow("stream_upgrade_length_slack_sec", "Upgrade length slack", "Extra allowed seconds when upgrading a stream quality.", 0, 30, 1, "s")}
+      </div>
+    </section>
+
+    <section class="settings-group">
+      <h3 class="group-title">Proxy</h3>
+      <div class="group">
+        {@render toggle("proxy_enabled", "Use proxy", "Route network requests through a proxy.")}
+        {@render selectRow("proxy_protocol", "Proxy protocol", "Proxy transport.", proxyProtocols)}
+        {@render textRow("proxy_host", "Proxy host", "Hostname or IP address.", "127.0.0.1")}
+        {@render numberRow("proxy_port", "Proxy port", "TCP port.", 0, 65535, 1)}
+        {@render textRow("proxy_username", "Proxy username", "Optional basic-auth username.")}
+        {@render textRow("proxy_password", "Proxy password", "Stored locally and excluded from backups.")}
+        <div class="row">
+          <div class="body">
+            <span class="label">Proxy preview</span>
+            <span class="hint">{proxyPreview ? proxyPreview.url : "Check that the current proxy configuration is valid."}</span>
+          </div>
+          <button type="button" class="pill-btn" onclick={() => void checkProxy()}>Validate</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="settings-group">
+      <h3 class="group-title">Remote Libraries</h3>
+      <div class="group">
+        {@render textRow("webdav_url", "WebDAV URL", "Base URL of your WebDAV music folder.", "https://dav.example.com/music")}
+        {@render textRow("webdav_username", "WebDAV username", "WebDAV account name.")}
+        {@render textRow("webdav_password", "WebDAV password", "Stored locally and excluded from backups.")}
+        {@render textRow("smb_host", "SMB host", "File server address.", "192.168.1.10")}
+        {@render textRow("smb_share", "SMB share", "Share name.")}
+        {@render textRow("smb_path", "SMB path", "Optional subfolder inside the share.")}
+        {@render textRow("smb_username", "SMB username", "SMB account name.")}
+        {@render textRow("smb_password", "SMB password", "Stored locally and excluded from backups.")}
+      </div>
+    </section>
+
+    <section class="settings-group">
+      <h3 class="group-title">Addon Sources</h3>
+      <div class="group">
+        {#if networkError}
+          <div class="row"><div class="body"><span class="hint danger-text">{networkError}</span></div></div>
+        {/if}
+        {#if ((s?.addon_sources as AddonSource[] | undefined) ?? []).length === 0}
+          <div class="row"><div class="body"><span class="hint">No addon sources configured.</span></div></div>
+        {/if}
+        {#each (s?.addon_sources as AddonSource[] | undefined) ?? [] as addon, i (addon.id + i)}
+          <div class="row addon-row">
+            <div class="body">
+              <span class="label">{addon.label || addon.id || "Addon"}</span>
+              <span class="hint">{addon.base_url}</span>
+              <div class="addon-fields">
+                <input class="field text" aria-label="Addon id" value={addon.id} placeholder="id" onchange={(e) => updateAddon(i, { id: inputValue(e) })} />
+                <input class="field text" aria-label="Addon label" value={addon.label} placeholder="Label" onchange={(e) => updateAddon(i, { label: inputValue(e) })} />
+                <input class="field text" aria-label="Addon base URL" value={addon.base_url} placeholder="https://…" onchange={(e) => updateAddon(i, { base_url: inputValue(e) })} />
+                <select class="field" aria-label="Addon quality" value={addon.quality} onchange={(e) => updateAddon(i, { quality: inputValue(e) })}>
+                  {#each qualityOptions as option (option.value)}
+                    <option value={option.value}>{option.label}</option>
+                  {/each}
+                </select>
+                <select class="field" aria-label="Addon proxy mode" value={addon.proxy_mode} onchange={(e) => updateAddon(i, { proxy_mode: inputValue(e) })}>
+                  {#each proxyModes as option (option.value)}
+                    <option value={option.value}>{option.label}</option>
+                  {/each}
+                </select>
+                {#if addon.proxy_mode === "custom"}
+                  <input class="field text" aria-label="Addon proxy URL" value={addon.proxy_url} placeholder="socks5://127.0.0.1:1080" onchange={(e) => updateAddon(i, { proxy_url: inputValue(e) })} />
+                {/if}
+              </div>
+            </div>
+            <div class="row-actions">
+              <button type="button" class="switch" class:on={addon.enabled} role="switch" aria-checked={addon.enabled} aria-label={`Enable ${addon.id}`} onclick={() => updateAddon(i, { enabled: !addon.enabled })}>
+                <span class="knob"></span>
+              </button>
+              <button type="button" class="pill-btn danger" onclick={() => removeAddon(i)}>Remove</button>
+            </div>
+          </div>
+        {/each}
+        <div class="row addon-row">
+          <div class="body">
+            <span class="label">Add source</span>
+            <div class="addon-fields">
+              <input class="field text" aria-label="New addon id" placeholder="id" bind:value={newAddon.id} />
+              <input class="field text" aria-label="New addon label" placeholder="Label" bind:value={newAddon.label} />
+              <input class="field text" aria-label="New addon base URL" placeholder="https://…" bind:value={newAddon.base_url} />
+              <select class="field" aria-label="New addon quality" bind:value={newAddon.quality}>
+                {#each qualityOptions as option (option.value)}
+                  <option value={option.value}>{option.label}</option>
+                {/each}
+              </select>
+            </div>
+          </div>
+          <button type="button" class="pill-btn accent" onclick={() => void addAddon()}>Add</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="settings-group">
+      <h3 class="group-title">Resolved Sources</h3>
+      <div class="group">
+        <div class="row">
+          <div class="body">
+            <span class="label">Source registry</span>
+            <span class="hint">{sources.length} configured sources</span>
+          </div>
+          <button type="button" class="pill-btn" onclick={() => void refreshSources()}>Refresh</button>
+        </div>
+        {#each sources as source (source.id)}
+          <div class="row">
+            <div class="body">
+              <span class="label">{source.label}</span>
+              <span class="hint">{source.kind} · {source.quality} · {source.base_url}</span>
+            </div>
+            <span class="chip">{source.enabled ? "Enabled" : "Off"}</span>
+          </div>
+        {/each}
+      </div>
+    </section>
+  {/if}
+
+  {#if tab === "integrations"}
+    <section class="settings-group">
+      <h3 class="group-title">Last.fm &amp; Libre.fm</h3>
+      <div class="group">
+        {@render toggle("lastfm_enabled", "Last.fm", "Enable scrobbling to Last.fm or a compatible API endpoint.")}
+        {@render toggle("lastfm_scrobble_enabled", "Scrobble tracks", "Send completed listens to Last.fm.")}
+        {@render toggle("lastfm_now_playing", "Now playing", "Update now-playing status when a track starts.")}
+        {@render toggle("lastfm_primary_artist_only", "Primary artist only", "Strip featured artists before submitting.")}
+        {@render textRow("lastfm_username", "Last.fm username", "Account name for display.")}
+        {@render textRow("lastfm_api_key", "API key", "Last.fm application API key.")}
+        {@render textRow("lastfm_api_secret", "API secret", "Used to sign API requests; excluded from backups.")}
+        {@render textRow("lastfm_session_key", "Session key", "Authorized session key; excluded from backups.")}
+        {@render textRow("lastfm_endpoint", "API endpoint", "Defaults to ws.audioscrobbler.com; use https://libre.fm/2.0/ for Libre.fm.", "https://ws.audioscrobbler.com/2.0/")}
+      </div>
+    </section>
+
+    <section class="settings-group">
+      <h3 class="group-title">ListenBrainz</h3>
+      <div class="group">
+        {@render toggle("listenbrainz_enabled", "ListenBrainz", "Submit listens to ListenBrainz.")}
+        {@render toggle("listenbrainz_primary_artist_only", "Primary artist only", "Strip featured artists before submitting.")}
+        {@render textRow("listenbrainz_token", "User token", "ListenBrainz user token; excluded from backups.")}
+      </div>
+    </section>
+
+    <section class="settings-group">
+      <h3 class="group-title">Resonance</h3>
+      <div class="group">
+        {@render toggle("resonance_enabled", "Resonance", "Submit listens to a Resonance server.")}
+        {@render toggle("resonance_primary_artist_only", "Primary artist only", "Strip featured artists before submitting.")}
+        {@render textRow("resonance_server", "Server", "Base URL of the Resonance instance.", "https://resonance.example.com")}
+        {@render textRow("resonance_username", "Username", "Resonance account name.")}
+        {@render textRow("resonance_api_key", "API key", "Bearer token for the Resonance API; excluded from backups.")}
+        {@render sliderRow("resonance_threshold_percent", "Scrobble threshold", "Share of the track required before submitting.", 0, 100, 1, (v) => `${Math.round(v)}%`)}
+      </div>
+    </section>
+
+    <section class="settings-group">
+      <h3 class="group-title">Scrobble Rules &amp; Outbox</h3>
+      <div class="group">
+        {@render numberRow("scrobble_min_duration_sec", "Minimum duration", "Tracks shorter than this are never scrobbled.", 0, 3600, 1, "s")}
+        {@render sliderRow("scrobble_delay_percent", "Delay share", "Fraction of the track required before scrobbling.", 0, 1, 0.01, (v) => `${Math.round(v * 100)}%`)}
+        {@render numberRow("scrobble_delay_seconds", "Delay cap", "Maximum wait before scrobbling (0 = no cap).", 0, 7200, 1, "s")}
+        {#if integrationError}
+          <div class="row"><div class="body"><span class="hint danger-text">{integrationError}</span></div></div>
+        {/if}
+        {#if integrationNote}
+          <div class="row"><div class="body"><span class="hint">{integrationNote}</span></div></div>
+        {/if}
+        <div class="row">
+          <div class="body">
+            <span class="label">Outbox</span>
+            <span class="hint">{outbox.length} queued {outbox.length === 1 ? "entry" : "entries"}</span>
+          </div>
+          <div class="row-actions">
+            <button type="button" class="pill-btn" onclick={() => void refreshOutbox()}>Reload</button>
+            <button type="button" class="pill-btn accent" disabled={outboxBusy} onclick={() => void flushOutbox()}>
+              {outboxBusy ? "Working…" : "Flush now"}
+            </button>
+            <button type="button" class="pill-btn danger" disabled={outboxBusy} onclick={() => void clearOutbox()}>Clear all</button>
+          </div>
+        </div>
+        {#each outbox as entry (entry.id)}
+          <div class="row">
+            <div class="body">
+              <span class="label">{entry.title} — {entry.artist}</span>
+              <span class="hint">
+                {entry.provider} · {entry.album || "No album"} · attempts {entry.attempts}
+                {entry.last_error ? ` · ${entry.last_error}` : ""}
+              </span>
+            </div>
+            <button type="button" class="pill-btn" onclick={() => void clearOutbox(entry.provider)}>Clear {entry.provider}</button>
+          </div>
+        {/each}
+      </div>
+    </section>
+
+    <section class="settings-group">
+      <h3 class="group-title">Discord Rich Presence</h3>
+      <div class="group">
+        {@render toggle("discord_rpc_enabled", "Discord RPC", "Publish listening activity to Discord.")}
+        {@render textRow("discord_username", "Discord username", "Display name for presence checks.")}
+        {@render textRow("discord_token", "Discord token", "Stored locally and excluded from backups.")}
+        {@render selectRow("discord_status", "Status", "Presence status shown in Discord.", discordStatuses)}
+        {@render selectRow("discord_activity_type", "Activity type", "How the activity is labeled.", discordActivityTypes)}
+        {@render textRow("discord_activity_name", "Activity name", "Optional custom activity name.")}
+        {@render toggle("discord_use_details", "Use details", "Show track — artist in the details line.")}
+        {@render toggle("discord_show_audio_quality", "Show audio quality", "Append codec and bit depth to the state line.")}
+        {@render toggle("discord_advanced", "Advanced options", "Expose activity name and custom buttons.")}
+        {@render toggle("discord_button1_visible", "Show button 1", "Display the first presence button.")}
+        {@render textRow("discord_button1_text", "Button 1 label", "Label for the first presence button.", "Listen")}
+        {@render toggle("discord_button2_visible", "Show button 2", "Display the second presence button.")}
+        {@render textRow("discord_button2_text", "Button 2 label", "Label for the second presence button.", "Library")}
+        {@render toggle("discord_info_dismissed", "Hide Discord info", "Dismiss the Discord setup notice.")}
+        {@render toggle("listen_together_use_custom", "Custom Listen Together server", "Use your own server instead of the default.")}
+        {@render textRow("listen_together_custom_server", "Listen Together server", "Base URL of a custom session server.", "https://…")}
+        {@render toggle("replay_genres", "Replay genres", "Include genre metadata in replay statistics.")}
+        <div class="row">
+          <div class="body">
+            <span class="label">Presence payload preview</span>
+            <span class="hint">Build the JSON IPC payload for the current Discord options.</span>
+          </div>
+          <button type="button" class="pill-btn accent" onclick={() => void previewDiscordPresence()}>Build preview</button>
+        </div>
+      </div>
+    </section>
+  {/if}
+
+  {#if tab === "system"}
+    <section class="settings-group">
+      <h3 class="group-title">Backup &amp; Restore</h3>
+      <div class="group">
+        {#if systemError}
+          <div class="row"><div class="body"><span class="hint danger-text">{systemError}</span></div></div>
+        {/if}
+        {#if systemNote}
+          <div class="row"><div class="body"><span class="hint">{systemNote}</span></div></div>
+        {/if}
+        <div class="row">
+          <div class="body">
+            <span class="label">Export backup</span>
+            <span class="hint">Settings plus listening stats as JSON. Tokens and passwords are stripped.</span>
+          </div>
+          <button type="button" class="pill-btn accent" onclick={() => void doExportBackup()}>Export backup</button>
+        </div>
+        <div class="row">
+          <div class="body">
+            <span class="label">Export settings only</span>
+            <span class="hint">Settings JSON without stats or secrets.</span>
+          </div>
+          <button type="button" class="pill-btn" onclick={() => void doExportSettings()}>Export settings</button>
+        </div>
+        <div class="row">
+          <div class="body">
+            <span class="label">Import backup</span>
+            <span class="hint">Apply a Divine backup file; local secrets are preserved.</span>
+          </div>
+          <input type="file" accept="application/json,.json" disabled={importing} aria-label="Import backup file" onchange={(e) => void handleImport(e, false)} />
+        </div>
+        <div class="row">
+          <div class="body">
+            <span class="label">Import settings only</span>
+            <span class="hint">Apply a settings-only file; local secrets are preserved.</span>
+          </div>
+          <input type="file" accept="application/json,.json" disabled={importing} aria-label="Import settings file" onchange={(e) => void handleImport(e, true)} />
+        </div>
+        {@render selectRow("backup_frequency", "Backup schedule", "How often to create an automatic backup.", backupFrequencies)}
+        {@render toggle("backup_over_cellular", "Backup over cellular", "Allow scheduled backups on mobile data.")}
+        {@render textRow("drive_account", "Drive account", "Account email for cloud backup sync.")}
+        {@render textRow("drive_device_id", "Drive device ID", "Device identifier registered with the backup service.")}
+        <div class="row">
+          <div class="body">
+            <span class="label">Last cloud sync</span>
+            <span class="hint">
+              {strVal("drive_last_sync") || "Never synced"}
+              {strVal("drive_last_error") ? ` · ${strVal("drive_last_error")}` : ""}
+            </span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="settings-group">
+      <h3 class="group-title">Cache &amp; Performance</h3>
+      <div class="group">
+        {@render toggle("cache_unlimited", "Unlimited audio cache", "Do not evict cached streams by size.")}
+        {@render numberRow("audio_cache_limit_bytes", "Audio cache limit", "Maximum cache size in bytes.", 16777216, 17179869184, 1048576, "bytes")}
+        {@render toggle("high_performance_mode", "High performance mode", "Prefer smoother animation over battery savings.")}
+        {@render numberRow("performance_refresh_rate", "Refresh rate cap", "Target UI refresh rate in Hz (0 = device default).", 0, 240, 1, "Hz")}
+        {@render toggle("stop_on_close", "Stop on close", "Stop playback when the app window closes.")}
+        {@render toggle("keep_screen_on", "Keep screen on", "Prevent the screen from sleeping while playing.")}
+        {@render toggle("show_cache_folder", "Show cache folder", "Display the cache folder management entry.")}
+      </div>
+    </section>
+
+    <section class="settings-group">
+      <h3 class="group-title">Local Library</h3>
+      <div class="group">
+        {@render textRow("local_music_folder", "Local music folder", "Folder scanned for local audio files.", "/Music")}
+        {@render toggle("local_use_all_folders", "Use all folders", "Scan storage for local audio files.")}
+        {@render toggle("local_filter_non_music", "Filter non-music", "Skip short clips and non-music files.")}
+        {@render selectRow("local_sort", "Local sort", "Default local library sort order.", sortOptions)}
+        {@render selectRow("local_view", "Local view", "Default local library layout.", viewOptions)}
+        {@render selectRow("library_sort", "Library sort", "Library grouping style.", librarySortOptions)}
+      </div>
+    </section>
+  {/if}
+</div>
+
+<style>
+  .parity {
+    display: flex;
+    flex-direction: column;
+    gap: 22px;
+    min-width: 0;
+  }
+  .banner {
+    padding: 11px 14px;
+    border-radius: 14px;
+    background: var(--surface, #1a1a1a);
+    box-shadow: var(--shadow-up);
+    color: var(--text, #f2f2ee);
+    font-size: 13.5px;
+    line-height: 1.35;
+  }
+  .banner.error {
+    color: var(--accent-red, #ff453a);
+    border: 1px solid rgba(255, 69, 58, 0.18);
+    background: rgba(255, 69, 58, 0.08);
+    box-shadow: none;
+  }
+  .settings-group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+    break-inside: avoid;
+  }
+  .group-title {
+    margin: 2px 4px 0;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 1.5px;
+    text-transform: uppercase;
+    color: var(--text-2, #8c8c87);
+  }
+  .group {
+    padding: 2px 0;
+    border-radius: 18px;
+    background: var(--surface, #1a1a1a);
+    box-shadow: var(--shadow-up);
+    border: 1px solid rgba(255, 255, 255, 0.04);
+    overflow: hidden;
+  }
+  .row {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 64px;
+    padding: 12px 14px;
+    flex-wrap: wrap;
+  }
+  .row + .row::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 14px;
+    right: 14px;
+    height: 1px;
+    background: rgba(255, 255, 255, 0.06);
+  }
+  .slider-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding-bottom: 16px;
+  }
+  .body {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .body.row {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .body.row > div {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .label {
+    font-size: 17px;
+    font-weight: 700;
+    line-height: 1.15;
+    letter-spacing: -0.01em;
+  }
+  .hint {
+    font-size: 12.5px;
+    line-height: 1.3;
+    color: var(--text-2, #8c8c87);
+    overflow-wrap: anywhere;
+  }
+  .danger-text {
+    color: var(--accent-red, #ff453a);
+  }
+  .chip {
+    flex-shrink: 0;
+    padding: 5px 10px;
+    border-radius: 10px;
+    background: var(--recessed, #030303);
+    box-shadow: var(--shadow-dn);
+    font-size: 13.5px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+  .row-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+    flex-wrap: wrap;
+  }
+  .field {
+    flex-shrink: 0;
+    min-height: 44px;
+    padding: 0 12px;
+    border: none;
+    border-radius: 12px;
+    background: var(--recessed, #030303);
+    box-shadow: var(--shadow-dn);
+    color: var(--text, #f2f2ee);
+    font: inherit;
+    font-size: 14px;
+    font-weight: 600;
+    max-width: 240px;
+  }
+  .field.text {
+    min-width: 200px;
+    font-weight: 500;
+  }
+  .field.number {
+    width: 110px;
+  }
+  .field:focus-visible,
+  .range:focus-visible,
+  .pill-btn:focus-visible,
+  .switch:focus-visible {
+    outline: 2px solid var(--accent-red, #ff453a);
+    outline-offset: 2px;
+  }
+  .unit {
+    font-size: 12.5px;
+    color: var(--text-2, #8c8c87);
+    flex-shrink: 0;
+  }
+  .switch {
+    position: relative;
+    width: 52px;
+    height: 30px;
+    flex: 0 0 52px;
+    border: none;
+    border-radius: 999px;
+    background: var(--recessed, #030303);
+    box-shadow: var(--shadow-dn);
+    cursor: pointer;
+    transition: background 180ms ease;
+  }
+  .switch .knob {
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: var(--text-2, #8c8c87);
+    transition:
+      transform 180ms cubic-bezier(0.2, 0, 0, 1),
+      background 180ms ease;
+  }
+  .switch.on {
+    background: var(--accent-red, #ff453a);
+  }
+  .switch.on .knob {
+    transform: translateX(22px);
+    background: #fff;
+  }
+  .pill-btn {
+    min-height: 40px;
+    padding: 0 14px;
+    border: none;
+    border-radius: 12px;
+    background: var(--surface, #1a1a1a);
+    box-shadow: var(--shadow-up);
+    color: var(--text, #f2f2ee);
+    font: inherit;
+    font-size: 13.5px;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .pill-btn.accent {
+    background: var(--accent-red, #ff453a);
+    color: #fff;
+  }
+  .pill-btn.danger {
+    color: var(--accent-red, #ff453a);
+  }
+  .pill-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  .range {
+    width: 100%;
+    accent-color: var(--accent-red, #ff453a);
+  }
+  .eq-grid {
+    display: grid;
+    grid-template-columns: repeat(10, minmax(32px, 1fr));
+    gap: 6px;
+    padding: 14px;
+    overflow-x: auto;
+  }
+  .eq-band {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    min-width: 40px;
+  }
+  .eq-band .range.vertical {
+    writing-mode: vertical-lr;
+    direction: rtl;
+    width: 28px;
+    height: 130px;
+  }
+  .eq-value {
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-2, #8c8c87);
+    white-space: nowrap;
+  }
+  .eq-freq {
+    font-size: 11px;
+    font-weight: 700;
+  }
+  .stage-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 6px;
+  }
+  .stage {
+    padding: 4px 8px;
+    border-radius: 8px;
+    font-size: 11.5px;
+    background: var(--recessed, #030303);
+    color: var(--text-2, #8c8c87);
+  }
+  .stage.off {
+    opacity: 0.55;
+  }
+  .stage.alter {
+    color: var(--accent-red, #ff453a);
+  }
+  .addon-row {
+    align-items: flex-start;
+  }
+  .addon-fields {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 8px;
+  }
+  .addon-fields .field {
+    max-width: 100%;
+  }
+  input[type="file"] {
+    color: var(--text-2, #8c8c87);
+    font-size: 12.5px;
+    max-width: 220px;
+  }
+</style>

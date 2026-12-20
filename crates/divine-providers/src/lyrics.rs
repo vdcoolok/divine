@@ -97,6 +97,86 @@ pub fn provider_ids() -> Vec<&'static str> {
     PROVIDERS.iter().map(|(id, _, _)| *id).collect()
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct LyricsProviderInfo {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub word_sync: bool,
+}
+
+pub fn provider_catalog() -> Vec<LyricsProviderInfo> {
+    PROVIDERS
+        .iter()
+        .map(|(id, label, _)| LyricsProviderInfo {
+            id,
+            label,
+            word_sync: *id == "netease",
+        })
+        .collect()
+}
+
+pub fn ordered_provider_ids(enabled: &[String], order: &[String]) -> Vec<&'static str> {
+    let enabled_filtered: Vec<&str> = PROVIDERS
+        .iter()
+        .map(|(id, _, _)| *id)
+        .filter(|id| enabled.is_empty() || enabled.iter().any(|e| e == id))
+        .collect();
+    let mut ordered: Vec<&'static str> = Vec::new();
+    for id in order {
+        if enabled_filtered.contains(&id.as_str()) && !ordered.contains(&id.as_str()) {
+            ordered.push(
+                PROVIDERS
+                    .iter()
+                    .find(|(pid, _, _)| *pid == id.as_str())
+                    .map(|(pid, _, _)| *pid)
+                    .unwrap_or(""),
+            );
+        }
+    }
+    for id in enabled_filtered {
+        if !ordered.contains(&id) {
+            ordered.push(id);
+        }
+    }
+    ordered
+}
+
+pub fn offset_lyrics(result: &mut LyricsResult, offset_ms: i64) {
+    if offset_ms == 0 {
+        return;
+    }
+    let delta = offset_ms as f64 / 1000.0;
+    let shift = |value: &mut f64| {
+        *value = (*value + delta).max(0.0);
+    };
+    for line in &mut result.lines {
+        if let Some(t) = line.t.as_mut() {
+            shift(t);
+        }
+        if let Some(end) = line.end.as_mut() {
+            shift(end);
+        }
+        for word in &mut line.words {
+            shift(&mut word.t);
+            if let Some(end) = word.end.as_mut() {
+                shift(end);
+            }
+        }
+        for group in &mut line.background {
+            shift(&mut group.t);
+            if let Some(end) = group.end.as_mut() {
+                shift(end);
+            }
+            for word in &mut group.words {
+                shift(&mut word.t);
+                if let Some(end) = word.end.as_mut() {
+                    shift(end);
+                }
+            }
+        }
+    }
+}
+
 fn client() -> reqwest::blocking::Client {
     reqwest::blocking::Client::builder()
         .timeout(REQUEST_TIMEOUT)
@@ -1678,6 +1758,101 @@ pub fn fetch_lyrics_with_provider(
     plain_fallback
 }
 
+fn has_word_sync(result: &LyricsResult) -> bool {
+    result.lines.iter().any(|line| {
+        !line.words.is_empty()
+            || line
+                .background
+                .iter()
+                .any(|group| !group.words.is_empty())
+    })
+}
+
+pub fn fetch_lyrics_with_options(
+    track_id: &str,
+    title: &str,
+    artist: &str,
+    duration_seconds: f64,
+    enabled: &[String],
+    order: &[String],
+    prioritize_syllable_sync: bool,
+) -> Option<LyricsResult> {
+    let selected = ordered_provider_ids(enabled, order);
+    if selected.is_empty() {
+        return None;
+    }
+    let client = client();
+    let (tx, rx) = mpsc::channel::<(usize, Option<LyricsResult>)>();
+    for (idx, id) in selected.iter().enumerate() {
+        let Some((_, _, func)) = PROVIDERS.iter().find(|(pid, _, _)| pid == id) else {
+            continue;
+        };
+        let tx = tx.clone();
+        let client = client.clone();
+        let track_id = track_id.to_string();
+        let title = title.to_string();
+        let artist = artist.to_string();
+        std::thread::spawn(move || {
+            let result = func(&client, &track_id, &title, &artist, duration_seconds);
+            let _ = tx.send((idx, result));
+        });
+    }
+    drop(tx);
+
+    let total = selected.len();
+    let mut pending = total;
+    let mut best_synced: Option<(usize, LyricsResult)> = None;
+    let mut plain_fallback: Option<LyricsResult> = None;
+    let mut deadline: Option<Instant> = None;
+    while pending > 0 {
+        let received = match deadline {
+            Some(limit) => {
+                let remaining = limit.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                match rx.recv_timeout(remaining) {
+                    Ok(value) => Some(value),
+                    Err(mpsc::RecvTimeoutError::Timeout) => break,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => None,
+                }
+            }
+            None => match rx.recv() {
+                Ok(value) => Some(value),
+                Err(_) => None,
+            },
+        };
+        let Some((idx, maybe_result)) = received else {
+            break;
+        };
+        pending -= 1;
+        let Some(result) = maybe_result else {
+            continue;
+        };
+        if result.synced {
+            if prioritize_syllable_sync && has_word_sync(&result) {
+                return Some(result);
+            }
+            if deadline.is_none() {
+                deadline = Some(Instant::now() + Duration::from_millis(2000));
+            }
+            let replace = match &best_synced {
+                Some((best_idx, _)) => idx < *best_idx,
+                None => true,
+            };
+            if replace {
+                best_synced = Some((idx, result));
+            }
+        } else if plain_fallback.is_none() {
+            plain_fallback = Some(force_plain(result));
+        }
+    }
+    if let Some((_, result)) = best_synced {
+        return Some(result);
+    }
+    plain_fallback
+}
+
 pub fn fetch_lyrics(
     track_id: &str,
     title: &str,
@@ -1774,6 +1949,68 @@ mod tests {
     fn zing_signature_is_stable() {
         let sig = zing_sign("/api/v2/search/multi", "ctime=1700000000version=1.6.34");
         assert_eq!(sig.len(), 128);
+    }
+
+    #[test]
+    fn provider_catalog_marks_word_sync_sources() {
+        let catalog = provider_catalog();
+        assert_eq!(catalog.len(), PROVIDERS.len());
+        assert!(catalog.iter().find(|p| p.id == "netease").unwrap().word_sync);
+        assert!(!catalog.iter().find(|p| p.id == "lrclib").unwrap().word_sync);
+    }
+
+    #[test]
+    fn ordered_provider_ids_honors_enabled_and_priority() {
+        let enabled = vec!["lrclib".to_string(), "kugou".to_string(), "bogus".to_string()];
+        let order = vec![
+            "kugou".to_string(),
+            "netease".to_string(),
+            "lrclib".to_string(),
+            "lyricsovh".to_string(),
+        ];
+        let ordered = ordered_provider_ids(&enabled, &order);
+        assert_eq!(ordered, vec!["kugou", "lrclib"]);
+        assert_eq!(
+            ordered_provider_ids(&[], &["lyricsovh".to_string()]),
+            provider_ids()
+                .into_iter()
+                .filter(|id| *id == "lyricsovh")
+                .chain(
+                    provider_ids()
+                        .into_iter()
+                        .filter(|id| *id != "lyricsovh")
+                )
+                .collect::<Vec<_>>()
+        );
+        assert!(ordered_provider_ids(&["bogus".to_string()], &[]).is_empty());
+    }
+
+    #[test]
+    fn offset_lyrics_clamps_at_zero_and_shifts_words() {
+        let mut result = LyricsResult {
+            provider: "test".to_string(),
+            label: "Test".to_string(),
+            synced: true,
+            source: None,
+            lines: vec![LyricLine {
+                t: Some(10.0),
+                end: Some(12.0),
+                text: "hello".to_string(),
+                words: vec![LyricWord {
+                    t: 10.5,
+                    end: Some(11.0),
+                    text: "hello".to_string(),
+                }],
+                background: vec![],
+            }],
+        };
+        offset_lyrics(&mut result, 500);
+        assert!((result.lines[0].t.unwrap() - 10.5).abs() < 1e-9);
+        assert!((result.lines[0].words[0].t - 11.0).abs() < 1e-9);
+        offset_lyrics(&mut result, -20_000);
+        assert_eq!(result.lines[0].t, Some(0.0));
+        assert_eq!(result.lines[0].end, Some(0.0));
+        assert_eq!(result.lines[0].words[0].t, 0.0);
     }
 
     #[test]

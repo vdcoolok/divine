@@ -31,16 +31,22 @@
   } from "../downloads.svelte.ts";
   import Icon from "./Icon.svelte";
   import LogsPanel from "./LogsPanel.svelte";
+  import ParitySettings from "./ParitySettings.svelte";
 
   let { reducedMotion = appState.reducedMotion, onReducedMotionChange = (_v: boolean) => {} } = $props();
 
-  type TabId = "appearance" | "customize" | "playback" | "services" | "storage" | "about" | "logs";
+  type TabId = "appearance" | "customize" | "playback" | "audio" | "lyrics" | "services" | "network" | "integrations" | "storage" | "system" | "about" | "logs";
   const tabs: { id: TabId; label: string; icon: string; description: string }[] = [
     { id: "appearance", label: "Appearance", icon: "moon", description: "Theme, surface blur, and interface visibility." },
     { id: "customize", label: "Customize", icon: "sliders", description: "Lyrics, player controls, home sections, and library density." },
     { id: "playback", label: "Playback", icon: "music", description: "Crossfade, gapless playback, volume, and offline display." },
+    { id: "audio", label: "Audio", icon: "volume", description: "Bit-perfect output, devices, equalizer, and playback processing." },
+    { id: "lyrics", label: "Lyrics", icon: "lyrics", description: "Lyric sources, timing offsets, sync, and provider order." },
     { id: "services", label: "Services", icon: "spotify", description: "Connected music accounts and library sync." },
+    { id: "network", label: "Network", icon: "radio", description: "Stream quality, proxy, remote libraries, and addon sources." },
+    { id: "integrations", label: "Integrations", icon: "headset", description: "Last.fm, ListenBrainz, Resonance, and Discord presence." },
     { id: "storage", label: "Storage", icon: "hard-drive", description: "Offline downloads, cache, and download quality." },
+    { id: "system", label: "System", icon: "settings", description: "Backup, restore, cache limits, performance, and local library." },
     { id: "about", label: "About", icon: "info", description: "App version, updates, and setting resets." },
     { id: "logs", label: "Logs", icon: "terminal", description: "Playback diagnostics and captured application logs." },
   ];
@@ -1513,6 +1519,8 @@
                 </div>
               </div>
             </section>
+          {:else if activeTab === "audio" || activeTab === "lyrics" || activeTab === "network" || activeTab === "integrations" || activeTab === "system"}
+            <ParitySettings tab={activeTab} />
           {:else if activeTab === "services"}
             <section class="settings-group">
               <h3 class="group-title">Music Services</h3>

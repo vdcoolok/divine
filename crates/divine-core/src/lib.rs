@@ -5,6 +5,8 @@ pub mod db;
 pub mod auth;
 pub mod settings;
 pub mod sync;
+pub mod scrobble;
+pub mod integrations;
 
 use anyhow::Result;
 

@@ -788,12 +788,13 @@ dependencies = [
 
 [[package]]
 name = "divine"
-version = "1.122.0"
+version = "1.142.0"
 dependencies = [
  "anyhow",
  "divine-audio",
  "divine-core",
  "divine-providers",
+ "md5",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -814,6 +815,7 @@ dependencies = [
  "cpal",
  "divine-core",
  "once_cell",
+ "serde",
  "symphonia",
 ]
 
@@ -2104,6 +2106,12 @@ dependencies = [
  "tendril",
  "web_atoms",
 ]
+
+[[package]]
+name = "md5"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7ebb8d8732c6a6df3d8f032a82911cfc747e00efb95cc46e8d0acd5b5b88570c"
 
 [[package]]
 name = "memchr"

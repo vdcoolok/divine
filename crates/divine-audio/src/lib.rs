@@ -3,6 +3,9 @@
 pub mod backend;
 pub mod decoder;
 pub mod player;
+pub mod pipeline;
+pub mod dsd;
+pub mod output;
 
 use anyhow::Result;
 

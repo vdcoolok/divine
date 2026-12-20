@@ -1,8 +1,8 @@
 <script lang="ts">
   import { appState, setRoute, goBack, hasRememberedGuest, onStateChange, setLandscape, setAuthStatus, setLoginError, setLikedTrackIds, setShowMiniPlayer, setReducedMotion, setRouteChangeHook, syncRouteFromHistory } from "./lib/state.ts";
   import { getSettings, getAuthStatus, completeGoogleLogin, completeSpotifyLogin, getLikedTracks } from "./lib/api.ts";
-  import { initPlayer, setVolumeLevel } from "./lib/player.ts";
-  import { loadSettings } from "./lib/settings.svelte.ts";
+  import { initPlayer, setVolumeLevel, applyAudioSettings } from "./lib/player.ts";
+  import { loadSettings, settingsStore } from "./lib/settings.svelte.ts";
   import { initDownloads } from "./lib/downloads.svelte.ts";
   import { applyTheme } from "./lib/theme.ts";
   import { setPrewarmHook, warmPlayerStage, syncPlayerStage, syncStageViewport, closePlayer, isPlayerClosing } from "./lib/transition.ts";
@@ -262,6 +262,11 @@
     return () => {
       if ((window as any).__divineAuth === handler) delete (window as any).__divineAuth;
     };
+  });
+
+  $effect(() => {
+    const s = settingsStore.value;
+    if (s) applyAudioSettings(s);
   });
 
   $effect(() => {

@@ -10,11 +10,13 @@
     selectQueueIndex, setShuffle, cycleRepeat as cycleRepeatState,
     nextQueueIndex, removeQueueIndex, moveQueueIndex, clearUpNext,
   } from "../state.ts";
-  import { setLiked } from "../api.ts";
+  import { setLiked, scrobbleNowPlaying, scrobbleTrack } from "../api.ts";
   import {
     playNow, togglePlayback, stopPlaybackNow, seekToMs, setVolumeLevel,
     setSpeed, set8D, setEqGains, currentPlaybackMs, loadMoreQueue,
+    fadeOutAndPause,
   } from "../player.ts";
+  import { settingsStore } from "../settings.svelte.ts";
   import {
     closePlayer, isPlayerSettled, onPlayerSettled,
     beginPlayerDrag, movePlayerDrag, endPlayerDrag, cancelPlayerDrag,
@@ -142,6 +144,15 @@
   let sleepInterval: ReturnType<typeof setInterval> | undefined;
 
   let eqGains = $state<number[]>(appState.eqGains.slice());
+  let scrobbledTrackId = "";
+  let nowPlayingTrackId = "";
+
+  $effect(() => {
+    const next = appState.eqGains;
+    if (next.length !== eqGains.length || next.some((g, i) => g !== eqGains[i])) {
+      eqGains = next.slice();
+    }
+  });
 
   let audioDragY = $state(0);
   let audioDragging = $state(false);
@@ -514,8 +525,9 @@
       lyricsOptionsLoaded = false;
       const track = currentTrack;
       const pref = id ? getLyricsPref(id) : { offsetMs: DEFAULT_LYRIC_OFFSET_MS };
+      const globalOffset = settingsStore.value?.lyrics_offset_ms ?? 0;
       lyricProvider = pref.provider;
-      lyricOffsetMs = pref.offsetMs;
+      lyricOffsetMs = Math.max(-10000, Math.min(10000, pref.offsetMs + globalOffset));
       const cached = id ? cachedLyrics(id, pref.provider) : undefined;
       lyrics = cached ?? null;
       lyricsLoading = false;
@@ -623,8 +635,10 @@
 
   function nudgeLyricOffset(deltaMs: number) {
     if (!currentTrack) return;
+    const globalOffset = settingsStore.value?.lyrics_offset_ms ?? 0;
     lyricOffsetMs = Math.max(-10000, Math.min(10000, lyricOffsetMs + deltaMs));
-    setLyricsOffset(currentTrack.id, lyricOffsetMs);
+    const localOffset = Math.max(-10000, Math.min(10000, lyricOffsetMs - globalOffset));
+    setLyricsOffset(currentTrack.id, localOffset);
     lyricLastActive = -1;
     if (showLyrics || geo.land) {
       requestAnimationFrame(() => scrollToActiveLyric(true));
@@ -633,7 +647,8 @@
 
   function resetLyricOffset() {
     if (!currentTrack) return;
-    lyricOffsetMs = DEFAULT_LYRIC_OFFSET_MS;
+    const globalOffset = settingsStore.value?.lyrics_offset_ms ?? 0;
+    lyricOffsetMs = Math.max(-10000, Math.min(10000, DEFAULT_LYRIC_OFFSET_MS + globalOffset));
     setLyricsOffset(currentTrack.id, DEFAULT_LYRIC_OFFSET_MS);
     lyricLastActive = -1;
     if (showLyrics || geo.land) {
@@ -1092,7 +1107,12 @@
       const prevTrack = lastTrack;
       const prevId = lastTrackId;
       if (prevId !== null && sleepKind === "end") {
-        stopPlaybackNow();
+        const sleepSettings = settingsStore.value;
+        if (sleepSettings?.sleep_timer_fade) {
+          void fadeOutAndPause((sleepSettings.sleep_timer_fade_seconds ?? 5) * 1000);
+        } else {
+          stopPlaybackNow();
+        }
         stopSleepTimer();
       }
       lastTrackId = id;
@@ -1137,6 +1157,65 @@
     return () => {
       if (sleepInterval) clearInterval(sleepInterval);
     };
+  });
+
+  // --- Scrobbling: now-playing on start, scrobble once the delay threshold is met ---
+  $effect(() => {
+    const track = currentTrack;
+    const id = track?.id ?? "";
+    if (scrobbledTrackId && scrobbledTrackId !== id) scrobbledTrackId = "";
+    if (!isPlaying && nowPlayingTrackId === id) nowPlayingTrackId = "";
+    if (nowPlayingTrackId && nowPlayingTrackId !== id) nowPlayingTrackId = "";
+  });
+
+  $effect(() => {
+    const track = currentTrack;
+    const playing = isPlaying;
+    const s = settingsStore.value;
+    if (!track || !playing || !s) return;
+    const id = String(track.id || "");
+    if (!id || nowPlayingTrackId === id) return;
+    if (!s.lastfm_enabled && !s.listenbrainz_enabled && !s.resonance_enabled) return;
+    nowPlayingTrackId = id;
+    const durationSec = untrack(() => ((track.duration_ms ?? 0) || durationMs) / 1000);
+    const positionSec = untrack(() => Math.max(0, positionMs / 1000));
+    void scrobbleNowPlaying({
+      artist: track.artist || "",
+      title: track.title || "",
+      album: track.album || "",
+      duration_sec: durationSec || null,
+      position_sec: positionSec,
+    }).catch(() => {});
+  });
+
+  $effect(() => {
+    const track = currentTrack;
+    const playing = isPlaying;
+    const s = settingsStore.value;
+    if (!track || !playing || !s) return;
+    const id = String(track.id || "");
+    if (!id || scrobbledTrackId === id) return;
+    if (!s.lastfm_enabled && !s.listenbrainz_enabled && !s.resonance_enabled) return;
+    const durationSec = ((track.duration_ms ?? 0) || durationMs) / 1000;
+    if (!(durationSec > 0)) return;
+    const minDuration = Number(s.scrobble_min_duration_sec);
+    if (durationSec < (Number.isFinite(minDuration) ? minDuration : 30)) return;
+    const pos = Math.max(0, positionMs / 1000);
+    const pct = Number(s.scrobble_delay_percent);
+    const maxSec = Number(s.scrobble_delay_seconds);
+    const share = durationSec * (Number.isFinite(pct) ? Math.max(0, Math.min(1, pct)) : 0.5);
+    const due = Number.isFinite(maxSec) && maxSec > 0 ? Math.min(share, maxSec) : share;
+    if (pos < due) return;
+    scrobbledTrackId = id;
+    const playedAt = Math.floor(Date.now() / 1000 - pos);
+    void scrobbleTrack({
+      artist: track.artist || "",
+      title: track.title || "",
+      album: track.album || "",
+      duration_sec: durationSec,
+      position_sec: pos,
+      played_at: playedAt,
+    }).catch(() => {});
   });
 
   // --- Vinyl label rotation: 3 RPM while playing, short coast on pause ---
@@ -1641,7 +1720,14 @@
         sleepKind = "off";
         sleepMinutes = 0;
         sleepRemainingMs = 0;
-        if (isPlaying) stopPlayback();
+        if (isPlaying) {
+          const sleepSettings = settingsStore.value;
+          if (sleepSettings?.sleep_timer_fade) {
+            void fadeOutAndPause((sleepSettings.sleep_timer_fade_seconds ?? 5) * 1000);
+          } else {
+            stopPlayback();
+          }
+        }
       }
     }, 1000);
   }
