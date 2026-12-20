@@ -47,7 +47,7 @@ It's built on **Tauri 2**, **Svelte 5**, and **Rust**: a small native shell, a f
 | **Scrobbling and presence** | Last.fm/Libre.fm, ListenBrainz, and Resonance scrobbling with a durable outbox, configurable thresholds, now-playing updates, and Discord Rich Presence previews. |
 | **Proxy, addons, and remote libraries** | Stream quality policies, HTTP/HTTPS/SOCKS5 proxy resolution, WebDAV and SMB library settings, validated addon sources, and a resolved source registry. |
 | **Backup and restore** | Versioned JSON backup export/import for settings and listening stats with secrets stripped, plus settings-only export and local library/cache controls. |
-| **A mini player that stays out of the way** | A bottom pill on mobile, a side rail on desktop: artwork, title, artist, transport controls, and a white light-streak sweep that reveals track text as it passes. |
+| **A mini player that stays out of the way** | A bottom pill on mobile, a side rail on desktop: artwork, title, artist, transport controls, and a spinning vinyl disc swap when the track changes. |
 | **Adapts to the artwork** | Background palette sampled from the current cover, optional surface blur, reduced-motion mode, and a home layout you can reorder. |
 | **Library and listening stats** | Liked songs, playlists, artists, albums, recent history, search, and listening stats in your profile. |
 | **Built-in updates** | In-app update checks with direct download and install on Linux AppImage and Android APK builds. |
