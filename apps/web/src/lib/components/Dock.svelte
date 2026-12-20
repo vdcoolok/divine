@@ -221,12 +221,16 @@
         >
           <span class="land-mini-art" data-mini-origin data-mini-target>
             {#if track.thumbnail}
-              <span class="vinyl-disc" data-vinyl-disc bind:this={discEl}>
-                <img src={track.thumbnail} alt="" />
+              <span class="vinyl-stage">
+                <span class="vinyl-disc" data-vinyl-disc bind:this={discEl}>
+                  <img src={track.thumbnail} alt="" />
+                </span>
               </span>
             {:else}
-              <span class="vinyl-disc placeholder" data-vinyl-disc bind:this={discEl}>
-                <Icon name="music" size={20} />
+              <span class="vinyl-stage">
+                <span class="vinyl-disc placeholder" data-vinyl-disc bind:this={discEl}>
+                  <Icon name="music" size={20} />
+                </span>
               </span>
             {/if}
           </span>
@@ -247,7 +251,6 @@
             <Icon name="skip-forward" size={15} />
           </button>
         </div>
-        <span class="mini-streak" aria-hidden="true"></span>
       </div>
     {:else}
       <button class="land-mini idle" aria-label="Open search" onclick={() => setRoute("/search")}>
@@ -271,12 +274,16 @@
         >
           <span class="mini-art" data-mini-origin data-mini-target={track ? "" : undefined}>
             {#if track?.thumbnail}
-              <span class="vinyl-disc" data-vinyl-disc bind:this={discEl}>
-                <img src={track.thumbnail} alt="" />
+              <span class="vinyl-stage">
+                <span class="vinyl-disc" data-vinyl-disc bind:this={discEl}>
+                  <img src={track.thumbnail} alt="" />
+                </span>
               </span>
             {:else if track}
-              <span class="vinyl-disc placeholder" data-vinyl-disc bind:this={discEl}>
-                <Icon name="music" size={18} />
+              <span class="vinyl-stage">
+                <span class="vinyl-disc placeholder" data-vinyl-disc bind:this={discEl}>
+                  <Icon name="music" size={18} />
+                </span>
               </span>
             {:else}
               <Icon name="search" size={19} />
@@ -304,7 +311,6 @@
             </button>
           </div>
         {/if}
-        <span class="mini-streak" aria-hidden="true"></span>
       </div>
     {/if}
 
@@ -408,6 +414,18 @@
     background: #101010;
     box-shadow: var(--shadow-knob);
     transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms linear;
+  }
+
+  .vinyl-stage {
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    display: block;
+    will-change: transform;
+  }
+
+  .vinyl-stage:global(.vinyl-swap-ghost) {
+    pointer-events: none;
   }
 
   .vinyl-disc {
@@ -818,111 +836,7 @@
     }
   }
 
-  /* --- Landing sweep reveal --- */
-  .mini-streak {
-    position: absolute;
-    inset: 0;
-    z-index: 4;
-    opacity: 0;
-    pointer-events: none;
-  }
-
-  .mini-streak::before,
-  .mini-streak::after {
-    content: "";
-    position: absolute;
-    opacity: 0;
-    pointer-events: none;
-    will-change: transform;
-  }
-
-  .mini-pill:global(.mini-landing-sweep) {
-    border-color: rgba(255, 255, 255, 0.18);
-  }
-
-  .mini-pill:global(.mini-landing-sweep) .mini-streak,
-  .land-mini:global(.mini-landing-sweep) .mini-streak {
-    opacity: 1;
-  }
-
-  .mini-pill:global(.mini-landing-sweep) .mini-streak::before {
-    top: 0;
-    bottom: 0;
-    left: 0;
-    width: 112px;
-    opacity: 1;
-    background:
-      radial-gradient(ellipse 46% 52% at 72% 50%, rgba(255, 255, 255, 0.34), rgba(255, 255, 255, 0.1) 46%, transparent 72%),
-      linear-gradient(90deg, transparent 12%, rgba(255, 255, 255, 0.03) 45%, rgba(255, 255, 255, 0.14) 82%, transparent 100%);
-    -webkit-mask-image: linear-gradient(180deg, transparent 4%, #000 20%, #000 80%, transparent 96%);
-    mask-image: linear-gradient(180deg, transparent 4%, #000 20%, #000 80%, transparent 96%);
-    transform: translate3d(var(--mini-sweep-x, 0px), 0, 0) translateX(-72%) skewX(-8deg);
-  }
-
-  .mini-pill:global(.mini-landing-sweep) .mini-streak::after {
-    top: 50%;
-    left: 0;
-    width: 2px;
-    height: 84%;
-    opacity: 1;
-    background: linear-gradient(
-      180deg,
-      transparent,
-      rgba(255, 255, 255, 0.72) 16%,
-      #ffffff 48%,
-      #ffffff 52%,
-      rgba(255, 255, 255, 0.72) 84%,
-      transparent
-    );
-    box-shadow:
-      0 0 2px rgba(255, 255, 255, 0.95),
-      0 0 8px rgba(255, 255, 255, 0.78),
-      0 0 20px rgba(255, 255, 255, 0.38),
-      0 0 36px rgba(255, 255, 255, 0.16);
-    transform: translate3d(var(--mini-sweep-x, 0px), -50%, 0) translateX(-50%) skewX(-8deg);
-  }
-
-  .land-mini:global(.mini-landing-sweep) .mini-streak::before {
-    left: 0;
-    right: 0;
-    top: 0;
-    height: 112px;
-    opacity: 1;
-    background:
-      radial-gradient(ellipse 52% 46% at 50% 72%, rgba(255, 255, 255, 0.34), rgba(255, 255, 255, 0.1) 46%, transparent 72%),
-      linear-gradient(180deg, transparent 12%, rgba(255, 255, 255, 0.03) 45%, rgba(255, 255, 255, 0.14) 82%, transparent 100%);
-    -webkit-mask-image: linear-gradient(90deg, transparent 4%, #000 20%, #000 80%, transparent 96%);
-    mask-image: linear-gradient(90deg, transparent 4%, #000 20%, #000 80%, transparent 96%);
-    transform: translate3d(0, var(--mini-sweep-y, 0px), 0) translateY(-72%) skewY(-8deg);
-  }
-
-  .land-mini:global(.mini-landing-sweep) .mini-streak::after {
-    left: 50%;
-    top: 0;
-    width: 84%;
-    height: 2px;
-    opacity: 1;
-    background: linear-gradient(
-      90deg,
-      transparent,
-      rgba(255, 255, 255, 0.72) 16%,
-      #ffffff 48%,
-      #ffffff 52%,
-      rgba(255, 255, 255, 0.72) 84%,
-      transparent
-    );
-    box-shadow:
-      0 0 2px rgba(255, 255, 255, 0.95),
-      0 0 8px rgba(255, 255, 255, 0.78),
-      0 0 20px rgba(255, 255, 255, 0.38),
-      0 0 36px rgba(255, 255, 255, 0.16);
-    transform: translate3d(-50%, var(--mini-sweep-y, 0px), 0) translateY(-50%) skewY(-8deg);
-  }
-
-  .mini-pill:global(.mini-landing-sweep) .mini-text {
-    clip-path: inset(0 calc((1 - var(--mini-sweep, 0)) * 100%) 0 0);
-  }
-
+  /* --- Vinyl swap on new track --- */
   @media (orientation: landscape) and (max-height: 620px) {
     .land-dock {
       --land-scale: 0.84;

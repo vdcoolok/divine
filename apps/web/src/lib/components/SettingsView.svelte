@@ -2621,24 +2621,21 @@
     }
 
     .settings-panel {
-      display: block;
-      columns: 2;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
       column-gap: 24px;
+      row-gap: 22px;
+      align-items: start;
     }
 
     .settings-panel.single-group {
-      columns: 1;
+      grid-template-columns: minmax(0, 1fr);
       max-width: 880px;
     }
 
     .settings-panel > .banner {
-      column-span: all;
-      margin-bottom: 14px;
-    }
-
-    .settings-group {
-      break-inside: avoid;
-      margin-bottom: 22px;
+      grid-column: 1 / -1;
+      margin-bottom: 0;
     }
 
     .settings-group .group-title {

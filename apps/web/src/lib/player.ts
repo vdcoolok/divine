@@ -121,7 +121,6 @@ const STREAM_CACHE_TTL_MS = 8 * 60 * 1000;
 const PREFETCH_DEPTH = 4;
 const streamCache = new Map<string, { url: string; at: number }>();
 const prefetching = new Set<string>();
-const preloadAudio = new Map<string, HTMLAudioElement>();
 
 function cachedStreamFor(trackId: string): string | null {
   const entry = streamCache.get(trackId);
@@ -133,35 +132,6 @@ function cachedStreamFor(trackId: string): string | null {
   return entry.url;
 }
 
-function releasePreload(trackId: string): void {
-  const el = preloadAudio.get(trackId);
-  if (!el) return;
-  try {
-    el.pause();
-    el.removeAttribute("src");
-    el.load();
-  } catch {}
-  preloadAudio.delete(trackId);
-}
-
-function preloadStream(trackId: string, url: string): void {
-  if (typeof Audio === "undefined" || preloadAudio.has(trackId)) return;
-  if (!url.startsWith("http://") && !url.startsWith("https://")) return;
-  try {
-    const el = new Audio();
-    el.preload = "auto";
-    el.muted = true;
-    el.src = url;
-    el.load();
-    preloadAudio.set(trackId, el);
-    while (preloadAudio.size > PREFETCH_DEPTH + 2) {
-      const oldest = preloadAudio.keys().next().value as string | undefined;
-      if (!oldest) break;
-      releasePreload(oldest);
-    }
-  } catch {}
-}
-
 function prefetchTrack(track: DivineTrack): void {
   if (!track?.id || prefetching.has(track.id) || cachedStreamFor(track.id)) return;
   const currentId = appState.currentTrack?.id ?? "";
@@ -171,7 +141,6 @@ function prefetchTrack(track: DivineTrack): void {
     .then((url) => {
       if (!url) return;
       streamCache.set(track.id, { url, at: Date.now() });
-      preloadStream(track.id, url);
     })
     .catch(() => {})
     .finally(() => {
@@ -718,6 +687,7 @@ export function configureAudioDsp(options: {
   if (typeof options.bitPerfectBypass === "boolean") bitPerfectBypass = options.bitPerfectBypass;
   applyEqToGraph();
   applyBalanceToGraph();
+  if (audio && allowCors && dspGraphRequired()) ensureGraph();
   applyVolume();
 }
 
@@ -810,8 +780,16 @@ export async function fadeOutAndPause(durationMs: number): Promise<void> {
   applyVolume();
 }
 
+function dspGraphRequired(): boolean {
+  if (bitPerfectBypass) return false;
+  if (appState.fx8d) return true;
+  if (Math.abs(balanceValue) > 0.0001) return true;
+  return effectiveEqGains().some((g) => Math.abs(g) > 0.0001);
+}
+
 function ensureGraph(): boolean {
   if (graphReady) return true;
+  if (!dspGraphRequired()) return false;
   if (graphFailed || !allowCors || !audio) return false;
   const Ctx = (window as any).AudioContext || (window as any).webkitAudioContext;
   if (!Ctx) return false;
@@ -1000,7 +978,6 @@ function attachAudioEvents(el: HTMLAudioElement) {
 function forgetCachedStream(trackId: string): void {
   if (!trackId) return;
   streamCache.delete(trackId);
-  releasePreload(trackId);
 }
 
 if (typeof window !== "undefined") {
@@ -1230,7 +1207,6 @@ export async function playNow(
     hasPlayed = false;
     corsFallbackUsed = false;
     setCurrentTrack(resolved);
-    releasePreload(resolved.id);
     prefetchQueueTracks();
 
     if (allowCors) {
@@ -1500,6 +1476,7 @@ export function setEqGains(gains: number[]): void {
   const next = gains.map((g) => Math.max(-12, Math.min(12, Number(g) || 0)));
   while (next.length < EQ_FREQUENCIES.length) next.push(0);
   setEqGainList(next.slice(0, EQ_FREQUENCIES.length));
+  if (audio && allowCors && dspGraphRequired()) ensureGraph();
   applyEqToGraph();
 }
 
@@ -1562,7 +1539,9 @@ export function getPlaybackDiagnostics(): PlaybackDiagnostics {
       ? "failed"
       : corsFallbackUsed || !allowCors
         ? "bypassed (no-cors fallback)"
-        : "idle";
+        : !dspGraphRequired()
+          ? "bypassed (direct output)"
+          : "idle";
   return {
     track: track ? `${track.title} — ${track.artist} (${track.id}, ${track.source})` : "none",
     stream: safeUrl(currentStreamUrl || audio?.currentSrc || ""),
