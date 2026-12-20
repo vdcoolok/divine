@@ -111,6 +111,16 @@ let pitchInsert: { source: MediaElementAudioSourceNode; target: AudioNode } | nu
 let pitchWorkletStarted = false;
 let pitchWorkletFailed = false;
 
+// WebKitGTK's GStreamer backend applies HTMLMediaElement.playbackRate through
+// scaletempo (tempo changes, pitch preserved), and leaves audio untouched at
+// 1x when preservesPitch is false. Other engines handle preservesPitch=false
+// as a native tape-style resample, so only WebKitGTK needs the pitch stage.
+const IS_WEBKIT_GTK =
+  typeof navigator !== "undefined" &&
+  /Linux/.test(navigator.userAgent) &&
+  /AppleWebKit/.test(navigator.userAgent) &&
+  !/Android|Chrome|Chromium|Edg\//.test(navigator.userAgent);
+
 let eqEnabled = true;
 let tonePadX = 0;
 let tonePadY = 0;
@@ -660,23 +670,28 @@ function applySpeed() {
   if (!audio) return;
   const rate = effectivePlaybackRate();
   const anyAudio = audio as any;
-  // WebKitGTK only applies playbackRate to audio via GStreamer scaletempo,
-  // which preserves pitch. The graph pitch stage restores the chipmunk ratio.
-  anyAudio.preservesPitch = true;
-  anyAudio.webkitPreservesPitch = true;
-  anyAudio.mozPreservesPitch = true;
+  // WebKitGTK needs preservesPitch=true for GStreamer to install scaletempo
+  // and honor playbackRate at all; the SoundTouch worklet then multiplies
+  // pitch by the same rate so speed tracks pitch like a tape player.
+  anyAudio.preservesPitch = IS_WEBKIT_GTK;
+  anyAudio.webkitPreservesPitch = IS_WEBKIT_GTK;
+  anyAudio.mozPreservesPitch = IS_WEBKIT_GTK;
   audio.defaultPlaybackRate = rate;
   audio.playbackRate = rate;
-  applyPitchRatio(rate);
+  applyPitchRatio(IS_WEBKIT_GTK ? rate : 1);
 }
 
 function applyPitchRatio(rate = effectivePlaybackRate()): void {
   if (!pitchNode) return;
   const node = pitchNode as any;
   try {
-    const param = node.parameters?.get?.("ratio");
+    const param = node.parameters?.get?.("pitch");
     if (param) {
       param.value = clampPlaybackRate(rate);
+      const playRate = node.parameters?.get?.("playbackRate");
+      if (playRate) playRate.value = 1;
+      const semitones = node.parameters?.get?.("pitchSemitones");
+      if (semitones) semitones.value = 0;
       return;
     }
   } catch {}
@@ -1110,107 +1125,18 @@ function buildSpatialStage(ctx: AudioContext, input: AudioNode): AudioNode {
 function insertPitchNode(node: AudioNode): void {
   if (pitchNode || !pitchInsert) return;
   const { source, target } = pitchInsert;
+  pitchNode = node;
+  applyPitchRatio(IS_WEBKIT_GTK ? effectivePlaybackRate() : 1);
   try {
     source.disconnect(target);
   } catch {}
   source.connect(node);
   node.connect(target);
-  pitchNode = node;
-  applyPitchRatio();
 }
 
-function installScriptPitchFallback(): void {
-  if (pitchNode || !audioCtx || !pitchInsert) return;
-  if (typeof audioCtx.createScriptProcessor !== "function") {
-    pitchWorkletFailed = true;
-    return;
-  }
-  try {
-    const node = audioCtx.createScriptProcessor(4096, 2, 2) as any;
-    const ringSize = 65536;
-    const mask = ringSize - 1;
-    const ringL = new Float32Array(ringSize);
-    const ringR = new Float32Array(ringSize);
-    const grainLen = 2048;
-    const hop = 1024;
-    const grains: { start: number; age: number }[] = [];
-    let writePos = 0;
-    let frameInHop = 0;
-    node.__pitchRatio = 1;
-    node.onaudioprocess = (event: AudioProcessingEvent) => {
-      const input = event.inputBuffer;
-      const output = event.outputBuffer;
-      const inL = input.getChannelData(0);
-      const inR = input.numberOfChannels > 1 ? input.getChannelData(1) : inL;
-      const outL = output.getChannelData(0);
-      const outR = output.numberOfChannels > 1 ? output.getChannelData(1) : outL;
-      let ratio = Number(node.__pitchRatio);
-      if (!Number.isFinite(ratio)) ratio = 1;
-      ratio = Math.max(0.25, Math.min(4, ratio));
-      const bypass = Math.abs(ratio - 1) < 0.0005;
-      if (bypass) {
-        grains.length = 0;
-        frameInHop = 0;
-      }
-      const frames = outL.length;
-      for (let i = 0; i < frames; i += 1) {
-        const l = inL[i] ?? 0;
-        const rr = inR[i] ?? l;
-        const wp = writePos;
-        ringL[wp] = l;
-        ringR[wp] = rr;
-        writePos = (wp + 1) & mask;
-        if (bypass) {
-          outL[i] = l;
-          if (outR !== outL) outR[i] = rr;
-          continue;
-        }
-        if (frameInHop <= 0) {
-          const delay = Math.ceil(grainLen * Math.max(1, ratio)) + 64;
-          grains.push({ start: (writePos - delay) & mask, age: 0 });
-          frameInHop = hop;
-        }
-        frameInHop -= 1;
-        let sumL = 0;
-        let sumR = 0;
-        let weight = 0;
-        for (let g = grains.length - 1; g >= 0; g -= 1) {
-          const grain = grains[g];
-          const p = grain.age;
-          if (p >= grainLen) {
-            grains.splice(g, 1);
-            continue;
-          }
-          const srcPos = grain.start + p * ratio;
-          const idx = Math.floor(srcPos);
-          const frac = srcPos - idx;
-          const i0 = idx & mask;
-          const i1 = (idx + 1) & mask;
-          const sl = ringL[i0] * (1 - frac) + ringL[i1] * frac;
-          const sr = ringR[i0] * (1 - frac) + ringR[i1] * frac;
-          const w = 0.5 - 0.5 * Math.cos((2 * Math.PI * (p + 0.4)) / grainLen);
-          sumL += sl * w;
-          sumR += sr * w;
-          weight += w;
-          grain.age += 1;
-        }
-        if (weight > 0.0001) {
-          outL[i] = sumL / weight;
-          if (outR !== outL) outR[i] = sumR / weight;
-        } else {
-          outL[i] = l;
-          if (outR !== outL) outR[i] = rr;
-        }
-      }
-    };
-    insertPitchNode(node as AudioNode);
-  } catch {
-    pitchWorkletFailed = true;
-  }
-}
-
+// Bundled from @soundtouchjs/audio-worklet 2.1.1 (MPL-2.0) in public/.
 function startPitchWorklet(): void {
-  if (pitchWorkletStarted || pitchWorkletFailed || !audioCtx) return;
+  if (!IS_WEBKIT_GTK || pitchWorkletStarted || pitchWorkletFailed || !audioCtx) return;
   pitchWorkletStarted = true;
   const ctx = audioCtx;
   const load = async () => {
@@ -1220,19 +1146,21 @@ function startPitchWorklet(): void {
       if (!worklet || typeof worklet.addModule !== "function" || typeof Ctor !== "function") {
         throw new Error("AudioWorklet unavailable");
       }
-      await worklet.addModule("/pitch-worklet.js");
-      const node = new Ctor(ctx, "divine-pitch-shifter", {
+      await worklet.addModule("/soundtouch-processor.js");
+      const node = new Ctor(ctx, "soundtouch-processor", {
         numberOfInputs: 1,
         numberOfOutputs: 1,
         outputChannelCount: [2],
         channelCount: 2,
         channelCountMode: "explicit",
         channelInterpretation: "speakers",
+        processorOptions: { sampleBufferType: "circular" },
       }) as AudioNode;
       insertPitchNode(node);
     } catch (err) {
-      log("warn", "Player", "AudioWorklet pitch shifter unavailable; using script fallback", errorDetail(err));
-      installScriptPitchFallback();
+      // Fail open: skip the pitch stage so the graph still plays with tempo
+      // corrected by GStreamer rather than feeding artifacted audio.
+      log("warn", "Player", "AudioWorklet pitch shifter unavailable; pitch stage bypassed", errorDetail(err));
     }
   };
   void load();
@@ -1240,7 +1168,7 @@ function startPitchWorklet(): void {
 
 function dspGraphRequired(): boolean {
   if (bitPerfectBypass) return false;
-  if (Math.abs(effectivePlaybackRate() - 1) > 0.0001) return true;
+  if (IS_WEBKIT_GTK && Math.abs(effectivePlaybackRate() - 1) > 0.0001) return true;
   if (appState.fx8d) return true;
   if (spatialEnabled && spatialWidth > 0.0001) return true;
   if (Math.abs(balanceValue) > 0.0001) return true;
