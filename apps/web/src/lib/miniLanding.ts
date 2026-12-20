@@ -165,6 +165,7 @@ export function playMiniLanding(opts: MiniLandingOptions = {}): void {
   const source = captureSource(opts);
 
   let raf = 0;
+  let watchdog = 0;
   let canvas: HTMLCanvasElement | null = null;
   let ctx: CanvasRenderingContext2D | null = null;
   let viewW = 0;
@@ -186,6 +187,8 @@ export function playMiniLanding(opts: MiniLandingOptions = {}): void {
   function cleanup() {
     if (raf) cancelAnimationFrame(raf);
     raf = 0;
+    if (watchdog) window.clearTimeout(watchdog);
+    watchdog = 0;
     if (canvas) {
       canvas.remove();
       canvas = null;
@@ -195,6 +198,10 @@ export function playMiniLanding(opts: MiniLandingOptions = {}): void {
     if (activeCleanup === cleanup) activeCleanup = null;
   }
   activeCleanup = cleanup;
+
+  watchdog = window.setTimeout(() => {
+    if (activeCleanup === cleanup) cleanup();
+  }, TOTAL_MS + 900);
 
   const existing = findTargets();
   if (existing) {
@@ -284,7 +291,14 @@ export function playMiniLanding(opts: MiniLandingOptions = {}): void {
   }
 
   function draw(now: number) {
-    if (!ctx) return;
+    try {
+      frame(now);
+    } catch {
+      cleanup();
+    }
+  }
+
+  function frame(now: number) {
     if (!started) {
       if (!init()) {
         initAttempts += 1;
@@ -297,6 +311,11 @@ export function playMiniLanding(opts: MiniLandingOptions = {}): void {
       }
       started = true;
       startTime = now;
+    }
+
+    if (!ctx) {
+      cleanup();
+      return;
     }
 
     const elapsed = now - startTime;
