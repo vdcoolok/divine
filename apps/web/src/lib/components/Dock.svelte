@@ -1,6 +1,6 @@
 <script lang="ts">
   import { appState, onStateChange, setRoute, nextQueueIndex, selectQueueIndex } from "../state.ts";
-  import { togglePlayback, playNow, loadMoreQueue, seekToMs } from "../player.ts";
+  import { togglePlayback, playNow, loadMoreQueue } from "../player.ts";
   import { openPlayer, onPlayerProgress } from "../transition.ts";
   import Icon from "./Icon.svelte";
 
@@ -14,15 +14,8 @@
   let showMini = $state(appState.showMiniPlayer);
   let isLandscape = $state(appState.isLandscape);
   let reducedMotion = $state(appState.reducedMotion);
-  let positionMs = $state(appState.positionMs);
-  let durationMs = $state(appState.durationMs);
   let foreground = $state(typeof document === "undefined" ? true : !document.hidden);
   let discEl: HTMLElement | undefined = $state();
-  let miniBarEl: HTMLElement | undefined = $state();
-  let landBarEl: HTMLElement | undefined = $state();
-  let scrubbing = $state(false);
-  let scrubValue = $state(0);
-  let scrubVertical = false;
 
   const RPM = 3;
   let spinAngle = 0;
@@ -33,70 +26,6 @@
 
   function clamp01(v: number) {
     return Math.max(0, Math.min(1, v));
-  }
-
-  const progress = $derived.by(() => {
-    const total = durationMs > 0 ? durationMs : (track?.duration_ms ?? 0);
-    if (total <= 0) return 0;
-    return clamp01(positionMs / total);
-  });
-
-  const totalMs = $derived(durationMs > 0 ? durationMs : (track?.duration_ms ?? 0));
-  const shownProgress = $derived(scrubbing ? scrubValue : progress);
-  const shownMs = $derived(shownProgress * totalMs);
-
-  function clock(ms: number) {
-    const total = Math.max(0, Math.round(ms / 1000));
-    const m = Math.floor(total / 60);
-    const s = total % 60;
-    return `${m}:${s < 10 ? "0" : ""}${s}`;
-  }
-
-  function ratioFrom(e: PointerEvent, el: HTMLElement | undefined, vertical: boolean) {
-    if (!el) return 0;
-    const r = el.getBoundingClientRect();
-    if (r.width <= 0 || r.height <= 0) return 0;
-    const raw = vertical ? 1 - (e.clientY - r.top) / r.height : (e.clientX - r.left) / r.width;
-    return clamp01(raw);
-  }
-
-  function scrubStart(e: PointerEvent, el: HTMLElement | undefined, vertical: boolean) {
-    if (!track || totalMs <= 0) return;
-    scrubbing = true;
-    scrubVertical = vertical;
-    scrubValue = ratioFrom(e, el, vertical);
-    (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
-    e.preventDefault();
-  }
-
-  function scrubMove(e: PointerEvent, el: HTMLElement | undefined) {
-    if (!scrubbing) return;
-    scrubValue = ratioFrom(e, el, scrubVertical);
-  }
-
-  function scrubEnd(e: PointerEvent, el: HTMLElement | undefined) {
-    if (!scrubbing) return;
-    const ratio = ratioFrom(e, el, scrubVertical);
-    scrubbing = false;
-    if (totalMs > 0) seekToMs(Math.round(ratio * totalMs));
-  }
-
-  function scrubKey(e: KeyboardEvent) {
-    if (totalMs <= 0) return;
-    const step = e.shiftKey ? 15000 : 5000;
-    if (e.key === "ArrowRight" || e.key === "ArrowUp") {
-      e.preventDefault();
-      seekToMs(Math.min(totalMs, positionMs + step));
-    } else if (e.key === "ArrowLeft" || e.key === "ArrowDown") {
-      e.preventDefault();
-      seekToMs(Math.max(0, positionMs - step));
-    } else if (e.key === "Home") {
-      e.preventDefault();
-      seekToMs(0);
-    } else if (e.key === "End") {
-      e.preventDefault();
-      seekToMs(totalMs);
-    }
   }
 
   function applyDockProgress(pv: number) {
@@ -166,8 +95,6 @@
       showMini = appState.showMiniPlayer;
       isLandscape = appState.isLandscape;
       reducedMotion = appState.reducedMotion;
-      positionMs = appState.positionMs;
-      durationMs = appState.durationMs;
     };
     sync();
     return onStateChange(sync);
@@ -305,27 +232,6 @@
           </span>
         </button>
 
-        <div
-          class="mini-progress land-progress"
-          role="slider"
-          tabindex="0"
-          aria-label="Seek"
-          aria-valuemin="0"
-          aria-valuemax={Math.round(totalMs / 1000)}
-          aria-valuenow={Math.round(shownMs / 1000)}
-          aria-valuetext={`${clock(shownMs)} of ${clock(totalMs)}`}
-          bind:this={landBarEl}
-          style="--p:{shownProgress}"
-          onpointerdown={(e) => scrubStart(e, landBarEl, true)}
-          onpointermove={(e) => scrubMove(e, landBarEl)}
-          onpointerup={(e) => scrubEnd(e, landBarEl)}
-          onpointercancel={(e) => scrubEnd(e, landBarEl)}
-          onkeydown={scrubKey}
-        >
-          <span class="mini-progress-fill" style="transform: scaleY({shownProgress})"></span>
-          <span class="mini-progress-thumb" aria-hidden="true"></span>
-        </div>
-
         <div class="land-controls">
           <button class="land-ctrl" aria-label="Previous track" onclick={() => skipQueue(-1)}>
             <Icon name="skip-back" size={15} />
@@ -354,28 +260,6 @@
   <div class="dock-wrap" bind:this={dockEl}>
     {#if showMini}
       <div class="mini-pill" data-player-frame data-mini-player class:idle={!track}>
-        {#if track}
-          <div
-            class="mini-progress"
-            role="slider"
-            tabindex="0"
-            aria-label="Seek"
-            aria-valuemin="0"
-            aria-valuemax={Math.round(totalMs / 1000)}
-            aria-valuenow={Math.round(shownMs / 1000)}
-            aria-valuetext={`${clock(shownMs)} of ${clock(totalMs)}`}
-            bind:this={miniBarEl}
-            style="--p:{shownProgress}"
-            onpointerdown={(e) => scrubStart(e, miniBarEl, false)}
-            onpointermove={(e) => scrubMove(e, miniBarEl)}
-            onpointerup={(e) => scrubEnd(e, miniBarEl)}
-            onpointercancel={(e) => scrubEnd(e, miniBarEl)}
-            onkeydown={scrubKey}
-          >
-            <span class="mini-progress-fill" style="transform: scaleX({shownProgress})"></span>
-            <span class="mini-progress-thumb" aria-hidden="true"></span>
-          </div>
-        {/if}
         <button
           class="mini-main"
           aria-label={track ? "Open player" : "Open search"}
@@ -464,8 +348,9 @@
     display: flex;
     align-items: center;
     height: 68px;
-    padding: 0 7px 8px;
+    padding: 0 7px;
     border-radius: 34px;
+    overflow: hidden;
     background: rgba(28, 28, 28, 0.82);
     border: 1px solid rgba(255, 255, 255, 0.08);
     box-shadow: var(--shadow-float);
@@ -489,75 +374,6 @@
 
   .mini-pill:active {
     transform: scale(0.99);
-  }
-
-  .mini-progress {
-    position: absolute;
-    left: 16px;
-    right: 16px;
-    bottom: 3px;
-    height: 22px;
-    z-index: 2;
-    cursor: pointer;
-    touch-action: none;
-    user-select: none;
-    outline: none;
-  }
-
-  .mini-progress::before {
-    content: "";
-    position: absolute;
-    left: 0;
-    right: 0;
-    top: 50%;
-    height: 4px;
-    margin-top: -2px;
-    border-radius: 2px;
-    background: rgba(255, 255, 255, 0.16);
-  }
-
-  .mini-progress:focus-visible::before {
-    background: rgba(255, 255, 255, 0.32);
-  }
-
-  .mini-progress-fill {
-    position: absolute;
-    left: 0;
-    right: 0;
-    top: 50%;
-    height: 4px;
-    margin-top: -2px;
-    border-radius: 2px;
-    background: var(--accent-red, #ff453a);
-    transform-origin: left center;
-    transform: scaleX(0);
-    transition: transform 180ms linear;
-    pointer-events: none;
-  }
-
-  .mini-progress:active .mini-progress-fill {
-    transition: none;
-  }
-
-  .mini-progress-thumb {
-    position: absolute;
-    top: 50%;
-    left: calc(var(--p, 0) * 100%);
-    width: 12px;
-    height: 12px;
-    margin: -6px 0 0 -6px;
-    border-radius: 50%;
-    background: #ffffff;
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
-    transform: scale(0.85);
-    transition: transform 140ms cubic-bezier(0.2, 0, 0, 1);
-    pointer-events: none;
-  }
-
-  .mini-progress:hover .mini-progress-thumb,
-  .mini-progress:active .mini-progress-thumb,
-  .mini-progress:focus-visible .mini-progress-thumb {
-    transform: scale(1.15);
   }
 
   .mini-main {
@@ -941,46 +757,6 @@
     transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms linear;
   }
 
-  .land-progress {
-    position: relative;
-    left: auto;
-    right: auto;
-    top: auto;
-    bottom: auto;
-    width: 26px;
-    height: 40px;
-    flex-shrink: 0;
-  }
-
-  .land-progress::before {
-    left: 50%;
-    right: auto;
-    top: 0;
-    bottom: 0;
-    width: 4px;
-    height: auto;
-    margin: 0 0 0 -2px;
-  }
-
-  .land-progress .mini-progress-fill {
-    left: 50%;
-    right: auto;
-    top: auto;
-    bottom: 0;
-    width: 4px;
-    height: 100%;
-    margin: 0 0 0 -2px;
-    transform-origin: bottom center;
-    transform: scaleY(0);
-  }
-
-  .land-progress .mini-progress-thumb {
-    top: auto;
-    bottom: calc(var(--p, 0) * 100%);
-    left: 50%;
-    margin: 0 0 -6px -6px;
-  }
-
   .land-controls {
     display: flex;
     flex-direction: column;
@@ -1040,81 +816,57 @@
     }
   }
 
-  /* --- Landing transition states --- */
-  .mini-pill .mini-text,
-  .mini-pill .mini-controls,
-  .mini-pill .mini-progress,
-  .land-mini .land-controls,
-  .land-mini .mini-progress {
-    transition: opacity 190ms linear, transform 260ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1));
-  }
-
-  .mini-pill .mini-art > *,
-  .land-mini .land-mini-art > * {
-    transition: opacity 170ms linear;
-  }
-
-  .mini-pill:global(.mini-landing-pending) {
-    background: rgba(28, 28, 28, 0.46);
-    border-color: rgba(255, 255, 255, 0.12);
-    box-shadow: none;
-  }
-
-  .mini-pill:global(.mini-landing-pending) .mini-text,
-  .mini-pill:global(.mini-landing-pending) .mini-controls,
-  .mini-pill:global(.mini-landing-pending) .mini-progress {
+  /* --- Landing sweep reveal --- */
+  .mini-pill::after,
+  .land-mini::after {
+    content: "";
+    position: absolute;
+    z-index: 4;
     opacity: 0;
-    transform: translateY(4px);
+    pointer-events: none;
+    border-radius: 999px;
   }
 
-  .mini-pill:global(.mini-landing-pending) .mini-art {
-    opacity: 0.42;
-    transform: scale(0.88);
+  .mini-pill:global(.mini-landing-sweep) {
+    border-color: rgba(255, 255, 255, 0.18);
   }
 
-  .mini-pill:global(.mini-landing-pending) .mini-art > * {
-    opacity: 0;
+  .mini-pill:global(.mini-landing-sweep)::after {
+    opacity: 1;
+    top: 6px;
+    bottom: 6px;
+    left: calc(var(--mini-sweep, 0) * 100%);
+    width: 30px;
+    transform: translateX(-50%);
+    background: linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0),
+      rgba(255, 255, 255, 0.5) 34%,
+      #ffffff 50%,
+      rgba(255, 255, 255, 0.5) 66%,
+      rgba(255, 255, 255, 0)
+    );
   }
 
-  .mini-pill:global(.mini-landing-reveal) .mini-text {
-    transition-delay: 40ms;
+  .mini-pill:global(.mini-landing-sweep) .mini-text {
+    clip-path: inset(0 calc((1 - var(--mini-sweep, 0)) * 100%) 0 0);
   }
 
-  .mini-pill:global(.mini-landing-reveal) .mini-progress {
-    transition-delay: 60ms;
-  }
-
-  .mini-pill:global(.mini-landing-reveal) .mini-controls {
-    transition-delay: 100ms;
-  }
-
-  .land-mini:global(.mini-landing-pending) {
-    background: rgba(28, 28, 28, 0.46);
-    border-color: rgba(255, 255, 255, 0.12);
-    box-shadow: none;
-  }
-
-  .land-mini:global(.mini-landing-pending) .land-controls,
-  .land-mini:global(.mini-landing-pending) .mini-progress {
-    opacity: 0;
-    transform: translateY(3px) scale(0.94);
-  }
-
-  .land-mini:global(.mini-landing-pending) .land-mini-art {
-    opacity: 0.42;
-    transform: scale(0.88);
-  }
-
-  .land-mini:global(.mini-landing-pending) .land-mini-art > * {
-    opacity: 0;
-  }
-
-  .land-mini:global(.mini-landing-reveal) .mini-progress {
-    transition-delay: 50ms;
-  }
-
-  .land-mini:global(.mini-landing-reveal) .land-controls {
-    transition-delay: 90ms;
+  .land-mini:global(.mini-landing-sweep)::after {
+    opacity: 1;
+    left: 4px;
+    right: 4px;
+    top: calc(var(--mini-sweep, 0) * 100%);
+    height: 30px;
+    transform: translateY(-50%);
+    background: linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0),
+      rgba(255, 255, 255, 0.5) 34%,
+      #ffffff 50%,
+      rgba(255, 255, 255, 0.5) 66%,
+      rgba(255, 255, 255, 0)
+    );
   }
 
   @media (orientation: landscape) and (max-height: 620px) {
