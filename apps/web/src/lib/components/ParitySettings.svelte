@@ -152,6 +152,7 @@
     const preset = EQ_PRESETS.find((p) => p.value === name);
     if (!preset) return;
     eqWrite = eqWrite.then(async () => {
+      if (settingsStore.value?.eq_enabled !== true && !(await save("eq_enabled", true))) return;
       if (!(await save("eq_preset", preset.value))) return;
       if (preset.value !== "custom" && !(await save("eq_gains", preset.gains.slice()))) return;
       note = `EQ preset: ${preset.label}`;
@@ -164,6 +165,7 @@
       const next = ((settingsStore.value?.eq_gains as number[] | undefined) ?? EQ_BANDS.map(() => 0)).slice();
       while (next.length < EQ_BANDS.length) next.push(0);
       next[index] = gain;
+      if (settingsStore.value?.eq_enabled !== true && !(await save("eq_enabled", true))) return;
       if (!(await save("eq_preset", "custom"))) return;
       await save("eq_gains", next);
     });

@@ -106,6 +106,10 @@ let lfoOsc: OscillatorNode | null = null;
 let lfoGain: GainNode | null = null;
 let graphReady = false;
 let graphFailed = false;
+let pitchNode: AudioNode | null = null;
+let pitchInsert: { source: MediaElementAudioSourceNode; target: AudioNode } | null = null;
+let pitchWorkletStarted = false;
+let pitchWorkletFailed = false;
 
 let eqEnabled = true;
 let tonePadX = 0;
@@ -656,11 +660,27 @@ function applySpeed() {
   if (!audio) return;
   const rate = effectivePlaybackRate();
   const anyAudio = audio as any;
-  anyAudio.preservesPitch = false;
-  anyAudio.webkitPreservesPitch = false;
-  anyAudio.mozPreservesPitch = false;
+  // WebKitGTK only applies playbackRate to audio via GStreamer scaletempo,
+  // which preserves pitch. The graph pitch stage restores the chipmunk ratio.
+  anyAudio.preservesPitch = true;
+  anyAudio.webkitPreservesPitch = true;
+  anyAudio.mozPreservesPitch = true;
   audio.defaultPlaybackRate = rate;
   audio.playbackRate = rate;
+  applyPitchRatio(rate);
+}
+
+function applyPitchRatio(rate = effectivePlaybackRate()): void {
+  if (!pitchNode) return;
+  const node = pitchNode as any;
+  try {
+    const param = node.parameters?.get?.("ratio");
+    if (param) {
+      param.value = clampPlaybackRate(rate);
+      return;
+    }
+  } catch {}
+  node.__pitchRatio = clampPlaybackRate(rate);
 }
 
 function applyVolume() {
@@ -1087,8 +1107,140 @@ function buildSpatialStage(ctx: AudioContext, input: AudioNode): AudioNode {
   return merger;
 }
 
+function insertPitchNode(node: AudioNode): void {
+  if (pitchNode || !pitchInsert) return;
+  const { source, target } = pitchInsert;
+  try {
+    source.disconnect(target);
+  } catch {}
+  source.connect(node);
+  node.connect(target);
+  pitchNode = node;
+  applyPitchRatio();
+}
+
+function installScriptPitchFallback(): void {
+  if (pitchNode || !audioCtx || !pitchInsert) return;
+  if (typeof audioCtx.createScriptProcessor !== "function") {
+    pitchWorkletFailed = true;
+    return;
+  }
+  try {
+    const node = audioCtx.createScriptProcessor(4096, 2, 2) as any;
+    const ringSize = 65536;
+    const mask = ringSize - 1;
+    const ringL = new Float32Array(ringSize);
+    const ringR = new Float32Array(ringSize);
+    const grainLen = 2048;
+    const hop = 1024;
+    const grains: { start: number; age: number }[] = [];
+    let writePos = 0;
+    let frameInHop = 0;
+    node.__pitchRatio = 1;
+    node.onaudioprocess = (event: AudioProcessingEvent) => {
+      const input = event.inputBuffer;
+      const output = event.outputBuffer;
+      const inL = input.getChannelData(0);
+      const inR = input.numberOfChannels > 1 ? input.getChannelData(1) : inL;
+      const outL = output.getChannelData(0);
+      const outR = output.numberOfChannels > 1 ? output.getChannelData(1) : outL;
+      let ratio = Number(node.__pitchRatio);
+      if (!Number.isFinite(ratio)) ratio = 1;
+      ratio = Math.max(0.25, Math.min(4, ratio));
+      const bypass = Math.abs(ratio - 1) < 0.0005;
+      if (bypass) {
+        grains.length = 0;
+        frameInHop = 0;
+      }
+      const frames = outL.length;
+      for (let i = 0; i < frames; i += 1) {
+        const l = inL[i] ?? 0;
+        const rr = inR[i] ?? l;
+        const wp = writePos;
+        ringL[wp] = l;
+        ringR[wp] = rr;
+        writePos = (wp + 1) & mask;
+        if (bypass) {
+          outL[i] = l;
+          if (outR !== outL) outR[i] = rr;
+          continue;
+        }
+        if (frameInHop <= 0) {
+          const delay = Math.ceil(grainLen * Math.max(1, ratio)) + 64;
+          grains.push({ start: (writePos - delay) & mask, age: 0 });
+          frameInHop = hop;
+        }
+        frameInHop -= 1;
+        let sumL = 0;
+        let sumR = 0;
+        let weight = 0;
+        for (let g = grains.length - 1; g >= 0; g -= 1) {
+          const grain = grains[g];
+          const p = grain.age;
+          if (p >= grainLen) {
+            grains.splice(g, 1);
+            continue;
+          }
+          const srcPos = grain.start + p * ratio;
+          const idx = Math.floor(srcPos);
+          const frac = srcPos - idx;
+          const i0 = idx & mask;
+          const i1 = (idx + 1) & mask;
+          const sl = ringL[i0] * (1 - frac) + ringL[i1] * frac;
+          const sr = ringR[i0] * (1 - frac) + ringR[i1] * frac;
+          const w = 0.5 - 0.5 * Math.cos((2 * Math.PI * (p + 0.4)) / grainLen);
+          sumL += sl * w;
+          sumR += sr * w;
+          weight += w;
+          grain.age += 1;
+        }
+        if (weight > 0.0001) {
+          outL[i] = sumL / weight;
+          if (outR !== outL) outR[i] = sumR / weight;
+        } else {
+          outL[i] = l;
+          if (outR !== outL) outR[i] = rr;
+        }
+      }
+    };
+    insertPitchNode(node as AudioNode);
+  } catch {
+    pitchWorkletFailed = true;
+  }
+}
+
+function startPitchWorklet(): void {
+  if (pitchWorkletStarted || pitchWorkletFailed || !audioCtx) return;
+  pitchWorkletStarted = true;
+  const ctx = audioCtx;
+  const load = async () => {
+    try {
+      const worklet = (ctx as any).audioWorklet;
+      const Ctor = (window as any).AudioWorkletNode || (globalThis as any).AudioWorkletNode;
+      if (!worklet || typeof worklet.addModule !== "function" || typeof Ctor !== "function") {
+        throw new Error("AudioWorklet unavailable");
+      }
+      await worklet.addModule("/pitch-worklet.js");
+      const node = new Ctor(ctx, "divine-pitch-shifter", {
+        numberOfInputs: 1,
+        numberOfOutputs: 1,
+        outputChannelCount: [2],
+        channelCount: 2,
+        channelCountMode: "explicit",
+        channelInterpretation: "speakers",
+      }) as AudioNode;
+      insertPitchNode(node);
+    } catch (err) {
+      log("warn", "Player", "AudioWorklet pitch shifter unavailable; using script fallback", errorDetail(err));
+      installScriptPitchFallback();
+    }
+  };
+  void load();
+}
+
 function dspGraphRequired(): boolean {
   if (bitPerfectBypass) return false;
+  if (Math.abs(effectivePlaybackRate() - 1) > 0.0001) return true;
   if (appState.fx8d) return true;
   if (spatialEnabled && spatialWidth > 0.0001) return true;
   if (Math.abs(balanceValue) > 0.0001) return true;
@@ -1120,6 +1272,7 @@ function ensureGraph(): boolean {
         return filter;
       });
       let node: AudioNode = src;
+      pitchInsert = { source: src, target: filterNodes[0]! };
       for (const filter of filterNodes) {
         node.connect(filter);
         node = filter;
@@ -1142,6 +1295,8 @@ function ensureGraph(): boolean {
     }
     graphReady = true;
     audio.volume = 1;
+    startPitchWorklet();
+    applyPitchRatio();
     applyEqToGraph();
     applySpatialToGraph(false);
     applyKaraokeToGraph();
@@ -1547,10 +1702,10 @@ export async function playNow(
       el.removeAttribute("crossorigin");
     }
     log("info", "Player", "stream resolved", `url=${safeUrl(url)} mode=${allowCors ? "cors-anonymous" : "no-cors"} id=${resolved.id}`);
-    el.src = url;
-    el.load();
     applySpeed();
     applyVolume();
+    el.src = url;
+    el.load();
     switchingTrack = false;
     if (allowCors) ensureGraph();
     resumeAudioContext();
@@ -1792,6 +1947,7 @@ export function setSpeed(id: SpeedId): void {
     return;
   }
   applySpeed();
+  if (allowCors && dspGraphRequired()) ensureGraph();
 }
 
 export function set8D(on: boolean): void {

@@ -185,6 +185,9 @@
   let showEqualizer = $state(false);
 
   let queue: any[] = $state(appState.queue.slice());
+  let queueListEl: HTMLDivElement | undefined = $state();
+  let queueScrollRaf: number | undefined;
+  let queueScrollOpened = false;
   let recentTracks = $state<any[]>(appState.recentTracks.slice());
   let queueIndex = $state(appState.queueIndex);
   let queueSource = $state(appState.queueSource);
@@ -266,6 +269,56 @@
     setSpatialAudio(nextSpatial, nextWidth);
   });
 
+  function scrollQueueToCurrent(behavior: ScrollBehavior = "auto") {
+    const list = queueListEl;
+    if (!list) return;
+    const active = list.querySelector<HTMLElement>(".queue-item.current");
+    if (!active) return;
+    const listRect = list.getBoundingClientRect();
+    const itemRect = active.getBoundingClientRect();
+    const target = list.scrollTop + (itemRect.top - listRect.top) - (list.clientHeight - itemRect.height) / 2;
+    const max = Math.max(0, list.scrollHeight - list.clientHeight);
+    const top = Math.max(0, Math.min(max, target));
+    if (Math.abs(top - list.scrollTop) < 1) return;
+    if (behavior === "smooth" && typeof list.scrollTo === "function") {
+      try {
+        list.scrollTo({ top, behavior: "smooth" });
+        return;
+      } catch {}
+    }
+    list.scrollTop = top;
+  }
+
+  $effect(() => {
+    if (!showQueue) {
+      queueScrollOpened = false;
+      return;
+    }
+    const list = queueListEl;
+    const idx = queueIndex;
+    const count = queue.length;
+    const activeId = queue[queueIndex]?.id ?? "";
+    void list;
+    void idx;
+    void count;
+    void activeId;
+    const opened = !queueScrollOpened;
+    queueScrollOpened = true;
+    if (queueScrollRaf !== undefined) cancelAnimationFrame(queueScrollRaf);
+    queueScrollRaf = requestAnimationFrame(() => {
+      queueScrollRaf = requestAnimationFrame(() => {
+        queueScrollRaf = undefined;
+        scrollQueueToCurrent(opened ? "auto" : "smooth");
+      });
+    });
+    return () => {
+      if (queueScrollRaf !== undefined) {
+        cancelAnimationFrame(queueScrollRaf);
+        queueScrollRaf = undefined;
+      }
+    };
+  });
+
   function queueSpatialWrite(run: () => Promise<unknown>) {
     pendingAudioWrites += 1;
     spatialWrite = spatialWrite
@@ -290,6 +343,9 @@
     pendingAudioWrites += 1;
     eqWrite = eqWrite
       .then(async () => {
+        if (settingsStore.value?.eq_enabled !== true) {
+          await saveSetting("eq_enabled", true);
+        }
         await saveSetting("eq_preset", nextPreset);
         await saveSetting("eq_gains", nextGains);
       })
@@ -2881,7 +2937,7 @@
           </button>
         </div>
       </div>
-      <div class="queue-list" role="list" onscroll={onQueueScroll}>
+      <div class="queue-list" role="list" bind:this={queueListEl} onscroll={onQueueScroll}>
         {#if queue.length === 0}
           <div class="queue-empty">
             <span class="queue-empty-icon" aria-hidden="true"><Icon name="queue" size={24} /></span>
