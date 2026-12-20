@@ -761,7 +761,8 @@ impl DownloadManager {
                 resolved.user_agent.as_deref().unwrap_or(FALLBACK_UA),
             )
             .header(reqwest::header::ACCEPT, "*/*")
-            .header(reqwest::header::ACCEPT_ENCODING, "identity");
+            .header(reqwest::header::ACCEPT_ENCODING, "identity")
+            .header(reqwest::header::RANGE, "bytes=0-");
         if let Some(referer) = resolved.referer.as_deref() {
             request = request.header(reqwest::header::REFERER, referer);
         }
@@ -785,7 +786,13 @@ impl DownloadManager {
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
             .to_string();
-        let total = response.content_length().unwrap_or(0);
+        let total = response
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(content_range_total)
+            .or_else(|| response.content_length())
+            .unwrap_or(0);
         let extension = extension_for_content_type(&content_type);
         let stem = safe_stem(&track_id);
         let generation = control.generation;
@@ -1133,6 +1140,11 @@ fn safe_stem(track_id: &str) -> String {
         digest[0], digest[1], digest[2], digest[3]
     );
     format!("{trimmed}-{hash}")
+}
+
+fn content_range_total(value: &str) -> Option<u64> {
+    let (_, total) = value.trim().rsplit_once('/')?;
+    total.trim().parse::<u64>().ok()
 }
 
 fn extension_for_content_type(content_type: &str) -> &'static str {

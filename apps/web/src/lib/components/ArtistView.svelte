@@ -4,7 +4,7 @@
   import type { ArtistDetail, DivineTrack } from "../api.ts";
   import { readArtistDetail, writeArtistDetail } from "../cache.ts";
   import { playNow } from "../player.ts";
-  import { openPlayer } from "../transition.ts";
+  import { playMiniLanding } from "../miniLanding.ts";
   import { trackMenuAction } from "../trackMenu.svelte.ts";
   import Icon from "./Icon.svelte";
 
@@ -175,15 +175,14 @@
       item.thumbnail || !fallbackThumb ? item : { ...item, thumbnail: fallbackThumb };
     const queue = (list.length ? list : [track]).map(withThumb);
     const safeIndex = Math.max(0, Math.min(index, queue.length - 1));
-    if (originEl) openPlayer(originEl);
     playNow(queue[safeIndex] ?? withThumb(track), queue, safeIndex).catch((e) => showToast(errorText(e, "Could not play this track.")));
-    if (!originEl) openPlayer();
+    playMiniLanding({ sourceEl: originEl ?? null, thumbnail: track.thumbnail ?? fallbackThumb, color: track.color });
   }
 
-  function playAll(shuffle = false) {
+  function playAll(shuffle = false, originEl?: Element | null) {
     if (tracks.length === 0) return;
     const index = shuffle ? Math.floor(Math.random() * tracks.length) : 0;
-    playTrack(tracks[index], tracks, index);
+    playTrack(tracks[index], tracks, index, originEl);
   }
 
   function toggleLike(track: DivineTrack) {
@@ -262,10 +261,10 @@
           {/if}
         </div>
         <div class="hero-actions">
-          <button class="action-btn primary" disabled={tracks.length === 0} onclick={() => playAll(false)}>
+          <button class="action-btn primary" disabled={tracks.length === 0} onclick={(e) => playAll(false, e.currentTarget)}>
             <Icon name="play" size={18} /><span>Play all</span>
           </button>
-          <button class="action-btn" disabled={tracks.length === 0} onclick={() => playAll(true)}>
+          <button class="action-btn" disabled={tracks.length === 0} onclick={(e) => playAll(true, e.currentTarget)}>
             <Icon name="shuffle" size={18} /><span>Shuffle</span>
           </button>
         </div>
@@ -419,7 +418,9 @@
   .artist-view {
     position: relative;
     min-height: 100%;
-    padding: 0;
+    width: calc(100% + var(--dock-gutter, 0px));
+    margin-right: calc(-1 * var(--dock-gutter, 0px));
+    padding: 0 var(--dock-gutter, 0px) 0 0;
     color: #f2f2ee;
   }
 

@@ -10,7 +10,7 @@
     DivineTrack, DivinePlaylist, DivineArtist, DivineAlbum, ListeningStats,
   } from "../api.ts";
   import { playNow } from "../player.ts";
-  import { openPlayer } from "../transition.ts";
+  import { playMiniLanding } from "../miniLanding.ts";
   import { readLibraryCache, writeLibraryCache, writePlaylistMeta } from "../cache.ts";
   import {
     readPreferences,
@@ -492,16 +492,15 @@
     if (!track) return;
     const queue = list.length > 0 ? list : [track];
     const safeIndex = Math.max(0, Math.min(index, queue.length - 1));
-    if (originEl) openPlayer(originEl);
     playNow(track, queue, safeIndex)
       .catch((e) => showToast(errorMessage(e, "Could not play this track.")));
-    if (!originEl) openPlayer();
+    playMiniLanding({ sourceEl: originEl ?? null, thumbnail: track.thumbnail, color: track.color });
   }
 
-  function playAll(list: DivineTrack[], shuffle = false) {
+  function playAll(list: DivineTrack[], shuffle = false, originEl?: Element | null) {
     if (list.length === 0) return;
     const index = shuffle ? Math.floor(Math.random() * list.length) : 0;
-    playTrackItem(list[index], list, index);
+    playTrackItem(list[index], list, index, originEl);
   }
 
   function viewTrackArtist(e: Event, track: DivineTrack) {
@@ -1201,10 +1200,10 @@
         <button class="back-btn" aria-label="Back to library" onclick={closeDetail}>
           <Icon name="chevron-left" size={22} />
         </button>
-        <button class="play-all" aria-label={`Play ${selected.title}`} onclick={() => playAll(collectionTracks)} disabled={collectionTracks.length === 0}>
+        <button class="play-all" aria-label={`Play ${selected.title}`} onclick={(e) => playAll(collectionTracks, false, e.currentTarget)} disabled={collectionTracks.length === 0}>
           <Icon name="play" size={20} />
         </button>
-        <button class="play-all ghost" aria-label={`Shuffle ${selected.title}`} onclick={() => playAll(collectionTracks, true)} disabled={collectionTracks.length === 0}>
+        <button class="play-all ghost" aria-label={`Shuffle ${selected.title}`} onclick={(e) => playAll(collectionTracks, true, e.currentTarget)} disabled={collectionTracks.length === 0}>
           <Icon name="shuffle" size={19} />
         </button>
         <button class="sync-detail" aria-label="Refresh playlist" title="Refresh playlist" onclick={() => openEntry(selected!, true)}>

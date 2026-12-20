@@ -3,7 +3,7 @@
   import { searchTracks, searchArtists } from "../api.ts";
   import type { DivineTrack, DivineArtist } from "../api.ts";
   import { playNow, createRadioSource } from "../player.ts";
-  import { openPlayer } from "../transition.ts";
+  import { playMiniLanding } from "../miniLanding.ts";
   import { trackMenuAction } from "../trackMenu.svelte.ts";
   import Icon from "./Icon.svelte";
 
@@ -178,12 +178,11 @@
   function playTrack(track: DivineTrack, index: number, originEl?: Element | null) {
     const queue = results.length > 0 ? results : [track];
     const safeIndex = Math.max(0, Math.min(index, queue.length - 1));
-    if (originEl) openPlayer(originEl);
     playNow(track, queue, safeIndex, createRadioSource(track))
       .catch((e) => {
         error = errorMessage(e, "Could not play this track.");
       });
-    if (!originEl) openPlayer();
+    playMiniLanding({ sourceEl: originEl ?? null, thumbnail: track.thumbnail, color: track.color });
   }
 
   function sourceLabel(source: string) {

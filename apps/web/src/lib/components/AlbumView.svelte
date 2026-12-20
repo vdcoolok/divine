@@ -3,7 +3,7 @@
   import { getAlbumDetails, setLiked } from "../api.ts";
   import type { AlbumDetail, DivineTrack } from "../api.ts";
   import { playNow } from "../player.ts";
-  import { openPlayer } from "../transition.ts";
+  import { playMiniLanding } from "../miniLanding.ts";
   import { trackMenuAction } from "../trackMenu.svelte.ts";
   import Icon from "./Icon.svelte";
 
@@ -159,15 +159,14 @@
       item.thumbnail || !fallbackThumb ? item : { ...item, thumbnail: fallbackThumb };
     const queue = (tracks.length > 0 ? tracks : [track]).map(withThumb);
     const safeIndex = Math.max(0, Math.min(index, queue.length - 1));
-    if (originEl) openPlayer(originEl);
     playNow(queue[safeIndex] ?? withThumb(track), queue, safeIndex).catch((e) => showToast(errorMessage(e, "Could not play this track.")));
-    if (!originEl) openPlayer();
+    playMiniLanding({ sourceEl: originEl ?? null, thumbnail: track.thumbnail ?? fallbackThumb, color: track.color });
   }
 
-  function playAll(shuffle = false) {
+  function playAll(shuffle = false, originEl?: Element | null) {
     if (tracks.length === 0) return;
     const index = shuffle ? Math.floor(Math.random() * tracks.length) : 0;
-    playTrackItem(tracks[index], index);
+    playTrackItem(tracks[index], index, originEl);
   }
 
   function viewArtist(e: Event, name: string) {
@@ -222,11 +221,11 @@
       {/if}
     </p>
     <div class="pl-actions">
-      <button class="action-btn primary" onclick={() => playAll(false)} disabled={tracks.length === 0}>
+      <button class="action-btn primary" onclick={(e) => playAll(false, e.currentTarget)} disabled={tracks.length === 0}>
         <Icon name="play" size={18} />
         <span>Play</span>
       </button>
-      <button class="action-btn" onclick={() => playAll(true)} disabled={tracks.length === 0}>
+      <button class="action-btn" onclick={(e) => playAll(true, e.currentTarget)} disabled={tracks.length === 0}>
         <Icon name="shuffle" size={18} />
         <span>Shuffle</span>
       </button>
@@ -430,18 +429,18 @@
   .playlist-view {
     --pl-pad: 16px;
     position: relative;
-    width: 100%;
+    width: calc(100% + var(--dock-gutter, 0px));
     min-height: 100%;
-    padding: calc(10px + env(safe-area-inset-top, 0px)) var(--pl-pad) 230px;
+    padding: calc(10px + env(safe-area-inset-top, 0px)) calc(var(--pl-pad) + var(--dock-gutter, 0px)) 230px var(--pl-pad);
     max-width: none;
-    margin: 0;
+    margin: 0 calc(-1 * var(--dock-gutter, 0px)) 0 0;
     overflow-x: clip;
   }
 
   .playlist-view.landscape {
     height: 100%;
     min-height: 0;
-    padding: 0;
+    padding: 0 var(--dock-gutter, 0px) 0 0;
     display: flex;
     align-items: stretch;
     overflow: hidden;

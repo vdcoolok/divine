@@ -42,6 +42,7 @@
   let loading = $state(true);
   let error = $state("");
   let filter = $state<FilterId>("all");
+  let filterChosen = $state(false);
   let quality = $state(normalizeQuality(settingsStore.value?.download_quality));
   let qualityTouched = $state(false);
   let busy = $state("");
@@ -182,6 +183,9 @@
         if (!page.has_more || page.tracks.length === 0) break;
       }
       meta = pageMeta;
+      if (!filterChosen && downloadState.entries.some((entry) => entry.status === "queued" || entry.status === "downloading" || entry.status === "paused")) {
+        filter = "active";
+      }
     } catch (e) {
       error = errorMessage(e, "Could not load this playlist.");
     } finally {
@@ -190,9 +194,11 @@
   }
 
   onMount(() => {
-    void refreshDownloads().catch(() => {});
-    void loadSettings().catch(() => {});
-    void loadAll();
+    void (async () => {
+      await refreshDownloads().catch(() => {});
+      void loadSettings().catch(() => {});
+      await loadAll();
+    })();
     return () => { if (noticeTimer) clearTimeout(noticeTimer); };
   });
 
@@ -216,8 +222,11 @@
     error = "";
     try {
       const queued = await queueTracks(list, quality);
-      if (queued.length > 0) flash(`Queued ${queued.length} ${queued.length === 1 ? "track" : "tracks"}`);
-      else error = "Nothing new to queue.";
+      if (queued.length > 0) {
+        filter = "active";
+        filterChosen = true;
+        flash(`Queued ${queued.length} ${queued.length === 1 ? "track" : "tracks"}`);
+      } else error = "Nothing new to queue.";
     } catch (e) {
       error = errorMessage(e, "Could not queue downloads.");
     } finally {
@@ -352,7 +361,7 @@
             class="dl-filter"
             class:active={filter === option.id}
             aria-selected={filter === option.id}
-            onclick={() => { filter = option.id; }}
+            onclick={() => { filter = option.id; filterChosen = true; }}
           >
             {option.label}<span>{option.count}</span>
           </button>

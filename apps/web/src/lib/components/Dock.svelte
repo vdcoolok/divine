@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { appState, onStateChange, setRoute } from "../state.ts";
-  import { togglePlayback } from "../player.ts";
+  import { appState, onStateChange, setRoute, nextQueueIndex, selectQueueIndex } from "../state.ts";
+  import { togglePlayback, playNow, loadMoreQueue } from "../player.ts";
   import { openPlayer, onPlayerProgress } from "../transition.ts";
   import Icon from "./Icon.svelte";
 
@@ -9,41 +9,16 @@
   let dockEl: HTMLElement | undefined = $state();
   let dockProgress = 0;
 
-  function clamp01(v: number) {
-    return Math.max(0, Math.min(1, v));
-  }
-
-  function applyDockProgress(pv: number) {
-    dockProgress = pv;
-    const el = dockEl;
-    if (!el) return;
-    if (isLandscape) {
-      el.style.transform = `translateY(-50%) translate3d(${pv * 96}px, 0, 0)`;
-      el.style.opacity = `${clamp01(1 - pv / 0.7)}`;
-    } else {
-      el.style.transform = `translate3d(0, ${pv * 196}px, 0)`;
-      el.style.opacity = `${clamp01(1 - pv / 0.7)}`;
-    }
-    el.style.pointerEvents = pv > 0.02 ? "none" : "";
-  }
-
-  $effect(() => {
-    const off = onPlayerProgress((pv) => applyDockProgress(pv));
-    return off;
-  });
-
-  $effect(() => {
-    void dockEl;
-    void isLandscape;
-    applyDockProgress(dockProgress);
-  });
-
   let track = $state(appState.currentTrack);
   let isPlaying = $state(appState.isPlaying);
   let showMini = $state(appState.showMiniPlayer);
   let isLandscape = $state(appState.isLandscape);
   let reducedMotion = $state(appState.reducedMotion);
+  let positionMs = $state(appState.positionMs);
+  let durationMs = $state(appState.durationMs);
   let foreground = $state(typeof document === "undefined" ? true : !document.hidden);
+  let discEl: HTMLElement | undefined = $state();
+
   const RPM = 3;
   let spinAngle = 0;
   let spinning = false;
@@ -51,10 +26,31 @@
   let coastRaf = 0;
   let lastTs = 0;
 
-  function applyVinylAngle() {
-    for (const el of document.querySelectorAll<HTMLElement>("[data-vinyl-disc]")) {
-      el.style.transform = `rotate(${spinAngle}deg)`;
+  function clamp01(v: number) {
+    return Math.max(0, Math.min(1, v));
+  }
+
+  const progress = $derived.by(() => {
+    const total = durationMs > 0 ? durationMs : (track?.duration_ms ?? 0);
+    if (total <= 0) return 0;
+    return clamp01(positionMs / total);
+  });
+
+  function applyDockProgress(pv: number) {
+    dockProgress = pv;
+    const el = dockEl;
+    if (!el) return;
+    if (isLandscape) {
+      el.style.transform = `translateY(-50%) translate3d(${pv * 96}px, 0, 0) scale(var(--land-scale, 1))`;
+    } else {
+      el.style.transform = `translate3d(0, ${pv * 196}px, 0)`;
     }
+    el.style.opacity = `${clamp01(1 - pv / 0.7)}`;
+    el.style.pointerEvents = pv > 0.02 ? "none" : "";
+  }
+
+  function applyVinylAngle() {
+    if (discEl) discEl.style.transform = `rotate(${spinAngle}deg)`;
   }
 
   function startSpin() {
@@ -101,6 +97,30 @@
   }
 
   $effect(() => {
+    const sync = () => {
+      track = appState.currentTrack;
+      isPlaying = appState.isPlaying;
+      showMini = appState.showMiniPlayer;
+      isLandscape = appState.isLandscape;
+      reducedMotion = appState.reducedMotion;
+      positionMs = appState.positionMs;
+      durationMs = appState.durationMs;
+    };
+    sync();
+    return onStateChange(sync);
+  });
+
+  $effect(() => {
+    return onPlayerProgress((pv) => applyDockProgress(pv));
+  });
+
+  $effect(() => {
+    void dockEl;
+    void isLandscape;
+    applyDockProgress(dockProgress);
+  });
+
+  $effect(() => {
     const onVisibility = () => {
       foreground = !document.hidden;
     };
@@ -118,6 +138,7 @@
     void track;
     void isPlaying;
     void showMini;
+    void discEl;
     applyVinylAngle();
   });
 
@@ -142,22 +163,31 @@
 
   const activeIndex = $derived(Math.max(0, tabs.findIndex((t) => isTabActive(t.path))));
 
-  $effect(() => {
-    const sync = () => {
-      track = appState.currentTrack;
-      isPlaying = appState.isPlaying;
-      showMini = appState.showMiniPlayer;
-      isLandscape = appState.isLandscape;
-      reducedMotion = appState.reducedMotion;
-    };
-    sync();
-    const off = onStateChange(sync);
-    return off;
-  });
-
   function togglePlay() {
     if (!track) return;
     togglePlayback().catch(() => {});
+  }
+
+  function skipQueue(dir: 1 | -1) {
+    const n = appState.queue.length;
+    if (n === 0) return;
+    let idx: number | null;
+    if (appState.queueIndex < 0) idx = dir === 1 ? 0 : n - 1;
+    else if (dir === 1 && appState.repeat === "one") idx = appState.queueIndex;
+    else idx = nextQueueIndex(dir);
+    if (idx === null) {
+      if (dir === 1 && appState.queueSource?.hasMore) {
+        void loadMoreQueue().then((added) => {
+          if (added > 0) skipQueue(1);
+        });
+      }
+      return;
+    }
+    if (idx < 0 || idx >= n) return;
+    const next = appState.queue[idx];
+    if (!next) return;
+    if (appState.queueIndex !== idx) selectQueueIndex(idx);
+    playNow(next, appState.queue.slice(), idx, appState.queueSource ?? undefined).catch(() => {});
   }
 
   function openFrom(el: Element | null) {
@@ -187,25 +217,51 @@
     </nav>
 
     {#if track}
-      <button
+      <div
         class="land-mini"
         data-player-frame
+        data-mini-player
         class:paused={!isPlaying}
-        aria-label={`Open player: ${track.title} by ${track.artist}`}
-        onclick={(e) => openFrom(e.currentTarget.querySelector(".land-mini-art"))}
+        title={`${track.title} — ${track.artist}`}
       >
-        <span class="land-mini-art" data-mini-origin>
-          {#if track.thumbnail}
-            <span class="vinyl-disc" data-vinyl-disc>
-              <img src={track.thumbnail} alt="" />
-            </span>
-          {:else}
-            <span class="vinyl-disc placeholder" data-vinyl-disc>
-              <Icon name="music" size={20} />
-            </span>
-          {/if}
+        <button
+          class="land-mini-open"
+          aria-label={`Open player: ${track.title} by ${track.artist}`}
+          onclick={(e) => openFrom(e.currentTarget.querySelector(".land-mini-art"))}
+        >
+          <span class="land-mini-art" data-mini-origin data-mini-target>
+            {#if track.thumbnail}
+              <span class="vinyl-disc" data-vinyl-disc bind:this={discEl}>
+                <img src={track.thumbnail} alt="" />
+              </span>
+            {:else}
+              <span class="vinyl-disc placeholder" data-vinyl-disc bind:this={discEl}>
+                <Icon name="music" size={20} />
+              </span>
+            {/if}
+          </span>
+        </button>
+
+        <span class="mini-progress land-progress" aria-hidden="true">
+          <span class="mini-progress-fill" style="transform: scaleX({progress})"></span>
         </span>
-      </button>
+
+        <div class="land-controls">
+          <button class="land-ctrl" aria-label="Previous track" onclick={() => skipQueue(-1)}>
+            <Icon name="skip-back" size={15} />
+          </button>
+          <button
+            class="land-ctrl land-play"
+            aria-label={isPlaying ? "Pause" : "Play"}
+            onclick={togglePlay}
+          >
+            <Icon name={isPlaying ? "pause" : "play"} size={17} />
+          </button>
+          <button class="land-ctrl" aria-label="Next track" onclick={() => skipQueue(1)}>
+            <Icon name="skip-forward" size={15} />
+          </button>
+        </div>
+      </div>
     {:else}
       <button class="land-mini idle" aria-label="Open search" onclick={() => setRoute("/search")}>
         <span class="land-mini-art" data-mini-origin>
@@ -217,7 +273,12 @@
 {:else if visible}
   <div class="dock-wrap" bind:this={dockEl}>
     {#if showMini}
-      <div class="mini-pill" data-player-frame class:idle={!track}>
+      <div class="mini-pill" data-player-frame data-mini-player class:idle={!track}>
+        {#if track}
+          <span class="mini-progress" aria-hidden="true">
+            <span class="mini-progress-fill" style="transform: scaleX({progress})"></span>
+          </span>
+        {/if}
         <button
           class="mini-main"
           aria-label={track ? "Open player" : "Open search"}
@@ -226,13 +287,13 @@
             openFrom(e.currentTarget.querySelector(".mini-art"));
           }}
         >
-          <span class="mini-art" data-mini-origin>
+          <span class="mini-art" data-mini-origin data-mini-target={track ? "" : undefined}>
             {#if track?.thumbnail}
-              <span class="vinyl-disc" data-vinyl-disc>
+              <span class="vinyl-disc" data-vinyl-disc bind:this={discEl}>
                 <img src={track.thumbnail} alt="" />
               </span>
             {:else if track}
-              <span class="vinyl-disc placeholder" data-vinyl-disc>
+              <span class="vinyl-disc placeholder" data-vinyl-disc bind:this={discEl}>
                 <Icon name="music" size={18} />
               </span>
             {:else}
@@ -245,9 +306,21 @@
           </span>
         </button>
         {#if track}
-          <button class="mini-btn mini-play" aria-label={isPlaying ? "Pause" : "Play"} onclick={togglePlay}>
-            <Icon name={isPlaying ? "pause" : "play"} size={18} />
-          </button>
+          <div class="mini-controls">
+            <button class="mini-btn mini-skip" aria-label="Previous track" onclick={() => skipQueue(-1)}>
+              <Icon name="skip-back" size={16} />
+            </button>
+            <button
+              class="mini-btn mini-play"
+              aria-label={isPlaying ? "Pause" : "Play"}
+              onclick={togglePlay}
+            >
+              <Icon name={isPlaying ? "pause" : "play"} size={18} />
+            </button>
+            <button class="mini-btn mini-skip" aria-label="Next track" onclick={() => skipQueue(1)}>
+              <Icon name="skip-forward" size={16} />
+            </button>
+          </div>
         {/if}
       </div>
     {/if}
@@ -290,18 +363,24 @@
   }
 
   .mini-pill {
+    position: relative;
     display: flex;
     align-items: center;
-    height: 58px;
+    height: 60px;
     padding: 0 7px;
-    border-radius: 29px;
+    border-radius: 30px;
     background: rgba(28, 28, 28, 0.82);
     border: 1px solid rgba(255, 255, 255, 0.08);
     box-shadow: var(--shadow-float);
     backdrop-filter: blur(24px) saturate(150%);
     -webkit-backdrop-filter: blur(24px) saturate(150%);
     min-width: 0;
-    transition: transform 140ms cubic-bezier(0.2, 0, 0, 1), opacity 200ms linear, background-color 200ms linear;
+    transition:
+      transform 140ms cubic-bezier(0.2, 0, 0, 1),
+      opacity 200ms linear,
+      background-color 200ms linear,
+      border-color 200ms linear,
+      box-shadow 200ms linear;
   }
 
   .mini-pill.idle {
@@ -315,6 +394,30 @@
     transform: scale(0.99);
   }
 
+  .mini-progress {
+    position: absolute;
+    left: 18px;
+    right: 18px;
+    top: 4px;
+    height: 2px;
+    border-radius: 2px;
+    background: rgba(255, 255, 255, 0.12);
+    overflow: hidden;
+    pointer-events: none;
+    z-index: 1;
+  }
+
+  .mini-progress-fill {
+    display: block;
+    width: 100%;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--accent-red, #ff453a);
+    transform-origin: left center;
+    transform: scaleX(0);
+    transition: transform 180ms linear;
+  }
+
   .mini-main {
     flex: 1;
     min-width: 0;
@@ -324,7 +427,7 @@
     gap: 10px;
     padding: 0;
     border: none;
-    border-radius: 29px;
+    border-radius: 30px;
     background: transparent;
     color: inherit;
     text-align: left;
@@ -344,6 +447,7 @@
     color: var(--text-2, #8c8c87);
     background: #101010;
     box-shadow: var(--shadow-knob);
+    transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms linear;
   }
 
   .vinyl-disc {
@@ -384,7 +488,7 @@
   }
 
   .mini-title {
-    font-size: 18px;
+    font-size: 17px;
     font-weight: 700;
     line-height: 1.05;
     white-space: nowrap;
@@ -393,7 +497,7 @@
   }
 
   .mini-artist {
-    font-size: 14px;
+    font-size: 13px;
     color: var(--text-2, #8c8c87);
     line-height: 1.15;
     margin-top: 2px;
@@ -402,20 +506,32 @@
     text-overflow: ellipsis;
   }
 
+  .mini-controls {
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+    margin-left: 2px;
+  }
+
   .mini-btn {
-    width: 44px;
-    height: 44px;
-    margin-left: 4px;
-    border-radius: 22px;
+    width: 34px;
+    height: 38px;
+    margin-left: 0;
+    padding: 0;
+    border-radius: 19px;
     border: none;
     background: transparent;
-    color: var(--text, #f2f2ee);
+    color: var(--text-2, #8c8c87);
     display: flex;
     align-items: center;
     justify-content: center;
     cursor: pointer;
     flex-shrink: 0;
-    transition: transform 120ms cubic-bezier(0.2, 0, 0, 1), background-color 160ms ease, opacity 140ms linear;
+    transition:
+      transform 120ms cubic-bezier(0.2, 0, 0, 1),
+      background-color 160ms ease,
+      color 160ms ease,
+      opacity 140ms linear;
   }
 
   .mini-btn:active {
@@ -423,6 +539,10 @@
   }
 
   .mini-play {
+    width: 38px;
+    height: 38px;
+    margin-left: 1px;
+    border-radius: 19px;
     background: var(--accent, #f2f2ee);
     color: var(--on-accent, #0a0a0a);
     box-shadow: var(--shadow-knob);
@@ -431,6 +551,7 @@
   @media (hover: hover) and (pointer: fine) {
     .mini-btn:not(.mini-play):hover {
       background: #262626;
+      color: var(--text, #f2f2ee);
     }
     .mini-play:hover {
       background: #ffffff;
@@ -554,34 +675,6 @@
     gap: 10px;
   }
 
-  .land-mini {
-    width: 58px;
-    height: 58px;
-    padding: 0;
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    border-radius: 22px;
-    background: rgba(28, 28, 28, 0.82);
-    box-shadow: var(--shadow-float);
-    backdrop-filter: blur(24px) saturate(150%);
-    -webkit-backdrop-filter: blur(24px) saturate(150%);
-    color: var(--text, #f2f2ee);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    cursor: pointer;
-    transition: transform 120ms cubic-bezier(0.2, 0, 0, 1), opacity 160ms ease, background-color 200ms linear;
-  }
-
-  .land-mini.idle {
-    background: rgba(32, 32, 32, 0.56);
-    backdrop-filter: blur(30px) saturate(170%);
-    -webkit-backdrop-filter: blur(30px) saturate(170%);
-  }
-
-  .land-mini:active {
-    transform: scale(0.93);
-  }
-
   .land-col {
     position: relative;
     width: 58px;
@@ -633,17 +726,68 @@
   }
 
   .land-mini {
+    width: 58px;
+    height: 172px;
+    padding: 6px 4px 7px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 27px;
+    background: rgba(28, 28, 28, 0.82);
+    box-shadow: var(--shadow-float);
+    backdrop-filter: blur(24px) saturate(150%);
+    -webkit-backdrop-filter: blur(24px) saturate(150%);
+    color: var(--text, #f2f2ee);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+    cursor: default;
     overflow: hidden;
+    transition:
+      transform 140ms cubic-bezier(0.2, 0, 0, 1),
+      opacity 160ms ease,
+      background-color 200ms linear,
+      border-color 200ms linear,
+      box-shadow 200ms linear;
   }
 
-  .land-mini.paused {
-    opacity: 0.68;
+  .land-mini.idle {
+    height: 58px;
+    padding: 0;
+    border-radius: 22px;
+    justify-content: center;
+    background: rgba(32, 32, 32, 0.56);
+    backdrop-filter: blur(30px) saturate(170%);
+    -webkit-backdrop-filter: blur(30px) saturate(170%);
+    cursor: pointer;
+  }
+
+  .land-mini.idle:active {
+    transform: scale(0.93);
+  }
+
+  .land-mini-open {
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: transform 120ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .land-mini-open:active {
+    transform: scale(0.93);
   }
 
   .land-mini-art {
     position: relative;
-    width: 46px;
-    height: 46px;
+    width: 44px;
+    height: 44px;
     border-radius: 50%;
     overflow: hidden;
     display: flex;
@@ -651,14 +795,159 @@
     justify-content: center;
     color: var(--text-2, #8c8c87);
     background: #101010;
+    box-shadow: var(--shadow-knob);
+    transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms linear;
+  }
+
+  .land-progress {
+    position: relative;
+    left: auto;
+    right: auto;
+    top: auto;
+    width: 36px;
+    height: 3px;
+    flex-shrink: 0;
+  }
+
+  .land-controls {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .land-ctrl {
+    width: 38px;
+    height: 30px;
+    padding: 0;
+    border: none;
+    border-radius: 15px;
+    background: transparent;
+    color: var(--text-2, #8c8c87);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition:
+      transform 120ms cubic-bezier(0.2, 0, 0, 1),
+      background-color 160ms ease,
+      color 160ms ease;
+  }
+
+  .land-ctrl:active {
+    transform: scale(0.9);
+  }
+
+  .land-play {
+    width: 38px;
+    height: 38px;
+    border-radius: 19px;
+    background: var(--accent, #f2f2ee);
+    color: var(--on-accent, #0a0a0a);
+    box-shadow: var(--shadow-knob);
+  }
+
+  .land-mini.paused .land-mini-art {
+    opacity: 0.68;
   }
 
   @media (hover: hover) and (pointer: fine) {
-    .land-mini:hover {
+    .land-mini:not(.idle):hover {
       border-color: rgba(255, 255, 255, 0.22);
+    }
+    .land-ctrl:not(.land-play):hover {
+      background: #262626;
+      color: var(--text, #f2f2ee);
+    }
+    .land-play:hover {
+      background: #ffffff;
     }
     .land-tab:not(.active):hover {
       color: var(--text, #f2f2ee);
+    }
+  }
+
+  /* --- Landing transition states --- */
+  .mini-pill .mini-text,
+  .mini-pill .mini-controls,
+  .mini-pill .mini-progress,
+  .land-mini .land-controls,
+  .land-mini .mini-progress {
+    transition: opacity 190ms linear, transform 260ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1));
+  }
+
+  .mini-pill .mini-art > *,
+  .land-mini .land-mini-art > * {
+    transition: opacity 170ms linear;
+  }
+
+  .mini-pill:global(.mini-landing-pending) {
+    background: rgba(28, 28, 28, 0.46);
+    border-color: rgba(255, 255, 255, 0.12);
+    box-shadow: none;
+  }
+
+  .mini-pill:global(.mini-landing-pending) .mini-text,
+  .mini-pill:global(.mini-landing-pending) .mini-controls,
+  .mini-pill:global(.mini-landing-pending) .mini-progress {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+
+  .mini-pill:global(.mini-landing-pending) .mini-art {
+    opacity: 0.42;
+    transform: scale(0.88);
+  }
+
+  .mini-pill:global(.mini-landing-pending) .mini-art > * {
+    opacity: 0;
+  }
+
+  .mini-pill:global(.mini-landing-reveal) .mini-text {
+    transition-delay: 40ms;
+  }
+
+  .mini-pill:global(.mini-landing-reveal) .mini-progress {
+    transition-delay: 60ms;
+  }
+
+  .mini-pill:global(.mini-landing-reveal) .mini-controls {
+    transition-delay: 100ms;
+  }
+
+  .land-mini:global(.mini-landing-pending) {
+    background: rgba(28, 28, 28, 0.46);
+    border-color: rgba(255, 255, 255, 0.12);
+    box-shadow: none;
+  }
+
+  .land-mini:global(.mini-landing-pending) .land-controls,
+  .land-mini:global(.mini-landing-pending) .mini-progress {
+    opacity: 0;
+    transform: translateY(3px) scale(0.94);
+  }
+
+  .land-mini:global(.mini-landing-pending) .land-mini-art {
+    opacity: 0.42;
+    transform: scale(0.88);
+  }
+
+  .land-mini:global(.mini-landing-pending) .land-mini-art > * {
+    opacity: 0;
+  }
+
+  .land-mini:global(.mini-landing-reveal) .mini-progress {
+    transition-delay: 50ms;
+  }
+
+  .land-mini:global(.mini-landing-reveal) .land-controls {
+    transition-delay: 90ms;
+  }
+
+  @media (orientation: landscape) and (max-height: 620px) {
+    .land-dock {
+      --land-scale: 0.84;
     }
   }
 

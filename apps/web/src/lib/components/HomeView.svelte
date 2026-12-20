@@ -14,6 +14,7 @@
     type HomeRowLayout,
   } from "../preferences.ts";
   import { openPlayer } from "../transition.ts";
+  import { playMiniLanding } from "../miniLanding.ts";
   import {
     readLibraryCache,
     readHomeCache,
@@ -385,11 +386,10 @@
   function playTrackItem(track: any, list: any[] = [], index = 0, originEl?: Element | null) {
     if (editing || !track) return;
     const queueList = list.length > 0 ? list : [track];
-    if (originEl) openPlayer(originEl);
     playNow(track, queueList, Math.max(0, index)).catch((e) => {
       showToast(typeof e === "string" ? e : e?.message ?? "Could not play this track.");
     });
-    if (!originEl) openPlayer();
+    playMiniLanding({ sourceEl: originEl ?? null, thumbnail: track.thumbnail ?? null, color: track.color ?? null });
   }
 
   function toggleHeroPlay() {
@@ -904,8 +904,8 @@
                 role="button"
                 tabindex="0"
                 aria-label={heroIsCurrent ? `Open player: ${heroTrack.title}` : `Play ${heroTrack.title} by ${heroTrack.artist}`}
-                onclick={(e) => openHeroPlayer(e.currentTarget.querySelector(".hero-cover"))}
-                onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openHeroPlayer(e.currentTarget.querySelector(".hero-cover")); } }}
+                onclick={(e) => openHeroPlayer(e.currentTarget.querySelector(".hero-art"))}
+                onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openHeroPlayer(e.currentTarget.querySelector(".hero-art")); } }}
                 style:--hero-color={heroTrack.color || "#1f1f1f"}
               >
                 <span class="hero-tint" aria-hidden="true"></span>
