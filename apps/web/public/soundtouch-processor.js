@@ -1810,6 +1810,8 @@ var SoundTouchProcessorBase = class extends AudioWorkletProcessor {
 		this._pipe = new SoundTouch(pipeOptions);
 		this._samples = new Float32Array(256);
 		this._outputSamples = new Float32Array(256);
+		this._pitchPrimed = false;
+		this._pitchPrebufferFrames = Math.max(256, Math.round((pipeOptions.sampleRate ?? 48000) * 0.12));
 		const port = this.port;
 		if (port !== void 0) port.onmessage = (event) => {
 			const message = event.data;
@@ -1956,9 +1958,10 @@ var SoundTouchProcessorBase = class extends AudioWorkletProcessor {
 		this._pipe.inputBuffer.putSamples(samples, 0, frameCount);
 		this._pipe.process();
 		const available = this._pipe.outputBuffer.frameCount;
-		const toExtract = Math.min(available, frameCount);
+		if (!this._pitchPrimed && available >= this._pitchPrebufferFrames) this._pitchPrimed = true;
+		const toExtract = this._pitchPrimed ? Math.min(available, frameCount) : 0;
 		this._blockCount++;
-		if (available < frameCount) this._underrunCount++;
+		if (this._pitchPrimed && available < frameCount) this._underrunCount++;
 		const { outputRms, outputPeak } = this.extractSamples(leftOutput, rightOutput, frameCount, toExtract, parameters);
 		return {
 			frameCount,
