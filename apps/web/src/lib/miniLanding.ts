@@ -7,8 +7,10 @@ export interface MiniLandingOptions {
 }
 
 const SWEEP_CLASS = "mini-landing-sweep";
-const SWEEP_MS = 720;
+const SWEEP_MS = 540;
 const SWEEP_PROP = "--mini-sweep";
+const SWEEP_X_PROP = "--mini-sweep-x";
+const SWEEP_Y_PROP = "--mini-sweep-y";
 
 let activeCleanup: (() => void) | null = null;
 
@@ -38,6 +40,8 @@ export function playMiniLanding(_opts: MiniLandingOptions = {}): void {
   let frame: HTMLElement | null = null;
   let startTime = 0;
   let attempts = 0;
+  let sweepExtent = 0;
+  let sweepVertical = false;
 
   function cleanup() {
     if (raf) cancelAnimationFrame(raf);
@@ -47,6 +51,8 @@ export function playMiniLanding(_opts: MiniLandingOptions = {}): void {
     if (frame) {
       frame.classList.remove(SWEEP_CLASS);
       frame.style.removeProperty(SWEEP_PROP);
+      frame.style.removeProperty(SWEEP_X_PROP);
+      frame.style.removeProperty(SWEEP_Y_PROP);
     }
     frame = null;
     if (activeCleanup === cleanup) activeCleanup = null;
@@ -77,7 +83,12 @@ export function playMiniLanding(_opts: MiniLandingOptions = {}): void {
         raf = requestAnimationFrame(tick);
         return;
       }
+      const rect = frame.getBoundingClientRect();
+      sweepVertical = frame.classList.contains("land-mini");
+      sweepExtent = sweepVertical ? rect.height : rect.width;
       frame.style.setProperty(SWEEP_PROP, "0");
+      frame.style.setProperty(SWEEP_X_PROP, "0px");
+      frame.style.setProperty(SWEEP_Y_PROP, "0px");
       void frame.offsetWidth;
       frame.classList.add(SWEEP_CLASS);
       startTime = now;
@@ -85,7 +96,9 @@ export function playMiniLanding(_opts: MiniLandingOptions = {}): void {
 
     const t = Math.min(1, (now - startTime) / SWEEP_MS);
     const eased = easeInOutCubic(t);
+    const distance = sweepExtent * eased;
     frame.style.setProperty(SWEEP_PROP, eased.toFixed(4));
+    frame.style.setProperty(sweepVertical ? SWEEP_Y_PROP : SWEEP_X_PROP, `${distance.toFixed(2)}px`);
     if (t < 1) {
       raf = requestAnimationFrame(tick);
     } else {

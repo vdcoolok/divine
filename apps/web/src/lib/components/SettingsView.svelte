@@ -32,6 +32,7 @@
   import Icon from "./Icon.svelte";
   import LogsPanel from "./LogsPanel.svelte";
   import ParitySettings from "./ParitySettings.svelte";
+  import { closeDropdown, dropdownState, toggleDropdown } from "../settingDropdown.svelte.ts";
 
   let { reducedMotion = appState.reducedMotion, onReducedMotionChange = (_v: boolean) => {} } = $props();
 
@@ -65,6 +66,25 @@
     e.preventDefault();
     activeTab = tabs[next].id;
     tabEls[next]?.focus();
+  }
+
+  function horizontalWheel(node: HTMLElement) {
+    const onWheel = (event: WheelEvent) => {
+      if (node.scrollWidth <= node.clientWidth) return;
+      let delta = Math.abs(event.deltaX) >= Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+      if (event.deltaMode === 1) delta *= 16;
+      else if (event.deltaMode === 2) delta *= node.clientWidth;
+      if (delta === 0) return;
+      const before = node.scrollLeft;
+      node.scrollLeft += delta;
+      if (node.scrollLeft !== before) event.preventDefault();
+    };
+    node.addEventListener("wheel", onWheel, { passive: false });
+    return {
+      destroy() {
+        node.removeEventListener("wheel", onWheel);
+      },
+    };
   }
 
   let theme = $state("dot");
@@ -232,21 +252,9 @@
   type SegmentedOption = { value: string; label: string };
   let prefs = $state<DivinePreferences>(readPreferences());
 
-  type OpenDropdown = {
-    id: string;
-    label: string;
-    current: string;
-    options: SegmentedOption[];
-    onPick: (value: string) => void;
-    top: number;
-    left: number;
-    width: number;
-  };
-  let openDropdown = $state<OpenDropdown | null>(null);
-
   $effect(() => {
     if (typeof window === "undefined") return;
-    const close = () => { openDropdown = null; };
+    const close = () => closeDropdown();
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
     window.addEventListener("keydown", onKey);
     window.addEventListener("scroll", close, true);
@@ -867,33 +875,15 @@
       type="button"
       class="dropdown-trigger"
       aria-haspopup="listbox"
-      aria-expanded={openDropdown?.id === id}
+      aria-expanded={dropdownState.current?.id === id}
       aria-label={ariaLabel}
       onclick={(e) => {
-        if (openDropdown?.id === id) {
-          openDropdown = null;
-          return;
-        }
-        const rect = e.currentTarget.getBoundingClientRect();
-        const viewportW = typeof window !== "undefined" ? window.innerWidth : 1024;
-        const viewportH = typeof window !== "undefined" ? window.innerHeight : 768;
-        const width = Math.min(280, Math.max(208, viewportW - 24));
-        const left = Math.max(12, Math.min(rect.right - width, viewportW - width - 12));
-        const estimatedHeight = Math.min(340, options.length * 44 + 14);
-        let top = rect.bottom + 8;
-        if (top + estimatedHeight > viewportH - 12) {
-          top = Math.max(12, rect.top - estimatedHeight - 8);
-        }
-        openDropdown = {
-          id,
+        toggleDropdown(id, e.currentTarget, {
           label: ariaLabel,
           current,
           options,
           onPick,
-          top,
-          left,
-          width,
-        };
+        });
       }}
     >
       <span>{currentLabel}</span>
@@ -958,7 +948,7 @@
       </div>
     </aside>
 
-    <div class="settings-tabs" role="tablist" tabindex="-1" aria-label="Settings categories" onkeydown={handleTabKey}>
+    <div class="settings-tabs" role="tablist" tabindex="-1" aria-label="Settings categories" use:horizontalWheel onkeydown={handleTabKey}>
       {#each tabs as tab, i (tab.id)}
         <button
           bind:this={tabEls[i]}
@@ -2140,36 +2130,37 @@
     </div>
   {/if}
 
-  {#if openDropdown}
+  {#if dropdownState.current}
+    {@const menu = dropdownState.current}
     <button
       type="button"
       class="dropdown-scrim"
       tabindex="-1"
       aria-label="Close menu"
-      onclick={() => (openDropdown = null)}
+      onclick={() => closeDropdown()}
     ></button>
     <div
       class="dropdown-panel"
       role="listbox"
-      aria-label={openDropdown.label}
-      style="top: {openDropdown.top}px; left: {openDropdown.left}px; width: {openDropdown.width}px;"
+      aria-label={menu.label}
+      style="top: {menu.top}px; left: {menu.left}px; width: {menu.width}px;"
     >
-      {#each openDropdown.options as option (option.value)}
+      {#each menu.options as option (option.value)}
         <button
           type="button"
           class="dropdown-option"
-          class:active={openDropdown.current === option.value}
+          class:active={menu.current === option.value}
           role="option"
-          aria-selected={openDropdown.current === option.value}
+          aria-selected={menu.current === option.value}
           onclick={() => {
-            const pick = openDropdown.onPick;
+            const pick = menu.onPick;
             const value = option.value;
-            openDropdown = null;
+            closeDropdown();
             pick(value);
           }}
         >
           <span>{option.label}</span>
-          {#if openDropdown.current === option.value}
+          {#if menu.current === option.value}
             <Icon name="check" size={14} strokeWidth={2.6} />
           {/if}
         </button>

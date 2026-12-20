@@ -25,6 +25,8 @@
     type ProxyConfig,
   } from "../api.ts";
   import { saveSetting, settingsStore, syncSettings } from "../settings.svelte.ts";
+  import { dropdownState, toggleDropdown } from "../settingDropdown.svelte.ts";
+  import Icon from "./Icon.svelte";
 
   let { tab }: { tab: string } = $props();
 
@@ -75,6 +77,14 @@
   let negotiated = $state<NegotiatedOutput | null>(null);
   let pipelineBusy = $state(false);
   let pipelineError = $state("");
+
+  const deviceOptions = $derived([
+    { value: "", label: "System default" },
+    ...devices.map((device) => ({
+      value: device.id || device.name,
+      label: `${device.name}${device.is_usb ? " · USB" : ""} · ${Math.round(device.max_sample_rate / 1000)}kHz`,
+    })),
+  ]);
 
   async function refreshDevices() {
     devicesLoading = true;
@@ -132,6 +142,7 @@
     { value: "late_night", label: "Late Night", gains: [2, 1, 0, 0, -1, -2, -3, -4, -5, -5] },
     { value: "custom", label: "Custom", gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
   ];
+  const eqPresetOptions = EQ_PRESETS.map(({ value, label }) => ({ value, label }));
 
   function applyPreset(name: string) {
     const preset = EQ_PRESETS.find((p) => p.value === name);
@@ -464,6 +475,23 @@
   ];
 </script>
 
+{#snippet dropdown(id: string, label: string, current: string, options: { value: string; label: string }[], onPick: (value: string) => void)}
+  {@const currentLabel = options.find((option) => option.value === current)?.label ?? current}
+  <button
+    type="button"
+    class="field dropdown-trigger"
+    aria-haspopup="listbox"
+    aria-expanded={dropdownState.current?.id === id}
+    aria-label={label}
+    onclick={(event) => {
+      toggleDropdown(id, event.currentTarget, { label, current, options, onPick });
+    }}
+  >
+    <span>{currentLabel}</span>
+    <Icon name="chevron-down" size={15} strokeWidth={2.4} />
+  </button>
+{/snippet}
+
 {#snippet toggle(key: string, label: string, hint: string)}
   <div class="row">
     <div class="body">
@@ -490,16 +518,7 @@
       <span class="label">{label}</span>
       <span class="hint">{hint}</span>
     </div>
-    <select
-      class="field"
-      aria-label={label}
-      value={strVal(key)}
-      onchange={(e) => save(key, inputValue(e))}
-    >
-      {#each options as option (option.value)}
-        <option value={option.value}>{option.label}</option>
-      {/each}
-    </select>
+    {@render dropdown(`parity-${key}`, label, strVal(key), options, (value) => void save(key, value))}
   </div>
 {/snippet}
 
@@ -583,19 +602,7 @@
             </span>
           </div>
           <div class="row-actions">
-            <select
-              class="field"
-              aria-label="Output device"
-              value={strVal("output_device")}
-              onchange={(e) => save("output_device", inputValue(e))}
-            >
-              <option value="">System default</option>
-              {#each devices as device (device.id || device.name)}
-                <option value={device.id || device.name}>
-                  {device.name}{device.is_usb ? " · USB" : ""} · {Math.round(device.max_sample_rate / 1000)}kHz
-                </option>
-              {/each}
-            </select>
+            {@render dropdown("parity-output-device", "Output device", strVal("output_device"), deviceOptions, (value) => void save("output_device", value))}
             <button type="button" class="pill-btn" onclick={() => void refreshDevices()}>
               {devicesLoading ? "Scanning…" : "Refresh"}
             </button>
@@ -677,16 +684,7 @@
             <span class="label">EQ preset</span>
             <span class="hint">Load a 10-band profile into the equalizer.</span>
           </div>
-          <select
-            class="field"
-            aria-label="EQ preset"
-            value={strVal("eq_preset") || "flat"}
-            onchange={(e) => applyPreset(inputValue(e))}
-          >
-            {#each EQ_PRESETS as preset (preset.value)}
-              <option value={preset.value}>{preset.label}</option>
-            {/each}
-          </select>
+          {@render dropdown("parity-eq-preset", "EQ preset", strVal("eq_preset") || "flat", eqPresetOptions, (value) => applyPreset(value))}
         </div>
         <div class="eq-grid" role="group" aria-label="10-band equalizer">
           {#each EQ_BANDS as band, i (band)}
@@ -889,16 +887,8 @@
                 <input class="field text" aria-label="Addon id" value={addon.id} placeholder="id" onchange={(e) => updateAddon(i, { id: inputValue(e) })} />
                 <input class="field text" aria-label="Addon label" value={addon.label} placeholder="Label" onchange={(e) => updateAddon(i, { label: inputValue(e) })} />
                 <input class="field text" aria-label="Addon base URL" value={addon.base_url} placeholder="https://…" onchange={(e) => updateAddon(i, { base_url: inputValue(e) })} />
-                <select class="field" aria-label="Addon quality" value={addon.quality} onchange={(e) => updateAddon(i, { quality: inputValue(e) })}>
-                  {#each qualityOptions as option (option.value)}
-                    <option value={option.value}>{option.label}</option>
-                  {/each}
-                </select>
-                <select class="field" aria-label="Addon proxy mode" value={addon.proxy_mode} onchange={(e) => updateAddon(i, { proxy_mode: inputValue(e) })}>
-                  {#each proxyModes as option (option.value)}
-                    <option value={option.value}>{option.label}</option>
-                  {/each}
-                </select>
+                {@render dropdown(`addon-quality-${i}`, "Addon quality", addon.quality, qualityOptions, (value) => updateAddon(i, { quality: value }))}
+                {@render dropdown(`addon-proxy-${i}`, "Addon proxy mode", addon.proxy_mode, proxyModes, (value) => updateAddon(i, { proxy_mode: value }))}
                 {#if addon.proxy_mode === "custom"}
                   <input class="field text" aria-label="Addon proxy URL" value={addon.proxy_url} placeholder="socks5://127.0.0.1:1080" onchange={(e) => updateAddon(i, { proxy_url: inputValue(e) })} />
                 {/if}
@@ -919,11 +909,7 @@
               <input class="field text" aria-label="New addon id" placeholder="id" bind:value={newAddon.id} />
               <input class="field text" aria-label="New addon label" placeholder="Label" bind:value={newAddon.label} />
               <input class="field text" aria-label="New addon base URL" placeholder="https://…" bind:value={newAddon.base_url} />
-              <select class="field" aria-label="New addon quality" bind:value={newAddon.quality}>
-                {#each qualityOptions as option (option.value)}
-                  <option value={option.value}>{option.label}</option>
-                {/each}
-              </select>
+              {@render dropdown("new-addon-quality", "New addon quality", newAddon.quality, qualityOptions, (value) => { newAddon.quality = value; })}
             </div>
           </div>
           <button type="button" class="pill-btn accent" onclick={() => void addAddon()}>Add</button>
@@ -1284,7 +1270,36 @@
   .field.number {
     width: 110px;
   }
+  .dropdown-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    padding-right: 12px;
+    font-weight: 700;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      color 140ms ease,
+      transform 120ms cubic-bezier(0.2, 0, 0, 1);
+  }
+  .dropdown-trigger > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .dropdown-trigger :global(svg) {
+    flex-shrink: 0;
+    color: var(--text-2, #8c8c87);
+    transition: transform 200ms cubic-bezier(0.2, 0, 0, 1);
+  }
+  .dropdown-trigger[aria-expanded="true"] :global(svg) {
+    transform: rotate(180deg);
+  }
+  .dropdown-trigger:active {
+    transform: scale(0.97);
+  }
   .field:focus-visible,
+  .dropdown-trigger:focus-visible,
   .range:focus-visible,
   .pill-btn:focus-visible,
   .switch:focus-visible {
