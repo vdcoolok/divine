@@ -206,7 +206,6 @@ export interface LinerPlayerProps {
   attribution?: string;
   initialOptions?: Partial<LinerOptions>;
   /** open the customization panel on mount */
-  settingsOpen?: boolean;
   /** overlay visibility (used by the overlay variant's slide-in/out) */
   overlayVisible?: boolean;
   onPlayPause?: () => void;

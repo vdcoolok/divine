@@ -338,31 +338,26 @@
     </div>
 
     <div class="mochy-flagship__bottombar mochy-flagship__bottombar--{options.bottomBarStyle.toLowerCase()}">
-      {#if options.bottomBarStyle === "VOLUME" || sideOpen}
-        <div class="mochy-flagship__volume">
-          <MochyIcon name={volume <= 0.01 ? "mute" : "volume"} size={18} />
-          <input
-            type="range"
-            min="0"
-            max="1"
-            step="0.01"
-            value={volume}
-            aria-label="Volume"
-            oninput={(event) => onVolumeChange?.(Number((event.currentTarget as HTMLInputElement).value))}
-          />
-          <span>{Math.round(volume * 100)}%</span>
-        </div>
-      {:else}
-        <div class="mochy-flagship__mode-row">
-          <button type="button" class="mochy-pill" onclick={() => (lyricsOpen = !lyricsOpen)}>
-            <MochyIcon name="lyrics" size={15} /> Lyrics
-          </button>
-          <span class="mochy-flagship__quality">DIRECT · 44.1 kHz</span>
-          <button type="button" class="mochy-pill" onclick={() => (queueOpen = true)}>
-            <MochyIcon name="queue" size={15} /> Queue {queue.length ? `· ${queue.length}` : ""}
-          </button>
-        </div>
-      {/if}
+      <div class="mochy-flagship__volume">
+        <MochyIcon name={volume <= 0.01 ? "mute" : "volume"} size={18} />
+        <input
+          type="range"
+          min="0"
+          max="1"
+          step="0.01"
+          value={volume}
+          aria-label="Volume"
+          oninput={(event) => onVolumeChange?.(Number((event.currentTarget as HTMLInputElement).value))}
+        />
+      </div>
+      <div class="mochy-flagship__mode-row">
+        <button type="button" class="mochy-pill" onclick={() => (lyricsOpen = !lyricsOpen)}>
+          <MochyIcon name="lyrics" size={15} /> Lyrics
+        </button>
+        <button type="button" class="mochy-pill" onclick={() => (queueOpen = true)}>
+          <MochyIcon name="queue" size={15} /> Queue {queue.length ? `· ${queue.length}` : ""}
+        </button>
+      </div>
     </div>
   </footer>
 

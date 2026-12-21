@@ -292,18 +292,6 @@
         </button>
       </div>
       <div class="nuc-settings-row">
-        <span>Show lyrics button</span>
-        <button type="button" class="nuc-toggle" role="switch" aria-checked={options.showLyricsButton} aria-label="Show lyrics button" data-checked={options.showLyricsButton} onclick={() => setOption('showLyricsButton', !options.showLyricsButton)}>
-          <span class="nuc-toggle-track"><span class="nuc-toggle-thumb"></span></span>
-        </button>
-      </div>
-      <div class="nuc-settings-row">
-        <span>Show queue button</span>
-        <button type="button" class="nuc-toggle" role="switch" aria-checked={options.showQueueButton} aria-label="Show queue button" data-checked={options.showQueueButton} onclick={() => setOption('showQueueButton', !options.showQueueButton)}>
-          <span class="nuc-toggle-track"><span class="nuc-toggle-thumb"></span></span>
-        </button>
-      </div>
-      <div class="nuc-settings-row">
         <span>Active panel</span>
         <select class="nuc-select" aria-label="Active panel" value={options.panel} onchange={(event) => setOption('panel', (event.currentTarget as HTMLSelectElement).value as NuclearOptions['panel'])}>
           <option value="player">Player</option>

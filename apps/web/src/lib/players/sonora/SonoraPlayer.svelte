@@ -233,7 +233,7 @@
       {onrepeatchange}
       onliketoggle={toggleLike}
       ontogglelyrics={() => (fullscreenLyricsOpen = !fullscreenLyricsOpen)}
-      onthemeopen={() => (settingsOpen = true)}
+      onthemeopen={() => {}}
     />
   {:else if activeShell === 'mini'}
     <div class="sonora-mini-frame">
@@ -310,9 +310,6 @@
             {/if}
           </div>
         </div>
-        <p class="sonora-attribution">
-          Surface ported from Sonora (github.com/sonorahq/sonora) · GPL-3.0-or-later
-        </p>
       </div>
 
       <aside class="sonora-workspace-aside" data-panel={activePanel}>
@@ -341,15 +338,6 @@
             {/if}
           </button>
           <div class="sonora-workspace-aside-spacer"></div>
-          <button
-            type="button"
-            class="sonora-iconbtn"
-            aria-label="Settings"
-            title="Settings"
-            onclick={() => (settingsOpen = true)}
-          >
-            <SonoraIcon name="settings" size={16} />
-          </button>
         </div>
         <div class="sonora-workspace-aside-body">
           {#if activePanel === 'queue'}
@@ -406,7 +394,7 @@
         onrepeatchange={cycleRepeat}
         onliketoggle={toggleLike}
         onfullscreen={() => changeShell('fullscreen')}
-        onsettings={() => (settingsOpen = true)}
+        onsettings={() => {}}
       />
     </div>
   {/if}

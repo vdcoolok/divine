@@ -1,8 +1,3 @@
-// Metrolist player surface definition and public types.
-// Source: https://github.com/MetrolistGroup/Metrolist (local reference /home/vd/projects/Metrolist)
-// Ported look & behaviour from shared/.../ui/player, ui/components/lyrics, ui/theme
-// and desktopApp/.../components (FullscreenPlayer, ClassicPlayerControls, LyricsSideSheet).
-
 import type { Component } from "svelte";
 import MetrolistPlayer from "./MetrolistPlayer.svelte";
 

@@ -1132,6 +1132,72 @@
   opacity: 0.9;
 }
 
+.nv-choice[data-leaving] .nv-choiceBar {
+  opacity: 0;
+  transform: translateY(8px);
+  transition:
+    opacity var(--n-t-quick) ease-in,
+    transform var(--n-t-quick) ease-in;
+}
+
+.nv-choice[data-leaving][data-view="karaoke"] .nv-choiceKaraoke {
+  opacity: 0;
+}
+
+.nv-tour {
+  position: absolute;
+  bottom: 18px;
+  left: 50%;
+  z-index: 3;
+  display: grid;
+  gap: 12px;
+  width: min(420px, calc(100% - 32px));
+  box-sizing: border-box;
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: rgba(14, 15, 20, 0.9);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1), 0 24px 60px -24px rgba(0, 0, 0, 0.7);
+  color: rgba(255, 255, 255, 0.78);
+  transform: translateX(-50%);
+  animation: nv-rise var(--n-t-base) var(--n-ease-out) both;
+}
+
+.nv-tour p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.nv-tourRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.nv-tourRow > span {
+  flex: 1;
+  color: rgba(255, 255, 255, 0.5);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.nv-tourNext {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: var(--n-accent);
+  color: #04182c;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.nv-root .nv-tourNext:hover {
+  background: var(--n-accent);
+  color: #04182c;
+  opacity: 0.9;
+}
+
 /* ------------------------------------------------------------------ settings */
 
 .nv-settingsLayer {

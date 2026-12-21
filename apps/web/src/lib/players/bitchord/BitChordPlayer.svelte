@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import type {
     ArtworkPalette,
     BitchordCustomizationOption,
@@ -7,7 +8,7 @@
     BitchordPlayerProps,
     BitchordRepeatMode,
   } from "./index.ts";
-  import { BITCHORD_CUSTOMIZATIONS, BITCHORD_DEFAULT_CUSTOMIZATIONS, BITCHORD_SURFACE } from "./index.ts";
+  import { BITCHORD_CUSTOMIZATIONS, BITCHORD_DEFAULT_CUSTOMIZATIONS } from "./index.ts";
   import { DARK_THEME, LIGHT_THEME, paletteFromSeed, rememberSeed, type ArtworkSeed } from "./palette.ts";
   import "./styles.css";
 
@@ -77,6 +78,8 @@
   let localShuffle = $state(shuffleEnabled);
   let localAutoplay = $state(autoplayEnabled);
   let localLiked = $state(isLiked);
+  let bestPartHeard = $state(false);
+  let bestPartTrackKey = "";
   let showTranslation = $state(false);
   let showRomanization = $state(false);
   let videoMode = $state(false);
@@ -108,6 +111,21 @@
   );
   const IS_COMPACT = $derived(IS_WIDE && viewportHeight < 440);
   const HAS_LYRICS = $derived(!!lyrics && lyrics.lines.length > 0);
+  const QUALITY_LABEL = $derived.by(() => {
+    const t = track;
+    if (!t) return "";
+    const codec = String(t.codec ?? "").toLowerCase();
+    const sampleRate = t.sampleRateHz ?? 0;
+    const bitrate = t.bitrateKbps ?? 0;
+    if (codec.includes("eac3") || codec.includes("atmos") || codec.includes("ac-3")) return "Dolby Atmos";
+    if (sampleRate >= 88200) return "Hi-Res Lossless";
+    if (codec.includes("flac") || codec.includes("alac") || codec.includes("lossless") || bitrate >= 700) return "Lossless";
+    if (bitrate >= 256) return "High Quality";
+    return "";
+  });
+  const SHOWN_QUALITY = $derived(
+    isLoading && QUALITY_LABEL.includes("Lossless") ? "Upgrading Quality" : QUALITY_LABEL,
+  );
   const LINES = $derived<BitchordLyricLine[]>(lyrics?.lines ?? []);
   const OFFSET = $derived(lyricsOffsetMs || settings.lyricsOffsetMs || 0);
   const LYRIC_POSITION = $derived(SHOWN_POSITION - OFFSET);
@@ -123,8 +141,26 @@
     return found;
   });
   const CURRENT_LINE = $derived(ACTIVE_LYRIC >= 0 ? LINES[ACTIVE_LYRIC] : null);
-  const PLAYING_ORIGIN = $derived(
-    playedBy ? `Played by ${playedBy}` : playOrigin ? `Playing from ${playOrigin}` : track?.source ? `Playing from ${track.source}` : "",
+  const PLAYING_ORIGIN = $derived.by(() => {
+    if (playedBy) return `Played by ${playedBy}`;
+    const radio = (track as { radioName?: string | null } | null)?.radioName;
+    if (radio) return `Playing ${radio} Radio`;
+    const rawSource = track?.source ? String(track.source) : "";
+    const source = /spotify/i.test(rawSource)
+      ? "Spotify"
+      : /youtube/i.test(rawSource)
+        ? "YouTube Music"
+        : /local/i.test(rawSource)
+          ? "Local files"
+          : rawSource;
+    const origin = playOrigin || source || track?.album || "Queue";
+    return `Playing from ${origin}`;
+  });
+  const SHOW_BEST_PART = $derived(
+    settings.showBestPart &&
+      track?.bestPartMs != null &&
+      SHOWN_POSITION < (track.bestPartMs as number) - 400 &&
+      !bestPartHeard,
   );
   const HAS_PREVIOUS = $derived(queueIndex > 0 || positionMs > 3000);
   const HAS_NEXT = $derived(queueIndex < Math.max(0, queue.length - 1));
@@ -165,6 +201,20 @@
     return [...groups.entries()];
   });
 
+  const LYRIC_FALLOFF_PHONE = [1, 0.74, 0.6, 0.48, 0.4, 0.34];
+  const LYRIC_FALLOFF_WIDE = [1, 0.8, 0.7, 0.58, 0.46];
+  const LYRIC_BLUR_STEPS = [0, 1, 1, 1.7, 2.4];
+  function lyricAlpha(index: number): number {
+    if (!lyrics?.synced) return 0.95;
+    const arr = IS_WIDE ? LYRIC_FALLOFF_WIDE : LYRIC_FALLOFF_PHONE;
+    const distance = ACTIVE_LYRIC < 0 ? 0 : Math.abs(index - ACTIVE_LYRIC);
+    return arr[Math.min(distance, arr.length - 1)];
+  }
+  function lyricBlur(index: number): number {
+    if (!lyrics?.synced || !settings.lyricsBlur || settings.reduceAnimation) return 0;
+    const distance = ACTIVE_LYRIC < 0 ? 0 : Math.abs(index - ACTIVE_LYRIC);
+    return LYRIC_BLUR_STEPS[Math.min(distance, LYRIC_BLUR_STEPS.length - 1)];
+  }
   function formatClock(d: Date): string {
     return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   }
@@ -345,6 +395,7 @@
   function jumpBestPart() {
     const best = track?.bestPartMs;
     if (best == null) return;
+    bestPartHeard = true;
     onBestPart?.(best);
     emitEvent("bestpart", best);
     commitSeek(best);
@@ -440,6 +491,12 @@
     localLiked = isLiked;
   });
   $effect(() => {
+    if (!settingsOverride) return;
+    const current = untrack(() => settings);
+    const next = { ...current, ...settingsOverride } as BitchordCustomizationState;
+    if (JSON.stringify(next) !== JSON.stringify(current)) settings = next;
+  });
+  $effect(() => {
     if (!settings.showBestPart) return;
     if (track?.bestPartMs == null) return;
     if (videoMode || videoMode && settings.preferMusicOnly) videoMode = false;
@@ -449,6 +506,18 @@
     videoMode = false;
     showTranslation = false;
     showRomanization = false;
+  });
+  $effect(() => {
+    const key = track?.id ?? track?.title ?? "";
+    if (key !== bestPartTrackKey) {
+      bestPartTrackKey = key;
+      bestPartHeard = false;
+    }
+  });
+  $effect(() => {
+    const best = track?.bestPartMs;
+    if (best == null) return;
+    if (positionMs >= best - 400 && positionMs <= best + 20000) bestPartHeard = true;
   });
   $effect(() => {
     if (activePanel !== "lyrics" || !lyricsListEl) return;
@@ -528,9 +597,10 @@
           <span>{track?.title ? track.title.slice(0, 1).toUpperCase() : "♪"}</span>
         </div>
       {/if}
-      {#if settings.showBestPart && track?.bestPartMs != null}
-        <button class="bc-best-part" type="button" onclick={jumpBestPart}>
-          <span class="bc-best-dot"></span>Best Part
+      {#if SHOW_BEST_PART}
+        <button class="bc-best-part" type="button" onclick={jumpBestPart} aria-label="Skip to the Best Part">
+          <svg class="bc-best-note" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18.5a2.6 2.6 0 1 1-1.6-2.4V5.2l9-2v10.9a2.6 2.6 0 1 1-1.6-2.4V6.5l-5.8 1.3Z" fill="currentColor" /></svg>
+          <span>Best Part</span>
         </button>
       {/if}
       {#if track?.videoUrl && !settings.preferMusicOnly}
@@ -548,7 +618,7 @@
 {/snippet}
 
 {#snippet lyricLinesList(compact: boolean)}
-  <div class="bc-lyrics-list" class:bc-lyrics-blur={settings.lyricsBlur && !settings.reduceAnimation} bind:this={lyricsListEl}>
+  <div class="bc-lyrics-list" data-synced={lyrics?.synced ? "true" : "false"} bind:this={lyricsListEl}>
     {#if !HAS_LYRICS}
       <div class="bc-lyrics-empty">
         {#if lyricsLoading}
@@ -567,7 +637,7 @@
           class:bc-lyric-active={index === ACTIVE_LYRIC}
           class:bc-lyric-past={index < ACTIVE_LYRIC}
           data-line={index}
-          style={`--bc-line-progress:${index === ACTIVE_LYRIC ? ACTIVE_LINE_PROGRESS : index < ACTIVE_LYRIC ? 1 : 0}`}
+          style={`--bc-line-progress:${index === ACTIVE_LYRIC ? ACTIVE_LINE_PROGRESS : index < ACTIVE_LYRIC ? 1 : 0};--bc-line-alpha:${lyricAlpha(index)};--bc-line-blur:${lyricBlur(index)}px`}
           onclick={() => seekToLyric(line)}
         >
           <span class="bc-lyric-main">
@@ -734,7 +804,6 @@
 
 {#snippet scrubber()}
   <div class="bc-scrubber-row">
-    <span class="bc-time">{formatTime(SHOWN_POSITION)}</span>
     <div
       class="bc-scrubber"
       class:bc-scrubbing={scrubbing}
@@ -752,18 +821,23 @@
       onkeydown={scrubKey}
     >
       <div class="bc-scrub-track">
-        <div class="bc-scrub-fill" style={`width:${(PROGRESS * 100).toFixed(3)}%`}></div>
-        <div class="bc-scrub-knob" style={`left:${(PROGRESS * 100).toFixed(3)}%`}></div>
+        <div class="bc-scrub-fill" class:bc-scrub-fill-hidden={isLoading} style={`width:${(PROGRESS * 100).toFixed(3)}%`}></div>
         {#if isLoading}<div class="bc-scrub-loading"></div>{/if}
       </div>
     </div>
-    <span class="bc-time bc-time-right">
-      {#if settings.showTotalDuration}
-        {formatTime(DURATION)}
-      {:else}
-        -{formatTime(Math.max(0, DURATION - SHOWN_POSITION))}
+    <div class="bc-scrub-labels">
+      <span class="bc-time">{formatTime(SHOWN_POSITION)}</span>
+      {#if SHOWN_QUALITY}
+        <span class="bc-quality" class:bc-quality-pulse={SHOWN_QUALITY === "Upgrading Quality"}>{SHOWN_QUALITY}</span>
       {/if}
-    </span>
+      <span class="bc-time bc-time-right">
+        {#if settings.showTotalDuration}
+          {formatTime(DURATION)}
+        {:else}
+          -{formatTime(Math.max(0, DURATION - SHOWN_POSITION))}
+        {/if}
+      </span>
+    </div>
   </div>
 {/snippet}
 
@@ -877,7 +951,6 @@
   data-theme={IS_DARK ? "dark" : "light"}
   data-font={settings.appFont}
   data-player-theme={settings.playerTheme}
-  data-attribution={BITCHORD_SURFACE.attribution}
   style={CSS_VARS}
 >
   <div class="bc-backdrop" aria-hidden="true">
@@ -908,12 +981,15 @@
           {#if !settings.hidePlayerHandle}
             <div class="bc-landscape-handle" aria-hidden="true"><span></span></div>
           {/if}
-          {@render artworkBlock(true)}
+          <div class="bc-left-art">{@render artworkBlock(true)}</div>
+          {@render actionRow()}
         </div>
         <div class="bc-right">
           <header class="bc-wide-head">
             <div class="bc-wide-caption">
-              {#if !settings.hideSongStatus && PLAYING_ORIGIN}<span>{PLAYING_ORIGIN}</span>{/if}
+              {#if !settings.hideSongStatus && PLAYING_ORIGIN}
+                <button type="button" class="bc-caption-link bc-wide-caption" onclick={openQueue}>{PLAYING_ORIGIN}</button>
+              {/if}
             </div>
             <nav class="bc-wide-tabs" aria-label="Player panes">
               <button type="button" class:bc-tab-on={activePanel === "none"} onclick={() => openPanel("none")}>Now Playing</button>
@@ -943,7 +1019,6 @@
                 {@render scrubber()}
                 {@render transport(IS_COMPACT)}
                 {@render volumeRow()}
-                {@render actionRow()}
               </div>
             {/if}
           </div>
@@ -958,22 +1033,19 @@
           </div>
         {/if}
         <header class="bc-topbar">
-          <div class="bc-topbar-left">
-            {#if !settings.hideSongStatus && PLAYING_ORIGIN}
-              <span class="bc-caption">{PLAYING_ORIGIN}</span>
-            {/if}
-          </div>
           <div class="bc-handle-wrap">
             {#if !settings.hidePlayerHandle}<span class="bc-handle" aria-hidden="true"></span>{/if}
           </div>
+          {#if !settings.hideSongStatus && PLAYING_ORIGIN}
+            <div class="bc-topbar-caption">
+              <button type="button" class="bc-caption bc-caption-link" onclick={openQueue}>{PLAYING_ORIGIN}</button>
+            </div>
+          {/if}
           <div class="bc-topbar-right">
             {#if showCustomizationPanel}
               <button type="button" class="bc-icon-btn" class:bc-icon-on={showSettings} onclick={() => (showSettings = !showSettings)} aria-label="Player settings">
                 {@render glyph('settings')}
               </button>
-            {/if}
-            {#if onShare}
-              <button type="button" class="bc-icon-btn" onclick={onShare} aria-label="Share">⋯</button>
             {/if}
           </div>
         </header>
@@ -1060,10 +1132,6 @@
             {/each}
           </section>
         {/each}
-        <p class="bc-attribution">
-          {BITCHORD_SURFACE.attribution}
-          <br />Source: {BITCHORD_SURFACE.sourceRepo} · {BITCHORD_SURFACE.license}
-        </p>
       </div>
     </aside>
   {/if}

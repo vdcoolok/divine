@@ -179,51 +179,6 @@
   background: #0c0c0f;
 }
 
-.mochy-attribution {
-  position: absolute;
-  left: 12px;
-  bottom: 6px;
-  z-index: 4;
-  max-width: 70%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 10px;
-  letter-spacing: 0.02em;
-  color: rgba(255, 255, 255, 0.42);
-  pointer-events: none;
-}
-
-.mochy-root__corner-actions {
-  position: absolute;
-  top: 10px;
-  right: 10px;
-  z-index: 45;
-  display: flex;
-  gap: 6px;
-  opacity: 0.55;
-  transition: opacity 160ms ease;
-}
-.mochy-root__corner-actions:hover {
-  opacity: 1;
-}
-.mochy-root__corner-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-  background: rgba(18, 18, 22, 0.6);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  color: #f1ecec;
-  backdrop-filter: blur(14px);
-  transition: background 160ms ease;
-}
-.mochy-root__corner-btn:hover {
-  background: rgba(40, 40, 46, 0.85);
-}
-
 .mochy-floating-lyric {
   position: absolute;
   z-index: 32;
@@ -384,12 +339,11 @@
   mix-blend-mode: screen;
   pointer-events: none;
 }
-.mochy-cover--rotate .mochy-cover__art,
-.mochy-cover--rotate .mochy-cover__label {
-  animation: mochy-spin 24s linear infinite;
+.mochy-cover--rotate .mochy-cover__art {
+  animation: mochy-spin 13.85s linear infinite;
 }
 .mochy-cover--rotate .mochy-cover__label {
-  animation-duration: 24s;
+  animation: mochy-spin-label 13.85s linear infinite;
 }
 
 /* ---------- lyrics ---------- */
@@ -4626,6 +4580,14 @@
 @keyframes mochy-spin {
   to {
     transform: rotate(360deg);
+  }
+}
+@keyframes mochy-spin-label {
+  from {
+    transform: translate(-50%, -50%) rotate(0deg);
+  }
+  to {
+    transform: translate(-50%, -50%) rotate(360deg);
   }
 }
 @keyframes mochy-ambient {

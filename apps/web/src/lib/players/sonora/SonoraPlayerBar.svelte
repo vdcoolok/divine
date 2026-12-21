@@ -486,13 +486,4 @@
   >
     <SonoraIcon name="maximize" size={16} />
   </button>
-  <button
-    type="button"
-    class="sonora-iconbtn"
-    aria-label="Settings"
-    title="Settings"
-    onclick={() => onsettings?.()}
-  >
-    <SonoraIcon name="settings" size={16} />
-  </button>
 {/snippet}

@@ -5,7 +5,7 @@
     coverStyle = "EDGE_TO_EDGE",
     coverZoom = 1,
     discRotating = true,
-    discRealistic = false,
+    discRealistic = true,
     discLabelContent = "MUSIC_NAME",
     discName = "",
     track,

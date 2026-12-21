@@ -79,7 +79,7 @@
   <header class="settings-head">
     <div>
       <h2>Settings</h2>
-      <p class="settings-sub">Riff customizer · ported from Riff</p>
+      <p class="settings-sub">Riff customizer</p>
     </div>
     <button class="icon-btn" type="button" aria-label="Close settings" onclick={() => onClose?.()}>
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12" /></svg>

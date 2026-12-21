@@ -67,14 +67,12 @@ Ported from the local Nuclear desktop checkout at `/home/vd/projects/nuclear` (r
 - `showDiscovery` (toggle, default true) — controls BoomBox discovery button visibility
 - `showFavorite` (toggle, default true)
 - `showVolume` (toggle, default true)
-- `showLyricsButton` (toggle, default true)
-- `showQueueButton` (toggle, default true)
 - `panel` (select player/lyrics/queue, default player)
 
 ## Behaviour mapped
 
 - Seek bar: click maps `clientX` ratio to `0..100%` and emits `onseek(percent * durationMs)`; disabled during loading/buffering (striped animation); arrow keys seek by `skipSeconds`.
-- Transport: play/pause calls `ontoggleplay` or falls back to `onplay`/`onpause`; shuffle toggles active default variant; repeat cycles `off → all → one → off`; discovery/favorite/lyrics/queue toggle active default style.
+- Transport: play/pause calls `ontoggleplay` or falls back to `onplay`/`onpause`; shuffle toggles active default variant; repeat cycles `off → all → one → off`; discovery/favorite toggle active default style.
 - Volume: mute toggles volume to 0 or restores stored volume; icon switches `volume2`/`volume-x`; slider 0–100 mapped to 0–1.
 - Lyrics active line: last timed line with `startMs <= positionMs - offsetMs`; clicking a line seeks to `startMs + offsetMs`.
 - Auto-scroll: scrolls active line top to `viewport clientHeight * 0.3` with smooth scroll; current-line pill appears when the active line is out of view, pointing up/down and jumping back on click.

@@ -21,13 +21,14 @@
     highlight,
     controls,
     lyricsScale,
-    attribution = "Nuvo by Denys Ziuziuk · github.com/Ziuziuk-Denys/Nuvo · AGPL-3.0-or-later",
+    view = "karaoke",
     onClose,
     onLookChange,
     onAppearanceChange,
     onHighlightChange,
     onControlsChange,
     onLyricsScaleChange,
+    onViewChange,
   }: {
     open?: boolean;
     look: LookFields;
@@ -35,13 +36,14 @@
     highlight: HighlightMode;
     controls: ControlsMode;
     lyricsScale: number;
-    attribution?: string;
+    view?: "scene" | "karaoke";
     onClose?: () => void;
     onLookChange?: (patch: Partial<LookFields>) => void;
     onAppearanceChange?: (mode: PresetMode) => void;
     onHighlightChange?: (mode: HighlightMode) => void;
     onControlsChange?: (mode: ControlsMode) => void;
     onLyricsScaleChange?: (scale: number) => void;
+    onViewChange?: (view: "scene" | "karaoke") => void;
   } = $props();
 
   let urlDraft = $state("");
@@ -93,7 +95,7 @@
 
 {#if open}
   <div class="nv-settingsLayer" role="presentation" onclick={(event) => event.target === event.currentTarget && onClose?.()}>
-    <section class="nv-settings" role="dialog" aria-modal="true" aria-label="Player settings">
+    <div class="nv-settings" role="dialog" aria-modal="true" aria-label="Player settings">
       <header class="nv-settingsHead">
         <h2>Player settings</h2>
         <button type="button" class="nv-small" aria-label="Close settings" style="width:32px;height:32px" onclick={() => onClose?.()}>
@@ -123,6 +125,13 @@
           <div class="nv-segment" role="radiogroup" aria-label="Mode">
             <button type="button" role="radio" aria-checked={appearance === "light"} data-active={appearance === "light" ? "" : undefined} onclick={() => onAppearanceChange?.("light")}>Light</button>
             <button type="button" role="radio" aria-checked={appearance === "dark"} data-active={appearance === "dark" ? "" : undefined} onclick={() => onAppearanceChange?.("dark")}>Dark</button>
+          </div>
+        </div>
+        <div class="nv-row">
+          <span class="nv-rowLabel">View</span>
+          <div class="nv-segment" role="radiogroup" aria-label="View">
+            <button type="button" role="radio" aria-checked={view === "karaoke"} data-active={view === "karaoke" ? "" : undefined} onclick={() => onViewChange?.("karaoke")}>Karaoke</button>
+            <button type="button" role="radio" aria-checked={view === "scene"} data-active={view === "scene" ? "" : undefined} onclick={() => onViewChange?.("scene")}>Scene</button>
           </div>
         </div>
       </div>
@@ -211,11 +220,6 @@
         </div>
       </div>
 
-      <div class="nv-settingsGroup">
-        <h3>About</h3>
-        <p class="nv-settingsNote">{attribution}</p>
-        <p class="nv-settingsNote">Layout, presets and lyrics engine ported from Nuvo's karaoke UI. Scene exports keep the "Made with Nuvo" credit.</p>
-      </div>
-    </section>
+    </div>
   </div>
 {/if}

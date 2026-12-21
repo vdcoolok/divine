@@ -73,6 +73,8 @@ export interface NuvoPlayerProps {
   controlsMode?: "fade" | "always";
   /** Start in the stage view (visual scene) instead of karaoke. */
   stage?: boolean;
+  /** Customization values persisted from Settings. */
+  surfaceCustomization?: Record<string, unknown>;
   /** Close button and Escape/F are active when supplied. */
   onClose?: () => void;
   onMinimize?: () => void;

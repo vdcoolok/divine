@@ -385,7 +385,7 @@ export const DEFAULT_MOCHY_OPTIONS: MochyOptions = {
   discLabelContent: "MUSIC_NAME",
   showBigDiscStyles: true,
   discRotating: true,
-  discRealistic: false,
+  discRealistic: true,
   discName: "",
   coverZoom: 1,
   titleSlot: "TOP",

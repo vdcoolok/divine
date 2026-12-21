@@ -1,8 +1,3 @@
-// Port of Metrolist's Material theme helpers:
-//  - getGradientColors(accent)            (shared/.../ui/theme/CommonTheme.kt)
-//  - seed colour extraction from artwork   (CommonTheme.kt rememberArtworkSeedColor)
-//  - Material 3 scheme generation by ThemePaletteStyle for web surfaces.
-
 import type { MetrolistPaletteStyle, MetrolistThemeMode } from "./index.ts";
 
 export interface RGB {
@@ -30,10 +25,12 @@ export interface MetrolistPalette {
   primaryContainer: string;
   onPrimaryContainer: string;
   secondary: string;
+  onSecondary: string;
   secondaryContainer: string;
   onSecondaryContainer: string;
   tertiary: string;
   surface: string;
+  surfaceContainerLow: string;
   surfaceContainer: string;
   surfaceContainerHigh: string;
   surfaceVariant: string;
@@ -222,6 +219,9 @@ export function buildPalette(
   const secondary = dark
     ? hsvToHex((h + secondaryShift) % 360, Math.max(0.2, s * 0.32), 0.74)
     : hsvToHex((h + secondaryShift) % 360, Math.max(0.24, s * 0.4), 0.42);
+  const onSecondary = dark
+    ? hsvToHex((h + secondaryShift) % 360, Math.min(0.55, s * 0.6), 0.12)
+    : "#FFFFFF";
   const secondaryContainer = dark
     ? hsvToHex((h + secondaryShift) % 360, Math.max(0.24, s * 0.42), 0.28)
     : hsvToHex((h + secondaryShift) % 360, Math.min(0.34, s * 0.34), 0.9);
@@ -237,6 +237,11 @@ export function buildPalette(
     : dark
       ? hsvToHex(h, Math.min(0.18, s * 0.24), 0.075)
       : hsvToHex(h, Math.min(0.35, s * 0.22), 0.985);
+  const surfaceContainerLow = pureBlack
+    ? "#070709"
+    : dark
+      ? hsvToHex(h, Math.min(0.17, s * 0.23), 0.098)
+      : hsvToHex(h, Math.min(0.35, s * 0.22), 0.97);
   const surfaceContainer = pureBlack
     ? "#0B0B0D"
     : dark
@@ -287,10 +292,12 @@ export function buildPalette(
     primaryContainer,
     onPrimaryContainer,
     secondary,
+    onSecondary,
     secondaryContainer,
     onSecondaryContainer,
     tertiary,
     surface,
+    surfaceContainerLow,
     surfaceContainer,
     surfaceContainerHigh,
     surfaceVariant,

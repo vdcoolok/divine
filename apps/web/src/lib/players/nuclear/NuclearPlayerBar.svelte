@@ -7,7 +7,6 @@
     nuclearTrackArtwork,
     nuclearTrackTitle,
     type NuclearOptions,
-    type NuclearQueueItem,
     type NuclearRepeatMode,
     type NuclearTrack,
   } from './types';
@@ -20,7 +19,6 @@
     options,
     isBuffering = false,
     isFavorite = false,
-    panel = 'player',
     onplay,
     onpause,
     ontoggleplay,
@@ -32,8 +30,6 @@
     onrepeatchange,
     ondiscoverychange,
     onfavorite,
-    onpanelchange,
-    onsettings,
   }: {
     track?: NuclearTrack | null;
     isPlaying?: boolean;
@@ -42,7 +38,6 @@
     options: NuclearOptions;
     isBuffering?: boolean;
     isFavorite?: boolean;
-    panel?: 'player' | 'lyrics' | 'queue';
     onplay?: () => void;
     onpause?: () => void;
     ontoggleplay?: () => void;
@@ -54,8 +49,6 @@
     onrepeatchange?: (mode: NuclearRepeatMode) => void;
     ondiscoverychange?: (enabled: boolean) => void;
     onfavorite?: (track: NuclearTrack | null) => void;
-    onpanelchange?: (panel: 'player' | 'lyrics' | 'queue') => void;
-    onsettings?: () => void;
   } = $props();
 
   let seekEl = $state<HTMLDivElement | null>(null);
@@ -122,20 +115,16 @@
     onvolumechange?.(options.playback.muted ? Math.max(0.01, options.playback.volume || 1) : 0);
   }
 
-  function togglePanel(target: 'lyrics' | 'queue') {
-    onpanelchange?.(panel === target ? 'player' : target);
-  }
-
   const repeatTitle = $derived(
     repeatMode === 'all' ? 'Repeat: all' : repeatMode === 'one' ? 'Repeat: one' : 'Repeat: off',
   );
 </script>
 
 <div class="nuc-playerbar" data-testid="player-bar">
-  <!-- PlayerBarSeekBar -->
   <div
     bind:this={seekEl}
     class="nuc-seekbar"
+    data-testid="player-seek-bar"
     role="slider"
     tabindex={isBuffering || effectiveDuration <= 0 ? -1 : 0}
     aria-label="Seek"
@@ -162,11 +151,9 @@
     </div>
   </div>
 
-  <!-- BottomBar + PlayerBarRoot -->
   <div class="nuc-surface-bottombar nuc-bottombar" data-testid="player-bar-root">
-    <!-- PlayerBarNowPlaying -->
     <div class="nuc-nowplaying">
-      <div class="nuc-nowplaying-cover">
+      <div class="nuc-nowplaying-cover" data-testid="player-now-playing-thumbnail">
         {#if artwork}
           <img src={artwork} alt="" />
         {:else}
@@ -174,8 +161,8 @@
         {/if}
       </div>
       <div class="nuc-nowplaying-meta">
-        <p class="nuc-nowplaying-title">{title}</p>
-        <p class="nuc-nowplaying-artist">{artist}</p>
+        <p class="nuc-nowplaying-title" data-testid="now-playing-title">{title}</p>
+        <p class="nuc-nowplaying-artist" data-testid="player-now-playing-artist">{artist}</p>
       </div>
       {#if options.showFavorite}
         <div class="nuc-nowplaying-actions">
@@ -195,11 +182,11 @@
       {/if}
     </div>
 
-    <!-- PlayerBarControls -->
     <div class="nuc-controls">
       <button
         type="button"
         class="nuc-iconbtn"
+        data-testid="player-shuffle-button"
         data-variant={options.playback.shuffle ? 'default' : 'text'}
         aria-label={options.playback.shuffle ? 'Shuffle: on' : 'Shuffle: off'}
         aria-pressed={options.playback.shuffle}
@@ -211,6 +198,7 @@
       <button
         type="button"
         class="nuc-iconbtn"
+        data-testid="player-previous-button"
         data-variant="text"
         aria-label="Previous track"
         title="Previous track"
@@ -220,7 +208,8 @@
       </button>
       <button
         type="button"
-        class="nuc-iconbtn"
+        class="nuc-iconbtn nuc-control-play"
+        data-testid={isPlaying ? 'player-pause-button' : 'player-play-button'}
         data-variant="default"
         aria-label={isPlaying ? 'Pause' : 'Play'}
         title={isPlaying ? 'Pause' : 'Play'}
@@ -231,6 +220,7 @@
       <button
         type="button"
         class="nuc-iconbtn"
+        data-testid="player-next-button"
         data-variant="text"
         aria-label="Next track"
         title="Next track"
@@ -241,6 +231,7 @@
       <button
         type="button"
         class="nuc-iconbtn"
+        data-testid="player-repeat-button"
         data-variant={repeatMode !== 'off' ? 'default' : 'text'}
         aria-label={repeatTitle}
         aria-pressed={repeatMode !== 'off'}
@@ -253,6 +244,7 @@
         <button
           type="button"
           class="nuc-iconbtn"
+          data-testid="player-discovery-button"
           data-variant={options.playback.discovery ? 'default' : 'text'}
           aria-label={options.playback.discovery ? 'Discovery: on' : 'Discovery: off'}
           aria-pressed={options.playback.discovery}
@@ -262,39 +254,12 @@
           <NuclearIcon name="boombox" size={16} />
         </button>
       {/if}
-      {#if options.showLyricsButton}
-        <button
-          type="button"
-          class="nuc-iconbtn"
-          data-variant={panel === 'lyrics' ? 'default' : 'text'}
-          aria-label="Lyrics"
-          aria-pressed={panel === 'lyrics'}
-          title="Lyrics"
-          onclick={() => togglePanel('lyrics')}
-        >
-          <NuclearIcon name="mic-vocal" size={16} />
-        </button>
-      {/if}
-      {#if options.showQueueButton}
-        <button
-          type="button"
-          class="nuc-iconbtn"
-          data-variant={panel === 'queue' ? 'default' : 'text'}
-          aria-label="Queue"
-          aria-pressed={panel === 'queue'}
-          title="Queue"
-          onclick={() => togglePanel('queue')}
-        >
-          <NuclearIcon name="list-music" size={16} />
-        </button>
-      {/if}
     </div>
 
-    <!-- PlayerBarVolume -->
     <div class="nuc-volume">
       <button
         type="button"
-        class="nuc-iconbtn"
+        class="nuc-iconbtn nuc-volume-mute"
         data-variant="text"
         aria-label={volumePercent === 0 ? 'Unmute' : 'Mute'}
         title={volumePercent === 0 ? 'Unmute' : 'Mute'}
@@ -303,26 +268,17 @@
         <NuclearIcon name={volumePercent === 0 ? 'volume-x' : 'volume2'} size={16} />
       </button>
       {#if options.showVolume}
-        <NuclearSlider
-          class="nuc-volume-slider"
-          value={volumePercent}
-          min={0}
-          max={100}
-          step={1}
-          ariaLabel="Volume"
-          onValueChange={handleVolumeChange}
-        />
+        <div class="nuc-volume-slider" data-testid="player-volume-slider">
+          <NuclearSlider
+            value={volumePercent}
+            min={0}
+            max={100}
+            step={1}
+            ariaLabel="Volume"
+            onValueChange={handleVolumeChange}
+          />
+        </div>
       {/if}
-      <button
-        type="button"
-        class="nuc-iconbtn"
-        data-variant="text"
-        aria-label="Player settings"
-        title="Player settings"
-        onclick={() => onsettings?.()}
-      >
-        <NuclearIcon name="settings" size={16} />
-      </button>
     </div>
   </div>
 </div>

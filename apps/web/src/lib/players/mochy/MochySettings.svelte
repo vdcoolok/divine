@@ -1,6 +1,6 @@
 <script lang="ts">
   import MochyIcon from "./MochyIcon.svelte";
-  import { MOCHY_ATTRIBUTION, PLAYER_STYLES, PLAYER_STYLE_META, type MochyOptions, type MochyRomanizeKey } from "./types.ts";
+  import { PLAYER_STYLES, PLAYER_STYLE_META, type MochyOptions, type MochyRomanizeKey } from "./types.ts";
 
   let {
     options,
@@ -283,10 +283,6 @@
         <h3>Module skins</h3>
         <p class="mochy-set__note">{options.moduleSkins?.length ?? 0} custom skin(s) saved. Pick MODULE and open the editor from the player toolbar to add blocks, panels, flow lyrics, visualizers and queue modules.</p>
         {@render toggle("Open module editor", options.moduleEditorOpen, (v) => set({ moduleEditorOpen: v }))}
-      </section>
-      <section class="mochy-set__section">
-        <h3>About</h3>
-        <p class="mochy-set__note">{MOCHY_ATTRIBUTION}</p>
       </section>
     {/if}
   </div>

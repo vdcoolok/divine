@@ -39,16 +39,22 @@
 
   let now = $state(new Date());
   let isLocked = $state(Boolean(settings.aodTouchLockEnabled));
-  let lockedAtLock = $state(false);
   let dimmed = $state(false);
   let held = $state(false);
   let holdProgress = $state(0);
-  let slideStartY = $state(0);
-  let slideDelta = $state(0);
+  let lockDelta = $state(0);
+  let lockDragging = $state(false);
+  let lockStartX = 0;
+  let unlockDelta = $state(0);
+  let unlockDragging = $state(false);
+  let unlockStartX = 0;
   let scratchPosition = $state<number | null>(null);
   let sliderEl: HTMLDivElement | undefined = $state();
   let holdTimer: ReturnType<typeof setInterval> | undefined;
   let lastInteraction = 0;
+  const MAX_SLIDE = 360;
+  const SLIDE_THRESHOLD = MAX_SLIDE * 0.7;
+  const HOLD_DURATION_MS = 1500;
 
   $effect(() => {
     isLocked = Boolean(settings.aodTouchLockEnabled);
@@ -133,17 +139,19 @@
 
   function startHold(event: PointerEvent) {
     if (settings.aodUnlockMethod !== "HOLD" || !isLocked) return;
+    resetInteraction();
+    event.preventDefault();
     held = true;
     holdProgress = 0;
     const started = Date.now();
     clearInterval(holdTimer);
     holdTimer = setInterval(() => {
-      holdProgress = Math.min(1, (Date.now() - started) / 900);
+      holdProgress = Math.min(1, (Date.now() - started) / HOLD_DURATION_MS);
       if (holdProgress >= 1) {
         endHold();
         isLocked = false;
       }
-    }, 30);
+    }, 16);
   }
   function endHold() {
     held = false;
@@ -152,24 +160,65 @@
     holdTimer = undefined;
   }
 
-  function slideDown(event: PointerEvent) {
-    if (!isLocked || settings.aodUnlockMethod !== "SLIDE") return;
-    slideStartY = event.clientY;
-    slideDelta = 0;
+  function lockDown(event: PointerEvent) {
+    if (isLocked) return;
+    resetInteraction();
+    lockDragging = true;
+    lockStartX = event.clientX - lockDelta;
     (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
   }
-  function slideMove(event: PointerEvent) {
-    if (slideStartY === 0) return;
-    slideDelta = Math.max(0, slideStartY - event.clientY);
-    if (slideDelta > 110) {
-      isLocked = false;
-      slideStartY = 0;
-      slideDelta = 0;
+  function lockMove(event: PointerEvent) {
+    if (!lockDragging) return;
+    lockDelta = Math.max(0, Math.min(MAX_SLIDE, event.clientX - lockStartX));
+  }
+  function lockUp(event: PointerEvent) {
+    if (!lockDragging) return;
+    lockDragging = false;
+    const handle = event.currentTarget as HTMLElement;
+    handle.releasePointerCapture?.(event.pointerId);
+    if (lockDelta >= SLIDE_THRESHOLD) {
+      isLocked = true;
+      lockDelta = 0;
+    } else {
+      lockDelta = 0;
     }
   }
-  function slideUp() {
-    slideStartY = 0;
-    slideDelta = 0;
+  function lockKey(event: KeyboardEvent) {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      isLocked = true;
+      lockDelta = 0;
+    }
+  }
+
+  function unlockDown(event: PointerEvent) {
+    if (!isLocked || settings.aodUnlockMethod !== "SLIDE") return;
+    resetInteraction();
+    unlockDragging = true;
+    unlockStartX = event.clientX - unlockDelta;
+    (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
+  }
+  function unlockMove(event: PointerEvent) {
+    if (!unlockDragging) return;
+    unlockDelta = Math.max(0, Math.min(MAX_SLIDE, event.clientX - unlockStartX));
+  }
+  function unlockUp(event: PointerEvent) {
+    if (!unlockDragging) return;
+    unlockDragging = false;
+    (event.currentTarget as HTMLElement).releasePointerCapture?.(event.pointerId);
+    if (unlockDelta >= SLIDE_THRESHOLD) {
+      isLocked = false;
+      unlockDelta = 0;
+    } else {
+      unlockDelta = 0;
+    }
+  }
+  function unlockKey(event: KeyboardEvent) {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      isLocked = false;
+      unlockDelta = 0;
+    }
   }
 </script>
 
@@ -220,7 +269,7 @@
         style={`--at-aod-art-size:${settings.aodThumbnailSize}px;--at-aod-rot:${settings.aodThumbnailRotation}deg;`}
       >
         <img
-          class="at-aod-art at-shape-{settings.aodThumbnailShape}"
+          class="at-aod-art at-shape-{settings.aodThumbnailShape.toLowerCase()}"
           src={ARTWORK}
           alt={track?.title ?? "Artwork"}
           draggable="false"
@@ -299,35 +348,61 @@
       <button
         type="button"
         class="at-aod-lock-btn"
-        onclick={() => { resetInteraction(); isLocked = true; lockedAtLock = true; }}
-        aria-label="Lock AOD touch"
+        class:at-aod-lock-dragging={lockDragging}
+        onpointerdown={lockDown}
+        onpointermove={lockMove}
+        onpointerup={lockUp}
+        onpointercancel={lockUp}
+        onkeydown={lockKey}
+        aria-label="Slide to lock always-on display"
       >
-        <AtIcons name="collapse" size={16} /> Slide to lock
+        <span class="at-aod-lock-label">Slide to lock</span>
+        <span class="at-aod-lock-knob" style={`transform:translateX(${lockDelta}px);`}>
+          <AtIcons name="lock" size={22} />
+        </span>
       </button>
     {/if}
   </div>
 
   {#if isLocked}
     <div class="at-aod-unlock" aria-label="Unlock always-on display">
-      <div class="at-aod-unlock-hint">
-        <AtIcons name="expand" size={22} />
-        <span>{settings.aodUnlockMethod === "HOLD" ? "Hold to unlock" : "Slide up to unlock"}</span>
-      </div>
-      <button
-        type="button"
-        class="at-aod-unlock-handle"
-        class:at-aod-holding={held}
-        aria-label={settings.aodUnlockMethod === "HOLD" ? "Hold to unlock" : "Slide up to unlock"}
-        onpointerdown={(e) => (settings.aodUnlockMethod === "HOLD" ? startHold(e) : slideDown(e))}
-        onpointermove={slideMove}
-        onpointerup={endHold}
-        onpointercancel={endHold}
-        onpointerleave={endHold}
-        style={settings.aodUnlockMethod === "HOLD" ? `--at-hold:${holdProgress}` : `--at-slide:${slideDelta}px`}
-      >
-        <span class="at-aod-unlock-fill"></span>
-        <AtIcons name={settings.aodUnlockMethod === "HOLD" ? "aod" : "expand"} size={24} />
-      </button>
+      {#if settings.aodUnlockMethod === "HOLD"}
+        <button
+          type="button"
+          class="at-aod-hold"
+          class:at-aod-holding={held}
+          aria-label="Hold to unlock"
+          onpointerdown={startHold}
+          onpointerup={endHold}
+          onpointercancel={endHold}
+          onpointerleave={endHold}
+          onkeydown={(e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); isLocked = false; } }}
+        >
+          {#if holdProgress > 0}
+            <span class="at-aod-hold-ring" style={`--at-hold:${holdProgress};`}></span>
+          {/if}
+          <AtIcons name={holdProgress >= 1 ? "lock-open" : "lock"} size={32} />
+        </button>
+        <span class="at-aod-hold-label">Hold to unlock</span>
+      {:else}
+        <div
+          class="at-aod-slide"
+          class:at-aod-slide-dragging={unlockDragging}
+          role="button"
+          tabindex="0"
+          aria-label="Slide to unlock"
+          onpointerdown={unlockDown}
+          onpointermove={unlockMove}
+          onpointerup={unlockUp}
+          onpointercancel={unlockUp}
+          onkeydown={unlockKey}
+        >
+          <span class="at-aod-slide-label">Slide to unlock</span>
+          <span class="at-aod-slide-knob" style={`transform:translateX(${unlockDelta}px);`}>
+            <AtIcons name="lock-open" size={24} />
+          </span>
+        </div>
+      {/if}
     </div>
   {/if}
 </div>

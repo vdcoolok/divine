@@ -19,7 +19,6 @@
   import type { RiffLyricLine, RiffPlayerProps, RiffTrack, RiffWord } from "./types.ts";
   import RiffLyrics from "./RiffLyrics.svelte";
   import RiffVisualizer from "./RiffVisualizer.svelte";
-  import RiffSettingsPanel from "./RiffSettings.svelte";
 
   let {
     track = null,
@@ -29,7 +28,7 @@
     durationMs = 0,
     volume = 1,
     lyrics = null,
-    attribution = "Riff · github.com/rootscripts/riff · MIT",
+    surfaceSettings,
     onPlayPause,
     onNext,
     onPrev,
@@ -39,8 +38,21 @@
   }: RiffPlayerProps = $props();
 
   let settings = $state<RiffSettings>(loadRiffSettings());
+  let appliedSurfaceSettings = "";
+  $effect(() => {
+    const signature = JSON.stringify(surfaceSettings ?? {});
+    if (signature === appliedSurfaceSettings) return;
+    appliedSurfaceSettings = signature;
+    const overrides = surfaceSettings;
+    if (!overrides || typeof overrides !== "object") return;
+    const next = { ...settings } as Record<string, unknown>;
+    const base = RIFF_DEFAULTS as unknown as Record<string, unknown>;
+    for (const [key, value] of Object.entries(overrides)) {
+      if (!key.includes(".") && key in base) next[key] = value;
+    }
+    settings = next as unknown as RiffSettings;
+  });
   let customThemes = $state<RiffCustomThemeEntry[]>(loadRiffCustomThemes());
-  let settingsOpen = $state(false);
   let settingsTab = $state("appearance");
   let queueOpen = $state(false);
   let lyricsOpen = $state(false);
@@ -313,7 +325,6 @@
   function handleKey(event: KeyboardEvent) {
     if (event.key === "Escape") {
       if (tvKaraokeOpen) closeTvKaraoke();
-      else if (settingsOpen) settingsOpen = false;
       else if (queueOpen) queueOpen = false;
       return;
     }
@@ -366,7 +377,6 @@
         aria-label="Toggle queue"
         onclick={() => {
           queueOpen = !queueOpen;
-          if (queueOpen) settingsOpen = false;
         }}
       >
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h10" /><path d="M19 15v5l3-2.5-3-2.5Z" fill="currentColor" stroke="none" /></svg>
@@ -374,24 +384,11 @@
       <button type="button" class="icon-btn" title="Fullscreen karaoke" aria-label="Fullscreen karaoke" onclick={openTvKaraoke}>
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" /></svg>
       </button>
-      <button
-        type="button"
-        class="icon-btn"
-        class:active={settingsOpen}
-        title="Settings"
-        aria-label="Open settings"
-        onclick={() => {
-          settingsOpen = !settingsOpen;
-          if (settingsOpen) queueOpen = false;
-        }}
-      >
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.64 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.54h.01A1.7 1.7 0 0 0 10 3V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.01a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1Z" /></svg>
-      </button>
     </div>
   </header>
 
   <!-- Main -->
-  <main class="riff-main" class:settings-open={settingsOpen}>
+  <main class="riff-main">
     <div class="riff-stage">
       <div class="riff-now-playing" class:align-center={settings.npAlign === "center"} class:no-lyrics={!rightPanelVisible}>
         <div class="riff-toolbar" aria-label="Now playing toolbar">
@@ -512,9 +509,6 @@
               >
                 <span class="mode-chip">{settings.lyricsMode === "word" ? "Word" : "Line"}</span>
               </button>
-              <button type="button" class="lyrics-action-btn" title="More options" aria-label="More options" onclick={() => (settingsOpen = true)}>
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="12" cy="19" r="1.8" /></svg>
-              </button>
             </div>
           </header>
           <div class="right-panel-body">
@@ -606,11 +600,6 @@
         </aside>
       {/if}
 
-      {#if settingsOpen}
-        <div class="riff-settings-drawer">
-          <RiffSettingsPanel bind:settings bind:customThemes bind:activeTab={settingsTab} onClose={() => (settingsOpen = false)} />
-        </div>
-      {/if}
     </div>
   </main>
 
@@ -721,20 +710,9 @@
       <button type="button" class="icon-btn subtle karaoke-bar-btn" title="Lyrics (Fullscreen)" aria-label="Fullscreen karaoke" onclick={openTvKaraoke}>
         <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3a7 7 0 0 0-7 7v4a5 5 0 0 0 9.6 2H16a2 2 0 0 0 2-2V9a6 6 0 0 0-6-6Zm0 2a5 5 0 0 1 5 5h-2V9a3 3 0 0 0-6 0v1H7V10a5 5 0 0 1 5-5Z" /></svg>
       </button>
-      <button
-        type="button"
-        class="icon-btn subtle"
-        class:active={settingsOpen}
-        title="Settings"
-        aria-label="Open settings"
-        onclick={() => (settingsOpen = !settingsOpen)}
-      >
-        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9" /><circle cx="15" cy="7" r="2" /><circle cx="9" cy="17" r="2" /></svg>
-      </button>
     </div>
   </footer>
 
-  <div class="riff-attribution" title={attribution}>{attribution}</div>
 
   <!-- Fullscreen TV karaoke -->
   {#if tvKaraokeOpen}

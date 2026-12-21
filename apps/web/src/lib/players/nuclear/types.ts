@@ -122,8 +122,6 @@ export interface NuclearOptions {
   showDiscovery: boolean;
   showFavorite: boolean;
   showVolume: boolean;
-  showLyricsButton: boolean;
-  showQueueButton: boolean;
   panel: NuclearPanel;
 }
 
@@ -205,8 +203,6 @@ export const NUCLEAR_DEFAULT_OPTIONS: NuclearOptions = {
   showDiscovery: true,
   showFavorite: true,
   showVolume: true,
-  showLyricsButton: true,
-  showQueueButton: true,
   panel: 'player',
 };
 
@@ -337,8 +333,6 @@ export const NUCLEAR_CUSTOMIZATION_OPTIONS: NuclearCustomizationOption[] = [
   { id: 'showDiscovery', label: 'Show discovery button', group: 'player-bar', type: 'toggle', default: true },
   { id: 'showFavorite', label: 'Show favorite button', group: 'player-bar', type: 'toggle', default: true },
   { id: 'showVolume', label: 'Show volume', group: 'player-bar', type: 'toggle', default: true },
-  { id: 'showLyricsButton', label: 'Show lyrics button', group: 'player-bar', type: 'toggle', default: true },
-  { id: 'showQueueButton', label: 'Show queue button', group: 'player-bar', type: 'toggle', default: true },
   {
     id: 'panel',
     label: 'Active panel',

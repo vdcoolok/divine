@@ -30,7 +30,9 @@
     DEFAULT_PLAYER_SURFACE_ID,
     PLAYER_SURFACES,
     normalizePlayerSurfaceId,
+    type PlayerSurfaceCustomizationOption,
   } from "../playerSurfaces.ts";
+  import { surfaceCustomizations } from "../surfaceCustomizationStore.svelte.ts";
   import { audioDspCapabilities } from "../player.ts";
   import {
     downloadState,
@@ -432,6 +434,41 @@
   const activePlayerSurface = $derived(
     PLAYER_SURFACES.find((surface) => surface.id === playerTheme) ?? PLAYER_SURFACES[0],
   );
+  const surfaceCustomOptions = $derived(activePlayerSurface.customizations ?? []);
+  const surfaceCustomValues = $derived(
+    surfaceCustomizations.get(activePlayerSurface.id, surfaceCustomOptions),
+  );
+  const surfaceCustomGroups = $derived.by(() => {
+    const groups = new Map<string, PlayerSurfaceCustomizationOption[]>();
+    for (const option of surfaceCustomOptions) {
+      if (option.type === "action") continue;
+      const key = option.group ?? "Options";
+      const list = groups.get(key);
+      if (list) list.push(option);
+      else groups.set(key, [option]);
+    }
+    return Array.from(groups.entries());
+  });
+
+  function setSurfaceCustom(id: string, value: unknown) {
+    surfaceCustomizations.set(activePlayerSurface.id, id, value, surfaceCustomOptions);
+  }
+
+  function resetSurfaceCustom() {
+    surfaceCustomizations.reset(activePlayerSurface.id, surfaceCustomOptions);
+    customizeNote = `${activePlayerSurface.name} customization reset to defaults.`;
+  }
+
+  function setSurfaceImageFile(optionId: string, event: Event) {
+    const input = event.currentTarget as HTMLInputElement | null;
+    const file = input?.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") setSurfaceCustom(optionId, reader.result);
+    };
+    reader.readAsDataURL(file);
+  }
   const qualityOptions: SegmentedOption[] = [
     { value: "High (320kbps)", label: "High · 320kbps" },
     { value: "Medium (160kbps)", label: "Medium · 160kbps" },
@@ -1222,8 +1259,8 @@
                       {#if activePlayerSurface.supportedModes?.length}
                         <span class="hint">Layouts: {activePlayerSurface.supportedModes.join(" · ")}</span>
                       {/if}
-                      {#if activePlayerSurface.customizations?.length}
-                        <span class="hint">{activePlayerSurface.customizations.length} original customization options inside the player.</span>
+                      {#if surfaceCustomOptions.length}
+                        <span class="hint">{surfaceCustomOptions.length} customization options available below.</span>
                       {/if}
                     </div>
                     {@render dropdown("player-theme", "Player Surface", playerTheme, playerThemeOptions, (value) => {
@@ -1233,6 +1270,138 @@
                   </div>
                 </div>
               </section>
+
+              {#if surfaceCustomOptions.length}
+                <section class="settings-group surface-custom-group">
+                  <div class="surface-custom-head">
+                    <h3 class="group-title">{activePlayerSurface.name} Customization</h3>
+                    <button type="button" class="mini-btn" onclick={resetSurfaceCustom}>Reset</button>
+                  </div>
+                  <div class="group">
+                    {#each surfaceCustomGroups as [groupName, options] (groupName)}
+                      <div class="surface-custom-heading">{groupName}</div>
+                      {#each options as option (option.id)}
+                        {@const value = surfaceCustomValues[option.id] ?? option.default}
+                        <div class="row surface-custom-row" data-option-id={option.id}>
+                          <div class="body">
+                            <span class="label">{option.label ?? option.id}</span>
+                            {#if option.description}
+                              <span class="hint">{option.description}</span>
+                            {/if}
+                          </div>
+                          {#if option.type === "toggle" || option.type === "boolean"}
+                            <button
+                              type="button"
+                              class="switch"
+                              class:on={Boolean(value)}
+                              role="switch"
+                              aria-checked={Boolean(value)}
+                              aria-label={option.label ?? option.id}
+                              onclick={() => setSurfaceCustom(option.id, !Boolean(value))}
+                            >
+                              <span class="knob"></span>
+                            </button>
+                          {:else if option.type === "select" && option.options?.length}
+                            <select
+                              class="surface-select"
+                              aria-label={option.label ?? option.id}
+                              value={String(value ?? "")}
+                              onchange={(e) => setSurfaceCustom(option.id, e.currentTarget.value)}
+                            >
+                              {#each option.options as entry (entry.value)}
+                                <option value={entry.value}>{entry.label}</option>
+                              {/each}
+                            </select>
+                          {:else if option.type === "range" || option.type === "stepper"}
+                            <div class="surface-range-wrap">
+                              <input
+                                type="range"
+                                class="range-input surface-range"
+                                aria-label={option.label ?? option.id}
+                                min={option.min ?? 0}
+                                max={option.max ?? 100}
+                                step={option.step ?? 1}
+                                value={Number(value ?? option.default ?? 0)}
+                                oninput={(e) => setSurfaceCustom(option.id, Number(e.currentTarget.value))}
+                              />
+                              <span class="value-chip">{Number(value ?? 0)}{option.unit ?? ""}</span>
+                            </div>
+                          {:else if option.type === "number"}
+                            <input
+                              type="number"
+                              class="surface-number"
+                              aria-label={option.label ?? option.id}
+                              min={option.min}
+                              max={option.max}
+                              step={option.step ?? 1}
+                              value={Number(value ?? option.default ?? 0)}
+                              oninput={(e) => setSurfaceCustom(option.id, Number(e.currentTarget.value))}
+                            />
+                          {:else if option.type === "image"}
+                            <div class="surface-image-wrap">
+                              {#if typeof value === "string" && value}
+                                <div class="surface-image-preview" aria-hidden="true">
+                                  {#if value.startsWith("data:image") || /^https?:\/\//.test(value)}
+                                    <img src={value} alt="" />
+                                  {:else}
+                                    <span>Media</span>
+                                  {/if}
+                                </div>
+                              {/if}
+                              <label class="mini-btn surface-image-pick">
+                                Choose file
+                                <input
+                                  type="file"
+                                  accept="image/*"
+                                  aria-label={`${option.label ?? option.id} file`}
+                                  onchange={(e) => setSurfaceImageFile(option.id, e)}
+                                />
+                              </label>
+                              <input
+                                type="url"
+                                class="surface-text surface-image-url"
+                                aria-label={option.label ?? option.id}
+                                placeholder="https://..."
+                                value={typeof value === "string" && !value.startsWith("data:") ? value : ""}
+                                onchange={(e) => setSurfaceCustom(option.id, e.currentTarget.value.trim() || null)}
+                              />
+                              {#if typeof value === "string" && value}
+                                <button type="button" class="mini-btn" onclick={() => setSurfaceCustom(option.id, null)}>Clear</button>
+                              {/if}
+                            </div>
+                          {:else if option.type === "color"}
+                            <div class="surface-color-wrap">
+                              <input
+                                type="color"
+                                aria-label={option.label ?? option.id}
+                                value={String(value ?? "#ffffff")}
+                                oninput={(e) => setSurfaceCustom(option.id, e.currentTarget.value)}
+                              />
+                              <span class="value-chip">{String(value ?? "")}</span>
+                            </div>
+                          {:else if option.type === "select"}
+                            <input
+                              type="text"
+                              class="surface-text"
+                              aria-label={option.label ?? option.id}
+                              value={String(value ?? "")}
+                              onchange={(e) => setSurfaceCustom(option.id, e.currentTarget.value)}
+                            />
+                          {:else}
+                            <input
+                              type="text"
+                              class="surface-text"
+                              aria-label={option.label ?? option.id}
+                              value={String(value ?? "")}
+                              onchange={(e) => setSurfaceCustom(option.id, e.currentTarget.value)}
+                            />
+                          {/if}
+                        </div>
+                      {/each}
+                    {/each}
+                  </div>
+                </section>
+              {/if}
             {:else if activeSubTab === "blur"}
               <section class="settings-group">
                 <h3 class="group-title">Backdrop</h3>
@@ -4985,4 +5154,106 @@
     .download-bar > span {
       transition: none;
     }
-  }</style>
+  }
+  .surface-custom-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .surface-custom-heading {
+    padding: 14px 16px 6px;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--muted, #8a8f98);
+  }
+  .surface-custom-row .body {
+    min-width: 0;
+    flex: 1;
+  }
+  .surface-select,
+  .surface-number,
+  .surface-text {
+    min-width: 160px;
+    max-width: 240px;
+    height: 38px;
+    padding: 0 12px;
+    border-radius: 10px;
+    border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+    background: var(--surface-2, rgba(255, 255, 255, 0.06));
+    color: var(--text, #f1f1f1);
+    font: inherit;
+    font-size: 14px;
+  }
+  .surface-select option {
+    background: var(--surface, #1a1a1a);
+    color: var(--text, #f1f1f1);
+  }
+  .surface-range-wrap {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 200px;
+  }
+  .surface-range {
+    flex: 1;
+    min-width: 120px;
+  }
+  .surface-color-wrap {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .surface-image-wrap {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    max-width: 360px;
+  }
+  .surface-image-pick {
+    position: relative;
+    overflow: hidden;
+    display: inline-flex;
+    align-items: center;
+    height: 38px;
+  }
+  .surface-image-pick input[type="file"] {
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+    cursor: pointer;
+  }
+  .surface-image-preview {
+    width: 46px;
+    height: 46px;
+    border-radius: 8px;
+    overflow: hidden;
+    border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+    background: var(--surface-2, rgba(255, 255, 255, 0.06));
+    display: grid;
+    place-items: center;
+    font-size: 9px;
+    color: var(--muted, #8a8f98);
+  }
+  .surface-image-preview img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .surface-image-url {
+    min-width: 140px;
+    max-width: 200px;
+  }
+  .surface-color-wrap input[type="color"] {
+    width: 38px;
+    height: 38px;
+    padding: 2px;
+    border-radius: 10px;
+    border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+    background: var(--surface-2, rgba(255, 255, 255, 0.06));
+  }
+</style>

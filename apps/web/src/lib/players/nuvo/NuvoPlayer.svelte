@@ -4,7 +4,6 @@
   import NuvoIcon from "./NuvoIcon.svelte";
   import NuvoBar from "./NuvoBar.svelte";
   import NuvoBackdrop from "./NuvoBackdrop.svelte";
-  import NuvoSettings from "./NuvoSettings.svelte";
   import { SwitchableProfiles, LyricsMaker, SongsYouCanWatch } from "./extras/index.ts";
   import type { NuvoPlayerProps, NuvoTrack, NuvoProfileEntry, NuvoProfileSettings, NuvoRepeatMode } from "./types.ts";
   import {
@@ -20,6 +19,7 @@
     saveLyricsScale,
     loadVisualSettings,
     saveVisualSettings,
+    exampleScene,
     HIGHLIGHT_MODES,
     HIGHLIGHT_MODE_TEXT,
     presetCssVars,
@@ -53,12 +53,12 @@
     liked = false,
     shuffle = false,
     repeat = "off",
-    attribution = "Nuvo by Denys Ziuziuk · github.com/Ziuziuk-Denys/Nuvo · AGPL-3.0-or-later",
     offsetMs = 0,
     romanize = null,
     highlightMode,
     controlsMode,
     stage = false,
+    surfaceCustomization,
     onClose,
     onMinimize,
     onMaximize,
@@ -83,7 +83,12 @@
 
   const DEMO_MS = 2600;
   const DEMO_TEXTS = ["Turn the music up", "and every word", "lands on the beat"];
-  const LOOK_CHOICE_KEY = "nuvo.look.chosen";
+  const LEAVE_MS = 420;
+  const HINT_MS = 5000;
+  const TOUR_STEPS = [
+    "This is the scene. The song plays under the words.",
+    "Switch between karaoke and the scene here, any time.",
+  ];
 
   let rootEl: HTMLDivElement | undefined = $state();
   let scrollerEl: HTMLDivElement | undefined = $state();
@@ -106,17 +111,18 @@
   let dragFraction = $state<number | null>(null);
   let pillOpen = $state(false);
   let versionOpen = $state(false);
-  let settingsOpen = $state(false);
   let profilesOpen = $state(false);
   let watchOpen = $state(false);
   let makerOpen = $state(false);
   let makerMode = $state<"edit" | "timing" | "find">("edit");
   let choiceView = $state<"scene" | "karaoke">("scene");
+  let leaving = $state(false);
   let demoAt = $state(0);
-  let hintDismissed = $state(false);
+  let hint = $state(false);
+  let tourStep = $state(0);
   let lastScrolledLine = -1;
   let lastVolumeBeforeMute = DEFAULT_VOLUME_LEVEL;
-  let activeProfile: NuvoProfileEntry | null = null;
+  let activeProfile = $state<NuvoProfileEntry | null>(null);
 
   const cover = $derived(track?.coverUrl ?? track?.artwork ?? "");
   const artist = $derived(track?.artist ?? track?.artists?.join(", ") ?? "");
@@ -129,7 +135,8 @@
   const shownFraction = $derived(
     dragFraction ?? (total > 0 ? Math.min(1, Math.max(0, positionMs / total)) : 0),
   );
-  const stageOn = $derived((stage || visual.stage) && (visual.enabled || stage) && look.chosen);
+  const stageOn = $derived(visual.chosen && (stage || (visual.enabled && visual.stage)));
+  const touring = $derived(stageOn && !visual.toured);
   const isPlaying = $derived(playing);
   const lyricsReady = $derived(resolved.status === "ready" && resolved.lines.length > 0 && resolved.synced);
   const tokenStyle = $derived(
@@ -142,6 +149,52 @@
     return `--k-left:${vars.left};--k-lyrics:${vars.lyrics};--k-lines:${vars.lines};--n-lyrics-scale:${lyricsScale};`;
   });
   const choiceDemoLine = $derived(Math.floor((demoAt % (DEMO_TEXTS.length * DEMO_MS)) / DEMO_MS));
+
+  let appliedSurfaceCustomization = "";
+  $effect(() => {
+    const signature = JSON.stringify(surfaceCustomization ?? {});
+    if (signature === appliedSurfaceCustomization) return;
+    appliedSurfaceCustomization = signature;
+    const overrides = surfaceCustomization;
+    if (!overrides || typeof overrides !== "object") return;
+    const lookPatch: Partial<LookFields> = {};
+    if (typeof overrides.preset === "string") lookPatch.preset = overrides.preset as LookFields["preset"];
+    if (typeof overrides.coverGlow === "boolean") lookPatch.coverGlow = overrides.coverGlow;
+    if (typeof overrides.accentFromCover === "boolean") lookPatch.accentFromCover = overrides.accentFromCover;
+    if (typeof overrides.backgroundImage === "string" || overrides.backgroundImage === null) {
+      lookPatch.backgroundImage = (overrides.backgroundImage as string | null) || null;
+    }
+    if (typeof overrides.backgroundBlur === "number") lookPatch.backgroundBlur = overrides.backgroundBlur;
+    if (typeof overrides.backgroundDim === "number") lookPatch.backgroundDim = overrides.backgroundDim;
+    if (typeof overrides.backgroundFit === "string") lookPatch.backgroundFit = overrides.backgroundFit as LookFields["backgroundFit"];
+    if (Object.keys(lookPatch).length > 0) {
+      look = { ...look, ...lookPatch };
+      saveLook(look);
+    }
+    if (overrides.mode === "light" || overrides.mode === "dark") appearance = overrides.mode;
+    if (typeof overrides.highlightMode === "string") {
+      highlight = overrides.highlightMode as HighlightMode;
+      saveHighlightMode(highlight);
+    }
+    if (overrides.controlsMode === "fade" || overrides.controlsMode === "always") {
+      controls = overrides.controlsMode;
+      saveControlsMode(controls);
+    }
+    if (typeof overrides.lyricsScale === "number") {
+      lyricsScale = overrides.lyricsScale;
+      saveLyricsScale(lyricsScale);
+    }
+    const visualPatch: Partial<VisualSettings> = {};
+    if (typeof overrides.scene === "boolean") {
+      visualPatch.stage = overrides.scene;
+      visualPatch.chosen = true;
+    }
+    if (typeof overrides.visualTemplate === "string") visualPatch.template = overrides.visualTemplate;
+    if (Object.keys(visualPatch).length > 0) {
+      visual = { ...visual, ...visualPatch };
+      saveVisualSettings(visual);
+    }
+  });
 
   $effect(() => {
     if (highlightMode) highlight = highlightMode;
@@ -166,9 +219,22 @@
   });
 
   $effect(() => {
-    if (look.chosen) return;
+    if (visual.chosen) return;
     const id = setInterval(() => (demoAt = performance.now()), 80);
     return () => clearInterval(id);
+  });
+
+  $effect(() => {
+    if (!hint) return;
+    const timer = window.setTimeout(() => (hint = false), HINT_MS);
+    return () => clearTimeout(timer);
+  });
+
+  $effect(() => {
+    if (hint) return;
+    const dismiss = () => (hint = false);
+    window.addEventListener("pointerdown", dismiss, { once: true });
+    return () => window.removeEventListener("pointerdown", dismiss);
   });
 
   $effect(() => {
@@ -187,7 +253,7 @@
     const el = rootEl;
     if (!el) return;
     delete el.dataset.rest;
-    const awake = controls === "always" || !isPlaying || !look.chosen || settingsOpen || profilesOpen || watchOpen || makerOpen;
+    const awake = controls === "always" || !isPlaying || !visual.chosen || hint || touring || profilesOpen || watchOpen || makerOpen;
     if (awake) return;
     const REST_AFTER_MS = 3000;
     const FIRST_VIEW_MS = 6000;
@@ -346,13 +412,48 @@
   }
 
   function chooseLook(view: "scene" | "karaoke") {
-    updateVisual({ enabled: true, chosen: true, stage: view === "scene" });
-    updateLook({});
-    if (view === "karaoke") hintDismissed = false;
+    updateVisual({ enabled: true, stage: view === "scene", chosen: true });
+    if (view === "karaoke") {
+      hint = true;
+      return;
+    }
+    const scene = exampleScene(appearance === "light");
+    updateVisual({ scene, template: "own", toured: false });
+    tourStep = 0;
+  }
+
+  function useLook() {
+    if (leaving) return;
+    leaving = true;
+    window.setTimeout(() => {
+      leaving = false;
+      chooseLook(choiceView);
+    }, LEAVE_MS);
+  }
+
+  function setView(view: "scene" | "karaoke") {
+    if (leaving) return;
+    choiceView = view;
+    updateVisual({ enabled: true, stage: view === "scene", chosen: true });
+    if (view === "karaoke") {
+      hint = true;
+      return;
+    }
+    const scene = exampleScene(appearance === "light");
+    updateVisual({ scene, template: "own" });
+  }
+
+  function finishTour() {
+    updateVisual({ toured: true });
   }
 
   function toggleStage() {
-    updateVisual({ stage: !stageOn, enabled: true });
+    const next = !stageOn;
+    updateVisual({ stage: next, enabled: true });
+    if (next) {
+      const scene = exampleScene(appearance === "light");
+      updateVisual({ scene, template: "own" });
+    }
   }
 
   function openMaker(mode: "edit" | "timing" | "find" = "edit") {
@@ -417,7 +518,12 @@
     const target = event.target;
     if (target instanceof HTMLElement && target.closest("input, textarea, select, [contenteditable]")) return;
     if (event.key === "Escape" || event.key === "f" || event.key === "F") {
-      if (settingsOpen || profilesOpen || watchOpen || makerOpen) return;
+      if (profilesOpen || watchOpen || makerOpen) return;
+      if (!visual.chosen || hint) {
+        event.preventDefault();
+        hint = false;
+        return;
+      }
       event.preventDefault();
       onClose?.();
     }
@@ -442,8 +548,8 @@
   class="nv-root"
   style="{tokenStyle};{layoutStyle}"
   data-theme={appearance}
-  data-scene-tone={stageOn ? "light" : undefined}
-  data-choosing={look.chosen ? undefined : ""}
+  data-scene-tone={stageOn && appearance === "light" ? "light" : undefined}
+  data-choosing={visual.chosen ? undefined : ""}
 >
   {#if stageOn}
     <NuvoBackdrop cover={cover} template={visual.template === "random" ? "glow" : visual.template} stage reducedMotion={reducedMotion} />
@@ -452,8 +558,13 @@
     <NuvoBackdrop cover={cover} template={look.preset === "ink" ? "ink" : look.preset === "frost" ? "orbit" : "glow"} reducedMotion={reducedMotion} />
   {/if}
 
-  {#if !look.chosen}
-    <div class="nv-choice" data-view={choiceView} data-tone={appearance === "light" ? "light" : undefined}>
+  {#if !visual.chosen}
+    <div
+      class="nv-choice"
+      data-view={choiceView}
+      data-tone={choiceView === "scene" && appearance === "light" ? "light" : undefined}
+      data-leaving={leaving ? "" : undefined}
+    >
       <div class="nv-choiceView nv-choiceScene" aria-hidden="true">
         <NuvoBackdrop cover={cover} template="kinetic" reducedMotion={reducedMotion} />
         <div class="nv-sceneDemo">
@@ -470,11 +581,21 @@
       <div class="nv-choiceBar">
         <p class="nv-choiceAsk"><b>How should songs look?</b> Try both, keep one.</p>
         <div class="nv-choiceControls">
-          <div class="nv-choiceTray" role="radiogroup" aria-label="Look">
-            <button type="button" role="radio" aria-checked={choiceView === "scene"} onclick={() => (choiceView = "scene")}>Scene</button>
-            <button type="button" role="radio" aria-checked={choiceView === "karaoke"} onclick={() => (choiceView = "karaoke")}>Karaoke</button>
+          <div
+            class="nv-choiceTray"
+            role="radiogroup"
+            aria-label="Look"
+            tabindex="0"
+            onkeydown={(event) => {
+              if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+              event.preventDefault();
+              if (!leaving) choiceView = choiceView === "scene" ? "karaoke" : "scene";
+            }}
+          >
+            <button type="button" role="radio" aria-checked={choiceView === "scene"} disabled={leaving} onclick={() => (choiceView = "scene")}>Scene</button>
+            <button type="button" role="radio" aria-checked={choiceView === "karaoke"} disabled={leaving} onclick={() => (choiceView = "karaoke")}>Karaoke</button>
           </div>
-          <button type="button" class="nv-choiceUse" onclick={() => chooseLook(choiceView)}>
+          <button type="button" class="nv-choiceUse" disabled={leaving} onclick={useLook}>
             {choiceView === "scene" ? "Use Scene" : "Use Karaoke"}
           </button>
         </div>
@@ -642,7 +763,7 @@
     </section>
   </div>
 
-  {#if look.chosen}
+  {#if visual.chosen}
     <div class="nv-tools" data-hold="">
       {#if lyricsReady}
         <div class="nv-pill" data-open={pillOpen ? "" : undefined}>
@@ -754,13 +875,10 @@
           <NuvoIcon name="gallery" size={20} />
         </button>
       {/if}
-      <button type="button" class="nv-tool" aria-label="Player settings" onclick={() => (settingsOpen = true)}>
-        <NuvoIcon name="settings" size={20} />
-      </button>
     </div>
   {/if}
 
-  {#if look.chosen}
+  {#if visual.chosen}
     {#if stageOn}
       <div class="nv-sceneLyrics" aria-hidden={resolved.status !== "ready"}>
         {#if lyricsReady && highlightState.line >= 0}
@@ -803,6 +921,12 @@
                 data-instrumental={line.instrumental ? "" : undefined}
                 data-rtl={/[֐-׿؀-ۿ]/.test(line.text) ? "" : undefined}
                 onclick={() => seekTo(line.fromMs)}
+                onkeydown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    seekTo(line.fromMs);
+                  }
+                }}
                 role="button"
                 tabindex="-1"
               >
@@ -856,7 +980,7 @@
     {/if}
   {/if}
 
-  {#if look.chosen && resolved.made && track}
+  {#if visual.chosen && resolved.made && track}
     <div class={stageOn ? "nv-stageLayer" : "nv-zoneOff"} data-stage-reveal={stageOn ? "" : undefined}>
       <div class="nv-made">
         <span>{resolved.made === "written" ? "Written by Nuvo, may have mistakes" : "Timed by Nuvo, may be off in places"}</span>
@@ -865,34 +989,33 @@
     </div>
   {/if}
 
-  {#if !look.chosen || (visual.chosen && !visual.toured && stageOn && !hintDismissed)}
-    <div class="nv-cornerHint">
-      <p>{look.chosen ? "Switch between karaoke and the scene here, any time." : "Try both, keep one."}</p>
-      <button type="button" class="nv-textButton" onclick={() => { hintDismissed = true; updateVisual({ toured: true }); }}>Got it</button>
+  {#if hint}
+    <div class="nv-cornerHint" role="status">
+      <p>Switch between karaoke and the scene here, any time.</p>
+      <button type="button" class="nv-textButton" onclick={() => (hint = false)}>Got it</button>
     </div>
   {/if}
 
-  <NuvoSettings
-    open={settingsOpen}
-    {look}
-    {appearance}
-    {highlight}
-    {controls}
-    {lyricsScale}
-    {attribution}
-    onClose={() => (settingsOpen = false)}
-    onLookChange={(patch) => updateLook(patch)}
-    onAppearanceChange={setAppearance}
-    onHighlightChange={setHighlight}
-    onControlsChange={(mode) => {
-      controls = mode;
-      saveControlsMode(mode);
-    }}
-    onLyricsScaleChange={(scale) => {
-      lyricsScale = scale;
-      saveLyricsScale(scale);
-    }}
-  />
+  {#if touring && !hint}
+    <div class="nv-tour" role="dialog" aria-label="Scene tour">
+      <p>{TOUR_STEPS[Math.min(tourStep, TOUR_STEPS.length - 1)]}</p>
+      <div class="nv-tourRow">
+        <span>{tourStep + 1} / {TOUR_STEPS.length}</span>
+        <button type="button" class="nv-textButton" onclick={finishTour}>Skip</button>
+        <button
+          type="button"
+          class="nv-tourNext"
+          onclick={() => {
+            if (tourStep >= TOUR_STEPS.length - 1) finishTour();
+            else tourStep += 1;
+          }}
+        >
+          {tourStep >= TOUR_STEPS.length - 1 ? "Done" : "Next"}
+        </button>
+      </div>
+    </div>
+  {/if}
+
 
   {#if profilesOpen}
     <SwitchableProfiles

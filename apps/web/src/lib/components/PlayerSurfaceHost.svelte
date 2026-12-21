@@ -50,6 +50,7 @@
     upperRepeatMode,
   } from "../surfaceAdapter.ts";
   import { parseLrc, parseTtml, parseLyricsText } from "../players/nuvo/lyrics.ts";
+  import { surfaceCustomizations } from "../surfaceCustomizationStore.svelte.ts";
 
   let { reducedMotion = appState.reducedMotion, visible = true } = $props();
 
@@ -375,7 +376,7 @@
     repeat: lowerRepeat,
     themeMode: upperMode,
     layout: "auto",
-    showCustomizationPanel: true,
+    showCustomizationPanel: false,
     autoplayEnabled: true,
     playedBy: null,
     playOrigin: null,
@@ -437,7 +438,7 @@
       return {
         ...sharedProps,
         themeMode: upperThemePreference,
-        settings: undefined,
+        settings: surfaceCustomizations.get(activeSurface.id, activeSurface.customizations) as any,
       };
     }
     if (id === "metrolist") {
@@ -445,12 +446,13 @@
         ...sharedProps,
         themeMode: metrolistThemeMode,
         accentColor: null,
-        settings: undefined,
+        settings: surfaceCustomizations.get(activeSurface.id, activeSurface.customizations) as any,
       };
     }
     if (id === "nuclear") {
       return {
         ...sharedProps,
+        options: surfaceCustomizations.getExpanded(activeSurface.id, activeSurface.customizations) as any,
         queue: wrappedQueue,
         lyrics: toNuclearLyrics(lyrics),
         lyricsSources: [],
@@ -474,12 +476,22 @@
       };
     }
     if (id === "sonora") {
+      const sonoraCustom = surfaceCustomizations.getExpanded(
+        activeSurface.id,
+        activeSurface.customizations,
+      ) as Record<string, any>;
       return {
         ...sharedProps,
         queue: wrappedQueue,
         lyrics: toSonoraLyrics(lyrics),
         options: {
-          playback: { shuffle, repeat: lowerRepeat, volume },
+          ...sonoraCustom,
+          playback: {
+            ...(sonoraCustom.playback ?? {}),
+            shuffle,
+            repeat: lowerRepeat,
+            volume,
+          },
           shell: "fullscreen",
         },
         onplay: resumePlayback,
@@ -501,6 +513,7 @@
       return {
         ...sharedProps,
         lyrics: toTimedLyrics(lyrics, effectiveDuration, false),
+        surfaceSettings: surfaceCustomizations.get(activeSurface.id, activeSurface.customizations),
         onSelectTrack: (index: number) => selectTrackAt(index),
       };
     }
@@ -508,6 +521,7 @@
       return {
         ...sharedProps,
         lyrics: toTimedLyrics(lyrics, effectiveDuration, true),
+        surfaceCustomization: surfaceCustomizations.get(activeSurface.id, activeSurface.customizations),
         offsetMs: lyricsOffset,
         onToggleLike: toggleLike,
         onDislike: () => toggleLike(false),
@@ -527,6 +541,7 @@
         loading: false,
         lyricsError: lyricsUnavailable ? "Lyrics unavailable" : null,
         variant: "fullscreen",
+        initialOptions: surfaceCustomizations.getExpanded(activeSurface.id, activeSurface.customizations) as any,
         onLike: handleLike,
         onSelectTrack: (index: number) => selectTrackAt(index),
       };
@@ -534,6 +549,7 @@
     if (id === "mochy") {
       return {
         ...sharedProps,
+        initialOptions: surfaceCustomizations.getExpanded(activeSurface.id, activeSurface.customizations) as any,
         onLike: handleLike,
         onSelectTrack: (index: number) => selectTrackAt(index),
       };

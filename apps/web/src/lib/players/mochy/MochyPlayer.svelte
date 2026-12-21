@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import "./styles.css";
   import MochyAlternate from "./MochyAlternate.svelte";
   import MochyBedside from "./MochyBedside.svelte";
@@ -6,7 +7,6 @@
   import MochyIcon from "./MochyIcon.svelte";
   import MochyIpod from "./MochyIpod.svelte";
   import MochyModule from "./MochyModule.svelte";
-  import MochySettings from "./MochySettings.svelte";
   import MochyVideo from "./MochyVideo.svelte";
   import {
     activeLineIndex,
@@ -17,7 +17,6 @@
   } from "./themes.ts";
   import {
     DEFAULT_MOCHY_OPTIONS,
-    MOCHY_ATTRIBUTION,
     PLAYER_STYLES,
     type MochyOptions,
     type MochyPlayerProps,
@@ -32,7 +31,6 @@
     durationMs = 0,
     volume = 1,
     lyrics = null,
-    attribution = MOCHY_ATTRIBUTION,
     reducedMotion = false,
     isLandscape = false,
     likedTrackIds = [],
@@ -69,8 +67,6 @@
   }
 
   let options = $state<MochyOptions>(mergeInitial());
-  let settingsOpen = $state(false);
-  let lockVisible = $state(false);
   let floatDrag = $state<{ x: number; y: number; dragging: boolean } | null>(null);
 
   const normalizedLyrics = $derived(normalizeLyrics(lyrics));
@@ -87,6 +83,21 @@
 
   $effect(() => {
     saveMochyOptions({ ...options, romanize: { ...options.romanize } });
+  });
+
+  $effect(() => {
+    if (!initialOptions) return;
+    const incoming = initialOptions;
+    const current = untrack(() => options);
+    const merged: MochyOptions = {
+      ...current,
+      ...incoming,
+      romanize: {
+        ...current.romanize,
+        ...(incoming.romanize ?? {}),
+      },
+    };
+    if (JSON.stringify(merged) !== JSON.stringify(current)) options = merged;
   });
 
   function patchOptions(patch: Partial<MochyOptions>) {
@@ -245,7 +256,6 @@
       onShuffle={onShuffle}
       onRepeat={onRepeat}
       onClose={onClose}
-      onOpenSettings={() => (settingsOpen = true)}
     />
   {:else if style === "VIDEO"}
     <MochyVideo
@@ -318,65 +328,4 @@
     </div>
   {/if}
 
-  {#if lockVisible && options.lockScreenStyle !== "OFF"}
-    <div class="mochy-lockscreen" role="dialog" aria-label="Lock screen preview" style:--lock-accent="#F1ECEC">
-      <div class="mochy-lockscreen__clock">
-        <span>{new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}</span>
-        <strong>{formatTime(new Date().getHours() * 3600000 + new Date().getMinutes() * 60000)}</strong>
-      </div>
-      <div class="mochy-lockscreen__player mochy-lockscreen__player--{options.lockScreenStyle.toLowerCase()}">
-        {#if style !== "MODULE" || options.lockScreenStyle !== "MODULE"}
-          <span class="mochy-lockscreen__title">{track?.title ?? "Nothing playing"}</span>
-          <span class="mochy-lockscreen__artist">{track?.artist ?? "Unknown artist"}</span>
-        {/if}
-        {#if options.lockScreenFlagshipControls}
-          <div class="mochy-lockscreen__controls">
-            <button type="button" aria-label="Previous" onclick={onPrev}><MochyIcon name="prev" size={20} /></button>
-            <button type="button" aria-label={playing ? "Pause" : "Play"} onclick={onPlayPause}>
-              <MochyIcon name={playing ? "pause" : "play"} size={24} />
-            </button>
-            <button type="button" aria-label="Next" onclick={onNext}><MochyIcon name="next" size={20} /></button>
-          </div>
-        {/if}
-        {#if options.lockScreenAlwaysOn}
-          <span class="mochy-lockscreen__always">Always-on preview</span>
-        {/if}
-      </div>
-      <div class="mochy-lockscreen__actions">
-        <button type="button" onclick={() => (lockVisible = false)}>Unlock</button>
-      </div>
-    </div>
-  {/if}
-
-  <div class="mochy-root__corner-actions">
-    {#if options.lockScreenStyle !== "OFF"}
-      <button
-        type="button"
-        class="mochy-root__corner-btn"
-        aria-label="Preview lock screen"
-        title="Preview lock screen"
-        onclick={() => (lockVisible = true)}
-      >
-        <MochyIcon name="lock" size={15} />
-      </button>
-    {/if}
-    <button
-      type="button"
-      class="mochy-root__corner-btn"
-      aria-label="Open Mochy customization"
-      title="Mochy customization"
-      onclick={() => (settingsOpen = true)}
-    >
-      <MochyIcon name="settings" size={16} />
-    </button>
-  </div>
-
-  <div class="mochy-attribution" aria-label="Source attribution">{attribution}</div>
-
-  {#if settingsOpen}
-    <div class="mochy-settings-layer">
-      <button type="button" class="mochy-settings-layer__scrim" aria-label="Close settings" onclick={() => (settingsOpen = false)}></button>
-      <MochySettings {options} onUpdateOptions={patchOptions} onClose={() => (settingsOpen = false)} />
-    </div>
-  {/if}
 </div>

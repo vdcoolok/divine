@@ -40,8 +40,7 @@
   {:else if name === "heart-outline"}
     <path d="M12 20s-7.5-4.6-7.5-10A4.4 4.4 0 0 1 12 7.1 4.4 4.4 0 0 1 19.5 10c0 5.4-7.5 10-7.5 10z" />
   {:else if name === "share"}
-    <circle cx="6" cy="12" r="2.4" /><circle cx="17.5" cy="5.5" r="2.4" /><circle cx="17.5" cy="18.5" r="2.4" />
-    <path d="M8.2 10.9l7.1-4.1M8.2 13.1l7.1 4.1" />
+    <path d="M14 5v6C6.2 10.1 3.1 15.3 2 21c2.8-4 6.4-6 12-6v6l8-9z" fill="currentColor" stroke="none" />
   {:else if name === "more-vert"}
     <circle cx="12" cy="5" r="1.6" fill="currentColor" stroke="none" />
     <circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none" />
@@ -92,6 +91,12 @@
     <path d="M4 12h16M7 8l-4 4 4 4M17 8l4 4-4 4" />
   {:else if name === "music"}
     <path d="M9 18V6l10-2v12" /><circle cx="6.5" cy="18" r="2.5" /><circle cx="16.5" cy="16" r="2.5" />
+  {:else if name === "person"}
+    <circle cx="12" cy="8" r="3.5" /><path d="M5 20a7 7 0 0 1 14 0" />
+  {:else if name === "lock"}
+    <rect x="5" y="10.5" width="14" height="10" rx="2" /><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5" />
+  {:else if name === "lock-open"}
+    <rect x="5" y="10.5" width="14" height="10" rx="2" /><path d="M8 10.5V8a4 4 0 0 1 7.5-2" />
   {:else}
     <circle cx="12" cy="12" r="8.5" />
   {/if}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import type {
     LyricsStyle,
     ReChordCustomizationState,
@@ -356,6 +357,12 @@
   $effect(() => {
     localVolume = volume;
   });
+  $effect(() => {
+    if (!settingsOverride) return;
+    const current = untrack(() => settings);
+    const next = { ...current, ...settingsOverride } as ReChordCustomizationState;
+    if (JSON.stringify(next) !== JSON.stringify(current)) settings = next;
+  });
 
   $effect(() => {
     const url = track?.artworkUrl ?? null;
@@ -602,7 +609,9 @@
         <button class="rc-rail-btn" type="button" aria-label="Best Part" onclick={jumpBestPart}>{@render glyph("best")}</button>
       {/if}
       <button class="rc-rail-btn" type="button" aria-label="Share" onclick={() => { onShare?.(); fire("share"); }}>{@render glyph("share")}</button>
-      <button class="rc-rail-btn" type="button" aria-label="Player settings" onclick={() => (showSettings = !showSettings)}>{@render glyph("settings")}</button>
+      {#if showCustomizationPanel}
+        <button class="rc-rail-btn" type="button" aria-label="Player settings" onclick={() => (showSettings = !showSettings)}>{@render glyph("settings")}</button>
+      {/if}
     </div>
   {/if}
 {/snippet}
@@ -825,7 +834,6 @@
         </label>
       {/each}
     </div>
-    <div class="rc-settings-attribution">{RECHORD_SURFACE.attribution}</div>
   </div>
 {/snippet}
 
@@ -871,7 +879,9 @@
         {#if IS_WIDE}
           <button class="rc-top-btn" type="button" aria-label="Share" onclick={() => { onShare?.(); fire("share"); }}>{@render glyph("share")}</button>
         {/if}
-        <button class="rc-top-btn" type="button" aria-label="Player settings" onclick={() => (showSettings = !showSettings)}>{@render glyph("settings")}</button>
+        {#if showCustomizationPanel}
+          <button class="rc-top-btn" type="button" aria-label="Player settings" onclick={() => (showSettings = !showSettings)}>{@render glyph("settings")}</button>
+        {/if}
         <button class="rc-top-btn" type="button" aria-label="Close player" onclick={() => { onClose?.(); fire("close"); }}>{@render glyph("close")}</button>
       </div>
     </div>
@@ -993,11 +1003,4 @@
     {@render settingsPanel()}
   {/if}
 
-  <footer class="rc-attribution" aria-label="Source attribution">
-    <span>ReChord</span>
-    <span class="rc-attribution-sep">·</span>
-    <a href="https://github.com/dabestakoh/ReChord" target="_blank" rel="noreferrer">dabestakoh/ReChord</a>
-    <span class="rc-attribution-sep">·</span>
-    <span>GPL-3.0</span>
-  </footer>
 </div>

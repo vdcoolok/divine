@@ -74,7 +74,6 @@
     onShuffle,
     onRepeat,
     onClose,
-    onOpenSettings,
     onOpenArtist,
     onOffsetChange,
     onSeekLine,
@@ -104,7 +103,6 @@
     onShuffle?: () => void;
     onRepeat?: () => void;
     onClose?: () => void;
-    onOpenSettings?: () => void;
     onOpenArtist?: (artistId: string) => void;
     onOffsetChange?: (offsetMs: number) => void;
     onSeekLine?: (lineStartMs: number) => void;
@@ -284,18 +282,4 @@
     </LinerNotch>
   </div>
 
-  {#if onOpenSettings}
-    <div class="liner-fullscreen__settings-notch">
-      <LinerNotch align="end" tone="glass" blur={true}>
-        <button
-          type="button"
-          class="liner-notch-btn"
-          aria-label="Player settings"
-          onclick={() => onOpenSettings?.()}
-        >
-          <LinerIcon name="gear" size={15} />
-        </button>
-      </LinerNotch>
-    </div>
-  {/if}
 </div>

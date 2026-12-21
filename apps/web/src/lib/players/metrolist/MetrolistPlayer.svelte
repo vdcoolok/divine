@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import type {
     MetrolistCustomizationOption,
     MetrolistCustomizationState,
@@ -10,7 +11,6 @@
   import {
     METROLIST_CUSTOMIZATIONS,
     METROLIST_DEFAULT_CUSTOMIZATIONS,
-    METROLIST_SURFACE,
   } from "./index.ts";
   import {
     MATERIAL_DEFAULT_ACCENT,
@@ -88,7 +88,7 @@
   let localLiked = $state(isLiked);
   let videoMode = $state(false);
   let seed = $state<ArtworkSeed | null>(null);
-  let nowClock = $state(formatClock(new Date()));
+  let shareCopied = $state(false);
   let lyricsListEl: HTMLDivElement | undefined = $state();
   let scrubEl: HTMLDivElement | undefined = $state();
   let volumeEl: HTMLDivElement | undefined = $state();
@@ -163,6 +163,10 @@
   const FULLSCREEN_ART = $derived(
     settings.playerThumbnailStyle === "FULLSCREEN" && Boolean(track?.artworkUrl),
   );
+  const SHORT_PORTRAIT = $derived(!IS_DESKTOP && !IS_LANDSCAPE && viewportHeight < 560);
+  const ARTWORK_BESIDE_TITLE = $derived(
+    !IS_DESKTOP && !IS_LANDSCAPE && !FULLSCREEN_ART && viewportHeight < 600,
+  );
   const IS_WAVE_SLIDER = $derived(WAVE_SLIDERS.includes(settings.sliderStyle));
   const LYRICS_ANIM = $derived(
     WAVE_ALIASES[String(settings.lyricsAnimationStyle).trim().toUpperCase()] ?? "APPLE",
@@ -174,6 +178,9 @@
   const LYRIC_POSITION = $derived(SHOWN_POSITION - OFFSET);
   const UNLIT_ALPHA = $derived(
     IS_LANDSCAPE || IS_COMPACT ? 0.58 : settings.lyricsPlusLighter ? 0.2 : 0.35,
+  );
+  const LYRICS_PROVIDER = $derived(
+    lyrics?.provider?.trim() || lyrics?.label?.trim() || lyrics?.source?.trim() || "",
   );
   const HAS_TRANSLATIONS = $derived(LINES.some((line) => Boolean(line.translation)));
   const HAS_ROMANIZATION = $derived(LINES.some((line) => Boolean(line.romanization)));
@@ -254,10 +261,12 @@
       `--ml-primary-container:${PALETTE.primaryContainer}`,
       `--ml-on-primary-container:${PALETTE.onPrimaryContainer}`,
       `--ml-secondary:${PALETTE.secondary}`,
+      `--ml-on-secondary:${PALETTE.onSecondary}`,
       `--ml-secondary-container:${PALETTE.secondaryContainer}`,
       `--ml-on-secondary-container:${PALETTE.onSecondaryContainer}`,
       `--ml-tertiary:${PALETTE.tertiary}`,
       `--ml-surface:${PALETTE.surface}`,
+      `--ml-surface-container-low:${PALETTE.surfaceContainerLow}`,
       `--ml-surface-container:${PALETTE.surfaceContainer}`,
       `--ml-surface-container-high:${PALETTE.surfaceContainerHigh}`,
       `--ml-surface-variant:${PALETTE.surfaceVariant}`,
@@ -318,10 +327,6 @@
     if (!SYNCED) return 0.82;
     if (settings.lyricsActiveByRealTiming && FOUND_LYRIC > index) return 0.24;
     return UNLIT_ALPHA;
-  }
-
-  function formatClock(date: Date): string {
-    return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   }
 
   function formatTime(ms: number): string {
@@ -476,6 +481,27 @@
     emitEvent("like", localLiked);
   }
 
+  function shareTrack() {
+    onShare?.();
+    emitEvent("share");
+    shareCopied = true;
+    if (typeof window !== "undefined") {
+      window.setTimeout(() => (shareCopied = false), 800);
+    }
+  }
+
+  function stop(event: Event) {
+    event.stopPropagation();
+  }
+
+  function setVideoMode(next: boolean) {
+    if (next === videoMode) return;
+    if (next && !track?.videoUrl && !track?.canvasUrl) return;
+    videoMode = next;
+    onVideo?.();
+    emitEvent("video", videoMode);
+  }
+
   function toggleVideo() {
     if (!track?.videoUrl && !track?.canvasUrl) return;
     videoMode = !videoMode;
@@ -565,11 +591,9 @@
       viewportHeight = window.innerHeight;
     };
     window.addEventListener("resize", onResize);
-    const clock = window.setInterval(() => (nowClock = formatClock(new Date())), 30000);
     return () => {
       mq.removeEventListener?.("change", onChange);
       window.removeEventListener("resize", onResize);
-      window.clearInterval(clock);
     };
   });
 
@@ -592,6 +616,12 @@
   });
   $effect(() => {
     localLiked = isLiked;
+  });
+  $effect(() => {
+    if (!settingsOverride) return;
+    const current = untrack(() => settings);
+    const next = { ...current, ...settingsOverride } as MetrolistCustomizationState;
+    if (JSON.stringify(next) !== JSON.stringify(current)) settings = next;
   });
   $effect(() => {
     const trackKey = track?.id ?? track?.title ?? null;
@@ -662,6 +692,20 @@
       <path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z" fill="currentColor" />
     {:else if name === "castAudio"}
       <path d="M3 4c-1.1 0-2 .9-2 2v3h2V6h18v12h-6v2h6c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2H3zm0 8v2c2.76 0 5 2.24 5 5h2c0-3.87-3.13-7-7-7zm0 4v2h2c0-1.1-.9-2-2-2z" fill="currentColor" />
+    {:else if name === "headphones"}
+      <path d="M12 3a9 9 0 0 0-9 9v7c0 1.1.9 2 2 2h2v-6H5v-3a7 7 0 0 1 14 0v3h-2v6h2c1.1 0 2-.9 2-2v-7a9 9 0 0 0-9-9z" fill="currentColor" />
+    {:else if name === "headphonesOutlined"}
+      <path d="M12 3a9 9 0 0 0-9 9v7c0 1.1.9 2 2 2h4v-8H5v-1a7 7 0 0 1 14 0v1h-4v8h4c1.1 0 2-.9 2-2v-7a9 9 0 0 0-9-9zm-2 12v4H5v-4h5zm9 4h-5v-4h5v4z" fill="currentColor" />
+    {:else if name === "smartDisplay"}
+      <path d="M20 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zM9.5 16.5v-9l7 4.5-7 4.5z" fill="currentColor" />
+    {:else if name === "smartDisplayOutlined"}
+      <path d="M20 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 14H4V6h16v12zM9.5 16.5l7-4.5-7-4.5v9z" fill="currentColor" />
+    {:else if name === "moreVert"}
+      <path d="M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z" fill="currentColor" />
+    {:else if name === "bedtime"}
+      <path d="M12.34 2.02C6.59 1.82 2 6.42 2 12c0 5.52 4.48 10 10 10 3.71 0 6.93-2.02 8.66-5.02-7.51-.25-12.09-8.43-8.32-14.96z" fill="currentColor" />
+    {:else if name === "check"}
+      <path d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" fill="currentColor" />
     {/if}
   </svg>
 {/snippet}
@@ -749,9 +793,9 @@
   {/if}
 {/snippet}
 
-{#snippet slider()}
-  <div class="ml-slider-row">
-    <span class="ml-time">{formatTime(SHOWN_POSITION)}</span>
+{#snippet slider(timers: "inline" | "below" = "inline")}
+  <div class="ml-slider-row" class:ml-slider-below={timers === "below"}>
+    {#if timers === "inline"}<span class="ml-time">{formatTime(SHOWN_POSITION)}</span>{/if}
     <div
       class="ml-slider"
       class:ml-scrubbing={scrubbing}
@@ -786,8 +830,14 @@
       {/if}
       <span class="ml-slider-thumb" style={`left:${(PROGRESS * 100).toFixed(3)}%`}></span>
     </div>
-    <span class="ml-time ml-time-total">{formatTime(DURATION)}</span>
+    {#if timers === "inline"}<span class="ml-time ml-time-total">{formatTime(DURATION)}</span>{/if}
   </div>
+  {#if timers === "below"}
+    <div class="ml-timer-row">
+      <span class="ml-time">{formatTime(SHOWN_POSITION)}</span>
+      <span class="ml-time ml-time-total">{formatTime(DURATION)}</span>
+    </div>
+  {/if}
 {/snippet}
 
 {#snippet volumeControl()}
@@ -866,6 +916,207 @@
   </div>
 {/snippet}
 
+{#snippet portraitTransport()}
+  {#if settings.playerType === "MODERN"}
+    <div class="ml-primary-controls">
+      <button type="button" class="ml-side-btn" onclick={goPrev} aria-label="Previous">
+        {@render icon("prev")}
+      </button>
+      <button
+        type="button"
+        class="ml-play-pill"
+        class:ml-playing={isPlaying}
+        onclick={togglePlay}
+        aria-label={isPlaying ? "Pause" : "Play"}
+      >
+        {#if isLoading}
+          <span class="ml-spinner ml-spinner-on-primary"></span>
+        {:else}
+          {@render icon(isPlaying ? "pause" : "play")}
+          <span class="ml-play-label">{isPlaying ? "Pause" : "Play"}</span>
+        {/if}
+      </button>
+      <button type="button" class="ml-side-btn" onclick={goNext} disabled={!HAS_NEXT} aria-label="Next">
+        {@render icon("next")}
+      </button>
+    </div>
+  {:else}
+    {@render transport()}
+  {/if}
+{/snippet}
+
+{#snippet portraitTop()}
+  <div class="ml-portrait-top">
+    {#if onClose && settings.showPlayerCastButton}
+      <button type="button" class="ml-round-btn ml-top-collapse" onclick={onClose} aria-label="Collapse player">
+        {@render icon("chevronDown")}
+      </button>
+    {/if}
+    {#if settings.showPlayerVideoButton && (track?.videoUrl || track?.canvasUrl)}
+      <div class="ml-mode-group" role="group" aria-label="Playback mode">
+        <button
+          type="button"
+          class="ml-mode-btn"
+          class:ml-mode-on={!videoMode}
+          aria-pressed={!videoMode}
+          onclick={() => setVideoMode(false)}
+          aria-label="Song"
+        >
+          {@render icon(videoMode ? "headphonesOutlined" : "headphones")}
+        </button>
+        <button
+          type="button"
+          class="ml-mode-btn"
+          class:ml-mode-on={videoMode}
+          aria-pressed={videoMode}
+          onclick={() => setVideoMode(true)}
+          aria-label="Video"
+        >
+          {@render icon(videoMode ? "smartDisplay" : "smartDisplayOutlined")}
+        </button>
+      </div>
+    {/if}
+    {#if settings.showPlayerCastButton && onCast}
+      <button
+        type="button"
+        class="ml-round-btn ml-top-cast"
+        onclick={() => {
+          onCast?.();
+          emitEvent("cast");
+        }}
+        aria-label="Cast"
+      >
+        {@render icon("cast")}
+      </button>
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet portraitMeta()}
+  <div class="ml-meta-row">
+    <div class="ml-meta-left">
+      {#if (ARTWORK_BESIDE_TITLE || SHOW_CANVAS) && track?.artworkUrl}
+        <img class="ml-meta-thumb" src={track.artworkUrl} alt="" draggable="false" />
+      {/if}
+      <div class="ml-meta-text">
+        <div class="ml-title" title={track?.title ?? ""}>{track?.title ?? "Nothing playing"}</div>
+        <div class="ml-artist" title={track?.artist ?? ""}>{track?.artist ?? "Unknown artist"}</div>
+      </div>
+    </div>
+    <div class="ml-meta-actions">
+      {#if onShare}
+        <div class="ml-group">
+          <button
+            type="button"
+            class="ml-group-btn ml-group-leading"
+            onclick={shareTrack}
+            aria-label={shareCopied ? "Link copied" : "Share"}
+          >
+            {@render icon(shareCopied ? "check" : "share")}
+          </button>
+          <button
+            type="button"
+            class="ml-group-btn ml-group-trailing"
+            class:ml-group-on={localLiked}
+            onclick={toggleLike}
+            aria-label={localLiked ? "Remove from favourites" : "Add to favourites"}
+          >
+            {@render icon(localLiked ? "heartFilled" : "heart")}
+          </button>
+        </div>
+      {:else}
+        <button
+          type="button"
+          class="ml-round-btn ml-like-round"
+          class:ml-group-on={localLiked}
+          onclick={toggleLike}
+          aria-label={localLiked ? "Remove from favourites" : "Add to favourites"}
+        >
+          {@render icon(localLiked ? "heartFilled" : "heart")}
+        </button>
+      {/if}
+    </div>
+  </div>
+{/snippet}
+
+{#snippet portraitBottomBar()}
+  <div class="ml-bottom-bar" role="presentation" onclick={openQueue}>
+    <div class="ml-bottom-group">
+      <button
+        type="button"
+        class="ml-group-btn ml-group-leading"
+        onclick={(event) => {
+          stop(event);
+          openQueue();
+        }}
+        aria-label="Queue"
+      >
+        {@render icon("queue")}
+      </button>
+      <button
+        type="button"
+        class="ml-group-btn"
+        onclick={(event) => {
+          stop(event);
+          emitEvent("sleepTimer");
+        }}
+        aria-label="Sleep timer"
+      >
+        {@render icon("bedtime")}
+      </button>
+      <button
+        type="button"
+        class="ml-group-btn"
+        class:ml-group-on={localShuffle}
+        onclick={(event) => {
+          stop(event);
+          toggleShuffle();
+        }}
+        aria-label="Shuffle"
+      >
+        {@render icon("shuffle")}
+      </button>
+      <button
+        type="button"
+        class="ml-group-btn"
+        class:ml-group-on={activePanel === "lyrics"}
+        onclick={(event) => {
+          stop(event);
+          openLyrics();
+        }}
+        aria-label="Lyrics"
+      >
+        {@render icon("lyrics")}
+      </button>
+      <button
+        type="button"
+        class="ml-group-btn ml-group-trailing"
+        class:ml-group-on={localRepeat !== "OFF"}
+        onclick={(event) => {
+          stop(event);
+          cycleRepeat();
+        }}
+        aria-label="Repeat"
+      >
+        {@render icon(localRepeat === "ONE" ? "repeat1" : "repeat")}
+      </button>
+    </div>
+    <button
+      type="button"
+      class="ml-round-btn ml-more-btn"
+      onclick={(event) => {
+        stop(event);
+        if (showCustomizationPanel) showSettings = !showSettings;
+        else emitEvent("menu");
+      }}
+      aria-label="More options"
+    >
+      {@render icon("moreVert")}
+    </button>
+  </div>
+{/snippet}
+
+
 {#snippet actionStrip()}
   <div class="ml-actions-strip">
     {#if settings.playerType === "VINTAGE"}
@@ -926,8 +1177,14 @@
   </div>
 {/snippet}
 
-{#snippet lyricsPane(wide: boolean, sheet = false)}
-  <div class="ml-lyrics-pane" class:ml-lyrics-wide={wide} class:ml-lyrics-sheet={sheet}>
+{#snippet lyricsPane(wide: boolean, sheet = false, chrome = true)}
+  <div
+    class="ml-lyrics-pane"
+    class:ml-lyrics-wide={wide}
+    class:ml-lyrics-sheet={sheet}
+    class:ml-lyrics-plain={!chrome}
+  >
+    {#if chrome}
     <div class="ml-lyrics-head">
       <div class="ml-lyrics-head-left">
         {#if !wide}
@@ -971,6 +1228,7 @@
         {/if}
       </div>
     </div>
+    {/if}
     <div
       class="ml-lyrics-list"
       class:ml-lyrics-neutral={settings.lyricsNeutralColor}
@@ -1038,7 +1296,18 @@
           </button>
         {/each}
       {/if}
+      {#if LYRICS_PROVIDER}
+        <div
+          class="ml-lyrics-provider"
+          class:ml-align-center={settings.lyricsTextPosition === "CENTER"}
+          class:ml-align-left={settings.lyricsTextPosition === "LEFT"}
+          class:ml-align-right={settings.lyricsTextPosition === "RIGHT"}
+        >
+          Lyrics provided by {LYRICS_PROVIDER}
+        </div>
+      {/if}
     </div>
+    {#if chrome}
     <div class="ml-lyrics-offset-row">
       <button
         type="button"
@@ -1058,6 +1327,7 @@
         +50 ms
       </button>
     </div>
+    {/if}
   </div>
 {/snippet}
 
@@ -1139,7 +1409,7 @@
   data-neutral-lyrics={settings.lyricsNeutralColor}
   data-lighter={settings.lyricsPlusLighter}
   data-crop={settings.cropAlbumArt}
-  data-attribution={METROLIST_SURFACE.attribution}
+  data-rounded={settings.useRoundedRectPlayButton}
   style={CSS_VARS}
 >
   {@render backdrop()}
@@ -1274,52 +1544,30 @@
       </div>
     </div>
   {:else}
-    <div class="ml-portrait">
-      <div class="ml-status-strip" aria-hidden="true">
-        <span class="ml-status-time">{nowClock}</span>
-        <span class="ml-status-icons"><i class="ml-sig"></i><i class="ml-wifi"></i><i class="ml-batt"></i></span>
-      </div>
-      {#if !settings.immersivePlayer}
-        <header class="ml-mobile-head">
-          {#if onClose}
-            <button type="button" class="ml-icon-btn" onclick={onClose} aria-label="Close player">
-              {@render icon("chevronDown")}
-            </button>
-          {:else}
-            <span class="ml-head-spacer"></span>
+    <div class="ml-portrait" class:ml-portrait-short={SHORT_PORTRAIT}>
+      {#if activePanel === "lyrics"}
+        {@render lyricsPane(false, false, false)}
+      {:else}
+        {#if !settings.immersivePlayer}{@render portraitTop()}{/if}
+        <div class="ml-portrait-stage">
+          {#if !ARTWORK_BESIDE_TITLE}
+            {@render artworkCard("mobile")}
           {/if}
-          <span class="ml-mobile-head-title">{PLAYING_ORIGIN || "NOW PLAYING"}</span>
-          <div class="ml-mobile-head-right">
-            <button type="button" class="ml-icon-btn" class:ml-icon-on={activePanel === "lyrics"} onclick={openLyrics} aria-label="Lyrics">
-              {@render icon("lyrics")}
-            </button>
-            <button type="button" class="ml-icon-btn" class:ml-icon-on={activePanel === "queue"} onclick={openQueue} aria-label="Queue">
-              {@render icon("queue")}
-            </button>
-            {#if showCustomizationPanel}
-              <button type="button" class="ml-icon-btn" class:ml-icon-on={showSettings} onclick={() => (showSettings = !showSettings)} aria-label="Player settings">
-                {@render icon("tune")}
-              </button>
-            {/if}
-          </div>
-        </header>
+          {@render aboveArt()}
+        </div>
+        <div class="ml-portrait-bottom">
+          {@render portraitMeta()}
+          {@render inlineLyrics()}
+          <div class="ml-portrait-gap"></div>
+          {@render slider("below")}
+          <div class="ml-portrait-controls">{@render portraitTransport()}</div>
+        </div>
       {/if}
-      <div class="ml-mobile-stage">
-        <div class="ml-mobile-art-wrap">{@render artworkCard("mobile")}</div>
-        {@render aboveArt()}
-      </div>
-      <div class="ml-mobile-bottom">
-        {@render metaBlock()}
-        {@render inlineLyrics()}
-        {#if !settings.playerActionsAtBottom}{@render actionStrip()}{/if}
-        {@render slider()}
-        {@render transport()}
-        {#if settings.playerActionsAtBottom}{@render actionStrip()}{/if}
-      </div>
+      {@render portraitBottomBar()}
     </div>
   {/if}
 
-  {#if !IS_DESKTOP && activePanel === "lyrics"}
+  {#if !IS_DESKTOP && IS_LANDSCAPE && activePanel === "lyrics"}
     <div class="ml-lyrics-screen" role="dialog" aria-label="Lyrics">
       {@render lyricsPane(false)}
     </div>
@@ -1335,11 +1583,11 @@
 
   {#if showSettings && showCustomizationPanel}
     <div class="ml-settings-scrim" role="presentation" onclick={() => (showSettings = false)}></div>
-    <aside class="ml-settings" aria-label="Metrolist player settings">
+    <aside class="ml-settings" aria-label="Player settings">
       <div class="ml-settings-head">
         <div>
           <strong>Player settings</strong>
-          <span class="ml-settings-sub">Metrolist customisations</span>
+          <span class="ml-settings-sub">Player customisations</span>
         </div>
         <button type="button" class="ml-icon-btn" onclick={() => (showSettings = false)} aria-label="Close settings">
           {@render icon("close")}
@@ -1405,10 +1653,6 @@
             {/each}
           </section>
         {/each}
-        <p class="ml-attribution">
-          {METROLIST_SURFACE.attribution}
-          <br />Source: {METROLIST_SURFACE.sourceRepo} · {METROLIST_SURFACE.license}
-        </p>
       </div>
     </aside>
   {/if}

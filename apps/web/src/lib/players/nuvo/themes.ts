@@ -361,7 +361,7 @@ export interface SceneSelection {
   text?: Record<string, unknown>;
 }
 
-export const VISUAL_TEMPLATES = ["random", "glow", "paper", "columns", "kinetic", "ink", "ridgeline", "orbit"] as const;
+export const VISUAL_TEMPLATES = ["random", "own", "glow", "paper", "columns", "kinetic", "ink", "ridgeline", "orbit"] as const;
 export const VISUAL_SCENE_IDS = [
   "kinetic-ice", "poster", "engraving", "emblem", "ascii", "glass", "film",
   "kinetic-lens", "kinetic-glitch", "kinetic-chrome", "kinetic-3d", "kinetic-rain", "snowfall", "rain",
@@ -437,7 +437,19 @@ export function sanitizeVisualSettings(raw: unknown): VisualSettings {
     scene,
     media: source.media && typeof source.media === "object" && typeof source.media.url === "string" ? source.media : null,
     toured: source.toured === true,
-    chosen: source.chosen === true,
+    chosen: typeof source.chosen === "boolean" ? source.chosen : VISUAL_DEFAULTS.chosen,
+  };
+}
+
+export function exampleScene(light: boolean): SceneSelection {
+  return {
+    background: "duo",
+    atmosphere: [],
+    centrepiece: null,
+    lyrics: "kinetic",
+    colors: light
+      ? { a: [1, 1, 1], b: [0.02, 0.02, 0.03] }
+      : { a: [0.02, 0.02, 0.03], b: [1, 1, 1] },
   };
 }
 

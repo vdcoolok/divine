@@ -1,9 +1,8 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import "./styles.css";
   import LinerFullscreen from "./LinerFullscreen.svelte";
   import LinerOverlay from "./LinerOverlay.svelte";
-  import LinerSettings from "./LinerSettings.svelte";
   import { normalizeLinerLyrics, toOverlayLyrics } from "./lyrics.ts";
   import {
     accentCssVars,
@@ -15,11 +14,10 @@
     saveLinerOptions,
     saveOverlaySettings,
   } from "./themes.ts";
-  import {
-    LINER_ATTRIBUTION,
-    type LinerOptions,
-    type LinerPlayerProps,
-    type LinerVariant,
+  import type {
+    LinerOptions,
+    LinerPlayerProps,
+    LinerVariant,
   } from "./types.ts";
 
   // Root wrapper for the Liner port. Fullscreen is the desktop player (always
@@ -48,9 +46,7 @@
     reducedMotion = false,
     isLandscape = false,
     effectsReady = true,
-    attribution = LINER_ATTRIBUTION,
     initialOptions,
-    settingsOpen = false,
     overlayVisible = true,
     onPlayPause,
     onNext,
@@ -71,14 +67,24 @@
   let options = $state<LinerOptions>(
     mergeLinerOptions(loadLinerOptions(), initialOptions),
   );
-  let ownsSettings = $state(settingsOpen);
   let internalVariant = $state<LinerVariant>(variant);
 
   $effect(() => {
     if (variant !== internalVariant) internalVariant = variant;
   });
   $effect(() => {
-    if (settingsOpen && !ownsSettings) ownsSettings = true;
+    if (!initialOptions) return;
+    const incoming = initialOptions;
+    const current = untrack(() => options);
+    const merged = {
+      ...current,
+      ...incoming,
+      overlay: {
+        ...current.overlay,
+        ...(incoming.overlay ?? {}),
+      },
+    };
+    if (JSON.stringify(merged) !== JSON.stringify(current)) options = merged;
   });
 
   let prefersDark = $state(true);
@@ -206,7 +212,6 @@
       onShuffle={() => onShuffle?.()}
       onRepeat={() => onRepeat?.()}
       onClose={() => onClose?.()}
-      onOpenSettings={() => (ownsSettings = true)}
       onOpenArtist={() => onOverlayAction?.("openArtist")}
       onOffsetChange={(offsetMs) => patchOptions({ lyricsOffsetMs: offsetMs })}
       onSeekLine={(startMs) => onSeek?.(startMs)}
@@ -237,14 +242,5 @@
     />
   {/if}
 
-  <div class="liner-attribution" aria-label="Source attribution">{attribution}</div>
 
-  <LinerSettings
-    open={ownsSettings}
-    {options}
-    playing={playing}
-    {themeDark}
-    onUpdate={patchOptions}
-    onClose={() => (ownsSettings = false)}
-  />
 </div>

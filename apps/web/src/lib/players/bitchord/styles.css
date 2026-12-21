@@ -1,3 +1,152 @@
+/* BitChord upstream fonts — SF Pro Display cuts from app/src/main/res/font,
+   Vazirmatn for Arabic-script lyric lines. */
+@font-face {
+  font-family: "BitChord Sans";
+  src: url("./fonts/sf_pro_display_regular.otf") format("opentype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "BitChord Sans";
+  src: url("./fonts/sf_pro_display_regular.otf") format("opentype");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "BitChord Sans";
+  src: url("./fonts/sf_pro_display_medium.otf") format("opentype");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "BitChord Sans";
+  src: url("./fonts/sf_pro_display_semibold.otf") format("opentype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "BitChord Sans";
+  src: url("./fonts/sf_pro_display_bold.otf") format("opentype");
+  font-weight: 800;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "BitChord Sans";
+  src: url("./fonts/sf_pro_display_heavy.otf") format("opentype");
+  font-weight: 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "BitChord Sans";
+  src: url("./fonts/vazirmatn_regular.ttf") format("truetype");
+  font-weight: 400;
+  unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF;
+}
+@font-face {
+  font-family: "BitChord Sans";
+  src: url("./fonts/vazirmatn_medium.ttf") format("truetype");
+  font-weight: 600;
+  unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF;
+}
+@font-face {
+  font-family: "BitChord Sans";
+  src: url("./fonts/vazirmatn_semibold.ttf") format("truetype");
+  font-weight: 700;
+  unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF;
+}
+@font-face {
+  font-family: "BitChord Sans";
+  src: url("./fonts/vazirmatn_bold.ttf") format("truetype");
+  font-weight: 800;
+  unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF;
+}
+@font-face {
+  font-family: "BitChord Sans";
+  src: url("./fonts/vazirmatn_extrabold.ttf") format("truetype");
+  font-weight: 900;
+  unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF;
+}
+
+/* Legacy cut: each weight draws its own face, Heavy included. */
+@font-face {
+  font-family: "BitChord Sans Legacy";
+  src: url("./fonts/sf_pro_display_regular.otf") format("opentype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "BitChord Sans Legacy";
+  src: url("./fonts/sf_pro_display_medium.otf") format("opentype");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "BitChord Sans Legacy";
+  src: url("./fonts/sf_pro_display_semibold.otf") format("opentype");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "BitChord Sans Legacy";
+  src: url("./fonts/sf_pro_display_bold.otf") format("opentype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "BitChord Sans Legacy";
+  src: url("./fonts/sf_pro_display_heavy.otf") format("opentype");
+  font-weight: 800;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "BitChord Sans Legacy";
+  src: url("./fonts/sf_pro_display_heavy.otf") format("opentype");
+  font-weight: 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "BitChord Sans Legacy";
+  src: url("./fonts/vazirmatn_regular.ttf") format("truetype");
+  font-weight: 400;
+  unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF;
+}
+@font-face {
+  font-family: "BitChord Sans Legacy";
+  src: url("./fonts/vazirmatn_medium.ttf") format("truetype");
+  font-weight: 500;
+  unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF;
+}
+@font-face {
+  font-family: "BitChord Sans Legacy";
+  src: url("./fonts/vazirmatn_semibold.ttf") format("truetype");
+  font-weight: 600;
+  unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF;
+}
+@font-face {
+  font-family: "BitChord Sans Legacy";
+  src: url("./fonts/vazirmatn_bold.ttf") format("truetype");
+  font-weight: 700;
+  unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF;
+}
+@font-face {
+  font-family: "BitChord Sans Legacy";
+  src: url("./fonts/vazirmatn_extrabold.ttf") format("truetype");
+  font-weight: 800;
+  unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF;
+}
+
 /* BitChord player surface — ported from sharedUi/.../ui/player + Theme.kt.
    Theme tokens --bc-* are set inline from BitChord dark/light schemes and the
    artwork palette; Divine globals (--bg-blur-scale, --ease-out, --font-sans) are
@@ -12,7 +161,7 @@
   isolation: isolate;
   color: var(--bc-on-surface);
   background: var(--bc-bg);
-  font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif);
+  font-family: "BitChord Sans", "SF Pro Display", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
   user-select: none;
   --bc-ease: var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
@@ -28,6 +177,7 @@
 }
 
 .bc-player[data-font="LEGACY"] {
+  font-family: "BitChord Sans Legacy", "BitChord Sans", "SF Pro Display", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   letter-spacing: -0.015em;
 }
 
@@ -312,12 +462,15 @@
 }
 
 .bc-topbar {
+  position: relative;
   flex: 0 0 auto;
-  display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  display: flex;
+  flex-direction: column;
   align-items: center;
+  justify-content: center;
   min-height: 42px;
-  gap: 8px;
+  gap: 1px;
+  padding-bottom: 1px;
 }
 
 .bc-topbar-left {
@@ -326,14 +479,33 @@
   align-items: center;
 }
 
+.bc-topbar-caption {
+  width: 100%;
+  padding: 0 18px;
+  text-align: center;
+}
+.bc-caption-link {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: inherit;
+  cursor: pointer;
+}
 .bc-caption {
-  font-size: 12px;
+  display: block;
+  font-size: 11px;
+  line-height: 1.3;
   font-weight: 600;
-  color: var(--bc-on-surface-variant);
+  color: var(--bc-on-surface);
+  opacity: 0.9;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  letter-spacing: 0.01em;
+  letter-spacing: 0.02em;
 }
 
 .bc-handle-wrap {
@@ -353,6 +525,9 @@
 }
 
 .bc-topbar-right {
+  position: absolute;
+  right: 0;
+  top: 3px;
   display: flex;
   justify-content: flex-end;
   gap: 4px;
@@ -500,15 +675,17 @@
 
 .bc-best-part {
   position: absolute;
-  left: 12px;
+  left: 50%;
   bottom: 12px;
+  transform: translateX(-50%);
   z-index: 4;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 7px 12px 7px 10px;
+  gap: 6px;
+  padding: 7px 15px 7px 12px;
   border-radius: 99px;
-  font-size: 12px;
+  font-size: 13px;
+  line-height: 1.15;
   font-weight: 700;
   color: #fff;
   background: rgba(16, 16, 18, 0.58);
@@ -520,15 +697,13 @@
 
 .bc-best-part:hover {
   background: rgba(16, 16, 18, 0.72);
-  transform: scale(1.04);
+  transform: translateX(-50%) scale(1.04);
 }
 
-.bc-best-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--bc-accent);
-  box-shadow: 0 0 10px var(--bc-accent);
+.bc-best-note {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
 }
 
 .bc-video-toggle {
@@ -685,18 +860,69 @@
 }
 
 .bc-scrubber-row {
-  display: grid;
-  grid-template-columns: 42px 1fr 46px;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  width: 100%;
+}
+
+.bc-scrub-labels {
+  position: relative;
+  display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: 28px;
+  justify-content: space-between;
+  margin-top: -9px;
+  padding: 0 1px;
+  pointer-events: none;
+}
+
+.bc-quality {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  font-size: 12.5px;
+  line-height: 1.2;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: color-mix(in srgb, var(--bc-on-surface) 85%, transparent);
+  white-space: nowrap;
+  background: linear-gradient(
+    100deg,
+    color-mix(in srgb, var(--bc-on-surface) 85%, transparent) 0%,
+    color-mix(in srgb, var(--bc-on-surface) 85%, transparent) 42%,
+    var(--bc-on-surface) 50%,
+    color-mix(in srgb, var(--bc-on-surface) 85%, transparent) 58%,
+    color-mix(in srgb, var(--bc-on-surface) 85%, transparent) 100%
+  );
+  background-size: 260% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: bc-quality-shimmer 2.8s linear infinite;
+}
+
+.bc-quality-pulse {
+  animation: bc-quality-pulse 0.9s ease-in-out infinite alternate;
+}
+
+@keyframes bc-quality-shimmer {
+  from { background-position: 130% 0; }
+  to { background-position: -130% 0; }
+}
+
+@keyframes bc-quality-pulse {
+  from { opacity: 1; }
+  to { opacity: 0.4; }
 }
 
 .bc-time {
-  font-size: 11px;
+  font-size: 12px;
+  line-height: 1.2;
   font-weight: 600;
+  letter-spacing: 0.02em;
   font-variant-numeric: tabular-nums;
-  color: var(--bc-on-surface-variant);
+  color: color-mix(in srgb, var(--bc-on-surface) 55%, transparent);
   white-space: nowrap;
 }
 
@@ -705,7 +931,7 @@
 }
 
 .bc-scrubber {
-  height: 26px;
+  height: 34px;
   display: flex;
   align-items: center;
   cursor: pointer;
@@ -715,15 +941,15 @@
 .bc-scrub-track {
   position: relative;
   width: 100%;
-  height: 6px;
+  height: 7px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--bc-on-surface) 22%, transparent);
-  transition: height 0.16s ease;
+  background: color-mix(in srgb, var(--bc-on-surface) 26%, transparent);
+  transition: height 0.22s var(--bc-ease-spring);
+  overflow: hidden;
 }
 
-.bc-scrubber:hover .bc-scrub-track,
 .bc-scrubbing .bc-scrub-track {
-  height: 10px;
+  height: 12px;
 }
 
 .bc-scrub-fill {
@@ -733,31 +959,18 @@
   bottom: 0;
   border-radius: 999px;
   background: color-mix(in srgb, var(--bc-on-surface) 92%, transparent);
+  transition: opacity 0.2s ease;
 }
 
-.bc-scrub-knob {
-  position: absolute;
-  top: 50%;
-  width: 13px;
-  height: 13px;
-  border-radius: 50%;
-  background: var(--bc-on-surface);
-  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.35);
-  transform: translate(-50%, -50%) scale(0);
-  transition: transform 0.16s var(--bc-ease-spring);
-  pointer-events: none;
-}
-
-.bc-scrubber:hover .bc-scrub-knob,
-.bc-scrubbing .bc-scrub-knob {
-  transform: translate(-50%, -50%) scale(1);
+.bc-scrub-fill-hidden {
+  opacity: 0;
 }
 
 .bc-scrub-loading {
   position: absolute;
   inset: 0;
   border-radius: 999px;
-  background: linear-gradient(90deg, transparent 20%, color-mix(in srgb, var(--bc-on-surface) 36%, transparent) 50%, transparent 80%);
+  background: linear-gradient(90deg, transparent 20%, color-mix(in srgb, var(--bc-on-surface) 92%, transparent) 50%, transparent 80%);
   background-size: 200% 100%;
   animation: bc-sheen 1.3s linear infinite;
 }
@@ -1190,33 +1403,39 @@
   text-align: left;
   padding: 2px 0;
   color: var(--bc-on-surface);
-  opacity: 0.3;
-  transform: scale(0.97);
+  opacity: var(--bc-line-alpha, 0.45);
+  transform: scale(var(--bc-line-scale, 0.98));
   transform-origin: left center;
-  transition: opacity 0.5s var(--bc-ease), transform 0.55s var(--bc-ease-spring), filter 0.4s ease;
-  filter: blur(0);
+  transition: opacity 0.4s var(--bc-ease), transform 0.4s var(--bc-ease), filter 0.4s var(--bc-ease);
+  filter: blur(var(--bc-line-blur, 0px));
 }
 
-.bc-lyrics-blur .bc-lyric-line:not(.bc-lyric-active) {
-  filter: blur(1.5px);
+.bc-lyric-line:active {
+  --bc-line-scale: 0.96;
 }
 
 .bc-lyric-past {
-  opacity: 0.24;
+  opacity: var(--bc-line-alpha, 0.45);
 }
 
 .bc-lyric-active {
+  --bc-line-scale: 1;
   opacity: 1;
-  transform: scale(1.03);
-  filter: drop-shadow(0 0 16px color-mix(in srgb, var(--bc-accent) 28%, transparent));
+  filter: blur(0px) drop-shadow(0 0 10px rgba(255, 255, 255, 0.24));
 }
 
 .bc-lyric-main {
   display: block;
-  font-size: clamp(22px, 5.4vw, 30px);
-  line-height: 1.24;
-  font-weight: 750;
-  letter-spacing: -0.02em;
+  font-size: 34px;
+  line-height: 41px;
+  font-weight: 800;
+  letter-spacing: -0.4px;
+}
+
+.bc-lyrics-list[data-synced="false"] .bc-lyric-main {
+  font-size: 30px;
+  line-height: 38px;
+  letter-spacing: -0.25px;
 }
 
 .bc-lyric-sweep {
@@ -1226,8 +1445,8 @@
 .bc-lyric-active .bc-lyric-sweep {
   background-image: linear-gradient(
     90deg,
-    var(--bc-on-surface) calc(var(--bc-line-progress) * 100%),
-    color-mix(in srgb, var(--bc-on-surface) 38%, transparent) calc(var(--bc-line-progress) * 100%)
+    var(--bc-on-surface) calc(var(--bc-line-progress) * 100% - 30px),
+    color-mix(in srgb, var(--bc-on-surface) 45%, transparent) calc(var(--bc-line-progress) * 100%)
   );
   -webkit-background-clip: text;
   background-clip: text;
@@ -1235,19 +1454,18 @@
 }
 
 .bc-word {
-  opacity: calc(0.36 + 0.64 * var(--bc-word-lit, 0));
+  opacity: calc(0.45 + 0.55 * var(--bc-word-lit, 0));
   transition: opacity 0.09s linear;
 }
 
 .bc-lyric-sub {
   display: block;
   margin-top: 4px;
-  font-size: 0.52em;
-  line-height: 1.3;
-  font-weight: 550;
-  opacity: 0.74;
-  transform: scale(0.92);
-  transform-origin: left top;
+  font-size: 20px;
+  line-height: 25px;
+  font-weight: 700;
+  letter-spacing: -0.1px;
+  opacity: 0.85;
 }
 
 .bc-lyric-roman {
@@ -1555,9 +1773,22 @@
   flex: 0 0 auto;
 }
 
+.bc-left-art {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+}
+
 .bc-left .bc-art-wrap {
   flex: 1 1 auto;
   min-height: 0;
+}
+
+.bc-left .bc-action-row {
+  flex: 0 0 auto;
+  width: 100%;
+  padding: 0 12px;
 }
 
 .bc-left .bc-art {
@@ -1717,7 +1948,13 @@
 }
 
 .bc-compact-layout .bc-lyric-main {
-  font-size: 20px;
+  font-size: 28px;
+  line-height: 34px;
+}
+
+.bc-compact-layout .bc-lyric-sub {
+  font-size: 17px;
+  line-height: 21px;
 }
 
 .bc-compact-layout .bc-offset-row {

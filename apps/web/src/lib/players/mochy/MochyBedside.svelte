@@ -29,7 +29,6 @@
     onShuffle,
     onRepeat,
     onClose,
-    onOpenSettings,
   }: {
     variant?: "BEDSIDE" | "BEDSIDE_TILES";
     track?: MochyTrack | null;
@@ -52,7 +51,6 @@
     onShuffle?: () => void;
     onRepeat?: () => void;
     onClose?: () => void;
-    onOpenSettings?: () => void;
   } = $props();
 
   let now = $state(new Date());
@@ -129,7 +127,6 @@
     if (pressTimer) clearTimeout(pressTimer);
     pressTimer = setTimeout(() => {
       pressTimer = null;
-      if (downPoint && !downPoint.moved) onOpenSettings?.();
     }, 650);
   }
 
@@ -242,9 +239,6 @@
       <span class="mochy-bedside__chrome-label">
         {variant === "BEDSIDE" ? (page === 0 ? "Bedside" : "Now Playing") : "Bedside Tiles"}
       </span>
-      <button type="button" class="mochy-bedside__chrome-btn" aria-label="Bedside settings" onclick={onOpenSettings}>
-        <MochyIcon name="more" size={18} />
-      </button>
     </header>
   {/if}
 

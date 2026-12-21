@@ -1,7 +1,4 @@
 // Nuclear player surface definition and public exports.
-// Source: https://github.com/nukeop/nuclear (local reference /home/vd/projects/nuclear)
-// Ported from packages/ui PlayerBar/BottomBar, packages/player ConnectedPlayerBar + Lyrics views,
-// packages/themes basic themes, and packages/tailwind-config global/utilities/theme CSS.
 
 import type { Component } from 'svelte';
 import NuclearPlayer from './NuclearPlayer.svelte';

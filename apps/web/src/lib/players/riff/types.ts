@@ -38,6 +38,8 @@ export interface RiffPlayerProps {
   volume?: number;
   lyrics?: RiffLyricsInput | RiffLyricLine[] | string | null;
   attribution?: string;
+  /** Customization values persisted from Settings. */
+  surfaceSettings?: Record<string, unknown>;
   onPlayPause?: () => void;
   onNext?: () => void;
   onPrev?: () => void;

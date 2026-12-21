@@ -12,7 +12,6 @@
   import {
     ARCHIVETUNE_CUSTOMIZATIONS,
     ARCHIVETUNE_DEFAULT_CUSTOMIZATIONS,
-    ARCHIVETUNE_SURFACE,
   } from "./index.ts";
   import {
     buildPalette,
@@ -87,6 +86,7 @@
   let settings = $state<ArchiveTuneCustomizationState>(initialSettings);
   let activeView = $state<"player" | "lyrics" | "queue">("player");
   let showAod = $state(false);
+  let showMenu = $state(false);
   let showSettings = $state(false);
   let systemDark = $state(true);
   let viewportWidth = $state(typeof window === "undefined" ? 412 : window.innerWidth);
@@ -245,7 +245,9 @@
   const TICKER_LINE = $derived(CURRENT_LINE?.text ?? LINES[0]?.text ?? "");
 
   const FONT_FAMILY = $derived(
-    DESIGN === "V10" ? "'Iowan Old Style', 'Palatino Linotype', Palatino, 'Book Antiqua', Georgia, serif" : "inherit",
+    DESIGN === "V10"
+      ? "'Iowan Old Style', 'Palatino Linotype', Palatino, 'Book Antiqua', Georgia, serif"
+      : "'Poppins', system-ui, sans-serif",
   );
 
   const ROOT_STYLE = $derived(
@@ -263,6 +265,7 @@
       `--at-g3:${PALETTE.gradient[2]}`,
       `--at-blur:${settings.disableBlur ? 0 : settings.blurRadius}px`,
       `--at-font:${FONT_FAMILY}`,
+      `--at-error:#ffb4ab`,
     ].join(";"),
   );
 
@@ -395,12 +398,13 @@
   }
 
   function openMenu() {
-    if (showCustomizationPanel) {
-      showSettings = !showSettings;
-    } else {
-      onOpenMenu?.();
-    }
+    showMenu = true;
+    onOpenMenu?.();
     emitEvent("menu");
+  }
+
+  function closeMenu() {
+    showMenu = false;
   }
 
   function setSetting(id: string, value: ArchiveTuneCustomizationValue) {
@@ -460,7 +464,7 @@
       onPrevious={goPrev}
       onSeek={(ms) => { emitEvent("seek", ms); onSeek?.(ms); }}
       onSeekFinished={(ms) => { onSeekFinished?.(ms); }}
-      onSettings={() => { showSettings = !showSettings; }}
+      onSettings={showCustomizationPanel ? () => { showSettings = !showSettings; } : undefined}
     />
   {:else if activeView === "queue"}
     <div class="at-queue-view" role="dialog" aria-label="Queue">
@@ -472,9 +476,11 @@
           <div class="at-queue-kicker">Up next</div>
           <div class="at-queue-title">{queue.length > 0 ? `${queue.length} tracks` : "Queue"}</div>
         </div>
-        <button type="button" class="at-ghost-btn" onclick={() => { showSettings = !showSettings; }} aria-label="Settings">
-          <AtIcons name="settings" size={19} />
-        </button>
+        {#if showCustomizationPanel}
+          <button type="button" class="at-ghost-btn" onclick={() => { showSettings = !showSettings; }} aria-label="Settings">
+            <AtIcons name="settings" size={19} />
+          </button>
+        {/if}
       </header>
       <div class="at-queue-list">
         {#if queue.length === 0}
@@ -530,6 +536,7 @@
       palette={PALETTE}
       wide={IS_WIDE}
       compact={IS_COMPACT}
+      viewportWidth={viewportWidth}
       currentLyric={TICKER_LINE}
       currentLineProgress={CURRENT_LINE_PROGRESS}
       hasLyrics={HAS_LYRICS}
@@ -552,7 +559,7 @@
       onCollapse={() => { onCollapse?.(); emitEvent("collapse"); }}
       onShare={() => { onShare?.(); emitEvent("share"); }}
       onAddToPlaylist={() => { onAddToPlaylist?.(); emitEvent("add-to-playlist"); }}
-      onToggleSettings={() => { showSettings = !showSettings; }}
+      onSleepTimer={() => { emitEvent("sleep-timer"); }}
     />
   {/if}
 
@@ -617,6 +624,28 @@
     </aside>
   {/if}
 
+  {#if showMenu}
+    <div class="at-menu-scrim" role="presentation" onclick={closeMenu}></div>
+    <div class="at-menu-sheet" role="dialog" aria-label="Player menu">
+      <div class="at-menu-handle" aria-hidden="true"></div>
+      <button type="button" class="at-menu-item" onclick={() => { closeMenu(); onSleepTimer?.(); emitEvent("sleep-timer"); }}>
+        <AtIcons name="bedtime" size={22} /><span>Sleep timer</span>
+      </button>
+      <button type="button" class="at-menu-item" onclick={() => { closeMenu(); openAod(); }}>
+        <AtIcons name="aod" size={22} /><span>Always-on display</span>
+      </button>
+      <button type="button" class="at-menu-item" onclick={() => { closeMenu(); onShare?.(); emitEvent("share"); }}>
+        <AtIcons name="share" size={22} /><span>Share</span>
+      </button>
+      <button type="button" class="at-menu-item" onclick={() => { closeMenu(); onAddToPlaylist?.(); emitEvent("add-to-playlist"); }}>
+        <AtIcons name="playlist-add" size={22} /><span>Add to playlist</span>
+      </button>
+      <button type="button" class="at-menu-item at-menu-cancel" onclick={closeMenu}>
+        <AtIcons name="close" size={22} /><span>Close</span>
+      </button>
+    </div>
+  {/if}
+
   {#if showAod}
     <div class="at-aod-overlay">
       <AtAod
@@ -637,10 +666,4 @@
       />
     </div>
   {/if}
-
-  <footer class="at-attribution" aria-label="Source attribution">
-    <span>{ARCHIVETUNE_SURFACE.name}</span>
-    <span class="at-attribution-dot">·</span>
-    <span>rukamori/ArchiveTune (GPL-3.0)</span>
-  </footer>
 </div>
