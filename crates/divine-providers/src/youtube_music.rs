@@ -2961,14 +2961,77 @@ fn artist_scripts_disjoint(target_artist: &str, candidate_artist: &str) -> bool 
     target_latin != candidate_latin
 }
 
+fn artist_credit_keys(value: &str) -> Vec<String> {
+    fn push_key(keys: &mut Vec<String>, chunk: &str) {
+        let key = artist_tokens(chunk).concat();
+        if !key.is_empty() && !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    let mut keys = Vec::new();
+    push_key(&mut keys, value);
+    let mut chunk = String::new();
+    let mut word = String::new();
+    let finish_word = |word: &mut String, chunk: &mut String, keys: &mut Vec<String>| {
+        if word.is_empty() {
+            return;
+        }
+        let clean = word.trim_matches(|c: char| !c.is_alphanumeric()).to_string();
+        word.clear();
+        let connector = folded_tokens(&clean).join("");
+        if matches!(
+            connector.as_str(),
+            "feat" | "ft" | "featuring" | "with" | "and" | "vs" | "x"
+        ) {
+            if !chunk.is_empty() {
+                push_key(keys, chunk);
+                chunk.clear();
+            }
+        } else if !clean.is_empty() {
+            if !chunk.is_empty() {
+                chunk.push(' ');
+            }
+            chunk.push_str(&clean);
+        }
+    };
+    for ch in value.chars().chain(std::iter::once(' ')) {
+        if ch.is_whitespace() {
+            finish_word(&mut word, &mut chunk, &mut keys);
+        } else if matches!(ch, ',' | '&' | '/' | ';' | '+') {
+            finish_word(&mut word, &mut chunk, &mut keys);
+            if !chunk.is_empty() {
+                push_key(&mut keys, &chunk);
+                chunk.clear();
+            }
+        } else {
+            word.push(ch);
+        }
+    }
+    if !chunk.is_empty() {
+        push_key(&mut keys, &chunk);
+    }
+    keys
+}
+
 fn artist_match_score(target_artist: &str, candidate_artist: &str) -> i32 {
     let target = artist_tokens(target_artist);
     let candidate = artist_tokens(candidate_artist);
     if target.is_empty() || candidate.is_empty() {
         return 0;
     }
-    if target == candidate {
+    if target == candidate || target.concat() == candidate.concat() {
         return 65;
+    }
+    let target_keys = artist_credit_keys(target_artist);
+    let candidate_keys = artist_credit_keys(candidate_artist);
+    if target_keys
+        .iter()
+        .any(|key| candidate_keys.iter().any(|other| other == key))
+    {
+        let target_multi = artist_has_collab_separator(target_artist) || target_keys.len() > 1;
+        let candidate_multi =
+            artist_has_collab_separator(candidate_artist) || candidate_keys.len() > 1;
+        return if target_multi || candidate_multi { 40 } else { 65 };
     }
     let target_in_candidate = target.iter().all(|token| candidate.contains(token));
     let candidate_in_target = candidate.iter().all(|token| target.contains(token));
@@ -3002,13 +3065,31 @@ fn artist_match_score(target_artist: &str, candidate_artist: &str) -> i32 {
 }
 
 fn split_artist_title_prefix<'a>(title: &'a str, target_artist: &str) -> Option<(&'a str, &'a str)> {
-    for sep in [" - ", " – ", " — "] {
-        if let Some(pos) = title.find(sep) {
-            let prefix = title[..pos].trim();
-            let rest = title[pos + sep.len()..].trim();
-            if !prefix.is_empty() && !rest.is_empty() && artist_match_score(target_artist, prefix) >= 40 {
-                return Some((prefix, rest));
-            }
+    for (idx, ch) in title.char_indices() {
+        if !matches!(ch, '-' | '–' | '—') {
+            continue;
+        }
+        let before_space = title[..idx]
+            .chars()
+            .last()
+            .map(char::is_whitespace)
+            .unwrap_or(false);
+        let after_idx = idx + ch.len_utf8();
+        let after_space = title[after_idx..]
+            .chars()
+            .next()
+            .map(char::is_whitespace)
+            .unwrap_or(false);
+        if !before_space && !after_space {
+            continue;
+        }
+        let prefix = title[..idx].trim();
+        let rest = title[after_idx..].trim();
+        if prefix.is_empty() || rest.is_empty() {
+            continue;
+        }
+        if artist_match_score(target_artist, prefix) >= 40 {
+            return Some((prefix, rest));
         }
     }
     None
@@ -3164,7 +3245,7 @@ fn build_match_queries(title: &str, artist: &str) -> Vec<String> {
         performer
     };
     let first_artist = performer
-        .split(',')
+        .split([',', '&', '/', ';'])
         .next()
         .unwrap_or(&performer)
         .trim()
@@ -4393,6 +4474,47 @@ mod tests {
         assert_eq!(ranked[0].1.title, "Symptoms Of Survival");
         assert_eq!(ranked[0].1.artist, "Dying Wish");
         assert!(ranked[0].0 >= MIN_MATCH_SCORE);
+    }
+
+    #[test]
+    fn match_ranker_matches_spaced_artist_and_compact_video_title_separator() {
+        let make_candidates = || {
+            vec![
+                test_track(
+                    "Knuckle Sandwich -The World Is Mine",
+                    "Ohrid Futnata Generacija",
+                    "",
+                    211_000,
+                    "right",
+                ),
+                test_track(
+                    "The World Is Mine",
+                    "Shattered Realm",
+                    "Broken Ties...Spoken Lies",
+                    185_000,
+                    "wrong",
+                ),
+            ]
+        };
+        for artist in [
+            "knucklesandwich, ABOMINATE",
+            "knucklesandwich & ABOMINATE",
+            "Knuckle Sandwich, ABOMINATE",
+            "Knuckle Sandwich",
+        ] {
+            let ranked = rank_match_candidates(
+                "THE WORLD IS MINE",
+                artist,
+                "ABOMINATE",
+                211_000,
+                make_candidates(),
+            );
+            assert_eq!(ranked[0].1.id, "ytmusic:right", "artist={artist}");
+            assert_eq!(ranked[0].1.title, "The World Is Mine", "artist={artist}");
+            assert_eq!(ranked[0].1.artist, "Knuckle Sandwich", "artist={artist}");
+            assert_eq!(ranked.len(), 1, "artist={artist}");
+            assert!(ranked[0].0 >= MIN_MATCH_SCORE, "artist={artist}");
+        }
     }
 
     #[test]
