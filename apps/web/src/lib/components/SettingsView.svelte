@@ -353,19 +353,24 @@
   let statusNote = $state("");
   let customizeNote = $state("");
 
-  type SegmentedOption = { value: string; label: string };
+  type SegmentedOption = { value: string; label: string; logo?: string };
   let prefs = $state<DivinePreferences>(readPreferences());
 
   $effect(() => {
     if (typeof window === "undefined") return;
     const close = () => closeDropdown();
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
+    const onScroll = (e: Event) => {
+      const target = e.target;
+      if (target instanceof Element && target.closest(".dropdown-panel")) return;
+      close();
+    };
     window.addEventListener("keydown", onKey);
-    window.addEventListener("scroll", close, true);
+    window.addEventListener("scroll", onScroll, true);
     window.addEventListener("resize", close);
     return () => {
       window.removeEventListener("keydown", onKey);
-      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("resize", close);
     };
   });
@@ -421,6 +426,7 @@
   const playerThemeOptions: SegmentedOption[] = PLAYER_SURFACES.map((surface) => ({
     value: surface.id,
     label: surface.name,
+    logo: surface.logo,
   }));
   const activePalette = $derived(resolveThemePalette(theme));
   const activePlayerSurface = $derived(
@@ -2372,7 +2378,12 @@
             pick(value);
           }}
         >
-          <span>{option.label}</span>
+          <span class="dropdown-option-main">
+            {#if option.logo}
+              <img class="dropdown-option-logo" src={option.logo} alt="" draggable="false" />
+            {/if}
+            <span>{option.label}</span>
+          </span>
           {#if menu.current === option.value}
             <Icon name="check" size={14} strokeWidth={2.6} />
           {/if}
@@ -3693,6 +3704,7 @@
       0 1px 0 var(--chrome-fill) inset;
     transform-origin: top right;
     animation: dropdown-in 160ms cubic-bezier(0.2, 0, 0, 1);
+    overscroll-behavior: contain;
     scrollbar-width: thin;
     scrollbar-color: var(--chrome-border-strong) transparent;
   }
@@ -3721,6 +3733,32 @@
   .dropdown-option :global(svg) {
     flex-shrink: 0;
     color: var(--accent-red, #ff453a);
+  }
+
+  .dropdown-option-main {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .dropdown-option-main > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .dropdown-option-logo {
+    flex-shrink: 0;
+    width: 20px;
+    height: 20px;
+    object-fit: contain;
+    filter: grayscale(1);
+    opacity: 0.72;
+  }
+
+  .dropdown-option.active .dropdown-option-logo {
+    opacity: 0.95;
   }
 
   .dropdown-option.active {

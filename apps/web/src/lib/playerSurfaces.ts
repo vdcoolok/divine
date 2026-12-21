@@ -43,6 +43,7 @@ export interface PlayerSurfaceDefinition {
   sourceRepo?: string;
   sourcePath?: string;
   license?: string;
+  logo?: string;
   attribution: string;
   supportedModes?: string[];
   supportedThemes?: string[];
@@ -57,6 +58,20 @@ export const DEFAULT_PLAYER_SURFACE_ID = "divine";
 
 const LEGACY_PLAYER_SURFACE_IDS = new Set(["default", "legacy", "simple"]);
 
+const PLAYER_SURFACE_LOGOS: Record<string, string> = {
+  divine: "/player-logos/divine.png",
+  archivetune: "/player-logos/archivetune.png",
+  bitchord: "/player-logos/bitchord.svg",
+  liner: "/player-logos/liner.svg",
+  metrolist: "/player-logos/metrolist.svg",
+  mochy: "/player-logos/mochy.png",
+  nuclear: "/player-logos/nuclear.svg",
+  nuvo: "/player-logos/nuvo.png",
+  rechord: "/player-logos/rechord.svg",
+  riff: "/player-logos/riff.png",
+  sonora: "/player-logos/sonora.svg",
+};
+
 function normalizePortSurface(surface: {
   id: string;
   name: string;
@@ -65,6 +80,7 @@ function normalizePortSurface(surface: {
   source?: string;
   sourcePath?: string;
   license?: string;
+  logo?: string;
   attribution: string;
   supportedModes?: string[];
   supportedThemes?: string[];
@@ -83,6 +99,7 @@ function normalizePortSurface(surface: {
     sourceRepo: source,
     sourcePath: surface.sourcePath,
     license: surface.license,
+    logo: surface.logo ?? PLAYER_SURFACE_LOGOS[surface.id],
     attribution: surface.attribution,
     supportedModes: surface.supportedModes,
     supportedThemes: surface.supportedThemes,
@@ -101,6 +118,7 @@ const DIVINE_SURFACE: PlayerSurfaceDefinition = {
   source: "Divine",
   sourceRepo: "Divine",
   license: "Divine",
+  logo: PLAYER_SURFACE_LOGOS.divine,
   attribution: "Divine · built-in player",
   supportedModes: ["portrait", "landscape", "desktop"],
   supportedThemes: ["all Surface Theme palettes", "Light", "Dark", "System"],
