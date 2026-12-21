@@ -329,7 +329,7 @@
 
 {#if open}
   <div class="nlm-layer" role="presentation" onclick={(event) => event.target === event.currentTarget && onClose?.()}>
-    <section class="nlm-panel" role="dialog" aria-modal="true" aria-label="Lyrics maker">
+    <div class="nlm-panel" role="dialog" aria-modal="true" aria-label="Lyrics maker">
       <header class="nlm-head">
         <div class="nlm-names">
           <h2>{track.title}</h2>
@@ -408,7 +408,7 @@
         <ol
           bind:this={listEl}
           class="nlm-lines"
-          tabindex="0"
+          tabindex="-1"
           data-mode={timingMode}
           data-unit={unit}
           aria-label="Lines to time"
@@ -506,7 +506,7 @@
           <button type="button" class="nlm-btn nlm-primary" disabled={!complete} onclick={() => save("timing")}>Save with timing</button>
         </footer>
       {/if}
-    </section>
+    </div>
   </div>
 {/if}
 

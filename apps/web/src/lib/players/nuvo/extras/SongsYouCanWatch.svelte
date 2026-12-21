@@ -150,7 +150,20 @@
 <svelte:window onkeydown={keydown} />
 
 {#if open}
-  <div class="nsw-layer" role="dialog" aria-modal="true" aria-label="Songs you can watch" onclick={(event) => event.target === event.currentTarget && onClose?.()}>
+  <div
+    class="nsw-layer"
+    role="dialog"
+    aria-modal="true"
+    aria-label="Songs you can watch"
+    tabindex="-1"
+    onclick={(event) => event.target === event.currentTarget && onClose?.()}
+    onkeydown={(event) => {
+      if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
+        event.preventDefault();
+        onClose?.();
+      }
+    }}
+  >
     <div class="nsw-shell">
       <header class="nsw-head">
         <div>
@@ -298,11 +311,22 @@
                 class="nsw-progress"
                 data-live={totalMs > 0 ? "" : undefined}
                 role="slider"
+                tabindex="0"
                 aria-label="Playback position"
                 aria-valuemin={0}
                 aria-valuemax={totalMs > 0 ? Math.round(totalMs) : 0}
                 aria-valuenow={totalMs > 0 ? Math.round(Math.max(0, Math.min(totalMs, positionMs))) : 0}
                 onpointerdown={seekProgress}
+                onkeydown={(event) => {
+                  if (totalMs <= 0) return;
+                  if (event.key === "ArrowLeft") {
+                    event.preventDefault();
+                    onSeek?.(Math.max(0, positionMs - 5000));
+                  } else if (event.key === "ArrowRight") {
+                    event.preventDefault();
+                    onSeek?.(Math.min(totalMs, positionMs + 5000));
+                  }
+                }}
               >
                 <span style="width:{totalMs > 0 ? `${progress * 100}%` : undefined}"></span>
               </div>

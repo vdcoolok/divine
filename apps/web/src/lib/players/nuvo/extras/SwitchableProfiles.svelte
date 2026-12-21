@@ -52,6 +52,10 @@
   let confirmTimer = 0;
   let chooseTimer = 0;
 
+  function focusOnMount(node: HTMLInputElement) {
+    node.focus();
+  }
+
   const active = $derived(activeProfile(profiles));
   const tiles = $derived(queue.map((track) => trackCover(track)).filter(Boolean).slice(0, 8));
 
@@ -172,7 +176,14 @@
     role="dialog"
     aria-modal="true"
     aria-labelledby="nuvo-profiles-title"
+    tabindex="-1"
     onclick={(event) => event.target === event.currentTarget && onClose?.()}
+    onkeydown={(event) => {
+      if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
+        event.preventDefault();
+        onClose?.();
+      }
+    }}
   >
     <header class="npr-head">
       <h2 id="nuvo-profiles-title">Who is listening?</h2>
@@ -226,7 +237,7 @@
               bind:value={renamingDraft}
               maxlength={MAX_PROFILE_NAME}
               placeholder="Name"
-              autofocus
+              use:focusOnMount
               onblur={commitRename}
               onkeydown={(event) => {
                 if (event.key === "Enter") commitRename();
@@ -259,7 +270,7 @@
               bind:value={creatingDraft}
               maxlength={MAX_PROFILE_NAME}
               placeholder="Name"
-              autofocus
+              use:focusOnMount
               onblur={commitCreate}
               onkeydown={(event) => {
                 if (event.key === "Enter") commitCreate();
