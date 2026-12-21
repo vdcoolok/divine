@@ -195,7 +195,8 @@
   let repeatMode = $state<"off" | "all" | "one">(appState.repeat);
 
   const bootSpeedId: SpeedId = speedIdForRate(settingsStore.value?.playback_speed) ?? appState.speed;
-  let fx8d = $state(Boolean(settingsStore.value?.spatial_audio ?? appState.fx8d));
+  let fx8d = $state(appState.fx8d);
+  let spatialEnabled = $state(Boolean(settingsStore.value?.spatial_audio));
   let fxSpeed = $state<SpeedId>(bootSpeedId);
   let spatialWidth = $state(clampSpatialWidth(settingsStore.value?.spatial_width));
   let persistedSpeedRate = typeof settingsStore.value?.playback_speed === "number"
@@ -261,11 +262,8 @@
       : spatialWidth;
     if (Math.abs(nextWidth - spatialWidth) > 0.0005) spatialWidth = nextWidth;
 
-    const nextSpatial = typeof s.spatial_audio === "boolean" ? s.spatial_audio : fx8d;
-    if (nextSpatial !== fx8d) {
-      fx8d = nextSpatial;
-      set8D(nextSpatial);
-    }
+    const nextSpatial = typeof s.spatial_audio === "boolean" ? s.spatial_audio : spatialEnabled;
+    if (nextSpatial !== spatialEnabled) spatialEnabled = nextSpatial;
     setSpatialAudio(nextSpatial, nextWidth);
   });
 
@@ -368,17 +366,30 @@
       });
   }
 
-  function applySpatialState(next: boolean) {
+  function apply8DState(next: boolean) {
     fx8d = next;
     set8D(next);
+  }
+
+  function applySpatialEnabled(next: boolean) {
+    spatialEnabled = next;
     setSpatialAudio(next, spatialWidth);
     persistSpatialAudio(next);
+  }
+
+  function ensureSpatialEnabledForWidth(next: number) {
+    if (next > 0 && !spatialEnabled) {
+      spatialEnabled = true;
+      persistSpatialAudio(true);
+    }
+    return spatialEnabled;
   }
 
   function commitSpatialWidth(value: number) {
     const next = clampSpatialWidth(value / 100);
     spatialWidth = next;
-    setSpatialAudio(fx8d, next);
+    const enabled = ensureSpatialEnabledForWidth(next);
+    setSpatialAudio(enabled, next);
     if (spatialWidthTimer !== undefined) {
       clearTimeout(spatialWidthTimer);
       spatialWidthTimer = undefined;
@@ -390,7 +401,8 @@
   function previewSpatialWidth(value: number) {
     const next = clampSpatialWidth(value / 100);
     spatialWidth = next;
-    setSpatialAudio(fx8d, next);
+    const enabled = ensureSpatialEnabledForWidth(next);
+    setSpatialAudio(enabled, next);
     spatialWidthPending = true;
     if (spatialWidthTimer !== undefined) clearTimeout(spatialWidthTimer);
     spatialWidthTimer = setTimeout(() => {
@@ -600,9 +612,9 @@
   const spindleVisible = $derived(Math.max(Math.abs(anim.cx), Math.abs(anim.cy)) > 32);
   const speedIndex = $derived(Math.max(0, SPEED_STOPS.findIndex((s) => s.id === fxSpeed)));
   const speedShown = $derived(speedPreview ?? speedIndex);
-  const fxOn = $derived(fx8d || fxSpeed !== "normal");
+  const fxOn = $derived(fx8d || spatialEnabled || fxSpeed !== "normal");
   const fxSummary = $derived(
-    [fx8d ? "8D" : "", fxSpeed !== "normal" ? SPEED_STOPS[speedIndex].label : ""]
+    [fx8d ? "8D" : "", spatialEnabled ? "Spatial" : "", fxSpeed !== "normal" ? SPEED_STOPS[speedIndex].label : ""]
       .filter(Boolean)
       .join(" · ") || "Off"
   );
@@ -3153,7 +3165,7 @@
             role="switch"
             aria-checked={fx8d}
             aria-label="8D audio"
-            onclick={() => applySpatialState(!fx8d)}
+            onclick={() => apply8DState(!fx8d)}
           >
             <span class="audio-tile-top">
               <span class="audio-icon-well"><Icon name="radio-outline" size={20} /></span>
@@ -3239,13 +3251,23 @@
       </div>
 
       <div class="audio-piece audio-spatial-tile" style="--i:5">
-        <div class="audio-spatial-head">
+        <button
+          type="button"
+          class="audio-spatial-head"
+          role="switch"
+          aria-checked={spatialEnabled}
+          aria-label="Spatial audio"
+          onclick={() => applySpatialEnabled(!spatialEnabled)}
+        >
           <span class="audio-icon-well"><Icon name="headset" size={20} /></span>
-          <div class="audio-spatial-copy">
+          <span class="audio-spatial-copy">
             <span class="audio-tile-title">Spatial width</span>
-            <span class="audio-tile-sub">{fx8d ? `${Math.round(spatialWidth * 100)}% stereo widening` : `Off · ${Math.round(spatialWidth * 100)}% preset`}</span>
-          </div>
-        </div>
+            <span class="audio-tile-sub">{spatialEnabled ? `${Math.round(spatialWidth * 100)}% stereo widening` : `Off · ${Math.round(spatialWidth * 100)}% preset`}</span>
+          </span>
+          <span class="audio-switch" class:on={spatialEnabled} aria-hidden="true">
+            <span class="audio-switch-knob">{#if spatialEnabled}<span class="audio-switch-red"></span>{/if}</span>
+          </span>
+        </button>
         <div class="audio-spatial-slider-row">
           <span class="audio-spatial-edge" aria-hidden="true">0%</span>
           <input
@@ -6043,6 +6065,19 @@
     align-items: center;
     gap: 12px;
     min-width: 0;
+    width: 100%;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .audio-spatial-head:focus-visible {
+    outline: 2px solid rgba(255, 69, 58, 0.7);
+    outline-offset: 2px;
+    border-radius: 12px;
   }
 
   .audio-spatial-copy {

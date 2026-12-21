@@ -38,6 +38,9 @@
     error = "";
     try {
       await saveSetting(key, value);
+      if (key === "spatial_width" && Number(value) > 0 && settingsStore.value?.spatial_audio !== true) {
+        await saveSetting("spatial_audio", true);
+      }
       note = "";
       return true;
     } catch (e: any) {
