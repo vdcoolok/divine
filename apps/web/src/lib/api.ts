@@ -3,6 +3,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import type { ThemeModePreference } from "./theme.ts";
 
 export type TrackSource = "local" | "spotify" | "youtube_music";
 
@@ -102,6 +103,7 @@ export interface AddonSource {
 }
 
 export interface DivineSettings {
+  /** Surface Theme palette id from lib/theme.ts (e.g. "divine", "ocean"). */
   theme: string;
   bg_blur: string;
   reduced_motion: boolean;
@@ -210,7 +212,7 @@ export interface DivineSettings {
   tag_downloads: boolean;
   download_sort: string;
   download_view: string;
-  theme_mode: string;
+  theme_mode: ThemeModePreference;
   app_font: string;
   player_theme: string;
   restore_last_player_screen: boolean;

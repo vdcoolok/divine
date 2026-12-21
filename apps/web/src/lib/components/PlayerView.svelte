@@ -28,6 +28,13 @@
   } from "../lyrics.ts";
   import type { DivineTrack } from "../api.ts";
   import type { Lyrics, LyricBackground, LyricLine, LyricWord } from "../lyrics.ts";
+  import {
+    layoutWordRuns,
+    synthesizeWords,
+    textDirection,
+    wordFillAngle,
+    type LyricWordRun,
+  } from "../lyricsRtl.ts";
   import Icon from "./Icon.svelte";
   import DynamicBackground from "./DynamicBackground.svelte";
   import {
@@ -55,16 +62,6 @@
   const SHORT = 0.125;
   const RPM = 3;
   const LABEL_RATIO = 0.92;
-  const RTL_CHAR_RE = /[\u0590-\u05FF\u0600-\u06FF\u0700-\u074F\u0750-\u077F\u08A0-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u{1E800}-\u{1E8DF}\u{1EE00}-\u{1EEFF}]/u;
-  const LTR_STRONG_RE = /[A-Za-z\u00C0-\u024F\u0370-\u03FF\u0400-\u052F]/;
-
-  function isRtlText(text: string) {
-    for (const ch of text) {
-      if (RTL_CHAR_RE.test(ch)) return true;
-      if (LTR_STRONG_RE.test(ch)) return false;
-    }
-    return false;
-  }
   const SKIP_DURATION = 560;
   const SKIP_EXIT_DURATION = 220;
   const SKIP_ENTER_DURATION = SKIP_DURATION - SKIP_EXIT_DURATION;
@@ -621,7 +618,7 @@
   const speedIndex = $derived(Math.max(0, SPEED_STOPS.findIndex((s) => s.id === fxSpeed)));
   const speedShown = $derived(speedPreview ?? speedIndex);
   const dspCaps = $derived(audioDspCapabilities());
-  const playerTheme = $derived(settingsStore.value?.player_theme || "default");
+  const playerSurfaceId = $derived(settingsStore.value?.player_theme || "divine");
   const fxOn = $derived(fx8d || spatialEnabled || fxSpeed !== "normal");
   const fxSummary = $derived(
     [fx8d ? "8D" : "", spatialEnabled ? "Spatial" : "", fxSpeed !== "normal" ? SPEED_STOPS[speedIndex].label : ""]
@@ -677,57 +674,22 @@
   const LYRIC_GAP_MIN = 10;
   const LYRIC_LEAD = 0.2;
 
+  interface LyricBackgroundRow extends LyricBackground {
+    runs?: LyricWordRun[];
+  }
+
   interface LyricRow {
     t: number | null;
     end?: number | null;
     text: string;
     words?: LyricWord[];
-    background?: LyricBackground[];
+    wordRuns?: LyricWordRun[];
+    background?: LyricBackgroundRow[];
     music?: boolean;
   }
 
   function singFor(text: string) {
     return Math.min(6, Math.max(3, text.length * 0.18));
-  }
-
-  function wordTokens(text: string): string[] {
-    const trimmed = text.trim();
-    if (!trimmed) return [];
-    const pieces = trimmed.split(/\s+/);
-    if (pieces.length === 1) {
-      const chars = Array.from(trimmed);
-      if (chars.length > 1 && chars.some((ch) => /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uac00-\ud7af]/.test(ch))) {
-        return chars;
-      }
-    }
-    return pieces;
-  }
-
-  function synthesizeWords(
-    text: string,
-    start: number,
-    end: number | null | undefined,
-  ): LyricWord[] | undefined {
-    const tokens = wordTokens(text);
-    if (!tokens.length) return undefined;
-    const tight = tokens.length > 1 && tokens.join("") === text.trim();
-    const natural = Math.max(
-      1.3,
-      Math.min(6.5, tokens.reduce((sum, token) => sum + token.length + 1, 0) * 0.17),
-    );
-    const available = end != null && end > start ? end - start : natural;
-    const span = Math.max(0.45, Math.min(available, natural));
-    const weights = tokens.map((token) => Math.max(1, token.replace(/\s+/g, "").length));
-    const total = weights.reduce((sum, weight) => sum + weight, 0) || 1;
-    let cursor = 0;
-    return tokens.map((token, index) => {
-      const weight = weights[index];
-      const t = start + (cursor / total) * span;
-      cursor += weight;
-      const wordEnd = start + (cursor / total) * span;
-      const suffix = !tight && index < tokens.length - 1 ? " " : "";
-      return { t, end: wordEnd, text: `${token}${suffix}` };
-    });
   }
 
   function buildLyricRows(source: Lyrics | null, durationSec: number): LyricRow[] {
@@ -755,16 +717,23 @@
       }
       const nextT = i + 1 < src.length ? src[i + 1].t : durationSec > 0 ? durationSec : null;
       const fallbackEnd = line.end ?? nextT;
+      const lineDir = textDirection(line.text);
       const words =
         line.words && line.words.length
           ? line.words
           : synthesizeWords(line.text, line.t, fallbackEnd);
+      const wordRuns = words ? layoutWordRuns(words, lineDir) : undefined;
       const background =
         showBackground && line.background && line.background.length
           ? line.background.map((group) => {
-              if (group.words && group.words.length) return group;
+              const groupDir = textDirection(group.text);
+              if (group.words && group.words.length) {
+                return { ...group, runs: layoutWordRuns(group.words, groupDir) };
+              }
               const groupWords = synthesizeWords(group.text, group.t, group.end ?? fallbackEnd);
-              return groupWords ? { ...group, words: groupWords } : group;
+              return groupWords
+                ? { ...group, words: groupWords, runs: layoutWordRuns(groupWords, groupDir) }
+                : group;
             })
           : undefined;
       rows.push({
@@ -772,6 +741,7 @@
         end: fallbackEnd,
         text: line.text,
         ...(words ? { words } : {}),
+        ...(wordRuns ? { wordRuns } : {}),
         ...(background ? { background } : {}),
       });
       if (nextT != null && nextT - line.t >= LYRIC_GAP_MIN) {
@@ -2545,6 +2515,7 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
   {:else}
     <div class="lyrics-spacer" aria-hidden="true"></div>
     {#each lyricRows as row, i (i)}
+      {@const rowDir = textDirection(row.text)}
       {#if row.music}
         <button
           class="lyric-row music-row"
@@ -2563,51 +2534,23 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
           class:near={lyricsSynced && activeLyricIndex >= 0 && Math.abs(i - activeLyricIndex) === 1}
           class:browse={lyricBrowse && i !== activeLyricIndex}
           class:unsynced={!lyricsSynced}
-          class:rtl={isRtlText(row.text)}
-          dir="auto"
+          class:rtl={rowDir === "rtl"}
+          dir={rowDir}
           disabled={row.t == null}
           data-lyric-row={i}
           onclick={() => seekLyric(row.t)}
         >
-          {#if wordByWord && row.words}
-            <span class="lyric-base lyric-words" dir="auto">
-              {#each row.words as word, wi (wi)}
-                <span
-                  class="lyric-word"
-                  class:on={i === activeLyricIndex && wordLit(word)}
-                  class:singing={i === activeLyricIndex && wordSinging(word)}
-                  dir="auto"
-                  style="--lyric-fill:{wordFillPct(i === activeLyricIndex, word, row.words[wi + 1])}%; --lyric-angle:{isRtlText(word.text) ? '270deg' : '90deg'}"
-                >{word.text}</span>
-              {/each}
+          {#if wordByWord && row.words && row.wordRuns}
+            <span class="lyric-base lyric-words" dir={rowDir}>
+              {#each row.wordRuns as run, ri (ri)}{run.leading}<span class="lyric-word-run" dir={run.dir}>{#each run.items as item (item.index)}{item.gapBefore}<span class="lyric-word" class:on={i === activeLyricIndex && wordLit(item.word)} class:singing={i === activeLyricIndex && wordSinging(item.word)} style="--lyric-fill:{wordFillPct(i === activeLyricIndex, item.word, row.words[item.index + 1])}%; --lyric-angle:{wordFillAngle(item.core, rowDir)}">{item.core}</span>{/each}</span>{run.trailing}{/each}
             </span>
           {:else}
-            <span class="lyric-base" dir="auto">{row.text}</span>
-            <span class="lyric-lit" aria-hidden="true" dir="auto">{row.text}</span>
+            <span class="lyric-base" dir={rowDir}>{row.text}</span>
+            <span class="lyric-lit" aria-hidden="true" dir={rowDir}>{row.text}</span>
           {/if}
           {#if row.background}
-            <span class="lyric-background" aria-hidden="true" dir="auto">
-              {#each row.background as group, gi (gi)}
-                <span
-                  class="lyric-bg-group"
-                  class:on={i === activeLyricIndex && lyricNowSec + 0.05 >= group.t}
-                  dir="auto"
-                >
-                  {#if wordByWord && group.words}
-                    {#each group.words as word, wi (wi)}
-                      <span
-                        class="lyric-bg-word"
-                        class:on={i === activeLyricIndex && lyricNowSec + 0.05 >= word.t}
-                        class:singing={i === activeLyricIndex && lyricNowSec + 0.05 >= word.t && lyricNowSec < word.end}
-                        dir="auto"
-                        style="--lyric-fill:{wordFillPct(i === activeLyricIndex, word, group.words[wi + 1])}%; --lyric-angle:{isRtlText(word.text) ? '270deg' : '90deg'}"
-                      >{word.text}</span>
-                    {/each}
-                  {:else}
-                    {group.text}
-                  {/if}
-                </span>
-              {/each}
+            <span class="lyric-background" aria-hidden="true" dir={rowDir}>
+              {#each row.background as group, gi (gi)}{@const groupDir = textDirection(group.text)}<span class="lyric-bg-group" class:on={i === activeLyricIndex && lyricNowSec + 0.05 >= group.t} dir={groupDir}>{#if wordByWord && group.words && group.runs}{#each group.runs as run, ri (ri)}{run.leading}<span class="lyric-word-run" dir={run.dir}>{#each run.items as item (item.index)}{item.gapBefore}<span class="lyric-bg-word" class:on={i === activeLyricIndex && lyricNowSec + 0.05 >= item.word.t} class:singing={i === activeLyricIndex && lyricNowSec + 0.05 >= item.word.t && lyricNowSec < item.word.end} style="--lyric-fill:{wordFillPct(i === activeLyricIndex, item.word, group.words[item.index + 1])}%; --lyric-angle:{wordFillAngle(item.core, groupDir)}">{item.core}</span>{/each}</span>{run.trailing}{/each}{:else}{group.text}{/if}</span>{/each}
             </span>
           {/if}
         </button>
@@ -2649,8 +2592,7 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
   class:landscape={geo.land}
   class:wide={wide}
   class:reduce-motion={reducedMotion}
-  class:player-legacy={playerTheme === "legacy"}
-  class:player-simple={playerTheme === "simple"}
+  data-player-surface={playerSurfaceId}
   class:lyrics-blur={settingsStore.value?.lyrics_blur !== false}
   style="--lyric-scale:{lyricsScale}; --disc-scale:{discScale}; --lyric-gap:{playerPrefs.lyricLineGap}"
   bind:this={rootEl}
@@ -3385,21 +3327,6 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
 
   .player-view.landscape {
     height: 100%;
-  }
-
-  .player-view.player-legacy,
-  .player-view.player-simple {
-    background: var(--surface, #1a1a1a);
-  }
-
-  .player-view.player-legacy .bg-wrap,
-  .player-view.player-simple .bg-wrap {
-    display: none;
-  }
-
-  .player-view.player-simple .disc-layer {
-    opacity: 0;
-    pointer-events: none;
   }
 
   .bg-wrap {
@@ -4437,7 +4364,7 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
     font-size: calc(30px * var(--lyric-scale, 1));
     line-height: 1.267;
     font-weight: 800;
-    text-align: left;
+    text-align: start;
     cursor: pointer;
     -webkit-tap-highlight-color: transparent;
     transform: scale(1);
@@ -4450,8 +4377,12 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
   }
 
   .player-view.lyric-align-left .lyric-row {
-    text-align: left;
+    text-align: start;
     transform-origin: left center;
+  }
+
+  .player-view.lyric-align-left .lyric-row.rtl {
+    transform-origin: right center;
   }
 
   .player-view.lyric-align-center .lyric-row {
@@ -4606,6 +4537,10 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
   .lyric-row.browse.has-words .lyric-base {
     color: var(--ink-muted);
     text-shadow: none;
+  }
+
+  .lyric-word-run {
+    unicode-bidi: isolate;
   }
 
   .lyric-word {

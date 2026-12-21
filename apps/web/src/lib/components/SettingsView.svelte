@@ -19,6 +19,18 @@
     updateState,
   } from "../update.svelte.ts";
   import { loadSettings, saveSetting, resetAllSettings, settingsStore } from "../settings.svelte.ts";
+  import {
+    DEFAULT_THEME_PALETTE,
+    THEME_PALETTES,
+    normalizePaletteId,
+    normalizeThemeMode,
+    resolveThemePalette,
+  } from "../theme.ts";
+  import {
+    DEFAULT_PLAYER_SURFACE_ID,
+    PLAYER_SURFACES,
+    normalizePlayerSurfaceId,
+  } from "../playerSurfaces.ts";
   import { audioDspCapabilities } from "../player.ts";
   import {
     downloadState,
@@ -179,9 +191,9 @@
     };
   }
 
-  let theme = $state("dot");
+  let theme = $state(DEFAULT_THEME_PALETTE);
   let themeMode = $state("system");
-  let playerTheme = $state("default");
+  let playerTheme = $state(DEFAULT_PLAYER_SURFACE_ID);
   let bgBlur = $state("medium");
   let reducedMotionLocal = $state(false);
   let showLyrics = $state(true);
@@ -401,20 +413,19 @@
     { value: "medium", label: "Medium" },
     { value: "heavy", label: "Heavy" },
   ];
-  const themeOptions: SegmentedOption[] = [
-    { value: "dot", label: "Dot Dark" },
-    { value: "dot-light", label: "Dot Light" },
-  ];
   const themeModeOptions: SegmentedOption[] = [
     { value: "system", label: "System" },
-    { value: "dark", label: "Dark" },
     { value: "light", label: "Light" },
+    { value: "dark", label: "Dark" },
   ];
-  const playerThemeOptions: SegmentedOption[] = [
-    { value: "default", label: "Default" },
-    { value: "legacy", label: "Legacy" },
-    { value: "simple", label: "Simple" },
-  ];
+  const playerThemeOptions: SegmentedOption[] = PLAYER_SURFACES.map((surface) => ({
+    value: surface.id,
+    label: surface.name,
+  }));
+  const activePalette = $derived(resolveThemePalette(theme));
+  const activePlayerSurface = $derived(
+    PLAYER_SURFACES.find((surface) => surface.id === playerTheme) ?? PLAYER_SURFACES[0],
+  );
   const qualityOptions: SegmentedOption[] = [
     { value: "High (320kbps)", label: "High · 320kbps" },
     { value: "Medium (160kbps)", label: "Medium · 160kbps" },
@@ -509,9 +520,9 @@
 
   function applySettings(s: DivineSettings | null | undefined) {
     if (!s) return;
-    theme = s.theme || "dot";
-    themeMode = s.theme_mode || "system";
-    playerTheme = s.player_theme || "default";
+    theme = normalizePaletteId(s.theme);
+    themeMode = normalizeThemeMode(s.theme_mode, s.theme);
+    playerTheme = normalizePlayerSurfaceId(s.player_theme);
     bgBlur = s.bg_blur || "medium";
     reducedMotionLocal = !!s.reduced_motion;
     showLyrics = !!s.show_lyrics;
@@ -1150,36 +1161,68 @@
           {#if activeTab === "appearance"}
             {#if activeSubTab === "theme"}
               <section class="settings-group">
-                <h3 class="group-title">Theme</h3>
+                <h3 class="group-title">Surface Theme</h3>
                 <div class="group">
-                  <div class="row">
+                  <div class="row palette-row">
                     <div class="body">
-                      <span class="label">Surface theme</span>
-                      <span class="hint">Palette used across the interface</span>
+                      <span class="label" id="lbl-theme-palette">Palette</span>
+                      <span class="hint">
+                        {activePalette.description}. Each palette ships light and dark variants.
+                      </span>
                     </div>
-                    {@render dropdown("theme", "Surface theme", theme, themeOptions, (value) => {
-                      theme = value;
-                      void save("theme", value);
-                    })}
+                    <div
+                      class="palette-grid"
+                      role="radiogroup"
+                      aria-labelledby="lbl-theme-palette"
+                    >
+                      {#each THEME_PALETTES as palette (palette.id)}
+                        <button
+                          type="button"
+                          class="palette-tile"
+                          class:active={theme === palette.id}
+                          role="radio"
+                          aria-checked={theme === palette.id}
+                          title={palette.description}
+                          onclick={() => {
+                            theme = palette.id;
+                            void save("theme", palette.id);
+                          }}
+                        >
+                          <span class="palette-swatches" aria-hidden="true">
+                            <span class="palette-chip" style="background: {palette.swatch.bg};"></span>
+                            <span class="palette-chip" style="background: {palette.swatch.surface};"></span>
+                            <span class="palette-chip" style="background: {palette.swatch.accent};"></span>
+                          </span>
+                          <span class="palette-name">{palette.name}</span>
+                        </button>
+                      {/each}
+                    </div>
                   </div>
                   <div class="row">
                     <div class="body">
-                      <span class="label">Appearance mode</span>
-                      <span class="hint">Follow the system, or force dark or light</span>
+                      <span class="label" id="lbl-theme-mode">Surface Theme</span>
+                      <span class="hint">One app-wide selector. Follow the system, or pin Light or Dark.</span>
                     </div>
-                    {@render dropdown("theme-mode", "Appearance mode", themeMode, themeModeOptions, (value) => {
+                    {@render segmented("Surface Theme", themeMode, themeModeOptions, (value) => {
                       themeMode = value;
                       void save("theme_mode", value);
                     })}
                   </div>
                   <div class="row">
                     <div class="body">
-                      <span class="label">Player surface</span>
-                      <span class="hint">Layout density for the full-screen player</span>
+                      <span class="label">Player Surface</span>
+                      <span class="hint">{activePlayerSurface.description}</span>
+                      <span class="hint">{activePlayerSurface.attribution}</span>
+                      {#if activePlayerSurface.supportedModes?.length}
+                        <span class="hint">Layouts: {activePlayerSurface.supportedModes.join(" · ")}</span>
+                      {/if}
+                      {#if activePlayerSurface.customizations?.length}
+                        <span class="hint">{activePlayerSurface.customizations.length} original customization options inside the player.</span>
+                      {/if}
                     </div>
-                    {@render dropdown("player-theme", "Player surface", playerTheme, playerThemeOptions, (value) => {
-                      playerTheme = value;
-                      void save("player_theme", value);
+                    {@render dropdown("player-theme", "Player Surface", playerTheme, playerThemeOptions, (value) => {
+                      playerTheme = normalizePlayerSurfaceId(value);
+                      void save("player_theme", playerTheme);
                     })}
                   </div>
                 </div>
@@ -3506,6 +3549,75 @@
     transform: scale(0.95);
   }
 
+  /* Surface theme palette picker */
+  .palette-grid {
+    flex: 1 1 100%;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(146px, 1fr));
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .palette-tile {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+    padding: 8px 10px;
+    border: 1px solid var(--chrome-fill);
+    border-radius: 13px;
+    background: var(--recessed, #030303);
+    box-shadow: inset 0 1px 0 var(--chrome-fill-soft);
+    color: var(--text-2, #8c8c87);
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 750;
+    text-align: left;
+    cursor: pointer;
+    transition:
+      background-color 160ms ease,
+      border-color 160ms ease,
+      color 160ms ease,
+      transform 120ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .palette-tile.active {
+    border-color: var(--accent-red, #ff453a);
+    background: var(--chrome-fill);
+    color: var(--text, #f2f2ee);
+    box-shadow:
+      inset 0 1px 0 var(--chrome-fill-strong),
+      0 0 0 1px var(--accent-red, #ff453a);
+  }
+
+  .palette-tile:active {
+    transform: scale(0.97);
+  }
+
+  .palette-swatches {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+  }
+
+  .palette-chip {
+    width: 13px;
+    height: 22px;
+    border-radius: 6px;
+    border: 1px solid var(--chrome-fill-strong);
+  }
+
+  .palette-chip + .palette-chip {
+    margin-left: -4px;
+  }
+
+  .palette-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   /* Dropdown */
   .dropdown-trigger {
     flex-shrink: 0;
@@ -3641,6 +3753,11 @@
     }
     .segment:not(.active):hover {
       color: var(--text, #f2f2ee);
+      background: var(--chrome-fill);
+    }
+    .palette-tile:not(.active):hover {
+      color: var(--text, #f2f2ee);
+      border-color: var(--chrome-border-strong);
       background: var(--chrome-fill);
     }
     .dropdown-trigger:hover {
@@ -3813,6 +3930,7 @@
   .settings-tab:focus-visible,
   .sub-tab:focus-visible,
   .segment:focus-visible,
+  .palette-tile:focus-visible,
   .mini-btn:focus-visible,
   .switch:focus-visible,
   .pill-btn:focus-visible,
@@ -4821,6 +4939,7 @@
     .switch,
     .switch .knob,
     .segment,
+    .palette-tile,
     .pill-btn,
     .mini-btn,
     .range-input,

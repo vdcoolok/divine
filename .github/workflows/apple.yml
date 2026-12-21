@@ -17,40 +17,104 @@ jobs:
     name: iOS unsigned IPA
     runs-on: macos-15-intel
     timeout-minutes: 90
+    env:
+      XCODEGEN_VERSION: 2.49.1
+      TAURI_CLI_VERSION: 2.13.1
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
+      - name: Cache Bun install cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.bun/install/cache
+            apps/web/node_modules
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('apps/web/bun.lock', 'apps/web/package.json') }}
+          restore-keys: |
+            bun-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios
+      - name: Cache Cargo registry and git
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'src-tauri/Cargo.toml', 'crates/**/Cargo.toml') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
       - uses: Swatinem/rust-cache@v2
         with:
           key: ios
+      - name: Cache XcodeGen download
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/divine-ci/xcodegen
+          key: xcodegen-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ env.XCODEGEN_VERSION }}
+          restore-keys: |
+            xcodegen-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ env.XCODEGEN_VERSION }}
+      - name: Cache Tauri CLI
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-tauri
+          key: tauri-cli-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ env.TAURI_CLI_VERSION }}
+          restore-keys: |
+            tauri-cli-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ env.TAURI_CLI_VERSION }}
+      - name: Cache Tauri generated iOS files
+        uses: actions/cache@v4
+        with:
+          path: |
+            src-tauri/gen/apple
+            src-tauri/gen/schemas
+          key: tauri-gen-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ env.TAURI_CLI_VERSION }}-${{ hashFiles('src-tauri/tauri.conf.json', 'src-tauri/Cargo.toml', 'src-tauri/build.rs', 'src-tauri/capabilities/**', 'src-tauri/icons/**', 'Cargo.lock') }}
+          restore-keys: |
+            tauri-gen-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ env.TAURI_CLI_VERSION }}-
+      - name: Cache Xcode and SwiftPM build caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Developer/Xcode/DerivedData
+            ~/Library/Caches/org.swift.swiftpm
+            ~/Library/Caches/CocoaPods
+          key: xcode-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ env.TAURI_CLI_VERSION }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'src-tauri/Cargo.toml', 'src-tauri/tauri.conf.json', 'src-tauri/capabilities/**', 'apps/web/bun.lock') }}
+          restore-keys: |
+            xcode-build-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ env.TAURI_CLI_VERSION }}-
       - name: Install XcodeGen
-        env:
-          XCODEGEN_VERSION: 2.49.1
         run: |
-          curl -fsSL "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip" -o /tmp/xcodegen.zip
-          unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen
+          set -euo pipefail
+          cache_dir="$HOME/.cache/divine-ci/xcodegen"
+          mkdir -p "$cache_dir"
+          archive="$cache_dir/xcodegen-${XCODEGEN_VERSION}.zip"
+          if [ ! -f "$archive" ]; then
+            curl -fsSL "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip" -o "$archive"
+          fi
+          rm -rf /tmp/xcodegen
+          unzip -q "$archive" -d /tmp/xcodegen
           sudo bash /tmp/xcodegen/xcodegen/install.sh /usr/local
           xcodegen --version
       - name: Install Tauri CLI
-        env:
-          TAURI_CLI_VERSION: 2.13.1
         run: |
-          case "$(uname -m)" in
-            arm64) triple="aarch64-apple-darwin" ;;
-            x86_64) triple="x86_64-apple-darwin" ;;
-            *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;;
-          esac
-          curl -fsSL "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v${TAURI_CLI_VERSION}/cargo-tauri-${triple}.zip" -o /tmp/cargo-tauri.zip
+          set -euo pipefail
           mkdir -p "$HOME/.cargo/bin"
-          unzip -q -j /tmp/cargo-tauri.zip cargo-tauri -d /tmp/cargo-tauri
-          install -m 0755 /tmp/cargo-tauri/cargo-tauri "$HOME/.cargo/bin/cargo-tauri"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.cargo/bin:$PATH"
+          if [ ! -f "$HOME/.cargo/bin/cargo-tauri" ]; then
+            case "$(uname -m)" in
+              arm64) triple="aarch64-apple-darwin" ;;
+              x86_64) triple="x86_64-apple-darwin" ;;
+              *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;;
+            esac
+            curl -fsSL "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v${TAURI_CLI_VERSION}/cargo-tauri-${triple}.zip" -o /tmp/cargo-tauri.zip
+            rm -rf /tmp/cargo-tauri
+            mkdir -p /tmp/cargo-tauri
+            unzip -q -j /tmp/cargo-tauri.zip cargo-tauri -d /tmp/cargo-tauri
+            install -m 0755 /tmp/cargo-tauri/cargo-tauri "$HOME/.cargo/bin/cargo-tauri"
+          else
+            chmod +x "$HOME/.cargo/bin/cargo-tauri"
+          fi
           cargo tauri --version
       - name: Build unsigned IPA
         env:
@@ -64,6 +128,7 @@ jobs:
           if [ ! -d src-tauri/gen/apple ]; then
             cargo tauri ios init --ci --skip-targets-install
           fi
+          find src-tauri/gen/apple -name '*.ipa' -type f -delete 2>/dev/null || true
           cargo tauri ios build --ci --no-sign --target aarch64 --config "$RUNNER_TEMP/tauri-ci.json"
           ipa="$(find src-tauri/gen/apple -name '*.ipa' -type f | head -1)"
           test -n "$ipa"
@@ -96,32 +161,71 @@ jobs:
     name: macOS universal DMG
     runs-on: macos-15-intel
     timeout-minutes: 90
+    env:
+      TAURI_CLI_VERSION: 2.13.1
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
+      - name: Cache Bun install cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.bun/install/cache
+            apps/web/node_modules
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('apps/web/bun.lock', 'apps/web/package.json') }}
+          restore-keys: |
+            bun-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - name: Cache Cargo registry and git
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'src-tauri/Cargo.toml', 'crates/**/Cargo.toml') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
       - uses: Swatinem/rust-cache@v2
         with:
           key: macos
+      - name: Cache Tauri CLI
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-tauri
+          key: tauri-cli-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ env.TAURI_CLI_VERSION }}
+          restore-keys: |
+            tauri-cli-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ env.TAURI_CLI_VERSION }}
+      - name: Cache Tauri generated files
+        uses: actions/cache@v4
+        with:
+          path: src-tauri/gen/schemas
+          key: tauri-gen-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ env.TAURI_CLI_VERSION }}-${{ hashFiles('src-tauri/tauri.conf.json', 'src-tauri/Cargo.toml', 'src-tauri/build.rs', 'src-tauri/capabilities/**', 'src-tauri/icons/**', 'Cargo.lock') }}
+          restore-keys: |
+            tauri-gen-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ env.TAURI_CLI_VERSION }}-
       - name: Install Tauri CLI
-        env:
-          TAURI_CLI_VERSION: 2.13.1
         run: |
-          case "$(uname -m)" in
-            arm64) triple="aarch64-apple-darwin" ;;
-            x86_64) triple="x86_64-apple-darwin" ;;
-            *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;;
-          esac
-          curl -fsSL "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v${TAURI_CLI_VERSION}/cargo-tauri-${triple}.zip" -o /tmp/cargo-tauri.zip
+          set -euo pipefail
           mkdir -p "$HOME/.cargo/bin"
-          unzip -q -j /tmp/cargo-tauri.zip cargo-tauri -d /tmp/cargo-tauri
-          install -m 0755 /tmp/cargo-tauri/cargo-tauri "$HOME/.cargo/bin/cargo-tauri"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.cargo/bin:$PATH"
+          if [ ! -f "$HOME/.cargo/bin/cargo-tauri" ]; then
+            case "$(uname -m)" in
+              arm64) triple="aarch64-apple-darwin" ;;
+              x86_64) triple="x86_64-apple-darwin" ;;
+              *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;;
+            esac
+            curl -fsSL "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v${TAURI_CLI_VERSION}/cargo-tauri-${triple}.zip" -o /tmp/cargo-tauri.zip
+            rm -rf /tmp/cargo-tauri
+            mkdir -p /tmp/cargo-tauri
+            unzip -q -j /tmp/cargo-tauri.zip cargo-tauri -d /tmp/cargo-tauri
+            install -m 0755 /tmp/cargo-tauri/cargo-tauri "$HOME/.cargo/bin/cargo-tauri"
+          else
+            chmod +x "$HOME/.cargo/bin/cargo-tauri"
+          fi
           cargo tauri --version
       - name: Build universal DMG
         env:

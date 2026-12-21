@@ -35,6 +35,37 @@ pub const LYRICS_SOURCE_ORDER: &[&str] = &[
     "lyricsovh",
 ];
 
+const THEME_PALETTES: &[&str] = &[
+    "divine",
+    "light-pink",
+    "halloween",
+    "light-green",
+    "lavender",
+    "sky-blue",
+    "mint",
+    "sunset",
+    "cream",
+    "midnight-blue",
+    "forest",
+    "rose-dark",
+    "slate",
+    "ocean",
+];
+
+const PLAYER_SURFACES: &[&str] = &[
+    "divine",
+    "archivetune",
+    "bitchord",
+    "liner",
+    "metrolist",
+    "mochy",
+    "nuclear",
+    "nuvo",
+    "rechord",
+    "riff",
+    "sonora",
+];
+
 const EQ_PRESETS: &[&str] = &[
     "flat",
     "acoustic",
@@ -354,7 +385,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            theme: "dot".to_string(),
+            theme: "divine".to_string(),
             bg_blur: "medium".to_string(),
             reduced_motion: false,
             show_lyrics: true,
@@ -475,7 +506,7 @@ impl Default for Settings {
 
             theme_mode: "system".to_string(),
             app_font: "default".to_string(),
-            player_theme: "default".to_string(),
+            player_theme: "divine".to_string(),
             restore_last_player_screen: true,
             last_player_screen: "main".to_string(),
             reduce_dynamic_blur: false,
@@ -663,9 +694,16 @@ impl Settings {
         pick_enum(&mut self.download_sort, &["title_asc", "title_desc", "date_added", "date_modified"], "title_asc");
         pick_enum(&mut self.download_view, &["list", "grid"], "list");
 
+        if self.theme == "dot-light" {
+            self.theme = "divine".to_string();
+            if self.theme_mode != "light" && self.theme_mode != "dark" {
+                self.theme_mode = "light".to_string();
+            }
+        }
+        pick_enum(&mut self.theme, THEME_PALETTES, "divine");
         pick_enum(&mut self.theme_mode, &["system", "light", "dark"], "system");
         pick_enum(&mut self.app_font, &["default", "legacy"], "default");
-        pick_enum(&mut self.player_theme, &["default", "legacy", "simple"], "default");
+        pick_enum(&mut self.player_theme, PLAYER_SURFACES, "divine");
         pick_enum(&mut self.last_player_screen, &["main", "lyrics", "queue"], "main");
 
         pick_enum(&mut self.local_sort, &["title_asc", "title_desc", "date_added", "date_modified"], "title_asc");
@@ -944,7 +982,7 @@ mod tests {
         });
         let mut settings: Settings = serde_json::from_value(legacy).expect("legacy parse");
         settings.sanitize();
-        assert_eq!(settings.theme, "dot");
+        assert_eq!(settings.theme, "divine");
         assert_eq!(settings.crossfade, 4.0);
         assert_eq!(settings.download_quality, "High (320kbps)");
         assert_eq!(settings.bit_perfect_mode, "off");
@@ -1107,6 +1145,50 @@ mod tests {
         assert!(settings.import_settings(&serde_json::json!({"unknown": true})).is_err());
         assert!(settings.import_settings(&serde_json::json!({"crossfade": "loud"})).is_err());
         assert_eq!(settings.crossfade, 0.0);
+    }
+
+    #[test]
+    fn theme_and_player_surface_defaults_sanitize_and_migrate_legacy_values() {
+        let settings = Settings::new();
+        assert_eq!(settings.theme, "divine");
+        assert_eq!(settings.theme_mode, "system");
+        assert_eq!(settings.player_theme, "divine");
+
+        let mut settings = Settings::new();
+        assert!(settings.set("theme", &serde_json::json!("ocean")));
+        assert_eq!(settings.theme, "ocean");
+        assert!(settings.set("theme", &serde_json::json!("not-a-palette")));
+        assert_eq!(settings.theme, "divine");
+        assert!(settings.set("player_theme", &serde_json::json!("legacy")));
+        assert_eq!(settings.player_theme, "divine");
+        assert!(settings.set("player_theme", &serde_json::json!("archivetune")));
+        assert_eq!(settings.player_theme, "archivetune");
+        assert!(settings.set("player_theme", &serde_json::json!("liner")));
+        assert_eq!(settings.player_theme, "liner");
+        assert!(settings.set("player_theme", &serde_json::json!("unknown-surface")));
+        assert_eq!(settings.player_theme, "divine");
+
+        let legacy = serde_json::json!({
+            "theme": "dot-light",
+            "theme_mode": "system",
+            "player_theme": "simple"
+        });
+        let mut settings: Settings = serde_json::from_value(legacy).expect("legacy parse");
+        settings.sanitize();
+        assert_eq!(settings.theme, "divine");
+        assert_eq!(settings.theme_mode, "light");
+        assert_eq!(settings.player_theme, "divine");
+
+        let legacy_dark = serde_json::json!({
+            "theme": "dot",
+            "theme_mode": "system",
+            "player_theme": "default"
+        });
+        let mut settings: Settings = serde_json::from_value(legacy_dark).expect("legacy parse");
+        settings.sanitize();
+        assert_eq!(settings.theme, "divine");
+        assert_eq!(settings.theme_mode, "system");
+        assert_eq!(settings.player_theme, "divine");
     }
 
     #[test]

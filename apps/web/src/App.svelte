@@ -1,10 +1,10 @@
 <script lang="ts">
   import { appState, setRoute, goBack, hasRememberedGuest, onStateChange, setLandscape, setAuthStatus, setLoginError, setLikedTrackIds, setShowMiniPlayer, setReducedMotion, setRouteChangeHook, syncRouteFromHistory } from "./lib/state.ts";
-  import { getSettings, getAuthStatus, completeGoogleLogin, completeSpotifyLogin, getLikedTracks, syncProviders } from "./lib/api.ts";
+  import { getAuthStatus, completeGoogleLogin, completeSpotifyLogin, getLikedTracks, syncProviders } from "./lib/api.ts";
   import { initPlayer, setVolumeLevel, applyAudioSettings } from "./lib/player.ts";
   import { loadSettings, settingsStore } from "./lib/settings.svelte.ts";
   import { initDownloads } from "./lib/downloads.svelte.ts";
-  import { applyTheme } from "./lib/theme.ts";
+  import { applyTheme, normalizeThemeMode } from "./lib/theme.ts";
   import { setPrewarmHook, warmPlayerStage, syncPlayerStage, syncStageViewport, closePlayer, isPlayerClosing } from "./lib/transition.ts";
 
   import HomeView from "./lib/components/HomeView.svelte";
@@ -16,7 +16,8 @@
   import ArtistView from "./lib/components/ArtistView.svelte";
   import AlbumView from "./lib/components/AlbumView.svelte";
   import TrackContextMenu from "./lib/components/TrackContextMenu.svelte";
-  import PlayerView from "./lib/components/PlayerView.svelte";
+  import PlayerSurfaceHost from "./lib/components/PlayerSurfaceHost.svelte";
+  import PlayerExtras from "./lib/components/PlayerExtras.svelte";
   import SettingsView from "./lib/components/SettingsView.svelte";
   import LoginView from "./lib/components/LoginView.svelte";
   import Dock from "./lib/components/Dock.svelte";
@@ -286,7 +287,7 @@
   $effect(() => {
     const s = settingsStore.value;
     applyTheme(s);
-    if (!s || s.theme_mode !== "system" || typeof window.matchMedia !== "function") return;
+    if (!s || normalizeThemeMode(s.theme_mode, s.theme) !== "system" || typeof window.matchMedia !== "function") return;
     const media = window.matchMedia("(prefers-color-scheme: light)");
     const onChange = () => applyTheme(settingsStore.value);
     media.addEventListener("change", onChange);
@@ -380,7 +381,7 @@
       <div class="player-frame" data-player-frame>
         <div class="player-inner" data-player-inner>
           <div class="player-screen" data-player-screen>
-            <PlayerView {reducedMotion} visible={route === "/player"} />
+            <PlayerSurfaceHost {reducedMotion} visible={route === "/player"} />
           </div>
         </div>
       </div>
@@ -392,6 +393,7 @@
   {/if}
 
   {#if route !== "/login"}
+    <PlayerExtras visible={route === "/player"} />
     <Dock {route} />
     <TrackContextMenu />
   {/if}
