@@ -577,9 +577,9 @@
     gap: 8px;
     height: 40px;
     padding: 0 14px;
-    border: 1px solid rgba(255, 255, 255, 0.1);
+    border: 1px solid var(--chrome-border, rgba(255, 255, 255, 0.1));
     border-radius: 20px;
-    background: rgba(28, 28, 28, 0.76);
+    background: var(--glass-chrome, rgba(28, 28, 28, 0.82));
     box-shadow: var(--shadow-float);
     backdrop-filter: blur(calc(22px * var(--bg-blur-scale, 1))) saturate(150%);
     -webkit-backdrop-filter: blur(calc(22px * var(--bg-blur-scale, 1))) saturate(150%);
@@ -595,8 +595,8 @@
   }
 
   .gs-trigger:hover {
-    background: rgba(40, 40, 40, 0.86);
-    border-color: rgba(255, 255, 255, 0.18);
+    background: var(--glass-hover, rgba(40, 40, 40, 0.86));
+    border-color: var(--chrome-border-strong, rgba(255, 255, 255, 0.18));
     color: var(--text, #f2f2ee);
   }
 
@@ -618,12 +618,12 @@
     flex-direction: column;
     min-height: 0;
     overflow: hidden;
-    border: 1px solid rgba(255, 255, 255, 0.1);
+    border: 1px solid var(--chrome-border, rgba(255, 255, 255, 0.1));
     border-radius: 22px;
-    background: rgba(22, 22, 22, 0.9);
+    background: var(--glass-panel, rgba(22, 22, 22, 0.9));
     box-shadow:
       var(--shadow-float),
-      0 24px 60px rgba(0, 0, 0, 0.55);
+      var(--glass-shadow, 0 24px 60px rgba(0, 0, 0, 0.55));
     backdrop-filter: blur(calc(28px * var(--bg-blur-scale, 1))) saturate(150%);
     -webkit-backdrop-filter: blur(calc(28px * var(--bg-blur-scale, 1))) saturate(150%);
     animation: gs-panel-in 180ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
@@ -635,7 +635,7 @@
     gap: 10px;
     min-height: 54px;
     padding: 8px 10px 8px 16px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    border-bottom: 1px solid var(--chrome-border-soft, rgba(255, 255, 255, 0.07));
     flex-shrink: 0;
   }
 
@@ -667,7 +667,7 @@
   }
 
   .gs-input::placeholder {
-    color: rgba(242, 242, 238, 0.38);
+    color: var(--ink-faint, rgba(242, 242, 238, 0.38));
   }
 
   .gs-input::-webkit-search-cancel-button,
@@ -687,7 +687,7 @@
     padding: 0;
     border: none;
     border-radius: 50%;
-    background: rgba(242, 242, 238, 0.07);
+    background: var(--chrome-fill, rgba(242, 242, 238, 0.07));
     color: var(--text-2, #8c8c87);
     cursor: pointer;
     transition:
@@ -697,7 +697,7 @@
   }
 
   .gs-icon-btn:hover {
-    background: rgba(242, 242, 238, 0.13);
+    background: var(--chrome-fill-stronger, rgba(242, 242, 238, 0.13));
     color: var(--text, #f2f2ee);
   }
 
@@ -716,7 +716,7 @@
     -webkit-overflow-scrolling: touch;
     padding: 6px 8px 10px;
     scrollbar-width: thin;
-    scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+    scrollbar-color: var(--scroll-thumb, rgba(255, 255, 255, 0.16)) transparent;
   }
 
   .gs-body::-webkit-scrollbar {
@@ -725,7 +725,7 @@
 
   .gs-body::-webkit-scrollbar-thumb {
     border-radius: 3px;
-    background: rgba(255, 255, 255, 0.16);
+    background: var(--scroll-thumb, rgba(255, 255, 255, 0.16));
   }
 
   .gs-group-head {
@@ -750,7 +750,7 @@
   .gs-section-count {
     font-size: 11px;
     font-weight: 600;
-    color: rgba(242, 242, 238, 0.4);
+    color: var(--ink-faint, rgba(242, 242, 238, 0.4));
   }
 
   .gs-text-btn {
@@ -802,7 +802,7 @@
   }
 
   .gs-option:hover {
-    background: rgba(255, 255, 255, 0.055);
+    background: var(--chrome-fill, rgba(255, 255, 255, 0.055));
   }
 
   .gs-option:active {
@@ -810,8 +810,8 @@
   }
 
   .gs-option.active-option {
-    background: rgba(255, 255, 255, 0.085);
-    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07);
+    background: var(--chrome-fill-active, rgba(255, 255, 255, 0.085));
+    box-shadow: inset 0 0 0 1px var(--chrome-border, rgba(255, 255, 255, 0.07));
   }
 
   .gs-option.active-option .gs-cover {
@@ -848,7 +848,7 @@
 
   .gs-recent-cover {
     border-radius: 50%;
-    background: rgba(242, 242, 238, 0.055);
+    background: var(--chrome-fill, rgba(242, 242, 238, 0.055));
     box-shadow: none;
   }
 
@@ -889,7 +889,7 @@
     flex-shrink: 0;
     font-size: 11px;
     font-weight: 600;
-    color: rgba(242, 242, 238, 0.42);
+    color: var(--ink-muted, rgba(242, 242, 238, 0.42));
     font-variant-numeric: tabular-nums;
     transition: color 120ms linear;
   }
@@ -918,7 +918,7 @@
     padding: 0 16px;
     border: none;
     border-radius: 18px;
-    background: rgba(242, 242, 238, 0.1);
+    background: var(--chrome-fill-strong, rgba(242, 242, 238, 0.1));
     color: var(--text, #f2f2ee);
     font-size: 13px;
     font-weight: 650;
@@ -926,7 +926,7 @@
   }
 
   .gs-retry:hover {
-    background: rgba(242, 242, 238, 0.16);
+    background: var(--chrome-fill-stronger, rgba(242, 242, 238, 0.16));
   }
 
   .gs-skeleton {
@@ -948,12 +948,7 @@
     height: 42px;
     flex-shrink: 0;
     border-radius: 10px;
-    background: linear-gradient(
-      90deg,
-      rgba(255, 255, 255, 0.05) 0%,
-      rgba(255, 255, 255, 0.11) 50%,
-      rgba(255, 255, 255, 0.05) 100%
-    );
+    background: var(--skeleton-gradient, var(--skeleton-gradient));
     background-size: 200% 100%;
     animation: gs-shimmer 1.2s ease-in-out infinite;
   }
@@ -970,12 +965,7 @@
     width: 62%;
     height: 10px;
     border-radius: 5px;
-    background: linear-gradient(
-      90deg,
-      rgba(255, 255, 255, 0.05) 0%,
-      rgba(255, 255, 255, 0.11) 50%,
-      rgba(255, 255, 255, 0.05) 100%
-    );
+    background: var(--skeleton-gradient, var(--skeleton-gradient));
     background-size: 200% 100%;
     animation: gs-shimmer 1.2s ease-in-out infinite;
   }
@@ -1101,5 +1091,4 @@
     .gs-icon-btn {
       transition: none !important;
     }
-  }
-</style>
+  }</style>

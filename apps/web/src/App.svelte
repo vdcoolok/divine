@@ -407,6 +407,15 @@
     --accent: #f2f2ee;
     --accent-red: #ff453a;
     --on-accent: #0a0a0a;
+    --on-red: #ffffff;
+    --on-media: #f2f2ee;
+    --on-accent-fill: rgba(10, 10, 10, 0.1);
+    --on-accent-soft: rgba(10, 10, 10, 0.68);
+    --danger-text: #ff9d96;
+    --warn-text: #fcd68a;
+    --info-text: #9bdcff;
+    --ok-text: #86efac;
+    --frost-tint: rgba(8, 8, 14, 0.32);
     --border: #262626;
     --recessed: #030303;
     --float: #1c1c1c;
@@ -419,6 +428,47 @@
       0px 12px 26px rgba(0, 0, 0, 0.8);
     --shadow-knob: inset 0px 1px 0px rgba(255, 255, 255, 0.12), 0px 3px 8px rgba(0, 0, 0, 0.7);
     --shadow-well: inset 0px 2px 6px #000000, inset 0px -1px 0px rgba(255, 255, 255, 0.07);
+    --skeleton: rgba(242, 242, 238, 0.08);
+    --glass-chrome: rgba(28, 28, 28, 0.82);
+    --glass-idle: rgba(32, 32, 32, 0.56);
+    --glass-panel: rgba(22, 22, 22, 0.9);
+    --glass-menu: rgba(28, 28, 28, 0.95);
+    --glass-hover: rgba(40, 40, 40, 0.86);
+    --chrome-border: rgba(255, 255, 255, 0.1);
+    --chrome-border-soft: rgba(255, 255, 255, 0.07);
+    --chrome-border-strong: rgba(255, 255, 255, 0.18);
+    --chrome-fill: rgba(255, 255, 255, 0.055);
+    --chrome-fill-soft: rgba(255, 255, 255, 0.04);
+    --chrome-fill-strong: rgba(255, 255, 255, 0.08);
+    --chrome-fill-stronger: rgba(255, 255, 255, 0.13);
+    --chrome-fill-active: rgba(255, 255, 255, 0.085);
+    --ink-bright: rgba(242, 242, 238, 0.82);
+    --ink-soft: rgba(242, 242, 238, 0.56);
+    --ink-muted: rgba(242, 242, 238, 0.42);
+    --ink-faint: rgba(242, 242, 238, 0.38);
+    --scroll-thumb: rgba(255, 255, 255, 0.16);
+    --chrome-hover: #262626;
+    --accent-hover: #ffffff;
+    --vinyl-1: #1b1b1b;
+    --vinyl-2: #0c0c0c;
+    --vinyl-3: #050505;
+    --vinyl-bg: #101010;
+    --vinyl-ring: rgba(0, 0, 0, 0.9);
+    --glass-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+    --menu-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
+    --toast-bg: rgba(28, 28, 28, 0.94);
+    --toast-border: rgba(255, 255, 255, 0.09);
+    --card-gradient: linear-gradient(160deg, #1d1d1d 0%, #141414 58%, #101010 100%);
+    --tile-gradient: linear-gradient(160deg, #1b1b1b 0%, #151515 100%);
+    --popover-gradient: linear-gradient(165deg, rgba(34, 34, 34, 0.96), rgba(20, 20, 20, 0.96));
+    --skeleton-gradient: linear-gradient(100deg, #171717 30%, #212121 50%, #171717 70%);
+    --art-bg: #151515;
+    --header-fade: linear-gradient(180deg, rgba(10, 10, 10, 0.94) 0%, rgba(10, 10, 10, 0.78) 70%, rgba(10, 10, 10, 0) 100%);
+    --scrolled-header: rgba(10, 10, 10, 0.74);
+    --landscape-bg: linear-gradient(180deg, #0b0b0b 0%, #0a0a0a 100%);
+    --chip-bg: rgba(34, 34, 34, 0.72);
+    --placeholder-gradient: radial-gradient(circle at 38% 30%, #2c2c2c, #111111);
+    --scrim: rgba(10, 10, 10, 0.58);
     --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
     --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
   }
@@ -462,8 +512,8 @@
   :global(body) {
     margin: 0;
     padding: 0;
-    background: #0a0a0a;
-    color: #f2f2ee;
+    background: var(--bg, #0a0a0a);
+    color: var(--text, #f2f2ee);
     height: 100vh;
     width: 100vw;
     overflow: hidden;
@@ -547,7 +597,7 @@
     overflow: hidden;
     transform-origin: left top;
     will-change: transform, border-radius, width, height;
-    background: #0a0a0a;
+    background: var(--bg, #0a0a0a);
   }
 
   .player-inner {
@@ -571,7 +621,7 @@
   .player-veil {
     position: absolute;
     inset: 0;
-    background: #0b0b0b;
+    background: var(--bg, #0b0b0b);
     opacity: 0;
     pointer-events: none;
     will-change: opacity;
@@ -595,7 +645,7 @@
     position: absolute;
     inset: 0;
     overflow: hidden;
-    background: #161616;
+    background: var(--panel-dark, #161616);
     will-change: border-radius;
   }
 

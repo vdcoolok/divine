@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick } from "svelte";
   import { appState, onStateChange, setRoute, goBack as historyGoBack, toggleLikedTrackId, openArtist } from "../state.ts";
-  import { getPlaylistTracksPage, getPlaylists, setLiked } from "../api.ts";
+  import { getPlaylistTracksPage, getPlaylists, setLiked, addTracksToPlaylist, searchTracks } from "../api.ts";
   import { trackMenuAction } from "../trackMenu.svelte.ts";
   import type { DivineTrack, DivinePlaylist } from "../api.ts";
   import { playNow } from "../player.ts";
@@ -40,6 +40,19 @@
   let likedIds = $state<string[]>(appState.likedTrackIds.slice());
   let toast = $state("");
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
+  let addOpen = $state(false);
+  let addText = $state("");
+  let addRows = $state<ImportRow[]>([]);
+  let addError = $state("");
+  let importBusy = $state(false);
+  let importToken = 0;
+  let importRowSeq = 0;
+  let manualRowId = $state<number | null>(null);
+  let manualQuery = $state("");
+  let manualResults = $state<DivineTrack[]>([]);
+  let manualBusy = $state(false);
+  let manualError = $state("");
+  let manualToken = 0;
   let loadToken = 0;
   let sentinelEl: HTMLElement | undefined = $state();
   const downloadsById = $derived(new Map(downloadState.entries.map((entry) => [entry.track_id, entry])));
@@ -155,6 +168,306 @@
       toast = "";
     }, 3200);
   }
+
+  type ImportRowStatus = "searching" | "matched" | "added" | "duplicate" | "unmatched" | "error";
+
+  interface ImportRow {
+    id: number;
+    line: string;
+    status: ImportRowStatus;
+    track: DivineTrack | null;
+    message: string;
+  }
+
+  const IMPORT_NOISE = new Set([
+    "the", "a", "an", "and", "of", "in", "on", "to", "by", "from", "with",
+    "feat", "ft", "featuring", "official", "video", "audio", "lyrics", "lyric",
+    "remaster", "remastered", "version", "edit", "mix",
+  ]);
+
+  function normalizeImportText(value: string): string {
+    return value
+      .normalize("NFKD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .replace(/&/g, " and ")
+      .replace(/[^\p{L}\p{N}]+/gu, " ")
+      .trim();
+  }
+
+  function importTokens(value: string): string[] {
+    return normalizeImportText(value)
+      .split(/\s+/)
+      .filter((token) => token.length > 0 && !IMPORT_NOISE.has(token));
+  }
+
+  function looksLikeImportMatch(line: string, track: DivineTrack): boolean {
+    const tokens = importTokens(line);
+    if (tokens.length === 0) return false;
+    const titleTokens = importTokens(track.title);
+    const candidate = new Set([...titleTokens, ...importTokens(track.artist), ...importTokens(track.album)]);
+    const matched = tokens.filter((token) => candidate.has(token)).length;
+    if (matched === 0) return false;
+    const titleHit = tokens.some((token) => titleTokens.includes(token));
+    if (!titleHit) return false;
+    return matched >= Math.ceil(tokens.length * 0.5);
+  }
+
+  function parseImportLines(raw: string): string[] {
+    const seen = new Set<string>();
+    const lines: string[] = [];
+    for (const part of raw.split(/\r?\n/)) {
+      const line = part.replace(/^\s*(?:\d+[.)]\s*|[-*•]\s*)/, "").trim();
+      if (!line) continue;
+      const key = line.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      lines.push(line);
+    }
+    return lines;
+  }
+
+  function updateImportRow(id: number, patch: Partial<ImportRow>) {
+    addRows = addRows.map((row) => (row.id === id ? { ...row, ...patch } : row));
+  }
+
+  function applyAddedTracks(added: DivineTrack[], updated: DivinePlaylist | null) {
+    if (!updated || updated.id !== playlistId) return;
+    meta = updated;
+    writePlaylistMeta(updated);
+    if (loadingMore || hasMore) return;
+    const seen = new Set(tracks.map((track) => track.id));
+    const additions: DivineTrack[] = [];
+    for (const track of added) {
+      if (seen.has(track.id)) continue;
+      seen.add(track.id);
+      additions.push(track);
+    }
+    if (additions.length > 0) {
+      tracks = [...tracks, ...additions];
+      cacheTracks(playlistId, tracks);
+    }
+  }
+
+  function openAddSheet() {
+    addOpen = true;
+    addError = "";
+    manualError = "";
+    manualRowId = null;
+    manualResults = [];
+  }
+
+  function resetImportForm() {
+    importToken += 1;
+    importBusy = false;
+    manualToken += 1;
+    manualBusy = false;
+    manualRowId = null;
+    manualResults = [];
+    manualError = "";
+    addError = "";
+    if (addRows.length > 0) addText = addRows.map((row) => row.line).join("\n");
+    addRows = [];
+  }
+
+  function closeAddSheet() {
+    addOpen = false;
+    addText = "";
+    addError = "";
+    addRows = [];
+    manualRowId = null;
+    manualQuery = "";
+    manualResults = [];
+    manualError = "";
+    importBusy = false;
+    manualBusy = false;
+    importToken += 1;
+    manualToken += 1;
+  }
+
+  function closeManualSearch() {
+    manualToken += 1;
+    manualRowId = null;
+    manualBusy = false;
+    manualResults = [];
+    manualError = "";
+  }
+
+  async function addResolvedTracks(rowsToAdd: ImportRow[]) {
+    const targets = rowsToAdd.filter((row) => row.track);
+    if (targets.length === 0) return;
+    const token = importToken;
+    const ids = new Set(targets.map((row) => row.id));
+    if (token === importToken) {
+      addRows = addRows.map((row) => (ids.has(row.id) ? { ...row, status: "matched", message: "Adding…" } : row));
+    }
+    const tracksToAdd = targets.map((row) => row.track as DivineTrack);
+    try {
+      const result = await addTracksToPlaylist(playlistId, tracksToAdd);
+      const addedIds = new Set(result.added_track_ids);
+      const newTracks = tracksToAdd.filter((track) => addedIds.has(track.id));
+      applyAddedTracks(newTracks, result.playlist);
+      if (token !== importToken) return;
+      let duplicates = 0;
+      addRows = addRows.map((row) => {
+        if (!ids.has(row.id)) return row;
+        const wasAdded = !!row.track && addedIds.has(row.track.id);
+        if (!wasAdded) duplicates += 1;
+        return wasAdded
+          ? { ...row, status: "added", message: "Added to playlist" }
+          : { ...row, status: "duplicate", message: "Already in this playlist" };
+      });
+      const addedCount = result.added_track_ids.length;
+      if (addedCount === 0) {
+        showToast("Already in this playlist");
+      } else if (duplicates > 0) {
+        showToast(`Added ${addedCount} · ${duplicates} already in playlist`);
+      } else {
+        showToast(addedCount === 1 ? "Added 1 song" : `Added ${addedCount} songs`);
+      }
+    } catch (e) {
+      if (token !== importToken) return;
+      const message = errorMessage(e, "Could not add songs.");
+      addRows = addRows.map((row) =>
+        ids.has(row.id) ? { ...row, status: "error", message } : row,
+      );
+      showToast(message);
+    }
+  }
+
+  async function startImport() {
+    if (importBusy) return;
+    const lines = parseImportLines(addText);
+    if (lines.length === 0) {
+      addError = "Write at least one song on the paper first.";
+      return;
+    }
+    addError = "";
+    importBusy = true;
+    const token = ++importToken;
+    manualRowId = null;
+    manualResults = [];
+    manualError = "";
+    manualBusy = false;
+    manualToken += 1;
+    addRows = lines.map((line) => ({
+      id: ++importRowSeq,
+      line,
+      status: "searching",
+      track: null,
+      message: "Looking for a match…",
+    }));
+    const matched: ImportRow[] = [];
+    let cursor = 0;
+    const workerCount = Math.min(3, addRows.length);
+    const worker = async () => {
+      while (true) {
+        const index = cursor++;
+        if (index >= addRows.length) return;
+        if (token !== importToken) return;
+        const row = addRows[index];
+        if (!row) return;
+        try {
+          const results = (await searchTracks(row.line, 8)) ?? [];
+          if (token !== importToken) return;
+          const best = results.find((candidate) => looksLikeImportMatch(row.line, candidate)) ?? null;
+          if (best) {
+            const resolvedRow: ImportRow = { ...row, track: best, status: "matched", message: `Matched: ${best.title} — ${best.artist}` };
+            updateImportRow(row.id, resolvedRow);
+            matched.push(resolvedRow);
+          } else {
+            updateImportRow(row.id, {
+              status: "unmatched",
+              track: null,
+              message: results.length > 0 ? "No confident match. Search for it yourself." : "No results found. Search for it yourself.",
+            });
+          }
+        } catch (e) {
+          if (token !== importToken) return;
+          updateImportRow(row.id, {
+            status: "unmatched",
+            track: null,
+            message: errorMessage(e, "Search failed. Try searching for it yourself."),
+          });
+        }
+      }
+    };
+    try {
+      await Promise.all(Array.from({ length: workerCount }, () => worker()));
+      if (token !== importToken) return;
+      matched.sort((a, b) => a.id - b.id);
+      if (matched.length > 0) await addResolvedTracks(matched);
+    } finally {
+      if (token === importToken) importBusy = false;
+    }
+  }
+
+  function openManualSearch(row: ImportRow) {
+    manualRowId = row.id;
+    manualQuery = row.line;
+    manualResults = [];
+    manualError = "";
+    void runManualSearch(row.line);
+  }
+
+  async function runManualSearch(rawQuery = manualQuery) {
+    const q = rawQuery.trim();
+    if (q.length < 2) {
+      manualError = "Type at least 2 characters to search.";
+      manualResults = [];
+      return;
+    }
+    const token = ++manualToken;
+    manualBusy = true;
+    manualError = "";
+    try {
+      const results = (await searchTracks(q, 12)) ?? [];
+      if (token !== manualToken) return;
+      manualResults = results;
+      if (results.length === 0) manualError = "No songs found. Try a shorter query.";
+    } catch (e) {
+      if (token !== manualToken) return;
+      manualResults = [];
+      manualError = errorMessage(e, "Search failed. Try again.");
+    } finally {
+      if (token === manualToken) manualBusy = false;
+    }
+  }
+
+  async function addManualMatch(row: ImportRow, track: DivineTrack) {
+    const token = importToken;
+    updateImportRow(row.id, { status: "matched", track, message: "Adding…" });
+    try {
+      const result = await addTracksToPlaylist(playlistId, [track]);
+      const wasAdded = result.added_track_ids.includes(track.id);
+      applyAddedTracks(wasAdded ? [track] : [], result.playlist);
+      if (token !== importToken) return;
+      if (wasAdded) {
+        updateImportRow(row.id, { status: "added", track, message: "Added to playlist" });
+        showToast(`Added ${track.title}`);
+      } else {
+        updateImportRow(row.id, { status: "duplicate", track, message: "Already in this playlist" });
+        showToast("Already in this playlist");
+      }
+      if (manualRowId === row.id) closeManualSearch();
+    } catch (e) {
+      if (token !== importToken) return;
+      updateImportRow(row.id, { status: "error", track: null, message: errorMessage(e, "Could not add this song.") });
+      showToast(errorMessage(e, "Could not add this song."));
+    }
+  }
+
+  function onImportKeydown(e: KeyboardEvent) {
+    if (!addOpen || e.key !== "Escape") return;
+    if (manualRowId !== null) closeManualSearch();
+    else closeAddSheet();
+  }
+
+  const importAddedCount = $derived(addRows.filter((row) => row.status === "added").length);
+  const importDuplicateCount = $derived(addRows.filter((row) => row.status === "duplicate").length);
+  const importPendingCount = $derived(
+    addRows.filter((row) => row.status !== "added" && row.status !== "duplicate").length,
+  );
 
   async function load(id: string, token: number, forceRefresh = false) {
     const cachedMeta = readPlaylistMeta(id);
@@ -721,6 +1034,8 @@
   {/if}
 {/snippet}
 
+<svelte:window onkeydown={onImportKeydown} />
+
 <div class="playlist-view" class:landscape={isLandscape} class:pl-intro={introMode}>
   <div class="pl-bg" aria-hidden="true">
     <div class="pl-ambient" class:ambient-ready={coverReady} style={ambientStyle}></div>
@@ -732,6 +1047,14 @@
         <header class="pl-left-top">
           <button class="icon-round" aria-label="Back" onclick={goBack}>
             <Icon name="chevron-left" size={22} />
+          </button>
+          <button
+            class="icon-round"
+            aria-label="Add songs to playlist"
+            title="Add songs from a list"
+            onclick={openAddSheet}
+          >
+            <Icon name="plus" size={20} />
           </button>
           <button
             class="icon-round"
@@ -763,6 +1086,14 @@
         </div>
         <button
           class="icon-round"
+          aria-label="Add songs to playlist"
+          title="Add songs from a list"
+          onclick={openAddSheet}
+        >
+          <Icon name="plus" size={20} />
+        </button>
+        <button
+          class="icon-round"
           class:spinning={refreshing}
           aria-label="Refresh playlist"
           onclick={refresh}
@@ -780,6 +1111,154 @@
 
   {#if toast}
     <div class="pl-toast" role="status">{toast}</div>
+  {/if}
+
+  {#if addOpen}
+    <div
+      class="import-overlay"
+      role="presentation"
+      onclick={(e) => { if (e.target === e.currentTarget) closeAddSheet(); }}
+    >
+      <div class="import-paper" role="dialog" aria-modal="true" aria-labelledby="playlist-import-title">
+        <header class="import-head">
+          <div class="import-head-copy">
+            <span class="import-kicker">Playlist paper</span>
+            <h2 id="playlist-import-title">Add songs</h2>
+          </div>
+          <button class="import-close" aria-label="Close add songs" onclick={closeAddSheet}>
+            <Icon name="close" size={18} />
+          </button>
+        </header>
+
+        {#if addRows.length === 0}
+          <p class="import-hint">
+            Write one song on every line. Artist and title both help the match. Press import and each line is looked up and added; anything it cannot match stays here for you to search yourself.
+          </p>
+          <textarea
+            class="import-textarea"
+            bind:value={addText}
+            rows="9"
+            spellcheck="false"
+            placeholder={"Blinding Lights — The Weeknd\nDreams — Fleetwood Mac\n\nOne song per line"}
+            aria-label="Songs, one per line"
+          ></textarea>
+          {#if addError}
+            <p class="import-error" role="alert">{addError}</p>
+          {/if}
+          <div class="import-form-foot">
+            <button class="import-btn ghost" onclick={closeAddSheet}>Cancel</button>
+            <button class="import-btn primary" onclick={() => void startImport()} disabled={importBusy}>
+              {importBusy ? "Looking up…" : "Import"}
+            </button>
+          </div>
+        {:else}
+          <div class="import-lines" aria-live="polite">
+            {#each addRows as row, index (row.id)}
+              <div class="import-line" class:added={row.status === "added" || row.status === "duplicate"} class:missing={row.status === "unmatched" || row.status === "error"}>
+                <span class="import-line-no">{String(index + 1).padStart(2, "0")}</span>
+                <div class="import-line-body">
+                  <div class="import-original">{row.line}</div>
+                  {#if row.track}
+                    <div class="import-match">
+                      <span class="import-match-art">
+                        {#if row.track.thumbnail}
+                          <img src={row.track.thumbnail} alt="" draggable="false" />
+                        {:else}
+                          <Icon name="music" size={14} />
+                        {/if}
+                      </span>
+                      <span class="import-match-copy">
+                        <strong>{row.track.title}</strong>
+                        <small>{row.track.artist}</small>
+                      </span>
+                      {#if row.status === "added"}
+                        <span class="import-badge ok">Added</span>
+                      {:else if row.status === "duplicate"}
+                        <span class="import-badge dup">Already in playlist</span>
+                      {:else if row.status === "matched"}
+                        <span class="import-badge pending">Adding…</span>
+                      {/if}
+                    </div>
+                  {:else if row.status === "searching"}
+                    <div class="import-row-status">Looking for a match…</div>
+                  {:else if row.status === "unmatched"}
+                    <div class="import-row-status">No confident match — search for it below.</div>
+                  {/if}
+                  {#if row.message && row.track && row.status !== "added" && row.status !== "duplicate" && row.status !== "matched"}
+                    <div class="import-row-msg">{row.message}</div>
+                  {/if}
+                  {#if manualRowId === row.id}
+                    <div class="import-manual">
+                      <form
+                        class="import-search-form"
+                        onsubmit={(e) => { e.preventDefault(); void runManualSearch(); }}
+                      >
+                        <input
+                          class="import-search-input"
+                          bind:value={manualQuery}
+                          type="search"
+                          placeholder="Search title or artist"
+                          aria-label={`Search for ${row.line}`}
+                          enterkeyhint="search"
+                        />
+                        <button class="import-btn small" type="submit" disabled={manualBusy}>
+                          {manualBusy ? "…" : "Search"}
+                        </button>
+                      </form>
+                      {#if manualError}
+                        <p class="import-error" role="alert">{manualError}</p>
+                      {/if}
+                      {#if manualBusy && manualResults.length === 0}
+                        <div class="import-row-status">Searching…</div>
+                      {:else if manualResults.length > 0}
+                        <div class="import-results">
+                          {#each manualResults as result (result.id)}
+                            <button
+                              type="button"
+                              class="import-result"
+                              disabled={importBusy}
+                              onclick={() => void addManualMatch(row, result)}
+                            >
+                              <span class="import-result-art">
+                                {#if result.thumbnail}
+                                  <img src={result.thumbnail} alt="" draggable="false" />
+                                {:else}
+                                  <Icon name="music" size={14} />
+                                {/if}
+                              </span>
+                              <span class="import-result-copy">
+                                <strong>{result.title}</strong>
+                                <small>{result.artist}</small>
+                              </span>
+                              <span class="import-result-pick">Add</span>
+                            </button>
+                          {/each}
+                        </div>
+                      {/if}
+                      <button type="button" class="import-link" onclick={closeManualSearch}>Close search</button>
+                    </div>
+                  {:else if row.status !== "added" && row.status !== "duplicate" && row.status !== "searching" && row.status !== "matched"}
+                    <button type="button" class="import-search-btn" onclick={() => openManualSearch(row)}>
+                      <Icon name="search" size={14} />
+                      <span>Search song</span>
+                    </button>
+                  {/if}
+                </div>
+              </div>
+            {/each}
+          </div>
+          <footer class="import-form-foot import-foot-summary">
+            <span class="import-count">
+              {importAddedCount} added{#if importDuplicateCount > 0} · {importDuplicateCount} already in playlist{/if} · {importPendingCount} still open
+            </span>
+            <div class="import-foot-actions">
+              <button class="import-btn ghost" onclick={resetImportForm} disabled={importBusy}>Edit list</button>
+              <button class="import-btn primary" onclick={closeAddSheet}>Done</button>
+            </div>
+          </footer>
+        {/if}
+      </div>
+    </div>
   {/if}
 
   {#if introFlight}
@@ -915,7 +1394,7 @@
   }
 
   .playlist-view.landscape .pl-desc {
-    color: rgba(242, 242, 238, 0.56);
+    color: var(--ink-soft, rgba(242, 242, 238, 0.56));
     font-size: 14px;
     line-height: 20px;
     text-align: center;
@@ -958,7 +1437,7 @@
     align-items: center;
     gap: 12px;
     padding: 8px 0;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    border-bottom: 1px solid var(--chrome-border-soft, rgba(255, 255, 255, 0.07));
   }
 
   .land-row-main {
@@ -997,7 +1476,7 @@
   .land-row .pl-track-artist {
     margin-top: 3px;
     font-size: 14px;
-    color: rgba(242, 242, 238, 0.56);
+    color: var(--ink-soft, rgba(242, 242, 238, 0.56));
   }
 
   .land-like {
@@ -1009,7 +1488,7 @@
     justify-content: center;
     border: none;
     background: transparent;
-    color: rgba(242, 242, 238, 0.56);
+    color: var(--ink-soft, rgba(242, 242, 238, 0.56));
     cursor: pointer;
     -webkit-tap-highlight-color: transparent;
   }
@@ -1041,12 +1520,12 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    border: 1px solid rgba(255, 255, 255, 0.07);
+    border: 1px solid var(--chrome-border-soft, rgba(255, 255, 255, 0.07));
     border-radius: 50%;
-    background: rgba(24, 24, 24, 0.82);
+    background: var(--glass-chrome, rgba(24, 24, 24, 0.82));
     backdrop-filter: blur(calc(18px * var(--bg-blur-scale, 1)));
     -webkit-backdrop-filter: blur(calc(18px * var(--bg-blur-scale, 1)));
-    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+    box-shadow: var(--shadow-up, 0 6px 16px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.07));
     color: var(--text, #f2f2ee);
     cursor: pointer;
     transition: transform 120ms cubic-bezier(0.2, 0, 0, 1), background-color 160ms ease;
@@ -1054,7 +1533,7 @@
 
   .icon-round:active {
     transform: scale(0.92);
-    background: rgba(40, 40, 40, 0.9);
+    background: var(--chrome-hover, #262626);
   }
 
   .icon-round.spinning :global(svg) {
@@ -1063,7 +1542,7 @@
 
   @media (hover: hover) and (pointer: fine) {
     .icon-round:hover {
-      background: rgba(40, 40, 40, 0.9);
+      background: var(--chrome-hover, #262626);
     }
   }
 
@@ -1083,14 +1562,14 @@
     font-weight: 700;
     letter-spacing: 1.8px;
     text-transform: uppercase;
-    color: rgba(255, 255, 255, 0.5);
+    color: var(--ink-muted, rgba(242, 242, 238, 0.42));
   }
 
   .pl-top-title {
     max-width: 100%;
     font-size: 14px;
     font-weight: 600;
-    color: rgba(242, 242, 238, 0.72);
+    color: var(--ink-bright, rgba(242, 242, 238, 0.82));
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1116,7 +1595,7 @@
     height: min(74vw, 360px);
     transform: translateX(-50%);
     border-radius: 50%;
-    background: radial-gradient(circle, rgba(255, 255, 255, 0.09) 0%, rgba(255, 69, 58, 0.06) 45%, transparent 70%);
+    background: radial-gradient(circle, var(--chrome-fill-strong, rgba(255, 255, 255, 0.09)) 0%, rgba(255, 69, 58, 0.06) 45%, transparent 70%);
     filter: blur(28px);
     pointer-events: none;
     z-index: -1;
@@ -1128,8 +1607,8 @@
     flex-shrink: 0;
     border-radius: 24px;
     overflow: hidden;
-    background: #151515;
-    box-shadow: 0 26px 54px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(255, 255, 255, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    background: var(--art-bg, #151515);
+    box-shadow: var(--glass-shadow, 0 26px 54px rgba(0, 0, 0, 0.68)), 0 0 0 1px var(--chrome-border-soft, rgba(255, 255, 255, 0.06)), inset 0 1px 0 var(--chrome-border, rgba(255, 255, 255, 0.1));
   }
 
   .pl-cover.cover-pending {
@@ -1140,9 +1619,9 @@
     position: fixed;
     z-index: 400;
     overflow: hidden;
-    background: #151515;
+    background: var(--art-bg, #151515);
     pointer-events: none;
-    box-shadow: 0 26px 54px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(255, 255, 255, 0.06);
+    box-shadow: var(--glass-shadow, 0 26px 54px rgba(0, 0, 0, 0.68)), 0 0 0 1px var(--chrome-border-soft, rgba(255, 255, 255, 0.06));
     will-change: transform, filter;
   }
 
@@ -1230,7 +1709,7 @@
     align-items: center;
     justify-content: center;
     color: var(--text-2, #8c8c87);
-    background: radial-gradient(circle at 38% 30%, #2c2c2c, #111111);
+    background: var(--placeholder-gradient, var(--placeholder-gradient));
   }
 
   .pl-info {
@@ -1272,11 +1751,11 @@
     align-items: center;
     padding: 4px 10px;
     border-radius: 12px;
-    background: rgba(255, 255, 255, 0.08);
-    border: 1px solid rgba(255, 255, 255, 0.05);
+    background: var(--chrome-fill-strong, rgba(255, 255, 255, 0.08));
+    border: 1px solid var(--chrome-border-soft, rgba(255, 255, 255, 0.05));
     font-size: 12px;
     font-weight: 600;
-    color: rgba(242, 242, 238, 0.82);
+    color: var(--ink-bright, rgba(242, 242, 238, 0.82));
     line-height: 1.25;
   }
 
@@ -1286,7 +1765,7 @@
     font-size: 13px;
     line-height: 1.4;
     text-align: center;
-    color: rgba(242, 242, 238, 0.56);
+    color: var(--ink-soft, rgba(242, 242, 238, 0.56));
     display: -webkit-box;
     -webkit-line-clamp: 3;
     -webkit-box-orient: vertical;
@@ -1308,9 +1787,9 @@
     gap: 7px;
     min-height: 44px;
     padding: 0 22px;
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    border: 1px solid var(--chrome-border-soft, rgba(255, 255, 255, 0.08));
     border-radius: 22px;
-    background: rgba(255, 255, 255, 0.08);
+    background: var(--chrome-fill-strong, rgba(255, 255, 255, 0.08));
     color: var(--text, #f2f2ee);
     font-size: 15px;
     font-weight: 700;
@@ -1324,7 +1803,7 @@
     border-color: transparent;
     background: var(--accent, #f2f2ee);
     color: var(--on-accent, #0a0a0a);
-    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.5);
+    box-shadow: var(--shadow-up, 0 10px 24px rgba(0, 0, 0, 0.45));
   }
 
   .action-btn:active {
@@ -1338,13 +1817,13 @@
 
   @media (hover: hover) and (pointer: fine) {
     .action-btn:not(.primary):hover {
-      background: rgba(255, 255, 255, 0.13);
+      background: var(--chrome-fill-stronger, rgba(255, 255, 255, 0.13));
     }
   }
 
   .refresh-note {
     font-size: 12px;
-    color: rgba(242, 242, 238, 0.5);
+    color: var(--ink-muted, rgba(242, 242, 238, 0.42));
   }
 
   .pl-tracks {
@@ -1354,7 +1833,7 @@
     gap: 2px;
     margin-top: 2px;
     padding-top: 8px;
-    border-top: 1px solid rgba(255, 255, 255, 0.06);
+    border-top: 1px solid var(--chrome-border-soft, rgba(255, 255, 255, 0.06));
   }
 
   .pl-row {
@@ -1377,17 +1856,17 @@
 
   .pl-row:active {
     transform: scale(0.993);
-    background: rgba(255, 255, 255, 0.07);
+    background: var(--chrome-fill, rgba(255, 255, 255, 0.07));
   }
 
   .pl-row.active-track {
-    background: rgba(255, 255, 255, 0.07);
-    border-color: rgba(255, 255, 255, 0.09);
+    background: var(--chrome-fill, rgba(255, 255, 255, 0.07));
+    border-color: var(--chrome-border-soft, rgba(255, 255, 255, 0.09));
   }
 
   @media (hover: hover) and (pointer: fine) {
     .pl-row:hover {
-      background: rgba(255, 255, 255, 0.055);
+      background: var(--chrome-fill-soft, rgba(255, 255, 255, 0.055));
     }
   }
 
@@ -1397,7 +1876,7 @@
     text-align: center;
     font-size: 14px;
     font-weight: 700;
-    color: rgba(242, 242, 238, 0.42);
+    color: var(--ink-muted, rgba(242, 242, 238, 0.42));
     font-variant-numeric: tabular-nums;
   }
 
@@ -1414,8 +1893,8 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background: #151515;
-    box-shadow: 0 4px 10px rgba(0, 0, 0, 0.4);
+    background: var(--art-bg, #151515);
+    box-shadow: var(--shadow-up, 0 4px 10px rgba(0, 0, 0, 0.4));
     color: var(--text-2, #8c8c87);
   }
 
@@ -1454,21 +1933,21 @@
     height: 19px;
     padding: 0 6px;
     border-radius: 999px;
-    border: 1px solid rgba(255, 255, 255, 0.085);
-    background: rgba(255, 255, 255, 0.08);
-    color: rgba(242, 242, 238, 0.82);
+    border: 1px solid var(--chrome-border, rgba(255, 255, 255, 0.085));
+    background: var(--chrome-fill-strong, rgba(255, 255, 255, 0.08));
+    color: var(--ink-bright, rgba(242, 242, 238, 0.82));
     font-size: 9.5px;
     font-weight: 800;
     letter-spacing: 0.02em;
     line-height: 1;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+    box-shadow: inset 0 1px 0 var(--chrome-border-soft, rgba(255, 255, 255, 0.07));
   }
 
   .offline-ind.subtle {
     padding: 0;
     border: none;
     background: transparent;
-    color: rgba(242, 242, 238, 0.55);
+    color: var(--ink-soft, rgba(242, 242, 238, 0.55));
     box-shadow: none;
   }
 
@@ -1477,39 +1956,39 @@
   }
 
   .offline-ind.offline {
-    background: rgba(242, 242, 238, 0.14);
-    border-color: rgba(242, 242, 238, 0.16);
-    color: #f2f2ee;
+    background: var(--chrome-fill-stronger, rgba(242, 242, 238, 0.14));
+    border-color: var(--chrome-border-strong, rgba(242, 242, 238, 0.16));
+    color: var(--text, #f2f2ee);
   }
 
   .offline-ind.subtle.offline {
     background: transparent;
     border-color: transparent;
-    color: rgba(242, 242, 238, 0.62);
+    color: var(--ink-soft, rgba(242, 242, 238, 0.62));
   }
 
   .offline-ind.active {
-    background: rgba(255, 255, 255, 0.07);
-    color: rgba(242, 242, 238, 0.86);
+    background: var(--chrome-fill, rgba(255, 255, 255, 0.07));
+    color: var(--ink-bright, rgba(242, 242, 238, 0.86));
   }
 
   .offline-ind.failed {
-    background: rgba(255, 69, 58, 0.13);
-    border-color: rgba(255, 69, 58, 0.24);
-    color: #ffb4ae;
+    background: transparent;
+    border-color: var(--accent-red, #ff453a);
+    color: var(--accent-red, #ff453a);
   }
 
   .offline-ind.subtle.failed {
     background: transparent;
     border-color: transparent;
-    color: #ff6b61;
+    color: var(--accent-red, #ff453a);
   }
 
   .offline-spin {
     width: 10px;
     height: 10px;
     border-radius: 50%;
-    border: 1.5px solid rgba(242, 242, 238, 0.22);
+    border: 1.5px solid var(--chrome-border-strong, rgba(242, 242, 238, 0.22));
     border-top-color: currentColor;
     animation: offlineSpin 0.75s linear infinite;
   }
@@ -1521,7 +2000,7 @@
     height: 20px;
     padding: 0 6px;
     border-radius: 999px;
-    background: rgba(242, 242, 238, 0.16);
+    background: var(--chrome-fill-stronger, rgba(242, 242, 238, 0.16));
     color: inherit;
     font-size: 10.5px;
     font-weight: 800;
@@ -1530,8 +2009,8 @@
   }
 
   .action-count.active {
-    background: rgba(242, 242, 238, 0.24);
-    box-shadow: 0 0 0 3px rgba(242, 242, 238, 0.09);
+    background: var(--chrome-fill-stronger, rgba(242, 242, 238, 0.24));
+    box-shadow: 0 0 0 3px var(--chrome-border-soft, rgba(242, 242, 238, 0.09));
   }
 
   .download-manager-btn {
@@ -1560,19 +2039,19 @@
   }
 
   .active-track .pl-track-title {
-    color: #ffffff;
+    color: var(--accent, #ffffff);
   }
 
   .artist-link {
     cursor: pointer;
     text-decoration: underline;
-    text-decoration-color: rgba(255, 255, 255, 0.22);
+    text-decoration-color: var(--chrome-border-strong, rgba(255, 255, 255, 0.22));
     text-underline-offset: 2px;
   }
 
   .artist-link:hover {
-    color: #f2f2ee;
-    text-decoration-color: rgba(255, 255, 255, 0.65);
+    color: var(--text, #f2f2ee);
+    text-decoration-color: var(--text-2, rgba(255, 255, 255, 0.65));
   }
 
   .pl-track-artist {
@@ -1586,7 +2065,7 @@
 
   .pl-dur {
     font-size: 13px;
-    color: rgba(242, 242, 238, 0.46);
+    color: var(--ink-muted, rgba(242, 242, 238, 0.46));
     font-variant-numeric: tabular-nums;
     flex-shrink: 0;
   }
@@ -1599,8 +2078,8 @@
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
-    background: rgba(255, 255, 255, 0.06);
-    color: rgba(242, 242, 238, 0.7);
+    background: var(--chrome-fill, rgba(255, 255, 255, 0.06));
+    color: var(--ink-bright, rgba(242, 242, 238, 0.82));
     opacity: 0;
     transition: opacity 140ms ease, background-color 160ms ease, transform 120ms cubic-bezier(0.2, 0, 0, 1);
   }
@@ -1634,7 +2113,7 @@
     display: block;
     width: 3px;
     border-radius: 2px;
-    background: #ffffff;
+    background: var(--accent, #ffffff);
     animation: eqBounce 900ms ease-in-out infinite;
   }
 
@@ -1668,7 +2147,7 @@
     flex-direction: column;
     gap: 6px;
     padding-top: 10px;
-    border-top: 1px solid rgba(255, 255, 255, 0.06);
+    border-top: 1px solid var(--chrome-border-soft, rgba(255, 255, 255, 0.06));
   }
 
   .sk-row {
@@ -1696,7 +2175,7 @@
   .sk-lines b,
   .sk-dur,
   .sk-art {
-    background: linear-gradient(100deg, #171717 30%, #212121 50%, #171717 70%);
+    background: var(--skeleton-gradient, var(--skeleton-gradient));
     background-size: 220% 100%;
     animation: shimmer 1.25s linear infinite;
   }
@@ -1736,9 +2215,9 @@
   .retry-btn {
     min-height: 40px;
     padding: 0 16px;
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    border: 1px solid var(--chrome-border-soft, rgba(255, 255, 255, 0.08));
     border-radius: 20px;
-    background: rgba(255, 255, 255, 0.08);
+    background: var(--chrome-fill-strong, rgba(255, 255, 255, 0.08));
     color: var(--text, #f2f2ee);
     font-weight: 700;
     cursor: pointer;
@@ -1752,8 +2231,8 @@
 
   .pl-more-btn {
     border: 1px solid var(--border, #262626);
-    background: rgba(255, 255, 255, 0.04);
-    color: rgba(242, 242, 238, 0.78);
+    background: var(--chrome-fill-soft, rgba(255, 255, 255, 0.04));
+    color: var(--ink-bright, rgba(242, 242, 238, 0.82));
     font-family: inherit;
     font-size: 13px;
     font-weight: 600;
@@ -1765,7 +2244,7 @@
 
   .pl-more-btn:active:not(:disabled) {
     transform: scale(0.97);
-    background: rgba(255, 255, 255, 0.08);
+    background: var(--chrome-fill-strong, rgba(255, 255, 255, 0.08));
   }
 
   .pl-more-btn:disabled {
@@ -1782,13 +2261,490 @@
     max-width: calc(100vw - 40px);
     padding: 10px 16px;
     border-radius: 16px;
-    background: rgba(28, 28, 28, 0.95);
-    border: 1px solid rgba(255, 255, 255, 0.09);
-    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
+    background: var(--toast-bg, rgba(28, 28, 28, 0.95));
+    border: 1px solid var(--toast-border, rgba(255, 255, 255, 0.09));
+    box-shadow: var(--menu-shadow, 0 12px 28px rgba(0, 0, 0, 0.55));
     color: var(--text, #f2f2ee);
     font-size: 14px;
     font-weight: 600;
     text-align: center;
+  }
+
+  .import-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 650;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: max(14px, env(safe-area-inset-top, 0px)) 14px max(14px, env(safe-area-inset-bottom, 0px));
+    background: var(--scrim, rgba(10, 10, 10, 0.58));
+    backdrop-filter: blur(9px);
+    -webkit-backdrop-filter: blur(9px);
+    animation: plIntroFade 160ms ease both;
+  }
+
+  .import-paper {
+    position: relative;
+    width: min(640px, 100%);
+    max-height: calc(100dvh - 28px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    overflow-y: auto;
+    padding: 22px 24px 18px 34px;
+    border: 1px solid rgba(88, 72, 48, 0.28);
+    border-radius: 4px 16px 16px 4px;
+    background-color: #f7f1e1;
+    background-image:
+      linear-gradient(90deg, transparent 0 21px, rgba(188, 76, 64, 0.3) 21px 22px, transparent 22px),
+      repeating-linear-gradient(180deg, transparent 0 31px, rgba(78, 104, 142, 0.11) 31px 32px);
+    box-shadow: 0 30px 80px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.65);
+    color: #262219;
+    font-family: Georgia, "Times New Roman", serif;
+    scrollbar-width: thin;
+    animation: rise 240ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+  }
+
+  .import-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 14px;
+    margin-bottom: 10px;
+  }
+
+  .import-head-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .import-kicker {
+    font-family: "Nunito", system-ui, sans-serif;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+    color: #9a4b3f;
+  }
+
+  .import-head h2 {
+    margin: 0;
+    font-size: 28px;
+    line-height: 1.05;
+    font-weight: 700;
+    letter-spacing: -0.4px;
+    color: #201c14;
+  }
+
+  .import-close {
+    width: 36px;
+    height: 36px;
+    flex-shrink: 0;
+    display: grid;
+    place-items: center;
+    border: 1px solid rgba(70, 58, 38, 0.2);
+    border-radius: 50%;
+    background: var(--chrome-fill-strong);
+    color: #3a3224;
+    cursor: pointer;
+  }
+
+  .import-close:active {
+    transform: scale(0.92);
+  }
+
+  .import-hint {
+    margin: 0 0 12px;
+    font-family: "Nunito", system-ui, sans-serif;
+    font-size: 13px;
+    line-height: 1.48;
+    color: #6d5f49;
+  }
+
+  .import-textarea {
+    display: block;
+    width: 100%;
+    min-height: 212px;
+    resize: vertical;
+    padding: 4px 8px;
+    border: 1px solid rgba(88, 72, 48, 0.22);
+    border-radius: 8px;
+    outline: none;
+    background-color: rgba(255, 253, 246, 0.6);
+    background-image: repeating-linear-gradient(
+      180deg,
+      transparent 0 30px,
+      rgba(78, 104, 142, 0.16) 30px 31px
+    );
+    background-attachment: local;
+    color: #2a241a;
+    font-family: "Nunito", system-ui, sans-serif;
+    font-size: 16px;
+    line-height: 31px;
+    box-sizing: border-box;
+  }
+
+  .import-textarea::placeholder {
+    color: #a19279;
+  }
+
+  .import-textarea:focus {
+    border-color: rgba(154, 75, 63, 0.55);
+    box-shadow: 0 0 0 3px rgba(154, 75, 63, 0.12);
+  }
+
+  .import-error {
+    margin: 8px 0 0;
+    font-family: "Nunito", system-ui, sans-serif;
+    font-size: 12px;
+    font-weight: 700;
+    color: #a42a20;
+  }
+
+  .import-form-foot {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 10px;
+    margin-top: 14px;
+  }
+
+  .import-btn {
+    min-height: 40px;
+    padding: 0 18px;
+    border-radius: 999px;
+    border: 1px solid rgba(70, 58, 38, 0.25);
+    background: rgba(255, 255, 255, 0.5);
+    color: #332b1e;
+    font-family: "Nunito", system-ui, sans-serif;
+    font-size: 13px;
+    font-weight: 800;
+    cursor: pointer;
+  }
+
+  .import-btn.primary {
+    border-color: #2b261c;
+    background: #2b261c;
+    color: #fbf6e8;
+    box-shadow: 0 6px 14px rgba(43, 38, 28, 0.24);
+  }
+
+  .import-btn.small {
+    min-height: 34px;
+    padding: 0 14px;
+    font-size: 12px;
+  }
+
+  .import-btn:disabled {
+    opacity: 0.48;
+    cursor: default;
+  }
+
+  .import-btn:not(:disabled):active {
+    transform: scale(0.96);
+  }
+
+  .import-lines {
+    display: flex;
+    flex-direction: column;
+    max-height: min(58dvh, 520px);
+    overflow-y: auto;
+    margin-top: 4px;
+    padding-right: 4px;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(88, 72, 48, 0.35) transparent;
+  }
+
+  .import-line {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 12px 2px 12px 0;
+    border-bottom: 1px solid rgba(78, 104, 142, 0.24);
+  }
+
+  .import-line:last-child {
+    border-bottom: none;
+  }
+
+  .import-line-no {
+    width: 26px;
+    flex-shrink: 0;
+    padding-top: 2px;
+    font-family: Georgia, "Times New Roman", serif;
+    font-size: 12px;
+    font-style: italic;
+    color: #9a8b73;
+    text-align: right;
+  }
+
+  .import-line-body {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .import-original {
+    font-family: Georgia, "Times New Roman", serif;
+    font-size: 15px;
+    line-height: 1.3;
+    color: #352d20;
+    overflow-wrap: anywhere;
+  }
+
+  .import-line.added .import-original {
+    color: #6f6250;
+  }
+
+  .import-row-status,
+  .import-row-msg {
+    font-family: "Nunito", system-ui, sans-serif;
+    font-size: 12px;
+    line-height: 1.35;
+    color: #7a6b55;
+  }
+
+  .import-row-msg {
+    color: #a42a20;
+  }
+
+  .import-match {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 7px 9px;
+    border: 1px solid rgba(70, 58, 38, 0.16);
+    border-radius: 9px;
+    background: rgba(255, 253, 245, 0.62);
+  }
+
+  .import-match-art,
+  .import-result-art {
+    width: 34px;
+    height: 34px;
+    flex-shrink: 0;
+    border-radius: 7px;
+    overflow: hidden;
+    display: grid;
+    place-items: center;
+    background: #e6dfcd;
+    color: #796a52;
+  }
+
+  .import-match-art img,
+  .import-result-art img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .import-match-copy,
+  .import-result-copy {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    font-family: "Nunito", system-ui, sans-serif;
+  }
+
+  .import-match-copy strong,
+  .import-result-copy strong {
+    font-size: 13px;
+    font-weight: 800;
+    color: #2a241a;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .import-match-copy small,
+  .import-result-copy small {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #75664f;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .import-badge {
+    flex-shrink: 0;
+    padding: 3px 8px;
+    border-radius: 999px;
+    font-family: "Nunito", system-ui, sans-serif;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+  }
+
+  .import-badge.ok {
+    background: #dbe7d2;
+    color: #2d5a28;
+  }
+
+  .import-badge.pending {
+    background: #efe3c2;
+    color: #6e5320;
+  }
+
+  .import-badge.dup {
+    background: #e8e0cf;
+    color: #5e5241;
+  }
+
+  .import-search-btn {
+    align-self: flex-start;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 34px;
+    padding: 0 12px;
+    border: 1px dashed rgba(70, 58, 38, 0.4);
+    border-radius: 999px;
+    background: rgba(255, 253, 245, 0.45);
+    color: #4a3d2b;
+    font-family: "Nunito", system-ui, sans-serif;
+    font-size: 12px;
+    font-weight: 800;
+    cursor: pointer;
+  }
+
+  .import-search-btn:active {
+    transform: scale(0.96);
+    background: var(--chrome-fill-stronger);
+  }
+
+  .import-manual {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px;
+    border: 1px solid rgba(70, 58, 38, 0.18);
+    border-radius: 10px;
+    background: rgba(255, 253, 246, 0.7);
+  }
+
+  .import-search-form {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .import-search-input {
+    flex: 1;
+    min-width: 0;
+    min-height: 36px;
+    padding: 0 10px;
+    border: 1px solid rgba(70, 58, 38, 0.25);
+    border-radius: 8px;
+    outline: none;
+    background: #fffdf7;
+    color: #2a241a;
+    font-family: "Nunito", system-ui, sans-serif;
+    font-size: 16px;
+    box-sizing: border-box;
+  }
+
+  .import-search-input:focus {
+    border-color: rgba(154, 75, 63, 0.6);
+    box-shadow: 0 0 0 2px rgba(154, 75, 63, 0.12);
+  }
+
+  .import-results {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    max-height: 236px;
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+
+  .import-result {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    padding: 6px 8px;
+    border: 1px solid rgba(70, 58, 38, 0.14);
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.55);
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .import-result:hover,
+  .import-result:focus-visible {
+    background: #fffdf7;
+    border-color: rgba(154, 75, 63, 0.42);
+    outline: none;
+  }
+
+  .import-result:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+
+  .import-result-pick {
+    flex-shrink: 0;
+    font-family: "Nunito", system-ui, sans-serif;
+    font-size: 11px;
+    font-weight: 800;
+    color: #9a4b3f;
+  }
+
+  .import-link {
+    align-self: flex-start;
+    padding: 0;
+    border: none;
+    background: none;
+    color: #75664f;
+    font-family: "Nunito", system-ui, sans-serif;
+    font-size: 11.5px;
+    font-weight: 700;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+
+  .import-foot-summary {
+    justify-content: space-between;
+    flex-wrap: wrap;
+  }
+
+  .import-count {
+    font-family: "Nunito", system-ui, sans-serif;
+    font-size: 12px;
+    font-weight: 700;
+    color: #74654e;
+  }
+
+  .import-foot-actions {
+    display: flex;
+    gap: 8px;
+  }
+
+  @media (max-width: 480px) {
+    .import-paper {
+      padding: 18px 14px 14px 22px;
+      background-image:
+        linear-gradient(90deg, transparent 0 14px, rgba(188, 76, 64, 0.3) 14px 15px, transparent 15px),
+        repeating-linear-gradient(180deg, transparent 0 31px, rgba(78, 104, 142, 0.11) 31px 32px);
+    }
+
+    .import-head h2 {
+      font-size: 24px;
+    }
+
+    .import-line {
+      gap: 6px;
+    }
+
+    .import-line-no {
+      width: 20px;
+    }
   }
 
   @keyframes zoomCover {
@@ -1923,13 +2879,13 @@
   /* Desktop / fullscreen landscape */
   @media (orientation: landscape) and (min-width: 1000px) {
     .playlist-view.landscape {
-      background: linear-gradient(180deg, #0b0b0b 0%, #0a0a0a 100%);
+      background: var(--landscape-bg, var(--landscape-bg));
     }
 
     .playlist-view.landscape .pl-left {
       width: clamp(290px, 24vw, 360px);
-      border-right: 1px solid rgba(255, 255, 255, 0.06);
-      background: linear-gradient(180deg, rgba(255, 255, 255, 0.03), rgba(255, 255, 255, 0));
+      border-right: 1px solid var(--chrome-border-soft, rgba(255, 255, 255, 0.06));
+      background: linear-gradient(180deg, var(--chrome-fill-soft, rgba(255, 255, 255, 0.03)), transparent);
     }
 
     .playlist-view.landscape .pl-left-inner {
@@ -1964,7 +2920,7 @@
     }
 
     .playlist-view.landscape .land-row:hover {
-      background: rgba(255, 255, 255, 0.04);
+      background: var(--chrome-fill-soft, rgba(255, 255, 255, 0.04));
     }
 
     .playlist-view.landscape .land-row .land-art {
@@ -1976,5 +2932,4 @@
     .playlist-view.landscape .land-row .pl-track-title {
       font-size: 16px;
     }
-  }
-</style>
+  }</style>

@@ -1240,7 +1240,7 @@ impl Database {
         &self,
         playlist_id: &str,
         tracks: &[Track],
-    ) -> rusqlite::Result<u32> {
+    ) -> rusqlite::Result<Vec<String>> {
         let mut conn = self.conn.lock().unwrap();
         let existing: Vec<String> = {
             let mut stmt = conn.prepare(
@@ -1256,7 +1256,7 @@ impl Database {
             |r| r.get(0),
         )?;
         let tx = conn.transaction()?;
-        let mut added = 0u32;
+        let mut added = Vec::new();
         for track in tracks {
             if track.duration_ms > 0 {
                 tx.execute(
@@ -1288,7 +1288,7 @@ impl Database {
                 params![playlist_id, track.id, next_pos],
             )?;
             next_pos += 1;
-            added += 1;
+            added.push(track.id.clone());
         }
         tx.commit()?;
         Ok(added)

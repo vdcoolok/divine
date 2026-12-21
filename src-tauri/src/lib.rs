@@ -102,6 +102,7 @@ pub fn run() {
             commands::get_artist_details,
             commands::get_album_details,
             commands::remove_track_from_playlist,
+            commands::add_tracks_to_playlist,
             commands::get_albums,
             commands::get_recent_tracks,
             commands::get_liked_tracks,

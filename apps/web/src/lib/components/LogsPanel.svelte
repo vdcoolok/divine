@@ -352,7 +352,7 @@
     font-weight: 800;
     letter-spacing: 0.9px;
     text-transform: uppercase;
-    color: #ff8078;
+    color: var(--danger-text);
   }
 
   .issue-meta {
@@ -376,8 +376,8 @@
     overflow: auto;
     padding: 9px 10px;
     border-radius: 10px;
-    background: rgba(0, 0, 0, 0.35);
-    color: #ffb3ad;
+    background: var(--recessed);
+    color: var(--danger-text);
     font-family: var(--mono);
     font-size: 11.5px;
     line-height: 1.45;
@@ -391,7 +391,7 @@
     gap: 8px;
     padding: 10px 12px;
     border-radius: 14px;
-    background: rgba(255, 255, 255, 0.04);
+    background: var(--chrome-fill-soft);
     color: var(--text-2, #8c8c87);
     font-size: 13px;
     font-weight: 700;
@@ -424,7 +424,7 @@
   }
 
   .diag-row + .diag-row {
-    border-top: 1px solid rgba(255, 255, 255, 0.05);
+    border-top: 1px solid var(--chrome-fill);
   }
 
   .diag-key {
@@ -556,12 +556,12 @@
   }
 
   .pill-dot.error {
-    background: #ff453a;
+    background: var(--accent-red);
     opacity: 1;
   }
 
   .pill-dot.warn {
-    background: #ffb020;
+    background: var(--warn-text);
     opacity: 1;
   }
 
@@ -573,14 +573,14 @@
   .pill-count {
     padding: 1px 6px;
     border-radius: 7px;
-    background: rgba(255, 255, 255, 0.07);
+    background: var(--chrome-fill);
     font-size: 10.5px;
     font-weight: 800;
     font-variant-numeric: tabular-nums;
   }
 
   .filter-pill.active .pill-count {
-    background: rgba(0, 0, 0, 0.12);
+    background: var(--on-accent-fill);
   }
 
   .search-wrap {
@@ -624,7 +624,7 @@
     background: var(--recessed, #030303);
     box-shadow: var(--shadow-dn);
     scrollbar-width: thin;
-    scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
+    scrollbar-color: var(--chrome-border-strong) transparent;
   }
 
   .log-list::-webkit-scrollbar {
@@ -637,7 +637,7 @@
 
   .log-list::-webkit-scrollbar-thumb {
     border-radius: 4px;
-    background: rgba(255, 255, 255, 0.16);
+    background: var(--chrome-border-strong);
   }
 
   .log-row {
@@ -658,7 +658,7 @@
   }
 
   .log-row.level-warn {
-    border-left-color: #ffb020;
+    border-left-color: var(--warn-text);
     background: rgba(255, 176, 32, 0.055);
   }
 
@@ -689,23 +689,23 @@
   }
 
   .log-badge.level-error {
-    color: #ff827a;
+    color: var(--danger-text);
     background: rgba(255, 69, 58, 0.16);
   }
 
   .log-badge.level-warn {
-    color: #ffc266;
+    color: var(--warn-text);
     background: rgba(255, 176, 32, 0.15);
   }
 
   .log-badge.level-info {
-    color: #c9dcff;
+    color: var(--info-text);
     background: rgba(168, 199, 250, 0.14);
   }
 
   .log-badge.level-debug {
     color: var(--text-2, #8c8c87);
-    background: rgba(255, 255, 255, 0.07);
+    background: var(--chrome-fill);
   }
 
   .log-source {
@@ -762,7 +762,7 @@
     overflow: auto;
     padding: 8px 9px;
     border-radius: 8px;
-    background: rgba(0, 0, 0, 0.35);
+    background: var(--recessed);
     color: var(--text-2, #8c8c87);
     font-family: var(--mono);
     font-size: 10.8px;
@@ -792,7 +792,7 @@
     width: 40px;
     height: 40px;
     border-radius: 12px;
-    background: rgba(255, 255, 255, 0.04);
+    background: var(--chrome-fill-soft);
   }
 
   .pill-btn:focus-visible,
@@ -808,7 +808,7 @@
     }
     .filter-pill:not(.active):hover {
       color: var(--text, #f2f2ee);
-      background: rgba(255, 255, 255, 0.05);
+      background: var(--chrome-fill);
     }
   }
 
@@ -844,5 +844,4 @@
     .log-row {
       transition: none;
     }
-  }
-</style>
+  }</style>

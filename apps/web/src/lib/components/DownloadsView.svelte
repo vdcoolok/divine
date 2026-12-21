@@ -472,8 +472,8 @@
 
 <style>
   .downloads-page {
-    --dl-surface: rgba(255, 255, 255, 0.045);
-    --dl-border: rgba(255, 255, 255, 0.085);
+    --dl-surface: var(--chrome-fill-soft);
+    --dl-border: var(--chrome-fill-strong);
     width: 100%;
     max-width: 1180px;
     margin: 0 auto;
@@ -506,7 +506,7 @@
     flex-shrink: 0;
   }
 
-  .back-btn:hover { background: rgba(255, 255, 255, 0.1); }
+  .back-btn:hover { background: var(--chrome-fill-strong); }
 
   .dl-head-copy { flex: 1; min-width: 0; }
 
@@ -516,7 +516,7 @@
     font-weight: 800;
     letter-spacing: 0.14em;
     text-transform: uppercase;
-    color: rgba(242, 242, 238, 0.48);
+    color: var(--ink-muted);
   }
 
   .dl-title {
@@ -532,7 +532,7 @@
   .dl-subtitle {
     margin: 5px 0 0;
     font-size: 12px;
-    color: rgba(242, 242, 238, 0.58);
+    color: var(--ink-soft);
     font-variant-numeric: tabular-nums;
   }
 
@@ -553,7 +553,7 @@
     position: absolute;
     inset: 5px;
     border-radius: 50%;
-    background: #111112;
+    background: var(--bg);
   }
 
   .dl-ring span {
@@ -567,13 +567,13 @@
     padding: 14px 16px;
     border-radius: 18px;
     border: 1px solid var(--dl-border);
-    background: linear-gradient(180deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0.025));
+    background: linear-gradient(180deg, var(--chrome-fill), var(--chrome-fill-soft));
   }
 
   .dl-overview-bar {
     height: 7px;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.08);
+    background: var(--chrome-fill-strong);
     overflow: hidden;
   }
 
@@ -598,15 +598,15 @@
     gap: 1px;
     padding: 8px 10px;
     border-radius: 12px;
-    background: rgba(255, 255, 255, 0.035);
+    background: var(--chrome-fill-soft);
   }
 
   .dl-metric strong { font-size: 18px; line-height: 1.1; font-variant-numeric: tabular-nums; }
-  .dl-metric span { font-size: 10px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: rgba(242, 242, 238, 0.48); }
-  .dl-metric.active strong { color: #7dd3fc; }
-  .dl-metric.paused strong { color: #fbbf24; }
-  .dl-metric.done strong { color: #86efac; }
-  .dl-metric.failed strong { color: #fca5a5; }
+  .dl-metric span { font-size: 10px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-muted); }
+  .dl-metric.active strong { color: var(--info-text); }
+  .dl-metric.paused strong { color: var(--warn-text); }
+  .dl-metric.done strong { color: var(--ok-text); }
+  .dl-metric.failed strong { color: var(--danger-text); }
 
   .dl-toolbar {
     display: flex;
@@ -632,7 +632,7 @@
     font-weight: 800;
     letter-spacing: 0.1em;
     text-transform: uppercase;
-    color: rgba(242, 242, 238, 0.46);
+    color: var(--ink-muted);
   }
 
   .dl-segmented {
@@ -640,7 +640,7 @@
     padding: 3px;
     gap: 2px;
     border-radius: 12px;
-    background: rgba(255, 255, 255, 0.055);
+    background: var(--chrome-fill);
     border: 1px solid var(--dl-border);
   }
 
@@ -650,7 +650,7 @@
     border: none;
     border-radius: 9px;
     background: transparent;
-    color: rgba(242, 242, 238, 0.62);
+    color: var(--ink-soft);
     font: inherit;
     font-size: 11px;
     font-weight: 700;
@@ -670,7 +670,7 @@
     padding: 0 14px;
     border-radius: 12px;
     border: 1px solid var(--dl-border);
-    background: rgba(255, 255, 255, 0.06);
+    background: var(--chrome-fill);
     color: inherit;
     font: inherit;
     font-size: 12px;
@@ -679,10 +679,10 @@
     white-space: nowrap;
   }
 
-  .dl-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.11); }
+  .dl-btn:hover:not(:disabled) { background: var(--chrome-fill-stronger); }
   .dl-btn.primary { background: var(--accent, #f2f2ee); color: var(--on-accent, #0a0a0a); border-color: transparent; }
   .dl-btn.compact { height: 32px; padding: 0 10px; font-size: 11px; border-radius: 10px; }
-  .dl-btn.danger:hover:not(:disabled) { background: rgba(255, 69, 58, 0.16); color: #ff8078; }
+  .dl-btn.danger:hover:not(:disabled) { background: rgba(255, 69, 58, 0.16); color: var(--danger-text); }
   .dl-btn:disabled { opacity: 0.38; cursor: default; }
 
   .dl-filters { display: flex; gap: 4px; flex-wrap: wrap; }
@@ -696,7 +696,7 @@
     border: none;
     border-radius: 10px;
     background: transparent;
-    color: rgba(242, 242, 238, 0.58);
+    color: var(--ink-soft);
     font: inherit;
     font-size: 12px;
     font-weight: 700;
@@ -704,7 +704,7 @@
   }
 
   .dl-filter:hover { color: var(--text, #f2f2ee); }
-  .dl-filter.active { background: rgba(255, 255, 255, 0.13); color: var(--text, #f2f2ee); }
+  .dl-filter.active { background: var(--chrome-fill-stronger); color: var(--text, #f2f2ee); }
   .dl-filter span {
     display: inline-grid;
     place-items: center;
@@ -712,7 +712,7 @@
     height: 17px;
     padding: 0 4px;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.09);
+    background: var(--chrome-fill-strong);
     font-size: 10px;
     font-weight: 800;
     font-variant-numeric: tabular-nums;
@@ -727,7 +727,7 @@
     border-radius: 12px;
     background: rgba(255, 69, 58, 0.12);
     border: 1px solid rgba(255, 69, 58, 0.28);
-    color: #ffb0aa;
+    color: var(--danger-text);
     font-size: 12px;
   }
 
@@ -737,7 +737,7 @@
     gap: 5px;
     border-radius: 18px;
     border: 1px solid var(--dl-border);
-    background: rgba(255, 255, 255, 0.02);
+    background: var(--chrome-fill-soft);
     padding: 6px;
   }
 
@@ -752,7 +752,7 @@
     transition: background-color 120ms ease, border-color 120ms ease;
   }
 
-  .dl-row:hover { background: rgba(255, 255, 255, 0.05); }
+  .dl-row:hover { background: var(--chrome-fill); }
   .dl-row.active { background: rgba(125, 211, 252, 0.055); border-color: rgba(125, 211, 252, 0.14); }
   .dl-row.paused { background: rgba(251, 191, 36, 0.045); border-color: rgba(251, 191, 36, 0.13); }
   .dl-row.failed { border-color: rgba(255, 69, 58, 0.12); }
@@ -764,8 +764,8 @@
     overflow: hidden;
     display: grid;
     place-items: center;
-    background: rgba(255, 255, 255, 0.07);
-    color: rgba(242, 242, 238, 0.5);
+    background: var(--chrome-fill);
+    color: var(--ink-muted);
   }
 
   .dl-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
@@ -785,18 +785,18 @@
     flex-shrink: 0;
     padding: 2px 7px;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.09);
-    color: rgba(242, 242, 238, 0.72);
+    background: var(--chrome-fill-strong);
+    color: var(--ink-bright);
     font-size: 9px;
     font-weight: 800;
     letter-spacing: 0.06em;
     text-transform: uppercase;
   }
 
-  .dl-chip.done, .dl-chip.completed { background: rgba(134, 239, 172, 0.13); color: #a7f3c4; }
-  .dl-chip.downloading, .dl-chip.queued { background: rgba(125, 211, 252, 0.13); color: #9bdcff; }
-  .dl-chip.paused { background: rgba(251, 191, 36, 0.14); color: #fcd68a; }
-  .dl-chip.failed, .dl-chip.cancelled { background: rgba(255, 69, 58, 0.13); color: #ff9d96; }
+  .dl-chip.done, .dl-chip.completed { background: rgba(134, 239, 172, 0.13); color: var(--ok-text); }
+  .dl-chip.downloading, .dl-chip.queued { background: rgba(125, 211, 252, 0.13); color: var(--info-text); }
+  .dl-chip.paused { background: rgba(251, 191, 36, 0.14); color: var(--warn-text); }
+  .dl-chip.failed, .dl-chip.cancelled { background: rgba(255, 69, 58, 0.13); color: var(--danger-text); }
 
   .dl-meta-line {
     display: flex;
@@ -804,7 +804,7 @@
     gap: 6px;
     margin-top: 2px;
     font-size: 12px;
-    color: rgba(242, 242, 238, 0.56);
+    color: var(--ink-soft);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -819,7 +819,7 @@
     max-width: 360px;
     height: 5px;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.09);
+    background: var(--chrome-fill-strong);
     overflow: hidden;
   }
 
@@ -831,13 +831,13 @@
     transition: width 140ms linear;
   }
 
-  .dl-row.paused .dl-progress span { background: #fbbf24; }
-  .dl-progress-text { font-size: 10px; font-variant-numeric: tabular-nums; color: rgba(242, 242, 238, 0.52); white-space: nowrap; }
+  .dl-row.paused .dl-progress span { background: var(--warn-text); }
+  .dl-progress-text { font-size: 10px; font-variant-numeric: tabular-nums; color: var(--ink-soft); white-space: nowrap; }
 
   .dl-row-error {
     margin: 4px 0 0;
     font-size: 11px;
-    color: #ff9d96;
+    color: var(--danger-text);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -853,14 +853,14 @@
     border: 1px solid transparent;
     border-radius: 10px;
     background: transparent;
-    color: rgba(242, 242, 238, 0.68);
+    color: var(--ink-bright);
     cursor: pointer;
   }
 
-  .dl-icon-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.1); color: var(--text, #f2f2ee); }
-  .dl-icon-btn.danger:hover:not(:disabled) { background: rgba(255, 69, 58, 0.13); color: #ff8078; }
+  .dl-icon-btn:hover:not(:disabled) { background: var(--chrome-fill-strong); color: var(--text, #f2f2ee); }
+  .dl-icon-btn.danger:hover:not(:disabled) { background: rgba(255, 69, 58, 0.13); color: var(--danger-text); }
   .dl-icon-btn:disabled { opacity: 0.35; cursor: default; }
-  .dl-local-mark { width: 34px; height: 34px; display: grid; place-items: center; color: #86efac; }
+  .dl-local-mark { width: 34px; height: 34px; display: grid; place-items: center; color: var(--ok-text); }
 
   .dl-empty {
     display: flex;
@@ -869,7 +869,7 @@
     justify-content: center;
     gap: 12px;
     padding: 52px 20px;
-    color: rgba(242, 242, 238, 0.55);
+    color: var(--ink-soft);
     font-size: 13px;
   }
 
@@ -879,7 +879,7 @@
     width: 26px;
     height: 26px;
     border-radius: 50%;
-    border: 2px solid rgba(242, 242, 238, 0.16);
+    border: 2px solid var(--chrome-fill-stronger);
     border-top-color: var(--accent, #f2f2ee);
     animation: dlSpin 800ms linear infinite;
   }
@@ -894,8 +894,8 @@
     z-index: 1000;
     padding: 10px 16px;
     border-radius: 999px;
-    background: rgba(28, 28, 30, 0.96);
-    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: var(--toast-bg);
+    border: 1px solid var(--chrome-fill-stronger);
     box-shadow: 0 14px 40px rgba(0, 0, 0, 0.5);
     font-size: 12px;
     font-weight: 700;
@@ -942,5 +942,4 @@
     .dl-row { grid-template-columns: 42px minmax(0, 1fr) auto; padding: 6px 8px; }
     .dl-art { width: 42px; height: 42px; }
     .dl-progress-wrap { margin-top: 4px; }
-  }
-</style>
+  }</style>

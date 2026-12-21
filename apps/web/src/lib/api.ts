@@ -635,6 +635,15 @@ export function removeTrackFromPlaylist(playlistId: string, trackId: string): Pr
   return invoke("remove_track_from_playlist", { playlistId, trackId });
 }
 
+export interface AddTracksToPlaylistResult {
+  playlist: DivinePlaylist;
+  added_track_ids: string[];
+}
+
+export function addTracksToPlaylist(playlistId: string, tracks: DivineTrack[]): Promise<AddTracksToPlaylistResult> {
+  return invoke("add_tracks_to_playlist", { playlistId, tracks });
+}
+
 export function getLibrary(): Promise<DivineTrack[]> {
   return invoke("get_library");
 }

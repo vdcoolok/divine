@@ -149,7 +149,7 @@
   .dot-grid {
     position: absolute;
     inset: 0;
-    background-image: radial-gradient(rgba(242, 242, 238, 0.07) 1px, transparent 1.3px);
+    background-image: radial-gradient(var(--chrome-fill-strong) 1px, transparent 1.3px);
     background-size: 20px 20px;
     mask-image: radial-gradient(ellipse 85% 65% at 50% 32%, #000 25%, transparent 78%);
     -webkit-mask-image: radial-gradient(ellipse 85% 65% at 50% 32%, #000 25%, transparent 78%);
@@ -224,7 +224,7 @@
 
   .ring-a {
     inset: 2%;
-    border: 1px dashed rgba(242, 242, 238, 0.13);
+    border: 1px dashed var(--chrome-fill-stronger);
     animation: spin 36s linear infinite;
   }
 
@@ -321,9 +321,9 @@
   .auth-panel {
     padding: 12px;
     border-radius: 28px;
-    background: linear-gradient(180deg, rgba(26, 26, 26, 0.94), rgba(15, 15, 15, 0.94));
+    background: var(--popover-gradient);
     box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.07),
+      inset 0 1px 0 var(--chrome-fill),
       0 0 0 1px var(--border, #262626),
       0 18px 40px rgba(0, 0, 0, 0.55);
     animation: rise 580ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
@@ -379,12 +379,12 @@
   }
 
   .primary .provider-icon {
-    background: rgba(10, 10, 10, 0.08);
+    background: var(--on-accent-fill);
   }
 
   .surface .provider-icon {
-    background: rgba(255, 255, 255, 0.06);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+    background: var(--chrome-fill);
+    box-shadow: inset 0 1px 0 var(--chrome-fill-strong);
   }
 
   .provider-label {
@@ -404,7 +404,7 @@
   }
 
   .primary .provider-go {
-    background: rgba(10, 10, 10, 0.08);
+    background: var(--on-accent-fill);
   }
 
   .surface .provider-go {
@@ -422,10 +422,10 @@
 
   @media (hover: hover) and (pointer: fine) {
     .provider-btn.primary:hover:not(:disabled) {
-      background: #ffffff;
+      background: var(--accent);
     }
     .provider-btn.surface:hover:not(:disabled) {
-      background: #212121;
+      background: var(--chrome-hover);
     }
     .provider-btn:hover:not(:disabled) .provider-go {
       transform: translateX(2px);
@@ -704,5 +704,4 @@
       padding: 14px;
       border-radius: 30px;
     }
-  }
-</style>
+  }</style>

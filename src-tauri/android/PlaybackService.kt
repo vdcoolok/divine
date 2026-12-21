@@ -466,7 +466,6 @@ class PlaybackService : MediaSessionService() {
   private fun repeatModeFor(mode: String): Int =
     when (mode) {
       "one" -> Player.REPEAT_MODE_ONE
-      "all" -> Player.REPEAT_MODE_ALL
       else -> Player.REPEAT_MODE_OFF
     }
 
@@ -520,10 +519,10 @@ class PlaybackService : MediaSessionService() {
     if (p.mediaItemCount == 0) return
     if (p.currentMediaItemIndex < p.mediaItemCount - 1) {
       p.seekToNextMediaItem()
-    } else if (p.repeatMode == Player.REPEAT_MODE_ALL) {
-      p.seekTo(0, 0L)
+      publishState("state")
+    } else {
+      publishState("ended")
     }
-    publishState("state")
   }
 
   private fun handlePrevious() {

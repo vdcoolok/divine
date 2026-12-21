@@ -201,7 +201,7 @@
     position: fixed;
     inset: 0;
     z-index: 1200;
-    background: rgba(0, 0, 0, 0.28);
+    background: var(--scrim);
     -webkit-tap-highlight-color: transparent;
   }
 
@@ -211,12 +211,12 @@
     width: 252px;
     padding: 8px;
     border-radius: 18px;
-    background: rgba(24, 24, 25, 0.97);
-    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: var(--glass-menu);
+    border: 1px solid var(--chrome-fill-strong);
     box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
     backdrop-filter: blur(calc(24px * var(--bg-blur-scale, 1))) saturate(140%);
     -webkit-backdrop-filter: blur(calc(24px * var(--bg-blur-scale, 1))) saturate(140%);
-    color: #f2f2ee;
+    color: var(--text);
     animation: tm-in 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
     transform-origin: top left;
     max-height: calc(100dvh - 20px);
@@ -256,8 +256,8 @@
     overflow: hidden;
     display: grid;
     place-items: center;
-    background: rgba(255, 255, 255, 0.08);
-    color: rgba(255, 255, 255, 0.55);
+    background: var(--chrome-fill-strong);
+    color: var(--ink-soft);
   }
 
   .tm-art img {
@@ -287,13 +287,13 @@
 
   .tm-artist {
     font-size: 12px;
-    color: rgba(255, 255, 255, 0.55);
+    color: var(--ink-soft);
   }
 
   .tm-sep {
     height: 1px;
     margin: 4px 6px;
-    background: rgba(255, 255, 255, 0.08);
+    background: var(--chrome-fill-strong);
   }
 
   .tm-item {
@@ -305,7 +305,7 @@
     border: none;
     border-radius: 11px;
     background: transparent;
-    color: #f2f2ee;
+    color: var(--text);
     font: inherit;
     font-size: 13.5px;
     text-align: left;
@@ -315,12 +315,12 @@
 
   .tm-item:hover,
   .tm-item:focus-visible {
-    background: rgba(255, 255, 255, 0.09);
+    background: var(--chrome-fill-strong);
     outline: none;
   }
 
   .tm-item:active {
-    background: rgba(255, 255, 255, 0.14);
+    background: var(--chrome-fill-stronger);
   }
 
   .tm-item:disabled {
@@ -329,6 +329,5 @@
   }
 
   .tm-item.danger {
-    color: #ff6b61;
-  }
-</style>
+    color: var(--danger-text);
+  }</style>

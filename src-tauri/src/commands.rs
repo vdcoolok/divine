@@ -1918,6 +1918,56 @@ pub fn remove_track_from_playlist(
     Ok(())
 }
 
+#[derive(Serialize)]
+pub struct AddTracksToPlaylistResult {
+    pub playlist: PlaylistDto,
+    pub added_track_ids: Vec<String>,
+}
+
+#[tauri::command]
+pub fn add_tracks_to_playlist(
+    db: State<'_, Database>,
+    playlist_id: String,
+    tracks: Vec<Track>,
+) -> Result<AddTracksToPlaylistResult, String> {
+    let id = playlist_id.trim().to_string();
+    if id.is_empty() {
+        return Err("missing playlist id".to_string());
+    }
+    let playlist = db
+        .get_playlist(&id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "playlist not found".to_string())?;
+    if db.is_playlist_deleted(&id) {
+        return Err("playlist was deleted".to_string());
+    }
+    if tracks.is_empty() {
+        let playlist =
+            playlist_dto(&db, playlist).ok_or_else(|| "playlist was deleted".to_string())?;
+        return Ok(AddTracksToPlaylistResult {
+            playlist,
+            added_track_ids: Vec::new(),
+        });
+    }
+    let added_track_ids = db
+        .append_playlist_tracks(&id, &tracks)
+        .map_err(|e| e.to_string())?;
+    let count = db.playlist_track_count(&id).map_err(|e| e.to_string())?;
+    let mut updated = playlist;
+    updated.track_count = count;
+    let _ = db.insert_playlist(&updated);
+    let stored = db
+        .get_playlist(&id)
+        .map_err(|e| e.to_string())?
+        .unwrap_or(updated);
+    let playlist =
+        playlist_dto(&db, stored).ok_or_else(|| "playlist was deleted".to_string())?;
+    Ok(AddTracksToPlaylistResult {
+        playlist,
+        added_track_ids,
+    })
+}
+
 #[tauri::command]
 pub fn get_recent_tracks(db: State<'_, Database>) -> Result<Vec<Track>, String> {
     db.get_recent_tracks(12).map_err(|e| e.to_string())

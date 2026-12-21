@@ -1129,7 +1129,7 @@
   .banner {
     padding: 11px 15px;
     border-radius: 16px;
-    border: 1px solid rgba(255, 255, 255, 0.06);
+    border: 1px solid var(--chrome-fill);
     background: var(--surface, #1a1a1a);
     box-shadow: var(--raise-shadow, var(--shadow-up));
     color: var(--text, #f2f2ee);
@@ -1172,9 +1172,9 @@
     padding: 5px;
     border-radius: 22px;
     background:
-      linear-gradient(180deg, rgba(255, 255, 255, 0.03), rgba(255, 255, 255, 0) 46%),
+      linear-gradient(180deg, var(--chrome-fill-soft), var(--chrome-fill-soft) 46%),
       var(--surface, #1a1a1a);
-    border: 1px solid rgba(255, 255, 255, 0.055);
+    border: 1px solid var(--chrome-fill);
     box-shadow: var(--card-shadow, var(--shadow-up));
     min-width: 0;
   }
@@ -1191,7 +1191,7 @@
     transition: background-color 160ms ease;
   }
   .row + .row {
-    box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.055);
+    box-shadow: inset 0 1px 0 0 var(--chrome-fill);
   }
   .slider-row {
     flex-direction: column;
@@ -1249,7 +1249,7 @@
     min-height: 28px;
     padding: 3px 11px;
     border-radius: 999px;
-    border: 1px solid rgba(255, 255, 255, 0.045);
+    border: 1px solid var(--chrome-fill-soft);
     background: var(--recessed, #030303);
     box-shadow: var(--shadow-dn);
     color: var(--text, #f2f2ee);
@@ -1272,7 +1272,7 @@
     min-height: 40px;
     max-width: 100%;
     padding: 0 14px;
-    border: 1px solid rgba(255, 255, 255, 0.055);
+    border: 1px solid var(--chrome-fill);
     border-radius: 12px;
     background: var(--recessed, #030303);
     box-shadow: var(--shadow-dn);
@@ -1347,7 +1347,7 @@
     background: var(--recessed, #030303);
     box-shadow:
       var(--shadow-dn),
-      inset 0 0 0 1px rgba(255, 255, 255, 0.045);
+      inset 0 0 0 1px var(--chrome-fill-soft);
     cursor: pointer;
     transition:
       background-color 200ms cubic-bezier(0.23, 1, 0.32, 1),
@@ -1371,12 +1371,12 @@
     background: var(--accent-red, #ff453a);
     box-shadow:
       inset 0 1px 2px rgba(0, 0, 0, 0.25),
-      inset 0 0 0 1px rgba(255, 255, 255, 0.16),
+      inset 0 0 0 1px var(--chrome-border-strong),
       0 4px 12px -5px rgba(255, 69, 58, 0.65);
   }
   .switch.on .knob {
     transform: translateX(24px);
-    background: linear-gradient(180deg, #ffffff, #e9e9e4);
+    background: linear-gradient(180deg, var(--accent), #e9e9e4);
     box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
   }
   .switch:active .knob {
@@ -1389,10 +1389,10 @@
     flex-shrink: 0;
     min-height: 42px;
     padding: 0 18px;
-    border: 1px solid rgba(255, 255, 255, 0.07);
+    border: 1px solid var(--chrome-fill);
     border-radius: 999px;
     background:
-      linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.01)),
+      linear-gradient(180deg, var(--chrome-fill), var(--chrome-fill-soft)),
       var(--surface, #1a1a1a);
     box-shadow: var(--shadow-knob);
     color: var(--text, #f2f2ee);
@@ -1409,13 +1409,13 @@
       color 160ms ease;
   }
   .pill-btn.accent {
-    border-color: rgba(255, 255, 255, 0.18);
+    border-color: var(--chrome-border-strong);
     background:
-      linear-gradient(180deg, rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0) 58%),
+      linear-gradient(180deg, var(--chrome-border-strong), var(--chrome-fill-soft) 58%),
       var(--accent-red, #ff453a);
-    color: #ffffff;
+    color: var(--on-red);
     box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.22),
+      inset 0 1px 0 var(--chrome-border-strong),
       0 6px 14px -8px rgba(255, 69, 58, 0.7);
   }
   .pill-btn.danger {
@@ -1446,7 +1446,7 @@
     background: var(--recessed, #030303);
     box-shadow:
       var(--shadow-dn),
-      inset 0 0 0 1px rgba(255, 255, 255, 0.035);
+      inset 0 0 0 1px var(--chrome-fill-soft);
     overflow: visible;
     min-width: 0;
   }
@@ -1486,7 +1486,7 @@
   .stage {
     padding: 5px 9px;
     border-radius: 10px;
-    border: 1px solid rgba(255, 255, 255, 0.045);
+    border: 1px solid var(--chrome-fill-soft);
     background: var(--recessed, #030303);
     color: var(--text-2, #8c8c87);
     font-size: 11px;
@@ -1524,10 +1524,10 @@
     min-height: 34px;
     margin-right: 10px;
     padding: 0 13px;
-    border: 1px solid rgba(255, 255, 255, 0.07);
+    border: 1px solid var(--chrome-fill);
     border-radius: 999px;
     background:
-      linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.01)),
+      linear-gradient(180deg, var(--chrome-fill), var(--chrome-fill-soft)),
       var(--surface, #1a1a1a);
     box-shadow: var(--shadow-knob);
     color: var(--text, #f2f2ee);
@@ -1538,16 +1538,16 @@
   }
   @media (hover: hover) and (pointer: fine) {
     .row:hover {
-      background: rgba(255, 255, 255, 0.022);
+      background: var(--chrome-fill-soft);
     }
     .pill-btn.accent:hover:not(:disabled) {
-      border-color: rgba(255, 255, 255, 0.3);
+      border-color: var(--chrome-border-strong);
       background:
-        linear-gradient(180deg, rgba(255, 255, 255, 0.24), rgba(255, 255, 255, 0.02) 58%),
+        linear-gradient(180deg, var(--chrome-border-strong), var(--chrome-fill-soft) 58%),
         var(--accent-red, #ff453a);
     }
     .pill-btn:not(.accent):not(.danger):hover:not(:disabled) {
-      border-color: rgba(255, 255, 255, 0.14);
+      border-color: var(--chrome-fill-stronger);
       color: var(--accent-red, #ff453a);
     }
     .pill-btn.danger:hover:not(:disabled) {
@@ -1556,7 +1556,7 @@
     }
     .dropdown-trigger:hover,
     .field:hover {
-      border-color: rgba(255, 255, 255, 0.16);
+      border-color: var(--chrome-border-strong);
       color: var(--text, #f2f2ee);
     }
     .dropdown-trigger:hover :global(svg) {
@@ -1606,5 +1606,4 @@
   .eq-grid input:disabled {
     opacity: 0.42;
     cursor: not-allowed;
-  }
-</style>
+  }</style>

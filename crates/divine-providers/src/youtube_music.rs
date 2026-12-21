@@ -2565,7 +2565,7 @@ pub fn pick_audio_url(player_response: &Value) -> Option<String> {
 const MATCH_NOISE_TOKENS: &[&str] = &[
     "official", "audio", "video", "lyrics", "lyric", "visualizer", "visualiser",
     "hd", "4k", "explicit", "clean", "mv", "topic", "full", "song", "music",
-    "remaster", "remastered", "mono", "stereo",
+    "remaster", "remastered", "mono", "stereo", "the", "and", "a", "an",
 ];
 
 const MATCH_TAG_KEYWORDS: &[&str] = &[
@@ -2575,7 +2575,7 @@ const MATCH_TAG_KEYWORDS: &[&str] = &[
     "radio", "edit", "bonus", "deluxe", "sped", "slowed", "nightcore", "reverb",
     "8d", "live", "remix", "cover", "instrumental", "karaoke", "demo", "acoustic",
     "extended", "mashup", "reaction", "tutorial", "piano", "orchestral", "lofi",
-    "lo-fi", "bootleg", "flip", "remake", "parody",
+    "lo-fi", "bootleg", "flip", "remake", "parody", "mono", "stereo", "tribute",
 ];
 
 const MATCH_VARIANTS: &[(&str, &[&str])] = &[
@@ -2603,6 +2603,109 @@ const MATCH_VARIANTS: &[(&str, &[&str])] = &[
 
 const MIN_MATCH_SCORE: i32 = 135;
 
+fn fold_latin_char(ch: char) -> Option<char> {
+    match ch {
+        'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' | 'Ā' | 'Ă' | 'Ą' => Some('A'),
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => Some('a'),
+        'Ç' | 'Ć' | 'Ĉ' | 'Ċ' | 'Č' => Some('C'),
+        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => Some('c'),
+        'Ď' | 'Đ' => Some('D'),
+        'ď' | 'đ' => Some('d'),
+        'È' | 'É' | 'Ê' | 'Ë' | 'Ē' | 'Ĕ' | 'Ė' | 'Ę' | 'Ě' => Some('E'),
+        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => Some('e'),
+        'Ĝ' | 'Ğ' | 'Ġ' | 'Ģ' => Some('G'),
+        'ĝ' | 'ğ' | 'ġ' | 'ģ' => Some('g'),
+        'Ĥ' | 'Ħ' => Some('H'),
+        'ĥ' | 'ħ' => Some('h'),
+        'Ì' | 'Í' | 'Î' | 'Ï' | 'Ĩ' | 'Ī' | 'Ĭ' | 'Į' | 'İ' => Some('I'),
+        'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => Some('i'),
+        'Ĵ' => Some('J'),
+        'ĵ' => Some('j'),
+        'Ķ' => Some('K'),
+        'ķ' => Some('k'),
+        'Ĺ' | 'Ļ' | 'Ľ' | 'Ŀ' => Some('L'),
+        'ĺ' | 'ļ' | 'ľ' | 'ŀ' => Some('l'),
+        'Ñ' | 'Ń' | 'Ņ' | 'Ň' => Some('N'),
+        'ñ' | 'ń' | 'ņ' | 'ň' => Some('n'),
+        'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ō' | 'Ŏ' | 'Ő' => Some('O'),
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ō' | 'ŏ' | 'ő' => Some('o'),
+        'Ŕ' | 'Ŗ' | 'Ř' => Some('R'),
+        'ŕ' | 'ŗ' | 'ř' => Some('r'),
+        'Ś' | 'Ŝ' | 'Ş' | 'Š' => Some('S'),
+        'ś' | 'ŝ' | 'ş' | 'š' => Some('s'),
+        'Ţ' | 'Ť' | 'Ŧ' => Some('T'),
+        'ţ' | 'ť' | 'ŧ' => Some('t'),
+        'Ù' | 'Ú' | 'Û' | 'Ü' | 'Ũ' | 'Ū' | 'Ŭ' | 'Ů' | 'Ű' | 'Ų' => Some('U'),
+        'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => Some('u'),
+        'Ŵ' => Some('W'),
+        'ŵ' => Some('w'),
+        'Ý' | 'Ÿ' | 'Ŷ' => Some('Y'),
+        'ý' | 'ÿ' | 'ŷ' => Some('y'),
+        'Ź' | 'Ż' | 'Ž' => Some('Z'),
+        'ź' | 'ż' | 'ž' => Some('z'),
+        _ => None,
+    }
+}
+
+fn fold_latin(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str(" and "),
+            '\'' | '\u{2018}' | '\u{2019}' | '`' => {}
+            'ß' => out.push_str("ss"),
+            'ẞ' => out.push_str("SS"),
+            'æ' | 'Æ' => out.push_str("ae"),
+            'œ' | 'Œ' => out.push_str("oe"),
+            'ø' | 'Ø' => out.push('o'),
+            'ð' | 'Ð' => out.push('d'),
+            'ł' | 'Ł' => out.push('l'),
+            'þ' | 'Þ' => out.push_str("th"),
+            'ĳ' | 'Ĳ' => out.push_str("ij"),
+            _ => {
+                if let Some(ascii) = fold_latin_char(ch) {
+                    out.push(ascii);
+                } else if !(0x0300..=0x036F).contains(&(ch as u32)) {
+                    out.push(ch);
+                }
+            }
+        }
+    }
+    out.to_lowercase()
+}
+
+fn folded_tokens(value: &str) -> Vec<String> {
+    let folded = fold_latin(value);
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    for ch in folded.chars() {
+        if ch.is_alphanumeric() {
+            current.push(ch);
+        } else if !current.is_empty() {
+            tokens.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+fn contains_keyword_phrase(tokens: &[String], phrase: &str) -> bool {
+    let needle = folded_tokens(phrase);
+    if needle.is_empty() || needle.len() > tokens.len() {
+        return false;
+    }
+    tokens.windows(needle.len()).any(|window| window == needle.as_slice())
+}
+
+fn has_match_tag(value: &str) -> bool {
+    let tokens = folded_tokens(value);
+    MATCH_TAG_KEYWORDS
+        .iter()
+        .any(|keyword| contains_keyword_phrase(&tokens, keyword))
+}
+
 fn strip_title_noise_groups(value: &str) -> String {
     let chars: Vec<char> = value.chars().collect();
     let mut out = String::with_capacity(value.len());
@@ -2620,11 +2723,7 @@ fn strip_title_noise_groups(value: &str) -> String {
             if let Some(rel) = chars[i + 1..].iter().position(|x| *x == close) {
                 let end = i + 1 + rel;
                 let inner: String = chars[i + 1..end].iter().collect();
-                let lower = inner.to_lowercase();
-                let tagged = MATCH_TAG_KEYWORDS
-                    .iter()
-                    .any(|kw| lower.contains(kw));
-                if tagged {
+                if has_match_tag(&inner) {
                     out.push(' ');
                     i = end + 1;
                     continue;
@@ -2634,14 +2733,21 @@ fn strip_title_noise_groups(value: &str) -> String {
         out.push(c);
         i += 1;
     }
-    // Drop trailing descriptor after a spaced hyphen ("Today - 2011 Remaster",
-    // "Song - Radio Edit") the same way the reference matcher does.
+    // Drop a trailing edition/version descriptor after a spaced hyphen
+    // ("Today - 2011 Remaster", "Song - Radio Edit") without truncating real
+    // hyphenated title subtitles such as "Song - Part 1".
+    let mut earliest: Option<(usize, usize)> = None;
     for sep in [" - ", " – ", " — ", " -", "- "] {
         if let Some(pos) = out.find(sep) {
-            if pos > 0 {
-                out.truncate(pos);
-                break;
+            if pos > 0 && earliest.map(|(p, _)| pos < p).unwrap_or(true) {
+                earliest = Some((pos, sep.len()));
             }
+        }
+    }
+    if let Some((pos, sep_len)) = earliest {
+        let after = &out[pos + sep_len..];
+        if has_match_tag(after) {
+            out.truncate(pos);
         }
     }
     out
@@ -2649,19 +2755,9 @@ fn strip_title_noise_groups(value: &str) -> String {
 
 fn match_tokens(value: &str) -> Vec<String> {
     let cleaned = strip_title_noise_groups(value);
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    for ch in cleaned.to_lowercase().chars() {
-        if ch.is_alphanumeric() {
-            current.push(ch);
-        } else if !current.is_empty() {
-            tokens.push(std::mem::take(&mut current));
-        }
-    }
-    if !current.is_empty() {
-        tokens.push(current);
-    }
+    let tokens = folded_tokens(&cleaned);
     let mut out = Vec::new();
+    let mut seen = HashSet::new();
     for token in tokens {
         if matches!(token.as_str(), "feat" | "ft" | "featuring") {
             break;
@@ -2669,37 +2765,51 @@ fn match_tokens(value: &str) -> Vec<String> {
         if MATCH_NOISE_TOKENS.contains(&token.as_str()) {
             continue;
         }
-        out.push(token);
+        if seen.insert(token.clone()) {
+            out.push(token);
+        }
     }
     out
 }
 
 fn artist_tokens(value: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    for ch in value.to_lowercase().chars() {
-        if ch.is_alphanumeric() {
-            current.push(ch);
-        } else if !current.is_empty() {
-            tokens.push(std::mem::take(&mut current));
+    let tokens = folded_tokens(value);
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for token in tokens {
+        if matches!(token.as_str(), "feat" | "ft" | "featuring") {
+            break;
+        }
+        if matches!(token.as_str(), "the" | "and" | "a" | "an" | "with" | "vs") {
+            continue;
+        }
+        if seen.insert(token.clone()) {
+            out.push(token);
         }
     }
-    if !current.is_empty() {
-        tokens.push(current);
-    }
-    tokens.retain(|t| !matches!(t.as_str(), "the" | "and" | "feat" | "ft" | "featuring" | "with" | "vs"));
-    tokens
+    out
 }
 
 fn title_variants(value: &str) -> HashSet<&'static str> {
-    let lower = value.to_lowercase();
+    let tokens = folded_tokens(value);
     let mut out = HashSet::new();
     for (name, needles) in MATCH_VARIANTS {
-        if needles.iter().any(|needle| lower.contains(needle)) {
+        if needles
+            .iter()
+            .any(|needle| contains_keyword_phrase(&tokens, needle))
+        {
             out.insert(*name);
         }
     }
     out
+}
+
+fn contains_token_sequence(haystack: &[String], needle: &[String]) -> bool {
+    !needle.is_empty()
+        && needle.len() <= haystack.len()
+        && haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
 }
 
 fn title_match_score(target_title: &str, candidate_title: &str) -> i32 {
@@ -2711,9 +2821,11 @@ fn title_match_score(target_title: &str, candidate_title: &str) -> i32 {
     if target == candidate {
         return 120;
     }
-    let target_joined = target.join("");
-    let candidate_joined = candidate.join("");
-    if candidate_joined.contains(&target_joined) || target_joined.contains(&candidate_joined) {
+    if contains_token_sequence(&candidate, &target)
+        || contains_token_sequence(&target, &candidate)
+    {
+        let target_joined = target.join("");
+        let candidate_joined = candidate.join("");
         let shortest = target_joined.chars().count().min(candidate_joined.chars().count()) as f64;
         let longest = target_joined.chars().count().max(candidate_joined.chars().count()).max(1) as f64;
         let ratio = shortest / longest;
@@ -2734,6 +2846,20 @@ fn title_match_score(target_title: &str, candidate_title: &str) -> i32 {
     (45.0 + 35.0 * recall + 25.0 * precision).round() as i32
 }
 
+fn artist_has_collab_separator(value: &str) -> bool {
+    let lower = value.to_lowercase();
+    lower.contains(',')
+        || lower.contains('&')
+        || lower.contains('/')
+        || lower.contains(" feat")
+        || lower.contains(" ft")
+        || lower.contains(" featuring")
+        || lower.contains(" with ")
+        || lower.contains(" and ")
+        || lower.contains(" vs ")
+        || lower.contains(" x ")
+}
+
 fn artist_match_score(target_artist: &str, candidate_artist: &str) -> i32 {
     let target = artist_tokens(target_artist);
     let candidate = artist_tokens(candidate_artist);
@@ -2743,16 +2869,23 @@ fn artist_match_score(target_artist: &str, candidate_artist: &str) -> i32 {
     if target == candidate {
         return 65;
     }
-    let overlap = target
-        .iter()
-        .filter(|token| candidate.contains(token))
-        .count();
-    if overlap == 0 {
-        return -45;
+    let target_in_candidate = target.iter().all(|token| candidate.contains(token));
+    let candidate_in_target = candidate.iter().all(|token| target.contains(token));
+    if target_in_candidate {
+        return if artist_has_collab_separator(candidate_artist) {
+            40
+        } else {
+            -30
+        };
     }
-    let recall = overlap as f64 / target.len() as f64;
-    let precision = overlap as f64 / candidate.len() as f64;
-    (35.0 + 20.0 * recall + 10.0 * precision).round() as i32
+    if candidate_in_target {
+        return if artist_has_collab_separator(target_artist) {
+            25
+        } else {
+            -30
+        };
+    }
+    -35
 }
 
 fn duration_match_score(target_duration_ms: u32, candidate_duration_ms: u32) -> i32 {
@@ -2874,6 +3007,78 @@ fn rank_match_candidates(
     ranked
 }
 
+fn build_match_queries(title: &str, artist: &str) -> Vec<String> {
+    let core_title = strip_title_noise_groups(title.trim())
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let query_title = if core_title.is_empty() {
+        title.trim().to_string()
+    } else {
+        core_title
+    };
+    let raw_artist = artist.trim();
+    let performer = strip_featured_credit(raw_artist);
+    let performer = if performer.is_empty() {
+        raw_artist.to_string()
+    } else {
+        performer
+    };
+    let first_artist = performer
+        .split(',')
+        .next()
+        .unwrap_or(&performer)
+        .trim()
+        .to_string();
+    let collapse = |value: String| {
+        value
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let mut queries: Vec<String> = Vec::new();
+    let mut push_query = |value: String| {
+        let q = collapse(value);
+        if !q.is_empty() && !queries.iter().any(|existing| existing == &q) {
+            queries.push(q);
+        }
+    };
+    if !performer.is_empty() {
+        push_query(format!("{} {}", query_title, performer));
+    } else {
+        push_query(query_title.clone());
+    }
+    if !first_artist.is_empty() && first_artist != performer {
+        push_query(format!("{} {}", query_title, first_artist));
+    }
+    if raw_artist != performer && !raw_artist.is_empty() {
+        push_query(format!("{} {}", query_title, raw_artist));
+    }
+    push_query(query_title.clone());
+    if !performer.is_empty() {
+        push_query(format!("{} {} audio", query_title, performer));
+    }
+    // A title-only query catches catalogue rows whose artist is credited in a
+    // script or alias that the normalized credit search cannot surface.
+    queries
+}
+
+fn strip_featured_credit(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for word in value.split_whitespace() {
+        let key = folded_tokens(word).join("");
+        if matches!(key.as_str(), "feat" | "ft" | "featuring") {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    out
+}
+
+
 impl YouTubeMusic {
     /// Song-filtered YouTube Music search. Matching runs anonymously so the
     /// ranking matches the catalogue lookup rather than an account-personalised
@@ -2965,35 +3170,43 @@ impl YouTubeMusic {
             bail!("cannot resolve a stream without a track title");
         }
         // Match the reference lookup: strip bracketed title noise, search with
-        // the primary artist, and take the song-filtered shelf.
-        let core_title = strip_title_noise_groups(title.trim())
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        let query_title = if core_title.is_empty() {
-            title.trim().to_string()
-        } else {
-            core_title
-        };
-        let first_artist = artist
-            .split(',')
-            .next()
-            .unwrap_or(artist)
-            .trim();
-        let query = format!("{} {}", query_title, first_artist)
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        let mut candidates = self.search_matching(&query, 12)?;
-        let mut ranked = rank_match_candidates(title, artist, album, duration_ms, candidates.clone());
-        if ranked.first().map(|(score, _)| *score < 175).unwrap_or(true) {
-            let alt_query = format!("{} {} audio", query_title, first_artist)
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            if let Ok(extra) = self.search_matching(&alt_query, 12) {
-                candidates.extend(extra);
-                ranked = rank_match_candidates(title, artist, album, duration_ms, candidates);
+        // the artist credit, and take the song-filtered shelf. Titles and
+        // credits with punctuation-heavy names ("Tyler, The Creator"), accents,
+        // ampersands or featured guests need more than one query shape because
+        // concatenating a naive first comma segment often hides the exact song.
+        let queries = build_match_queries(title, artist);
+
+        let mut candidates: Vec<Track> = Vec::new();
+        let mut seen_ids: HashSet<String> = HashSet::new();
+        let mut last_search_error = None;
+        let mut ranked: Vec<(i32, Track)> = Vec::new();
+        for query in queries {
+            match self.search_matching(&query, 12) {
+                Ok(extra) => {
+                    for candidate in extra {
+                        if seen_ids.insert(candidate.id.clone()) {
+                            candidates.push(candidate);
+                        }
+                    }
+                    if !candidates.is_empty() {
+                        ranked = rank_match_candidates(
+                            title,
+                            artist,
+                            album,
+                            duration_ms,
+                            candidates.clone(),
+                        );
+                    }
+                    if ranked.first().map(|(score, _)| *score >= 175).unwrap_or(false) {
+                        break;
+                    }
+                }
+                Err(err) => last_search_error = Some(err),
+            }
+        }
+        if candidates.is_empty() {
+            if let Some(err) = last_search_error {
+                return Err(err);
             }
         }
         let top_score = ranked.first().map(|(score, _)| *score).unwrap_or(0);
@@ -3808,5 +4021,131 @@ mod tests {
             }
             _ => panic!("expected artist"),
         }
+    }
+    #[test]
+    fn build_queries_puts_full_comma_artist_first_and_keeps_title_only() {
+        let queries = build_match_queries(
+            "See You Again (Official Audio)",
+            "Tyler, The Creator feat. Kali Uchis",
+        );
+        assert_eq!(queries[0], "See You Again Tyler, The Creator");
+        assert!(queries.iter().any(|q| q == "See You Again"));
+        assert!(queries
+            .iter()
+            .any(|q| q == "See You Again Tyler, The Creator feat. Kali Uchis"));
+    }
+
+    #[test]
+    fn match_ranker_tolerates_featuring_noise_and_punctuation() {
+        let candidates = vec![
+            test_track("See You Again - Remix", "Artist", "Album", 200_000, "remix"),
+            test_track(
+                "See You Again (feat. Guest) [Official Audio]",
+                "Artist feat. Guest",
+                "Album",
+                201_000,
+                "right",
+            ),
+        ];
+        let ranked = rank_match_candidates(
+            "See You Again (Official Video)",
+            "Artist, Guest",
+            "Album",
+            201_000,
+            candidates,
+        );
+        assert_eq!(ranked[0].1.id, "ytmusic:right");
+        assert!(ranked[0].0 >= MIN_MATCH_SCORE);
+    }
+
+    #[test]
+    fn match_ranker_folds_diacritics_and_ampersands() {
+        let candidates = vec![test_track(
+            "Cafe and Bar",
+            "Beyonce",
+            "Album",
+            180_000,
+            "right",
+        )];
+        let ranked = rank_match_candidates(
+            "Café & Bar (Official Audio)",
+            "Beyoncé",
+            "Album",
+            180_000,
+            candidates,
+        );
+        assert_eq!(ranked[0].1.id, "ytmusic:right");
+        assert!(ranked[0].0 >= MIN_MATCH_SCORE);
+    }
+
+    #[test]
+    fn match_ranker_rejects_same_title_by_different_artist() {
+        let candidates = vec![
+            test_track("Café & Bar", "Beyoncé", "Album", 180_000, "right"),
+            test_track("Cafe and Bar", "Someone Else", "Album", 180_000, "wrong"),
+        ];
+        let ranked = rank_match_candidates(
+            "Café & Bar",
+            "Beyoncé",
+            "Album",
+            180_000,
+            candidates,
+        );
+        assert_eq!(ranked.len(), 1);
+        assert_eq!(ranked[0].1.id, "ytmusic:right");
+    }
+
+    #[test]
+    fn match_ranker_rejects_artist_name_superset_without_collab_credit() {
+        let ranked = rank_match_candidates(
+            "Hotline Bling",
+            "Drake",
+            "Views",
+            297_000,
+            vec![test_track(
+                "Hotline Bling",
+                "Drake Bell",
+                "Views",
+                297_000,
+                "wrong",
+            )],
+        );
+        assert!(ranked.is_empty());
+    }
+
+    #[test]
+    fn match_ranker_accepts_collaborator_credit_but_prefers_exact_artist() {
+        let candidates = vec![
+            test_track(
+                "See You Again",
+                "Tyler, The Creator, Kali Uchis",
+                "Album",
+                180_000,
+                "collab",
+            ),
+            test_track("See You Again", "Tyler, The Creator", "Album", 180_000, "exact"),
+        ];
+        let ranked = rank_match_candidates(
+            "See You Again",
+            "Tyler, The Creator",
+            "Album",
+            180_000,
+            candidates,
+        );
+        assert_eq!(ranked.len(), 2);
+        assert_eq!(ranked[0].1.id, "ytmusic:exact");
+        assert!(ranked[1].0 >= MIN_MATCH_SCORE);
+    }
+
+    #[test]
+    fn title_match_requires_token_boundary_not_substring() {
+        let ranked = rank_match_candidates(
+            "Halo",
+            "Beyoncé",
+            "Album",
+            240_000,
+            vec![test_track("Halogen", "Beyoncé", "Album", 240_000, "wrong")],
+        );
+        assert!(ranked.is_empty());
     }
 }

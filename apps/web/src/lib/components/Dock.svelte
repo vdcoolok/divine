@@ -359,8 +359,8 @@
     padding: 0 7px;
     border-radius: 34px;
     overflow: hidden;
-    background: rgba(28, 28, 28, 0.82);
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: var(--glass-chrome, rgba(28, 28, 28, 0.82));
+    border: 1px solid var(--chrome-border, rgba(255, 255, 255, 0.08));
     box-shadow: var(--shadow-float);
     backdrop-filter: blur(calc(24px * var(--bg-blur-scale, 1))) saturate(150%);
     -webkit-backdrop-filter: blur(calc(24px * var(--bg-blur-scale, 1))) saturate(150%);
@@ -374,8 +374,8 @@
   }
 
   .mini-pill.idle {
-    background: rgba(32, 32, 32, 0.56);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 10px 30px rgba(0, 0, 0, 0.55);
+    background: var(--glass-idle, rgba(32, 32, 32, 0.56));
+    box-shadow: var(--shadow-float);
     backdrop-filter: blur(calc(30px * var(--bg-blur-scale, 1))) saturate(170%);
     -webkit-backdrop-filter: blur(calc(30px * var(--bg-blur-scale, 1))) saturate(170%);
   }
@@ -411,7 +411,7 @@
     align-items: center;
     justify-content: center;
     color: var(--text-2, #8c8c87);
-    background: #101010;
+    background: var(--vinyl-bg, #101010);
     box-shadow: var(--shadow-knob);
     transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms linear;
   }
@@ -435,7 +435,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background: radial-gradient(circle at 50% 45%, #1b1b1b 0%, #0c0c0c 62%, #050505 100%);
+    background: radial-gradient(circle at 50% 45%, var(--vinyl-1, #1b1b1b) 0%, var(--vinyl-2, #0c0c0c) 62%, var(--vinyl-3, #050505) 100%);
     will-change: transform;
   }
 
@@ -445,7 +445,7 @@
     border-radius: 50%;
     object-fit: cover;
     display: block;
-    box-shadow: 0 0 0 1.5px rgba(0, 0, 0, 0.9);
+    box-shadow: 0 0 0 1.5px var(--vinyl-ring, rgba(0, 0, 0, 0.9));
   }
 
   .land-mini-art .vinyl-disc img {
@@ -528,11 +528,11 @@
 
   @media (hover: hover) and (pointer: fine) {
     .mini-btn:not(.mini-play):hover {
-      background: #262626;
+      background: var(--chrome-hover, #262626);
       color: var(--text, #f2f2ee);
     }
     .mini-play:hover {
-      background: #ffffff;
+      background: var(--accent-hover, #ffffff);
     }
   }
 
@@ -542,8 +542,8 @@
     height: 66px;
     padding: 6px;
     border-radius: 33px;
-    background: rgba(28, 28, 28, 0.82);
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: var(--glass-chrome, rgba(28, 28, 28, 0.82));
+    border: 1px solid var(--chrome-border, rgba(255, 255, 255, 0.08));
     box-shadow: var(--shadow-float);
     backdrop-filter: blur(calc(24px * var(--bg-blur-scale, 1))) saturate(150%);
     -webkit-backdrop-filter: blur(calc(24px * var(--bg-blur-scale, 1))) saturate(150%);
@@ -657,7 +657,7 @@
     position: relative;
     width: 58px;
     padding: 4px;
-    border: 1px solid rgba(255, 255, 255, 0.1);
+    border: 1px solid var(--chrome-border, rgba(255, 255, 255, 0.1));
     border-radius: 24px;
     background: var(--float, #1c1c1c);
     box-shadow: var(--shadow-float);
@@ -707,9 +707,9 @@
     width: 58px;
     height: 200px;
     padding: 6px 4px 7px;
-    border: 1px solid rgba(255, 255, 255, 0.1);
+    border: 1px solid var(--chrome-border, rgba(255, 255, 255, 0.1));
     border-radius: 27px;
-    background: rgba(28, 28, 28, 0.82);
+    background: var(--glass-chrome, rgba(28, 28, 28, 0.82));
     box-shadow: var(--shadow-float);
     backdrop-filter: blur(calc(24px * var(--bg-blur-scale, 1))) saturate(150%);
     -webkit-backdrop-filter: blur(calc(24px * var(--bg-blur-scale, 1))) saturate(150%);
@@ -733,7 +733,7 @@
     padding: 0;
     border-radius: 22px;
     justify-content: center;
-    background: rgba(32, 32, 32, 0.56);
+    background: var(--glass-idle, rgba(32, 32, 32, 0.56));
     backdrop-filter: blur(calc(30px * var(--bg-blur-scale, 1))) saturate(170%);
     -webkit-backdrop-filter: blur(calc(30px * var(--bg-blur-scale, 1))) saturate(170%);
     cursor: pointer;
@@ -772,7 +772,7 @@
     align-items: center;
     justify-content: center;
     color: var(--text-2, #8c8c87);
-    background: #101010;
+    background: var(--vinyl-bg, #101010);
     box-shadow: var(--shadow-knob);
     transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms linear;
   }
@@ -822,14 +822,14 @@
 
   @media (hover: hover) and (pointer: fine) {
     .land-mini:not(.idle):hover {
-      border-color: rgba(255, 255, 255, 0.22);
+      border-color: var(--chrome-border-strong, rgba(255, 255, 255, 0.22));
     }
     .land-ctrl:not(.land-play):hover {
-      background: #262626;
+      background: var(--chrome-hover, #262626);
       color: var(--text, #f2f2ee);
     }
     .land-play:hover {
-      background: #ffffff;
+      background: var(--accent-hover, #ffffff);
     }
     .land-tab:not(.active):hover {
       color: var(--text, #f2f2ee);
@@ -847,5 +847,4 @@
     .land-dock {
       right: calc(18px + env(safe-area-inset-right, 0px));
     }
-  }
-</style>
+  }</style>

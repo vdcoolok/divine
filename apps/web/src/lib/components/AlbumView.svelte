@@ -582,7 +582,7 @@
     align-items: center;
     gap: 12px;
     padding: 8px 0;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    border-bottom: 1px solid var(--chrome-fill);
   }
 
   .land-row-main {
@@ -621,7 +621,7 @@
   .land-row .pl-track-artist {
     margin-top: 3px;
     font-size: 14px;
-    color: rgba(242, 242, 238, 0.56);
+    color: var(--ink-soft);
   }
 
   .land-like {
@@ -633,7 +633,7 @@
     justify-content: center;
     border: none;
     background: transparent;
-    color: rgba(242, 242, 238, 0.56);
+    color: var(--ink-soft);
     cursor: pointer;
     -webkit-tap-highlight-color: transparent;
   }
@@ -665,12 +665,12 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    border: 1px solid rgba(255, 255, 255, 0.07);
+    border: 1px solid var(--chrome-fill);
     border-radius: 50%;
-    background: rgba(24, 24, 24, 0.82);
+    background: var(--glass-chrome);
     backdrop-filter: blur(calc(18px * var(--bg-blur-scale, 1)));
     -webkit-backdrop-filter: blur(calc(18px * var(--bg-blur-scale, 1)));
-    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35), inset 0 1px 0 var(--chrome-fill);
     color: var(--text, #f2f2ee);
     cursor: pointer;
     transition: transform 120ms cubic-bezier(0.2, 0, 0, 1), background-color 160ms ease;
@@ -678,7 +678,7 @@
 
   .icon-round:active {
     transform: scale(0.92);
-    background: rgba(40, 40, 40, 0.9);
+    background: var(--glass-hover);
   }
 
   .icon-round.spinning :global(svg) {
@@ -687,7 +687,7 @@
 
   @media (hover: hover) and (pointer: fine) {
     .icon-round:hover {
-      background: rgba(40, 40, 40, 0.9);
+      background: var(--glass-hover);
     }
   }
 
@@ -707,14 +707,14 @@
     font-weight: 700;
     letter-spacing: 1.8px;
     text-transform: uppercase;
-    color: rgba(255, 255, 255, 0.5);
+    color: var(--ink-muted);
   }
 
   .pl-top-title {
     max-width: 100%;
     font-size: 14px;
     font-weight: 600;
-    color: rgba(242, 242, 238, 0.72);
+    color: var(--ink-bright);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -740,7 +740,7 @@
     height: min(74vw, 360px);
     transform: translateX(-50%);
     border-radius: 50%;
-    background: radial-gradient(circle, rgba(255, 255, 255, 0.09) 0%, rgba(255, 69, 58, 0.06) 45%, transparent 70%);
+    background: radial-gradient(circle, var(--chrome-fill-strong) 0%, rgba(255, 69, 58, 0.06) 45%, transparent 70%);
     filter: blur(28px);
     pointer-events: none;
     z-index: -1;
@@ -752,8 +752,8 @@
     flex-shrink: 0;
     border-radius: 24px;
     overflow: hidden;
-    background: #151515;
-    box-shadow: 0 26px 54px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(255, 255, 255, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    background: var(--art-bg);
+    box-shadow: 0 26px 54px rgba(0, 0, 0, 0.68), 0 0 0 1px var(--chrome-fill), inset 0 1px 0 var(--chrome-fill-strong);
   }
 
 
@@ -787,7 +787,7 @@
     align-items: center;
     justify-content: center;
     color: var(--text-2, #8c8c87);
-    background: radial-gradient(circle at 38% 30%, #2c2c2c, #111111);
+    background: var(--placeholder-gradient);
   }
 
   .pl-info {
@@ -829,11 +829,11 @@
     align-items: center;
     padding: 4px 10px;
     border-radius: 12px;
-    background: rgba(255, 255, 255, 0.08);
-    border: 1px solid rgba(255, 255, 255, 0.05);
+    background: var(--chrome-fill-strong);
+    border: 1px solid var(--chrome-fill);
     font-size: 12px;
     font-weight: 600;
-    color: rgba(242, 242, 238, 0.82);
+    color: var(--ink-bright);
     line-height: 1.25;
   }
 
@@ -853,9 +853,9 @@
     gap: 7px;
     min-height: 44px;
     padding: 0 22px;
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    border: 1px solid var(--chrome-fill-strong);
     border-radius: 22px;
-    background: rgba(255, 255, 255, 0.08);
+    background: var(--chrome-fill-strong);
     color: var(--text, #f2f2ee);
     font-size: 15px;
     font-weight: 700;
@@ -869,7 +869,7 @@
     border-color: transparent;
     background: var(--accent, #f2f2ee);
     color: var(--on-accent, #0a0a0a);
-    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.5);
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45), inset 0 1px 0 var(--chrome-border-strong);
   }
 
   .action-btn:active {
@@ -883,13 +883,13 @@
 
   @media (hover: hover) and (pointer: fine) {
     .action-btn:not(.primary):hover {
-      background: rgba(255, 255, 255, 0.13);
+      background: var(--chrome-fill-stronger);
     }
   }
 
   .refresh-note {
     font-size: 12px;
-    color: rgba(242, 242, 238, 0.5);
+    color: var(--ink-muted);
   }
 
   .pl-tracks {
@@ -899,7 +899,7 @@
     gap: 2px;
     margin-top: 2px;
     padding-top: 8px;
-    border-top: 1px solid rgba(255, 255, 255, 0.06);
+    border-top: 1px solid var(--chrome-fill);
   }
 
   .pl-row {
@@ -922,17 +922,17 @@
 
   .pl-row:active {
     transform: scale(0.993);
-    background: rgba(255, 255, 255, 0.07);
+    background: var(--chrome-fill);
   }
 
   .pl-row.active-track {
-    background: rgba(255, 255, 255, 0.07);
-    border-color: rgba(255, 255, 255, 0.09);
+    background: var(--chrome-fill);
+    border-color: var(--chrome-fill-strong);
   }
 
   @media (hover: hover) and (pointer: fine) {
     .pl-row:hover {
-      background: rgba(255, 255, 255, 0.055);
+      background: var(--chrome-fill);
     }
   }
 
@@ -942,7 +942,7 @@
     text-align: center;
     font-size: 14px;
     font-weight: 700;
-    color: rgba(242, 242, 238, 0.42);
+    color: var(--ink-muted);
     font-variant-numeric: tabular-nums;
   }
 
@@ -959,7 +959,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background: #151515;
+    background: var(--art-bg);
     box-shadow: 0 4px 10px rgba(0, 0, 0, 0.4);
     color: var(--text-2, #8c8c87);
   }
@@ -989,19 +989,19 @@
   }
 
   .active-track .pl-track-title {
-    color: #ffffff;
+    color: var(--text);
   }
 
   .artist-link {
     cursor: pointer;
     text-decoration: underline;
-    text-decoration-color: rgba(255, 255, 255, 0.22);
+    text-decoration-color: var(--ink-faint);
     text-underline-offset: 2px;
   }
 
   .artist-link:hover {
-    color: #f2f2ee;
-    text-decoration-color: rgba(255, 255, 255, 0.65);
+    color: var(--text);
+    text-decoration-color: var(--ink-bright);
   }
 
   .pl-track-artist {
@@ -1015,7 +1015,7 @@
 
   .pl-dur {
     font-size: 13px;
-    color: rgba(242, 242, 238, 0.46);
+    color: var(--ink-muted);
     font-variant-numeric: tabular-nums;
     flex-shrink: 0;
   }
@@ -1028,8 +1028,8 @@
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
-    background: rgba(255, 255, 255, 0.06);
-    color: rgba(242, 242, 238, 0.7);
+    background: var(--chrome-fill);
+    color: var(--ink-bright);
     opacity: 0;
     transition: opacity 140ms ease, background-color 160ms ease, transform 120ms cubic-bezier(0.2, 0, 0, 1);
   }
@@ -1063,7 +1063,7 @@
     display: block;
     width: 3px;
     border-radius: 2px;
-    background: #ffffff;
+    background: var(--accent);
     animation: eqBounce 900ms ease-in-out infinite;
   }
 
@@ -1097,7 +1097,7 @@
     flex-direction: column;
     gap: 6px;
     padding-top: 10px;
-    border-top: 1px solid rgba(255, 255, 255, 0.06);
+    border-top: 1px solid var(--chrome-fill);
   }
 
   .sk-row {
@@ -1125,7 +1125,7 @@
   .sk-lines b,
   .sk-dur,
   .sk-art {
-    background: linear-gradient(100deg, #171717 30%, #212121 50%, #171717 70%);
+    background: var(--skeleton-gradient);
     background-size: 220% 100%;
     animation: shimmer 1.25s linear infinite;
   }
@@ -1165,9 +1165,9 @@
   .retry-btn {
     min-height: 40px;
     padding: 0 16px;
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    border: 1px solid var(--chrome-fill-strong);
     border-radius: 20px;
-    background: rgba(255, 255, 255, 0.08);
+    background: var(--chrome-fill-strong);
     color: var(--text, #f2f2ee);
     font-weight: 700;
     cursor: pointer;
@@ -1186,8 +1186,8 @@
     max-width: calc(100vw - 40px);
     padding: 10px 16px;
     border-radius: 16px;
-    background: rgba(28, 28, 28, 0.95);
-    border: 1px solid rgba(255, 255, 255, 0.09);
+    background: var(--glass-menu);
+    border: 1px solid var(--chrome-fill-strong);
     box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
     color: var(--text, #f2f2ee);
     font-size: 14px;
@@ -1274,13 +1274,13 @@
   /* Desktop / fullscreen landscape */
   @media (orientation: landscape) and (min-width: 1000px) {
     .playlist-view.landscape {
-      background: linear-gradient(180deg, #0b0b0b 0%, #0a0a0a 100%);
+      background: var(--landscape-bg);
     }
 
     .playlist-view.landscape .pl-left {
       width: clamp(290px, 24vw, 360px);
-      border-right: 1px solid rgba(255, 255, 255, 0.06);
-      background: linear-gradient(180deg, rgba(255, 255, 255, 0.03), rgba(255, 255, 255, 0));
+      border-right: 1px solid var(--chrome-fill);
+      background: linear-gradient(180deg, var(--chrome-fill-soft), var(--chrome-fill-soft));
     }
 
     .playlist-view.landscape .pl-left-inner {
@@ -1315,7 +1315,7 @@
     }
 
     .playlist-view.landscape .land-row:hover {
-      background: rgba(255, 255, 255, 0.04);
+      background: var(--chrome-fill-soft);
     }
 
     .playlist-view.landscape .land-row .land-art {
@@ -1341,9 +1341,8 @@
 
   @media (hover: hover) and (pointer: fine) {
     .artist-pill:hover {
-      background: rgba(255, 255, 255, 0.14);
-      color: #ffffff;
+      background: var(--chrome-fill-stronger);
+      color: var(--text);
     }
   }
-
 </style>

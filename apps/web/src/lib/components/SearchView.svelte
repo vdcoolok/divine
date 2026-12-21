@@ -387,11 +387,11 @@
     width: 9px;
     height: 9px;
     border-radius: 50%;
-    background: #2c2c2c;
+    background: var(--chrome-fill-stronger);
   }
 
   .dot.yt.on {
-    background: #ff453a;
+    background: var(--accent-red);
     box-shadow: 0 0 10px rgba(255, 69, 58, 0.7);
   }
 
@@ -466,7 +466,7 @@
     height: 28px;
     border: none;
     border-radius: 50%;
-    background: rgba(242, 242, 238, 0.09);
+    background: var(--chrome-fill-strong);
     color: var(--text-2, #8c8c87);
     display: flex;
     align-items: center;
@@ -526,7 +526,7 @@
   }
 
   .chip.ghost {
-    background: rgba(242, 242, 238, 0.05);
+    background: var(--chrome-fill-strong);
     box-shadow: none;
     color: var(--text-2, #8c8c87);
   }
@@ -574,9 +574,9 @@
     gap: 7px;
     padding: 16px 12px 14px;
     border-radius: 18px;
-    border: 1px solid rgba(255, 255, 255, 0.07);
-    background: rgba(255, 255, 255, 0.045);
-    color: #f2f2ee;
+    border: 1px solid var(--chrome-fill);
+    background: var(--chrome-fill-soft);
+    color: var(--text);
     font: inherit;
     text-align: center;
     cursor: pointer;
@@ -584,7 +584,7 @@
   }
 
   .artist-card:hover {
-    background: rgba(255, 255, 255, 0.09);
+    background: var(--chrome-fill-strong);
   }
 
   .artist-card:active {
@@ -596,11 +596,11 @@
     height: 78px;
     border-radius: 50%;
     overflow: hidden;
-    background: linear-gradient(145deg, #2a2a2d, #161618);
+    background: var(--tile-gradient);
     display: grid;
     place-items: center;
-    color: rgba(255, 255, 255, 0.5);
-    border: 1px solid rgba(255, 255, 255, 0.1);
+    color: var(--ink-muted);
+    border: 1px solid var(--chrome-fill-strong);
   }
 
   .artist-avatar img {
@@ -620,19 +620,19 @@
 
   .artist-source {
     font-size: 11px;
-    color: rgba(255, 255, 255, 0.48);
+    color: var(--ink-muted);
   }
 
   .artist-link {
     cursor: pointer;
     text-decoration: underline;
-    text-decoration-color: rgba(255, 255, 255, 0.25);
+    text-decoration-color: var(--ink-faint);
     text-underline-offset: 2px;
   }
 
   .artist-link:hover {
-    color: #f2f2ee;
-    text-decoration-color: rgba(255, 255, 255, 0.7);
+    color: var(--text);
+    text-decoration-color: var(--ink-bright);
   }
 
   .results-head {
@@ -712,7 +712,7 @@
     height: 20px;
     border-radius: 50%;
     background: var(--accent-red, #ff453a);
-    color: #0a0a0a;
+    color: var(--on-red);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -817,7 +817,7 @@
     height: 46px;
     border-radius: 11px;
     flex-shrink: 0;
-    background: linear-gradient(90deg, rgba(242, 242, 238, 0.06), rgba(242, 242, 238, 0.13), rgba(242, 242, 238, 0.06));
+    background: linear-gradient(90deg, var(--chrome-fill-strong), var(--chrome-fill-stronger), var(--chrome-fill-strong));
     background-size: 200% 100%;
     animation: shimmer 1300ms linear infinite;
   }
@@ -832,7 +832,7 @@
   .skeleton-line {
     height: 13px;
     border-radius: 7px;
-    background: linear-gradient(90deg, rgba(242, 242, 238, 0.06), rgba(242, 242, 238, 0.13), rgba(242, 242, 238, 0.06));
+    background: linear-gradient(90deg, var(--chrome-fill-strong), var(--chrome-fill-stronger), var(--chrome-fill-strong));
     background-size: 200% 100%;
     animation: shimmer 1300ms linear infinite;
   }
@@ -948,8 +948,8 @@
       justify-content: center;
       min-height: 66px;
       border-radius: 18px;
-      background: linear-gradient(150deg, #1f1f1f 0%, #141414 100%);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 8px 18px rgba(0, 0, 0, 0.3);
+      background: var(--tile-gradient);
+      box-shadow: inset 0 1px 0 var(--chrome-fill), 0 8px 18px rgba(0, 0, 0, 0.3);
       font-size: 16px;
     }
 
@@ -1007,7 +1007,7 @@
     .search-root.landscape.has-results .results-head {
       padding: 6px 4px 12px;
       margin-bottom: 10px;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+      border-bottom: 1px solid var(--chrome-fill);
     }
 
     .search-root.landscape.has-results .result-list {
@@ -1020,17 +1020,17 @@
       min-height: 64px;
       padding: 7px 10px 7px 8px;
       border-radius: 16px;
-      border: 1px solid rgba(255, 255, 255, 0.035);
-      background: rgba(255, 255, 255, 0.018);
+      border: 1px solid var(--chrome-fill-soft);
+      background: var(--chrome-fill-soft);
     }
 
     .search-root.landscape.has-results .result-row:hover {
-      background: rgba(255, 255, 255, 0.055);
+      background: var(--chrome-fill);
     }
 
     .search-root.landscape.has-results .result-row.active-track {
       background: var(--surface, #1a1a1a);
-      border-color: rgba(255, 255, 255, 0.08);
+      border-color: var(--chrome-fill-strong);
     }
 
     .search-root.landscape.has-results .skeleton-panel {
@@ -1041,5 +1041,4 @@
     .search-root.landscape.has-results .state-box {
       border-radius: 22px;
     }
-  }
-</style>
+  }</style>

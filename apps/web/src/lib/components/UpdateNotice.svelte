@@ -99,11 +99,11 @@
     min-height: 44px;
     padding: 7px 8px 7px 10px;
     overflow: hidden;
-    border: 1px solid rgba(255, 255, 255, 0.09);
+    border: 1px solid var(--chrome-fill-strong);
     border-radius: 16px;
-    background: linear-gradient(180deg, rgba(32, 32, 32, 0.94), rgba(18, 18, 18, 0.95));
+    background: var(--popover-gradient);
     box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.07),
+      inset 0 1px 0 var(--chrome-fill),
       0 12px 28px rgba(0, 0, 0, 0.42);
     backdrop-filter: blur(calc(20px * var(--bg-blur-scale, 1))) saturate(1.3);
     -webkit-backdrop-filter: blur(calc(20px * var(--bg-blur-scale, 1))) saturate(1.3);
@@ -154,8 +154,8 @@
     flex: none;
     padding: 1px 6px;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.08);
-    color: rgba(242, 242, 238, 0.8);
+    background: var(--chrome-fill-strong);
+    color: var(--ink-bright);
     font-size: 10px;
     font-weight: 800;
     letter-spacing: 0.3px;
@@ -164,7 +164,7 @@
 
   .uc-sub {
     overflow: hidden;
-    color: rgba(242, 242, 238, 0.5);
+    color: var(--ink-muted);
     font-size: 11px;
     font-weight: 600;
     line-height: 1.3;
@@ -173,7 +173,7 @@
   }
 
   .uc-sub.error {
-    color: #ff746c;
+    color: var(--danger-text);
   }
 
   .uc-actions {
@@ -211,13 +211,13 @@
     color: var(--on-accent, #0a0a0a);
     box-shadow:
       0 4px 12px rgba(0, 0, 0, 0.28),
-      inset 0 1px 0 rgba(255, 255, 255, 0.8);
+      inset 0 1px 0 var(--chrome-border-strong);
   }
 
   .uc-btn.secondary {
-    border-color: rgba(255, 255, 255, 0.08);
-    background: rgba(255, 255, 255, 0.055);
-    color: rgba(242, 242, 238, 0.8);
+    border-color: var(--chrome-fill-strong);
+    background: var(--chrome-fill);
+    color: var(--ink-bright);
   }
 
   .uc-close {
@@ -230,7 +230,7 @@
     border: none;
     border-radius: 9px;
     background: transparent;
-    color: rgba(242, 242, 238, 0.42);
+    color: var(--ink-muted);
     cursor: pointer;
     transition:
       transform 120ms cubic-bezier(0.2, 0, 0, 1),
@@ -255,7 +255,7 @@
     right: 0;
     bottom: 0;
     height: 2px;
-    background: rgba(255, 255, 255, 0.06);
+    background: var(--chrome-fill);
     pointer-events: none;
   }
 
@@ -269,17 +269,17 @@
 
   @media (hover: hover) and (pointer: fine) {
     .uc-btn.primary:hover:not(:disabled) {
-      background: #ffffff;
+      background: var(--accent);
     }
 
     .uc-btn.secondary:hover:not(:disabled) {
-      border-color: rgba(255, 255, 255, 0.13);
-      background: rgba(255, 255, 255, 0.09);
+      border-color: var(--chrome-fill-stronger);
+      background: var(--chrome-fill-strong);
       color: var(--text, #f2f2ee);
     }
 
     .uc-close:hover:not(:disabled) {
-      background: rgba(255, 255, 255, 0.07);
+      background: var(--chrome-fill);
       color: var(--text, #f2f2ee);
     }
   }
@@ -339,5 +339,4 @@
     to {
       transform: rotate(360deg);
     }
-  }
-</style>
+  }</style>
