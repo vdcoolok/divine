@@ -15,7 +15,7 @@ permissions:
 jobs:
   ios:
     name: iOS unsigned IPA
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -31,12 +31,17 @@ jobs:
       - name: Install iOS tooling
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
-        run: brew install xcodegen cocoapods
+        run: brew install bash xcodegen cocoapods
       - name: Install Tauri CLI
         env:
           TAURI_CLI_VERSION: 2.13.1
         run: |
-          curl -fsSL "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v${TAURI_CLI_VERSION}/cargo-tauri-aarch64-apple-darwin.zip" -o /tmp/cargo-tauri.zip
+          case "$(uname -m)" in
+            arm64) triple="aarch64-apple-darwin" ;;
+            x86_64) triple="x86_64-apple-darwin" ;;
+            *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;;
+          esac
+          curl -fsSL "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v${TAURI_CLI_VERSION}/cargo-tauri-${triple}.zip" -o /tmp/cargo-tauri.zip
           mkdir -p "$HOME/.cargo/bin"
           unzip -q -j /tmp/cargo-tauri.zip cargo-tauri -d /tmp/cargo-tauri
           install -m 0755 /tmp/cargo-tauri/cargo-tauri "$HOME/.cargo/bin/cargo-tauri"
@@ -44,7 +49,9 @@ jobs:
           export PATH="$HOME/.cargo/bin:$PATH"
           cargo tauri --version
       - name: Build unsigned IPA
-        run: ./build.sh --force ios
+        run: |
+          export PATH="$(brew --prefix bash)/bin:$PATH"
+          ./build.sh --force ios
       - uses: actions/upload-artifact@v4
         with:
           name: divine-ios-unsigned
@@ -69,7 +76,7 @@ jobs:
 
   macos:
     name: macOS universal DMG
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -82,11 +89,20 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: macos
+      - name: Install bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+        run: brew install bash
       - name: Install Tauri CLI
         env:
           TAURI_CLI_VERSION: 2.13.1
         run: |
-          curl -fsSL "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v${TAURI_CLI_VERSION}/cargo-tauri-aarch64-apple-darwin.zip" -o /tmp/cargo-tauri.zip
+          case "$(uname -m)" in
+            arm64) triple="aarch64-apple-darwin" ;;
+            x86_64) triple="x86_64-apple-darwin" ;;
+            *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;;
+          esac
+          curl -fsSL "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v${TAURI_CLI_VERSION}/cargo-tauri-${triple}.zip" -o /tmp/cargo-tauri.zip
           mkdir -p "$HOME/.cargo/bin"
           unzip -q -j /tmp/cargo-tauri.zip cargo-tauri -d /tmp/cargo-tauri
           install -m 0755 /tmp/cargo-tauri/cargo-tauri "$HOME/.cargo/bin/cargo-tauri"
@@ -96,7 +112,9 @@ jobs:
       - name: Build universal DMG
         env:
           MACOS_TARGET: universal-apple-darwin
-        run: ./build.sh --force macos
+        run: |
+          export PATH="$(brew --prefix bash)/bin:$PATH"
+          ./build.sh --force macos
       - uses: actions/upload-artifact@v4
         with:
           name: divine-macos-dmg
