@@ -849,17 +849,28 @@ build_ios() {
 
 build_macos() {
   export CARGO_TARGET_DIR="$CARGO_TARGET"
-  (cd "$ROOT" && cargo tauri build --bundles dmg --config "$TAURI_OVERRIDE")
+  local target="${MACOS_TARGET:-}"
+  local bundle_dir="$CARGO_TARGET/release/bundle/dmg"
+  local -a args=(--bundles dmg --config "$TAURI_OVERRIDE")
+  if [ -n "$target" ]; then
+    if [ "$target" = "universal-apple-darwin" ]; then
+      ensure_rust_target "aarch64-apple-darwin"
+      ensure_rust_target "x86_64-apple-darwin"
+    fi
+    args+=(--target "$target")
+    bundle_dir="$CARGO_TARGET/$target/release/bundle/dmg"
+  fi
+  (cd "$ROOT" && cargo tauri build "${args[@]}")
   mkdir -p "$DIST"
-  local found=0
-  for f in "$CARGO_TARGET"/release/bundle/dmg/*.dmg; do
+  local found=0 f
+  for f in "$bundle_dir"/*.dmg; do
     if [ -f "$f" ]; then
       cp "$f" "$DIST/"
       found=1
     fi
   done
   if [ "$found" = "0" ]; then
-    echo "No macOS DMG produced under $CARGO_TARGET/release/bundle/dmg" >&2
+    echo "No macOS DMG produced under $bundle_dir" >&2
     return 1
   fi
   ls -lh "$DIST"/*.dmg
