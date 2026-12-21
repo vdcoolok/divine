@@ -73,6 +73,12 @@ export function writePlaylistTracks(playlistId: string, tracks: DivineTrack[]) {
   writeJson(PLAYLIST_TRACKS_PREFIX + playlistId, tracks);
 }
 
+export function clearPlaylistTracks(playlistId: string) {
+  try {
+    window.localStorage.removeItem(PLAYLIST_TRACKS_PREFIX + playlistId);
+  } catch {}
+}
+
 export function readPlaylistMeta(playlistId: string): DivinePlaylist | null {
   const fromMeta = readJson<DivinePlaylist>(PLAYLIST_META_PREFIX + playlistId);
   if (fromMeta) return fromMeta;

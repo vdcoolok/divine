@@ -11,6 +11,7 @@
   import LibraryView from "./lib/components/LibraryView.svelte";
   import SearchView from "./lib/components/SearchView.svelte";
   import PlaylistView from "./lib/components/PlaylistView.svelte";
+  import PlaylistImportView from "./lib/components/PlaylistImportView.svelte";
   import DownloadsView from "./lib/components/DownloadsView.svelte";
   import ArtistView from "./lib/components/ArtistView.svelte";
   import AlbumView from "./lib/components/AlbumView.svelte";
@@ -19,7 +20,6 @@
   import SettingsView from "./lib/components/SettingsView.svelte";
   import LoginView from "./lib/components/LoginView.svelte";
   import Dock from "./lib/components/Dock.svelte";
-  import GlobalSearch from "./lib/components/GlobalSearch.svelte";
   import { initUpdater } from "./lib/update.svelte.ts";
   import { startPlaylistOutro } from "./lib/playlistIntro.svelte.ts";
 
@@ -32,9 +32,19 @@
   let playerMounted = $state(false);
   let contentEl = $state<HTMLElement | null>(null);
 
-  const playlistId = $derived(
-    route.startsWith("/playlist/") ? decodeURIComponent(route.slice("/playlist/".length)) : "",
-  );
+  const playlistImportId = $derived.by(() => {
+    if (!route.startsWith("/playlist/")) return "";
+    const rest = route.slice("/playlist/".length).split("?")[0];
+    if (!rest.endsWith("/import")) return "";
+    const raw = rest.slice(0, -"/import".length);
+    try { return decodeURIComponent(raw); } catch { return raw; }
+  });
+  const playlistId = $derived.by(() => {
+    if (!route.startsWith("/playlist/")) return "";
+    const rest = route.slice("/playlist/".length).split("?")[0];
+    if (rest.endsWith("/import")) return "";
+    try { return decodeURIComponent(rest); } catch { return rest; }
+  });
   const downloadsPlaylistId = $derived(
     route.startsWith("/downloads/") ? decodeURIComponent(route.slice("/downloads/".length).split("?")[0]) : "",
   );
@@ -165,7 +175,16 @@
           closePlayer();
           return;
         }
-        if (atRoute.startsWith("/playlist/") || atRoute === "/settings") goBack("/library");
+        if (atRoute.startsWith("/playlist/")) {
+          const rest = atRoute.slice("/playlist/".length).split("?")[0];
+          if (rest.endsWith("/import")) {
+            const raw = rest.slice(0, -"/import".length);
+            goBack(`/playlist/${raw}`);
+          } else {
+            goBack("/library");
+          }
+        }
+        else if (atRoute === "/settings") goBack("/library");
         else if (atRoute.startsWith("/artist/")) goBack("/home");
         else if (atRoute.startsWith("/album/")) goBack("/home");
         else goBack("/home");
@@ -343,6 +362,8 @@
       <AlbumView {albumTitle} />
     {:else if downloadsPlaylistId}
       <DownloadsView playlistId={downloadsPlaylistId} />
+    {:else if playlistImportId}
+      <PlaylistImportView playlistId={playlistImportId} />
     {:else if playlistId}
       <PlaylistView {playlistId} />
     {:else if route === "/player"}
@@ -372,9 +393,6 @@
 
   {#if route !== "/login"}
     <Dock {route} />
-    {#if route !== "/player"}
-      <GlobalSearch />
-    {/if}
     <TrackContextMenu />
   {/if}
   {/if}

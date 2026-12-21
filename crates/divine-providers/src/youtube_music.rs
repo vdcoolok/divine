@@ -27,6 +27,7 @@ const YOUTUBE_REFERER: &str = "https://www.youtube.com/";
 const IOS_CLIENT_NAME: &str = "5";
 
 const SEARCH_PARAMS: &str = "EgWKAQIIAQ%3D%3D";
+const VIDEO_SEARCH_PARAMS: &str = "EgWKAQIQAWoKEAkQChAFEAMQBA%3D%3D";
 const ARTIST_SEARCH_PARAMS: &str = "EgWKAQIgAQ%3D%3D";
 
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(7);
@@ -418,7 +419,7 @@ fn parse_responsive_item(item: &Value) -> Option<Track> {
         })
         .unwrap_or(0);
     let mut parts: Vec<String> = meta
-        .split(" • ")
+        .split('•')
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
@@ -433,7 +434,7 @@ fn parse_responsive_item(item: &Value) -> Option<Track> {
     if duration_ms == 0 {
         // Search rows put the duration in a trailing metadata run.
         for group in col_texts.iter().skip(1).rev() {
-            let segments: Vec<&str> = group.split(" • ").collect();
+            let segments: Vec<&str> = group.split('•').collect();
             for seg in segments.into_iter().rev() {
                 if is_duration_text(seg) {
                     duration_ms = parse_duration_text(seg);
@@ -449,7 +450,12 @@ fn parse_responsive_item(item: &Value) -> Option<Track> {
     let album = parts
         .iter()
         .skip(1)
-        .filter(|p| !is_year_like(p) && !matches!(p.as_str(), "Single" | "EP" | "Album"))
+        .filter(|p| {
+            !is_year_like(p)
+                && !matches!(p.as_str(), "Single" | "EP" | "Album")
+                && !p.contains(" views")
+                && !p.contains(" plays")
+        })
         .cloned()
         .collect::<Vec<_>>()
         .join(" • ");
@@ -2753,8 +2759,83 @@ fn strip_title_noise_groups(value: &str) -> String {
     out
 }
 
+fn is_distinguishing_group(inner: &str) -> bool {
+    if inner.chars().any(|ch| ch.is_numeric()) {
+        return true;
+    }
+    let tokens = folded_tokens(inner);
+    ["part", "pt", "vol", "volume", "chapter", "act", "movement", "book", "scene", "opus"]
+        .iter()
+        .any(|keyword| contains_keyword_phrase(&tokens, keyword))
+}
+
+fn strip_bracket_groups(value: &str) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    let mut out = String::with_capacity(value.len());
+    let mut i = 0usize;
+    while i < chars.len() {
+        let close = match chars[i] {
+            '(' => Some(')'),
+            '[' => Some(']'),
+            '（' => Some('）'),
+            '【' => Some('】'),
+            _ => None,
+        };
+        if let Some(close) = close {
+            if let Some(rel) = chars[i + 1..].iter().position(|x| *x == close) {
+                let end = i + 1 + rel;
+                let inner: String = chars[i + 1..end].iter().collect();
+                // Keep numeric or part/volume suffixes ("(Part 2)", "(Vol. 1)")
+                // so sequels still compare as different titles; drop descriptive
+                // brackets in any language so translated performance notes do
+                // not block an otherwise exact title match.
+                if !is_distinguishing_group(&inner) {
+                    out.push(' ');
+                    i = end + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+fn distinguishing_groups(value: &str) -> Vec<Vec<String>> {
+    let chars: Vec<char> = value.chars().collect();
+    let mut groups = Vec::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let close = match chars[i] {
+            '(' => Some(')'),
+            '[' => Some(']'),
+            '（' => Some('）'),
+            '【' => Some('】'),
+            _ => None,
+        };
+        if let Some(close) = close {
+            if let Some(rel) = chars[i + 1..].iter().position(|x| *x == close) {
+                let end = i + 1 + rel;
+                let inner: String = chars[i + 1..end].iter().collect();
+                if is_distinguishing_group(&inner) {
+                    groups.push(folded_tokens(&inner));
+                }
+                i = end + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    groups.sort();
+    groups
+}
+
 fn match_tokens(value: &str) -> Vec<String> {
-    let cleaned = strip_title_noise_groups(value);
+    // Bracketed descriptors ("Official Audio", Hebrew performance notes) are
+    // stripped for the base title comparison; variant words are scored
+    // separately from the full title so live/remix/cover rows stay penalised.
+    let cleaned = strip_bracket_groups(value);
     let tokens = folded_tokens(&cleaned);
     let mut out = Vec::new();
     let mut seen = HashSet::new();
@@ -2813,6 +2894,11 @@ fn contains_token_sequence(haystack: &[String], needle: &[String]) -> bool {
 }
 
 fn title_match_score(target_title: &str, candidate_title: &str) -> i32 {
+    // "(Part 2)" vs "(Part 1)" or a missing "(Vol. 2)" is a different track,
+    // even when the remaining title tokens overlap.
+    if distinguishing_groups(target_title) != distinguishing_groups(candidate_title) {
+        return 0;
+    }
     let target = match_tokens(target_title);
     let candidate = match_tokens(candidate_title);
     if target.is_empty() || candidate.is_empty() {
@@ -2860,6 +2946,21 @@ fn artist_has_collab_separator(value: &str) -> bool {
         || lower.contains(" x ")
 }
 
+fn artist_scripts_disjoint(target_artist: &str, candidate_artist: &str) -> bool {
+    // YouTube Music credits a track in whichever script the catalogue entry
+    // uses (Latin metadata vs Hebrew/Cyrillic/etc. artist display names).
+    // Comparing tokens across scripts can never succeed, so treat the artist
+    // as unverified instead of rejecting an otherwise exact title/duration.
+    let has_latin = |value: &str| {
+        value.chars().any(|ch| {
+            ch.is_ascii_alphabetic() || (ch.is_alphabetic() && fold_latin_char(ch).is_some())
+        })
+    };
+    let target_latin = has_latin(target_artist);
+    let candidate_latin = has_latin(candidate_artist);
+    target_latin != candidate_latin
+}
+
 fn artist_match_score(target_artist: &str, candidate_artist: &str) -> i32 {
     let target = artist_tokens(target_artist);
     let candidate = artist_tokens(candidate_artist);
@@ -2885,7 +2986,32 @@ fn artist_match_score(target_artist: &str, candidate_artist: &str) -> i32 {
             -30
         };
     }
+    if artist_scripts_disjoint(target_artist, candidate_artist) {
+        return 0;
+    }
+    let shares_token = target.iter().any(|token| candidate.contains(token));
+    let has_non_latin = |value: &str| {
+        value.chars().any(|ch| {
+            ch.is_alphabetic() && !ch.is_ascii() && fold_latin_char(ch).is_none()
+        })
+    };
+    if shares_token && (has_non_latin(target_artist) || has_non_latin(candidate_artist)) {
+        return 25;
+    }
     -35
+}
+
+fn split_artist_title_prefix<'a>(title: &'a str, target_artist: &str) -> Option<(&'a str, &'a str)> {
+    for sep in [" - ", " – ", " — "] {
+        if let Some(pos) = title.find(sep) {
+            let prefix = title[..pos].trim();
+            let rest = title[pos + sep.len()..].trim();
+            if !prefix.is_empty() && !rest.is_empty() && artist_match_score(target_artist, prefix) >= 40 {
+                return Some((prefix, rest));
+            }
+        }
+    }
+    None
 }
 
 fn duration_match_score(target_duration_ms: u32, candidate_duration_ms: u32) -> i32 {
@@ -2951,12 +3077,19 @@ fn score_candidate(
     target_duration_ms: u32,
     candidate: &Track,
 ) -> Option<i32> {
-    let title_score = title_match_score(target_title, &candidate.title);
+    // Video search rows often title the upload "Artist - Track" while the
+    // channel is the label ("SharpTone Records"). Recover the credit and the
+    // actual title when the prefix matches the requested artist.
+    let (title, artist) = match split_artist_title_prefix(&candidate.title, target_artist) {
+        Some((prefix, rest)) => (rest, prefix),
+        None => (candidate.title.as_str(), candidate.artist.as_str()),
+    };
+    let title_score = title_match_score(target_title, title);
     if title_score < 70 {
         return None;
     }
-    let artist_score = artist_match_score(target_artist, &candidate.artist);
-    if artist_score < 0 && !candidate.artist.trim().is_empty() {
+    let artist_score = artist_match_score(target_artist, artist);
+    if artist_score < 0 && !artist.trim().is_empty() {
         return None;
     }
     let score = title_score
@@ -2976,7 +3109,13 @@ fn rank_match_candidates(
 ) -> Vec<(i32, Track)> {
     let mut ranked: Vec<(i32, Track)> = candidates
         .into_iter()
-        .filter_map(|candidate| {
+        .filter_map(|mut candidate| {
+            if let Some((prefix, rest)) = split_artist_title_prefix(&candidate.title, target_artist) {
+                let artist = prefix.to_string();
+                let title = rest.to_string();
+                candidate.artist = artist;
+                candidate.title = title;
+            }
             score_candidate(
                 target_title,
                 target_artist,
@@ -3084,6 +3223,16 @@ impl YouTubeMusic {
     /// ranking matches the catalogue lookup rather than an account-personalised
     /// video feed; user-facing search keeps the signed-in context.
     fn search_request(&self, query: &str, limit: u32, authenticated: bool) -> Result<Vec<Track>> {
+        self.search_request_with_params(query, limit, authenticated, SEARCH_PARAMS)
+    }
+
+    fn search_request_with_params(
+        &self,
+        query: &str,
+        limit: u32,
+        authenticated: bool,
+        params: &str,
+    ) -> Result<Vec<Track>> {
         let q = query.trim();
         if q.is_empty() {
             return Ok(Vec::new());
@@ -3094,7 +3243,7 @@ impl YouTubeMusic {
         let body = json!({
             "context": context_for_state(&WEB_REMIX, &ctx, login),
             "query": q,
-            "params": SEARCH_PARAMS,
+            "params": params,
             // WEB_REMIX needs the audio-only marker to return song results in
             // the same order as the YouTube Music client.
             "isAudioOnly": true,
@@ -3143,6 +3292,13 @@ impl YouTubeMusic {
         }
     }
 
+    fn search_matching_videos(&self, query: &str, limit: u32) -> Result<Vec<Track>> {
+        match self.search_request_with_params(query, limit, false, VIDEO_SEARCH_PARAMS) {
+            Ok(rows) => Ok(rows),
+            Err(_) => self.search_request_with_params(query, limit, false, VIDEO_SEARCH_PARAMS),
+        }
+    }
+
     /// Search for a track by metadata and return the highest scoring playable
     /// stream together with the selected catalogue entry. Unlike a first-result
     /// lookup this rejects wrong artists, unrelated titles and strongly
@@ -3180,14 +3336,17 @@ impl YouTubeMusic {
         let mut seen_ids: HashSet<String> = HashSet::new();
         let mut last_search_error = None;
         let mut ranked: Vec<(i32, Track)> = Vec::new();
-        for query in queries {
-            match self.search_matching(&query, 12) {
+        let mut collect = |extra: Vec<Track>, candidates: &mut Vec<Track>, seen_ids: &mut HashSet<String>| {
+            for candidate in extra {
+                if seen_ids.insert(candidate.id.clone()) {
+                    candidates.push(candidate);
+                }
+            }
+        };
+        for query in &queries {
+            match self.search_matching(query, 12) {
                 Ok(extra) => {
-                    for candidate in extra {
-                        if seen_ids.insert(candidate.id.clone()) {
-                            candidates.push(candidate);
-                        }
-                    }
+                    collect(extra, &mut candidates, &mut seen_ids);
                     if !candidates.is_empty() {
                         ranked = rank_match_candidates(
                             title,
@@ -3204,12 +3363,39 @@ impl YouTubeMusic {
                 Err(err) => last_search_error = Some(err),
             }
         }
+        let mut top_score = ranked.first().map(|(score, _)| *score).unwrap_or(0);
+        if top_score < 175 {
+            // The Songs shelf omits some catalogue entries that only exist as
+            // official uploads / music videos ("Artist - Title" on the label
+            // channel). Fall back to the Videos shelf and rank them with the
+            // same title/artist/duration scorer.
+            for query in &queries {
+                match self.search_matching_videos(query, 12) {
+                    Ok(extra) => {
+                        collect(extra, &mut candidates, &mut seen_ids);
+                        if !candidates.is_empty() {
+                            ranked = rank_match_candidates(
+                                title,
+                                artist,
+                                album,
+                                duration_ms,
+                                candidates.clone(),
+                            );
+                            top_score = ranked.first().map(|(score, _)| *score).unwrap_or(0);
+                        }
+                        if top_score >= 175 {
+                            break;
+                        }
+                    }
+                    Err(err) => last_search_error = Some(err),
+                }
+            }
+        }
         if candidates.is_empty() {
             if let Some(err) = last_search_error {
                 return Err(err);
             }
         }
-        let top_score = ranked.first().map(|(score, _)| *score).unwrap_or(0);
         if top_score < MIN_MATCH_SCORE {
             bail!(
                 "no confident YouTube Music match for \"{}\" by \"{}\"",
@@ -4147,5 +4333,97 @@ mod tests {
             vec![test_track("Halogen", "Beyoncé", "Album", 240_000, "wrong")],
         );
         assert!(ranked.is_empty());
+    }
+
+    #[test]
+    fn match_ranker_matches_cross_script_artist_credit() {
+        let candidates = vec![
+            test_track(
+                "עושה לי צרות",
+                "עדן חסון",
+                "עושה לי צרות",
+                159_000,
+                "solo",
+            ),
+            test_track(
+                "עושה לי צרות (מתוך החזרות למופע פול ווליום)",
+                "עדן חסון, נס & סטילה",
+                "עושה לי צרות (מתוך החזרות למופע פול ווליום)",
+                215_000,
+                "right",
+            ),
+        ];
+        let ranked = rank_match_candidates(
+            "עושה לי צרות",
+            "Eden Hason, STILLA, Ness",
+            "עושה לי צרות",
+            219_040,
+            candidates,
+        );
+        assert_eq!(ranked[0].1.id, "ytmusic:right");
+        assert!(ranked[0].0 >= MIN_MATCH_SCORE);
+    }
+
+    #[test]
+    fn match_ranker_recovers_artist_from_video_title() {
+        let candidates = vec![
+            test_track(
+                "Dying Wish - Symptoms of Survival (Live 2025)",
+                "Chuck Dee",
+                "",
+                194_000,
+                "live",
+            ),
+            test_track(
+                "Dying Wish - Symptoms Of Survival",
+                "SharpTone Records",
+                "45K views",
+                207_000,
+                "video",
+            ),
+        ];
+        let ranked = rank_match_candidates(
+            "Symptoms of Survival",
+            "Dying Wish",
+            "Symptoms of Survival",
+            211_854,
+            candidates,
+        );
+        assert_eq!(ranked[0].1.id, "ytmusic:video");
+        assert_eq!(ranked[0].1.title, "Symptoms Of Survival");
+        assert_eq!(ranked[0].1.artist, "Dying Wish");
+        assert!(ranked[0].0 >= MIN_MATCH_SCORE);
+    }
+
+    #[test]
+    fn match_ranker_keeps_part_numbers_distinct() {
+        let ranked = rank_match_candidates(
+            "Track (Part 2)",
+            "Artist",
+            "Album",
+            180_000,
+            vec![
+                test_track("Track (Part 1)", "Artist", "Album", 180_000, "one"),
+                test_track("Track (Part 2)", "Artist", "Album", 180_000, "two"),
+            ],
+        );
+        assert_eq!(ranked[0].1.id, "ytmusic:two");
+        assert!(ranked.iter().all(|(_, track)| track.id != "ytmusic:one"));
+    }
+
+    #[test]
+    fn parses_video_search_row_duration_and_channel() {
+        let row = json!({
+            "flexColumns": [
+                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Dying Wish - Symptoms Of Survival"}]}}},
+                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "SharpTone Records • 45K views • 3:27"}]}}}
+            ],
+            "playlistItemData": {"videoId": "pFMmg202j54"}
+        });
+        let track = parse_responsive_item(&row).expect("video row");
+        assert_eq!(track.title, "Dying Wish - Symptoms Of Survival");
+        assert_eq!(track.artist, "SharpTone Records");
+        assert_eq!(track.album, "");
+        assert_eq!(track.duration_ms, 207_000);
     }
 }
