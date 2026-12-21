@@ -1,5 +1,5 @@
 // ReChord player surface definition and public types.
-// Source: https://github.com/nyxxbit/ReChord (local reference /home/vd/projects/ReChord)
+// Source: https://github.com/dabestakoh/ReChord (local reference /home/vd/projects/ReChord)
 // Ported look & behaviour from sharedUi/.../ui/player/* and shared/.../data/settings/PlayerEnums.kt.
 
 import type { Component } from "svelte";
@@ -402,10 +402,10 @@ export const RECHORD_DEFAULT_CUSTOMIZATIONS = Object.fromEntries(
 export const RECHORD_SURFACE: PlayerSurfaceDef = {
   id: "rechord",
   name: "ReChord",
-  sourceRepo: "https://github.com/nyxxbit/ReChord",
+  sourceRepo: "https://github.com/dabestakoh/ReChord",
   sourcePath:
     "sharedUi/src/jvmSharedMain/kotlin/com/music/bitchord/ui/player + shared/src/jvmSharedMain/kotlin/com/music/bitchord/data/settings/PlayerEnums.kt",
-  attribution: "ReChord player (nyxxbit/ReChord, GPL-3.0) — Default, Vinyl, Poster and Tape Deck layouts, themes, lyric styles and controls ported 1:1.",
+  attribution: "ReChord by dabestakoh (dabestakoh/ReChord, GPL-3.0; fork of BitChord by Kushagra Singh) — Default, Vinyl, Poster and Tape Deck layouts, themes, lyric styles and controls ported 1:1.",
   license: "GPL-3.0",
   description:
     "ReChord's Now Playing suite: Default artwork+mesh, Vinyl record with 16 finishes, Poster full-bleed with curved wave rim, Tape Deck dual reels with 5 finishes and cover modes; Default/Legacy/Simple themes; Default/Motion/Wave/Lift/Plain lyric styles; synced expressive lyrics, vertical action rail, queue, lyrics and two-pane landscape/desktop player.",

@@ -996,7 +996,7 @@
   <footer class="rc-attribution" aria-label="Source attribution">
     <span>ReChord</span>
     <span class="rc-attribution-sep">·</span>
-    <a href="https://github.com/nyxxbit/ReChord" target="_blank" rel="noreferrer">nyxxbit/ReChord</a>
+    <a href="https://github.com/dabestakoh/ReChord" target="_blank" rel="noreferrer">dabestakoh/ReChord</a>
     <span class="rc-attribution-sep">·</span>
     <span>GPL-3.0</span>
   </footer>

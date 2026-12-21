@@ -37,11 +37,10 @@
 
 {#if visible}
   <div
-    class={`mochy-module-block mochy-module-block--${block.kind}`}
+    class={`mochy-module-block mochy-module-block--${block.kind} mochy-module-block--align-${align}`}
     class:mochy-module-panel={isPanel}
     class:mochy-module-panel--row={isPanel && !isColumn}
     class:mochy-module-panel--col={isPanel && isColumn}
-    class:mochy-module-block--align-{align}
     style:flex={`${block.span ?? 1} 1 ${block.height ? `${block.height}px` : "0%"}`}
     style:min-width="0"
     style:min-height="0"

@@ -238,9 +238,8 @@
 </script>
 
 <div
-  class="at-lyrics at-lyr-bg-{backgroundStyle.toLowerCase()}"
+  class="at-lyrics at-lyr-bg-{backgroundStyle.toLowerCase()} at-lyr-anim-{ANIM.toLowerCase()}"
   class:at-lyr-reduce={reducedMotion || settings.reduceAnimation}
-  class:at-lyr-anim-{ANIM.toLowerCase()}
   class:at-lyr-v2={!ENHANCED}
   class:at-lyr-controls-hidden={!controlsVisible}
   data-lyr-align={ALIGN}

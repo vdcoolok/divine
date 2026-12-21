@@ -1,6 +1,6 @@
 # ReChord player surface
 
-Attribution: **ReChord** by nyxxbit — https://github.com/nyxxbit/ReChord — GPL-3.0. Ported look, layouts, lyric treatments and controls from the local read-only reference at `/home/vd/projects/ReChord`. Source attribution is rendered in the player footer and settings drawer and exported on `RECHORD_SURFACE.attribution`.
+Attribution: **ReChord** by dabestakoh — https://github.com/dabestakoh/ReChord — GPL-3.0 (fork of BitChord by Kushagra Singh). Ported look, layouts, lyric treatments and controls from the local read-only reference at `/home/vd/projects/ReChord`. Source attribution is rendered in the player footer and settings drawer and exported on `RECHORD_SURFACE.attribution`.
 
 ## Files shipped
 

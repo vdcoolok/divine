@@ -1,5 +1,5 @@
 // BitChord player surface definition and public types.
-// Source: https://github.com/nyxxbit/BitChord (local reference /home/vd/projects/BitChord)
+// Source: https://github.com/kushagrasinghx/BitChord (local reference /home/vd/projects/BitChord)
 // Ported look & behaviour from sharedUi/.../ui/player and app/.../ui/theme.
 
 import type { Component } from "svelte";
@@ -282,10 +282,10 @@ export const BITCHORD_DEFAULT_CUSTOMIZATIONS = Object.fromEntries(
 export const BITCHORD_SURFACE: PlayerSurfaceDef = {
   id: "bitchord",
   name: "BitChord",
-  sourceRepo: "https://github.com/nyxxbit/BitChord",
+  sourceRepo: "https://github.com/kushagrasinghx/BitChord",
   sourcePath:
     "sharedUi/src/jvmSharedMain/kotlin/com/music/bitchord/ui/player + app/src/main/java/com/music/bitchord/ui/theme + shared/.../data/settings",
-  attribution: "BitChord player (nyxxbit/BitChord, GPL-3.0) — look, layout, lyrics and controls ported 1:1.",
+  attribution: "BitChord by Kushagra Singh (kushagrasinghx/BitChord, GPL-3.0) — look, layout, lyrics and controls ported 1:1.",
   license: "GPL-3.0",
   description:
     "Apple Music-style Now Playing player from BitChord: artwork mesh/legacy/simple backdrops, full-bleed or framed sleeve, hairline scrubber, oversized transport, volume capsule, synced sweep lyrics with glow, queue drawer, landscape two-column player and desktop panes.",

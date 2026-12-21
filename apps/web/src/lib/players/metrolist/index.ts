@@ -1,5 +1,5 @@
 // Metrolist player surface definition and public types.
-// Source: https://github.com/metrolistapp/Metrolist (local reference /home/vd/projects/Metrolist)
+// Source: https://github.com/MetrolistGroup/Metrolist (local reference /home/vd/projects/Metrolist)
 // Ported look & behaviour from shared/.../ui/player, ui/components/lyrics, ui/theme
 // and desktopApp/.../components (FullscreenPlayer, ClassicPlayerControls, LyricsSideSheet).
 
@@ -570,11 +570,11 @@ export const METROLIST_DEFAULT_CUSTOMIZATIONS = Object.fromEntries(
 export const METROLIST_SURFACE: MetrolistSurfaceDef = {
   id: "metrolist",
   name: "Metrolist",
-  sourceRepo: "https://github.com/metrolistapp/Metrolist",
+  sourceRepo: "https://github.com/MetrolistGroup/Metrolist",
   sourcePath:
     "shared/.../ui/player + ui/components/lyrics + ui/theme + desktopApp/.../ui/components (FullscreenPlayer, ClassicPlayerControls, LyricsSideSheet)",
   attribution:
-    "Metrolist player (metrolistapp/Metrolist, GPL-3.0) — layout, Material 3 theming, slider/lyrics animations and controls ported 1:1.",
+    "Metrolist player (MetrolistGroup/Metrolist, GPL-3.0) — layout, Material 3 theming, slider/lyrics animations and controls ported 1:1.",
   license: "GPL-3.0",
   description:
     "Material 3 YouTube Music-style player from Metrolist: Modern/Vintage/Classic control layouts, solid/blurred/gradient/animated-gradient/liquid backdrops, eight seek-slider styles, word-timed lyrics with Apple/Braccato/Expressive/Simple animations and alignment/blur/offset options, queue sheet, desktop fullscreen panes and customisable lyrics drawer.",
