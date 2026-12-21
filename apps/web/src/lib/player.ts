@@ -98,12 +98,19 @@ let sourceNode: MediaElementAudioSourceNode | null = null;
 let filterNodes: BiquadFilterNode[] = [];
 let spatialSidePos: GainNode | null = null;
 let spatialSideNeg: GainNode | null = null;
+let spatialPseudoPos: GainNode | null = null;
+let spatialPseudoNeg: GainNode | null = null;
 let spatialMid: GainNode | null = null;
 let compressorNode: DynamicsCompressorNode | null = null;
 let pannerNode: StereoPannerNode | null = null;
+let rotaryStereoGain: GainNode | null = null;
+let rotaryMonoGain: GainNode | null = null;
+let rotaryLeftGain: GainNode | null = null;
+let rotaryRightGain: GainNode | null = null;
 let gainNode: GainNode | null = null;
 let lfoOsc: OscillatorNode | null = null;
 let lfoGain: GainNode | null = null;
+let lfoInv: GainNode | null = null;
 let graphReady = false;
 let graphFailed = false;
 let pitchNode: AudioNode | null = null;
@@ -217,6 +224,7 @@ interface DivinePlaybackBridge {
   setVolume(volume: number): void;
   setRepeat(mode: string): void;
   getState(): string;
+  getDspCapabilities?: () => string;
 }
 
 interface NativePlaybackSnapshot {
@@ -261,6 +269,53 @@ function nativeBridge(): DivinePlaybackBridge | null {
   const bridge = (window as any).DivinePlayback;
   if (!bridge || typeof bridge.setPlaylist !== "function") return null;
   return bridge as DivinePlaybackBridge;
+}
+
+export interface AudioDspCapabilities {
+  native: boolean;
+  eq: boolean;
+  spatial: boolean;
+  fx8d: boolean;
+  karaoke: boolean;
+  normalize: boolean;
+  detail: string;
+}
+
+/** Runtime DSP support for the active playback backend. Native Android Media3
+ * playback only exposes speed, volume, and repeat, so DSP controls must reflect
+ * that instead of toggling a graph that never receives audio. */
+export function audioDspCapabilities(): AudioDspCapabilities {
+  const bridge = nativeBridge();
+  if (!nativeMode && !bridge) {
+    return { native: false, eq: true, spatial: true, fx8d: true, karaoke: true, normalize: true, detail: "" };
+  }
+  try {
+    const raw = bridge?.getDspCapabilities?.();
+    if (typeof raw === "string" && raw.trim()) {
+      const parsed = JSON.parse(raw);
+      return {
+        native: true,
+        eq: !!parsed.eq,
+        spatial: !!parsed.spatial,
+        fx8d: !!parsed.fx8d,
+        karaoke: !!parsed.karaoke,
+        normalize: !!parsed.normalize,
+        detail:
+          typeof parsed.detail === "string"
+            ? parsed.detail
+            : "Android native playback handles speed, volume, and repeat only.",
+      };
+    }
+  } catch {}
+  return {
+    native: true,
+    eq: false,
+    spatial: false,
+    fx8d: false,
+    karaoke: false,
+    normalize: false,
+    detail: "Android native playback handles speed, volume, and repeat only.",
+  };
 }
 
 function nowMs(): number {
@@ -772,19 +827,25 @@ function storeEqGains(gains: number[]): void {
 
 function spatialSideScale(): number {
   if (bitPerfectBypass || !spatialEnabled) return 1;
-  return 1 + clamp01(spatialWidth);
+  return 1 + clamp01(spatialWidth) * 0.9;
+}
+
+function spatialPseudoScale(): number {
+  if (bitPerfectBypass || !spatialEnabled) return 0;
+  return clamp01(spatialWidth) * 0.55;
 }
 
 function applySpatialToGraph(smooth = true): void {
-  if (!spatialSidePos || !spatialSideNeg) return;
   const k = spatialSideScale();
-  setAudioParam(spatialSidePos.gain, k, smooth);
-  setAudioParam(spatialSideNeg.gain, -k, smooth);
+  if (spatialSidePos) setAudioParam(spatialSidePos.gain, k, smooth);
+  if (spatialSideNeg) setAudioParam(spatialSideNeg.gain, -k, smooth);
+  const pseudo = spatialPseudoScale();
+  if (spatialPseudoPos) setAudioParam(spatialPseudoPos.gain, pseudo, smooth);
+  if (spatialPseudoNeg) setAudioParam(spatialPseudoNeg.gain, -pseudo, smooth);
 }
 
 function applyBalanceToGraph() {
   if (!pannerNode) return;
-  if (appState.fx8d && !bitPerfectBypass) return;
   const pan = bitPerfectBypass ? 0 : Math.max(-1, Math.min(1, balanceValue));
   setAudioParam(pannerNode.pan, pan);
 }
@@ -864,8 +925,10 @@ export function configureAudioDsp(options: {
 function stop8DLfo(): void {
   const osc = lfoOsc;
   const gain = lfoGain;
+  const inv = lfoInv;
   lfoOsc = null;
   lfoGain = null;
+  lfoInv = null;
   if (osc) {
     try {
       osc.stop();
@@ -879,23 +942,36 @@ function stop8DLfo(): void {
       gain.disconnect();
     } catch {}
   }
+  if (inv) {
+    try {
+      inv.disconnect();
+    } catch {}
+  }
 }
 
 function start8DLfo(): void {
-  if (!audioCtx || !pannerNode || lfoOsc) return;
+  if (!audioCtx || !rotaryLeftGain || !rotaryRightGain || lfoOsc) return;
   let osc: OscillatorNode | null = null;
   let gain: GainNode | null = null;
+  let inv: GainNode | null = null;
   try {
+    rotaryLeftGain.gain.value = 0.5;
+    rotaryRightGain.gain.value = 0.5;
     osc = audioCtx.createOscillator();
     osc.type = "sine";
-    osc.frequency.value = 0.11;
+    osc.frequency.value = 0.14;
     gain = audioCtx.createGain();
-    gain.gain.value = 0.85;
+    gain.gain.value = 0.5;
+    inv = audioCtx.createGain();
+    inv.gain.value = -1;
     osc.connect(gain);
-    gain.connect(pannerNode.pan);
+    gain.connect(rotaryLeftGain.gain);
+    gain.connect(inv);
+    inv.connect(rotaryRightGain.gain);
     osc.start();
     lfoOsc = osc;
     lfoGain = gain;
+    lfoInv = inv;
   } catch {
     try {
       osc?.disconnect();
@@ -903,21 +979,29 @@ function start8DLfo(): void {
     try {
       gain?.disconnect();
     } catch {}
+    try {
+      inv?.disconnect();
+    } catch {}
     lfoOsc = null;
     lfoGain = null;
+    lfoInv = null;
   }
 }
 
 function apply8DToGraph() {
-  if (!audioCtx || !pannerNode) return;
   const active = appState.fx8d && !bitPerfectBypass;
-  if (active) {
-    setAudioParam(pannerNode.pan, 0);
+  if (rotaryStereoGain) setAudioParam(rotaryStereoGain.gain, active ? 0 : 1);
+  if (rotaryMonoGain) setAudioParam(rotaryMonoGain.gain, active ? 1 : 0);
+  if (active && audioCtx && rotaryLeftGain && rotaryRightGain) {
     start8DLfo();
   } else {
     stop8DLfo();
-    applyBalanceToGraph();
+    if (!active && rotaryLeftGain && rotaryRightGain) {
+      setAudioParam(rotaryLeftGain.gain, 1);
+      setAudioParam(rotaryRightGain.gain, 1);
+    }
   }
+  applyBalanceToGraph();
 }
 
 export function applyAudioSettings(settings: {
@@ -931,6 +1015,7 @@ export function applyAudioSettings(settings: {
   eq_gains?: number[];
   spatial_audio?: boolean;
   spatial_width?: number;
+  fx8d?: boolean;
   playback_speed?: number;
   normalize_volume?: boolean;
   karaoke_enabled?: boolean;
@@ -987,6 +1072,9 @@ export function applyAudioSettings(settings: {
   if (typeof settings.karaoke_vocals === "number" && Number.isFinite(settings.karaoke_vocals)) {
     dspOptions.karaokeVocals = settings.karaoke_vocals;
   }
+  if (typeof settings.fx8d === "boolean") {
+    set8DMode(settings.fx8d);
+  }
   configureAudioDsp(dspOptions);
   if (nativeMode && playbackSpeedChanged) applyNativeSpeed();
 }
@@ -995,9 +1083,14 @@ export async function setOutputDevice(deviceId: string): Promise<boolean> {
   outputDevice = typeof deviceId === "string" ? deviceId : "";
   if (!audio) return false;
   const el = audio as any;
-  if (typeof el.setSinkId !== "function") return false;
+  const ctx = graphReady ? (audioCtx as any) : null;
+  const target = ctx && typeof ctx.setSinkId === "function" ? ctx : el;
+  if (typeof target.setSinkId !== "function") return false;
   try {
-    await el.setSinkId(outputDevice);
+    await target.setSinkId(outputDevice);
+    if (target !== el && typeof el.setSinkId === "function") {
+      try { await el.setSinkId(outputDevice); } catch {}
+    }
     log("info", "Player", "output device set", outputDevice || "default");
     return true;
   } catch (err) {
@@ -1113,13 +1206,106 @@ function buildSpatialStage(ctx: AudioContext, input: AudioNode): AudioNode {
   mid.connect(outR);
   sideNeg.connect(outR);
 
+  const pseudoFilter = ctx.createBiquadFilter();
+  pseudoFilter.type = "allpass";
+  pseudoFilter.frequency.value = 650;
+  pseudoFilter.Q.value = 0.7;
+  pseudoFilter.channelCount = 1;
+  pseudoFilter.channelCountMode = "explicit";
+  pseudoFilter.channelInterpretation = "discrete";
+  mid.connect(pseudoFilter);
+  const pseudoPos = ctx.createGain();
+  pseudoPos.gain.value = 0;
+  configureMonoNode(pseudoPos);
+  const pseudoNeg = ctx.createGain();
+  pseudoNeg.gain.value = 0;
+  configureMonoNode(pseudoNeg);
+  pseudoFilter.connect(pseudoPos);
+  pseudoFilter.connect(pseudoNeg);
+  pseudoPos.connect(outL);
+  pseudoNeg.connect(outR);
+
   const merger = ctx.createChannelMerger(2);
   outL.connect(merger, 0, 0);
   outR.connect(merger, 0, 1);
   spatialSidePos = sidePos;
   spatialSideNeg = sideNeg;
+  spatialPseudoPos = pseudoPos;
+  spatialPseudoNeg = pseudoNeg;
   spatialMid = mid;
   return merger;
+}
+
+function buildRotaryStage(ctx: AudioContext, input: AudioNode): AudioNode {
+  if (typeof ctx.createChannelSplitter !== "function" || typeof ctx.createChannelMerger !== "function") {
+    return input;
+  }
+  const pre = ctx.createGain();
+  pre.channelCount = 2;
+  pre.channelCountMode = "explicit";
+  pre.channelInterpretation = "speakers";
+  input.connect(pre);
+
+  const splitter = ctx.createChannelSplitter(2);
+  pre.connect(splitter);
+
+  const stereoL = ctx.createGain();
+  stereoL.channelCount = 1;
+  stereoL.channelCountMode = "explicit";
+  stereoL.channelInterpretation = "discrete";
+  stereoL.gain.value = 1;
+  const stereoR = ctx.createGain();
+  stereoR.channelCount = 1;
+  stereoR.channelCountMode = "explicit";
+  stereoR.channelInterpretation = "discrete";
+  stereoR.gain.value = 1;
+  splitter.connect(stereoL, 0);
+  splitter.connect(stereoR, 1);
+  const stereoMerger = ctx.createChannelMerger(2);
+  stereoL.connect(stereoMerger, 0, 0);
+  stereoR.connect(stereoMerger, 0, 1);
+  const stereoMode = ctx.createGain();
+  stereoMode.gain.value = 1;
+  stereoMerger.connect(stereoMode);
+
+  const sumL = ctx.createGain();
+  sumL.gain.value = 0.5;
+  configureMonoNode(sumL);
+  const sumR = ctx.createGain();
+  sumR.gain.value = 0.5;
+  configureMonoNode(sumR);
+  splitter.connect(sumL, 0);
+  splitter.connect(sumR, 1);
+  const mono = ctx.createGain();
+  mono.gain.value = 1;
+  configureMonoNode(mono);
+  sumL.connect(mono);
+  sumR.connect(mono);
+
+  const left = ctx.createGain();
+  left.gain.value = 0.5;
+  configureMonoNode(left);
+  const right = ctx.createGain();
+  right.gain.value = 0.5;
+  configureMonoNode(right);
+  mono.connect(left);
+  mono.connect(right);
+  const rotaryMerger = ctx.createChannelMerger(2);
+  left.connect(rotaryMerger, 0, 0);
+  right.connect(rotaryMerger, 0, 1);
+  const monoMode = ctx.createGain();
+  monoMode.gain.value = 0;
+  rotaryMerger.connect(monoMode);
+
+  const out = ctx.createGain();
+  out.gain.value = 1;
+  stereoMode.connect(out);
+  monoMode.connect(out);
+  rotaryStereoGain = stereoMode;
+  rotaryMonoGain = monoMode;
+  rotaryLeftGain = left;
+  rotaryRightGain = right;
+  return out;
 }
 
 function insertPitchNode(node: AudioNode): void {
@@ -1206,6 +1392,7 @@ function ensureGraph(): boolean {
         node = filter;
       }
       node = buildSpatialStage(audioCtx, node);
+      node = buildRotaryStage(audioCtx, node);
       if (typeof audioCtx.createStereoPanner === "function") {
         pannerNode = audioCtx.createStereoPanner();
         node.connect(pannerNode);
@@ -1223,6 +1410,11 @@ function ensureGraph(): boolean {
     }
     graphReady = true;
     audio.volume = 1;
+    if (outputDevice && audioCtx && typeof (audioCtx as any).setSinkId === "function") {
+      void (audioCtx as any).setSinkId(outputDevice).catch((err: unknown) => {
+        log("warn", "Player", "output device selection failed on graph init", outputDevice || "default", errorDetail(err));
+      });
+    }
     startPitchWorklet();
     applyPitchRatio();
     applyEqToGraph();

@@ -668,8 +668,8 @@
     border: 1px solid rgba(255, 255, 255, 0.07);
     border-radius: 50%;
     background: rgba(24, 24, 24, 0.82);
-    backdrop-filter: blur(18px);
-    -webkit-backdrop-filter: blur(18px);
+    backdrop-filter: blur(calc(18px * var(--bg-blur-scale, 1)));
+    -webkit-backdrop-filter: blur(calc(18px * var(--bg-blur-scale, 1)));
     box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.07);
     color: var(--text, #f2f2ee);
     cursor: pointer;

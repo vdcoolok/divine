@@ -14,7 +14,7 @@
   import {
     playNow, togglePlayback, stopPlaybackNow, seekToMs, setVolumeLevel,
     setSpeed, set8D, setEqGains, setSpatialAudio, SPEED_RATES, currentPlaybackMs, loadMoreQueue,
-    fadeOutAndPause, getPlaybackDiagnostics, resumePlayback,
+    fadeOutAndPause, getPlaybackDiagnostics, resumePlayback, audioDspCapabilities,
   } from "../player.ts";
   import { saveSetting, settingsStore } from "../settings.svelte.ts";
   import {
@@ -265,6 +265,12 @@
     const nextSpatial = typeof s.spatial_audio === "boolean" ? s.spatial_audio : spatialEnabled;
     if (nextSpatial !== spatialEnabled) spatialEnabled = nextSpatial;
     setSpatialAudio(nextSpatial, nextWidth);
+
+    const nextFx8d = typeof s.fx8d === "boolean" ? s.fx8d : fx8d;
+    if (nextFx8d !== fx8d) {
+      fx8d = nextFx8d;
+      set8D(nextFx8d);
+    }
   });
 
   function scrollQueueToCurrent(behavior: ScrollBehavior = "auto") {
@@ -369,6 +375,7 @@
   function apply8DState(next: boolean) {
     fx8d = next;
     set8D(next);
+    void saveSetting("fx8d", next).catch(() => {});
   }
 
   function applySpatialEnabled(next: boolean) {
@@ -612,6 +619,8 @@
   const spindleVisible = $derived(Math.max(Math.abs(anim.cx), Math.abs(anim.cy)) > 32);
   const speedIndex = $derived(Math.max(0, SPEED_STOPS.findIndex((s) => s.id === fxSpeed)));
   const speedShown = $derived(speedPreview ?? speedIndex);
+  const dspCaps = $derived(audioDspCapabilities());
+  const playerTheme = $derived(settingsStore.value?.player_theme || "default");
   const fxOn = $derived(fx8d || spatialEnabled || fxSpeed !== "normal");
   const fxSummary = $derived(
     [fx8d ? "8D" : "", spatialEnabled ? "Spatial" : "", fxSpeed !== "normal" ? SPEED_STOPS[speedIndex].label : ""]
@@ -2605,6 +2614,8 @@
   class:landscape={geo.land}
   class:wide={wide}
   class:reduce-motion={reducedMotion}
+  class:player-legacy={playerTheme === "legacy"}
+  class:player-simple={playerTheme === "simple"}
   class:lyrics-blur={settingsStore.value?.lyrics_blur !== false}
   style="--lyric-scale:{lyricsScale}; --disc-scale:{discScale}; --lyric-gap:{playerPrefs.lyricLineGap}"
   bind:this={rootEl}
@@ -3165,6 +3176,8 @@
             role="switch"
             aria-checked={fx8d}
             aria-label="8D audio"
+            disabled={!dspCaps.fx8d}
+            title={dspCaps.fx8d ? undefined : dspCaps.detail}
             onclick={() => apply8DState(!fx8d)}
           >
             <span class="audio-tile-top">
@@ -3257,6 +3270,8 @@
           role="switch"
           aria-checked={spatialEnabled}
           aria-label="Spatial audio"
+          disabled={!dspCaps.spatial}
+          title={dspCaps.spatial ? undefined : dspCaps.detail}
           onclick={() => applySpatialEnabled(!spatialEnabled)}
         >
           <span class="audio-icon-well"><Icon name="headset" size={20} /></span>
@@ -3282,6 +3297,7 @@
             aria-valuemax={100}
             aria-valuenow={Math.round(spatialWidth * 100)}
             aria-valuetext={`${Math.round(spatialWidth * 100)}%`}
+            disabled={!dspCaps.spatial}
             style="--spatial-fill:{spatialWidth * 100}%"
             oninput={(e) => previewSpatialWidth(Number((e.currentTarget as HTMLInputElement).value))}
             onchange={(e) => commitSpatialWidth(Number((e.currentTarget as HTMLInputElement).value))}
@@ -3290,7 +3306,7 @@
         </div>
       </div>
 
-      <button class="audio-piece audio-eq-tile" style="--i:6" onclick={openEqualizer}>
+      <button class="audio-piece audio-eq-tile" style="--i:6" disabled={!dspCaps.eq} title={dspCaps.eq ? undefined : dspCaps.detail} onclick={openEqualizer}>
         <span class="audio-icon-well"><Icon name="sliders" size={20} /></span>
         <span class="audio-eq-copy">
           <span class="audio-tile-title">Equalizer</span>
@@ -3334,6 +3350,21 @@
 
   .player-view.landscape {
     height: 100%;
+  }
+
+  .player-view.player-legacy,
+  .player-view.player-simple {
+    background: var(--surface, #1a1a1a);
+  }
+
+  .player-view.player-legacy .bg-wrap,
+  .player-view.player-simple .bg-wrap {
+    display: none;
+  }
+
+  .player-view.player-simple .disc-layer {
+    opacity: 0;
+    pointer-events: none;
   }
 
   .bg-wrap {
@@ -4775,8 +4806,8 @@
     border: 1px solid rgba(255, 255, 255, 0.14);
     border-bottom: none;
     background: rgba(16, 16, 21, 0.62);
-    -webkit-backdrop-filter: blur(32px) saturate(160%);
-    backdrop-filter: blur(32px) saturate(160%);
+    -webkit-backdrop-filter: blur(calc(32px * var(--bg-blur-scale, 1))) saturate(160%);
+    backdrop-filter: blur(calc(32px * var(--bg-blur-scale, 1))) saturate(160%);
     box-shadow:
       0 -12px 48px rgba(0, 0, 0, 0.52),
       inset 0 1px 0 rgba(255, 255, 255, 0.16);
@@ -6419,8 +6450,8 @@
     border: 1px solid rgba(255, 255, 255, 0.14);
     border-bottom: none;
     background: rgba(18, 18, 22, 0.56);
-    -webkit-backdrop-filter: blur(36px) saturate(160%);
-    backdrop-filter: blur(36px) saturate(160%);
+    -webkit-backdrop-filter: blur(calc(36px * var(--bg-blur-scale, 1))) saturate(160%);
+    backdrop-filter: blur(calc(36px * var(--bg-blur-scale, 1))) saturate(160%);
     box-shadow:
       0 -14px 56px rgba(0, 0, 0, 0.56),
       inset 0 1px 0 rgba(255, 255, 255, 0.16);
@@ -7012,9 +7043,9 @@
     }
   }
 
-  .lyrics-blur .lyric-row:not(.active):not(.near):not(.browse) .lyric-base {
-    filter: blur(0.8px);
-    opacity: 0.72;
+  .lyrics-blur .lyric-row:not(.active):not(.near):not(.browse):not(.unsynced) {
+    filter: blur(2.2px);
+    opacity: 0.64;
   }
 
   .queue-history {
@@ -7100,8 +7131,8 @@
     background: rgba(10, 10, 12, 0.82);
     border: 1px solid rgba(255, 255, 255, 0.1);
     box-shadow: 0 12px 30px rgba(0, 0, 0, 0.4);
-    backdrop-filter: blur(20px);
-    -webkit-backdrop-filter: blur(20px);
+    backdrop-filter: blur(calc(20px * var(--bg-blur-scale, 1)));
+    -webkit-backdrop-filter: blur(calc(20px * var(--bg-blur-scale, 1)));
     font-size: 10.5px;
     line-height: 1.4;
     color: rgba(255, 255, 255, 0.78);

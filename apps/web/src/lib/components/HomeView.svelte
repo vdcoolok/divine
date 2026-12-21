@@ -1782,8 +1782,8 @@
 
   .home-head.scrolled {
     background: rgba(10, 10, 10, 0.74);
-    backdrop-filter: blur(22px) saturate(1.25);
-    -webkit-backdrop-filter: blur(22px) saturate(1.25);
+    backdrop-filter: blur(calc(22px * var(--bg-blur-scale, 1))) saturate(1.25);
+    -webkit-backdrop-filter: blur(calc(22px * var(--bg-blur-scale, 1))) saturate(1.25);
     border-bottom-color: rgba(255, 255, 255, 0.06);
   }
 
@@ -1910,8 +1910,8 @@
     border: 1px solid rgba(255, 255, 255, 0.1);
     background: linear-gradient(165deg, rgba(34, 34, 34, 0.96), rgba(20, 20, 20, 0.96));
     box-shadow: 0 16px 36px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.07);
-    backdrop-filter: blur(18px);
-    -webkit-backdrop-filter: blur(18px);
+    backdrop-filter: blur(calc(18px * var(--bg-blur-scale, 1)));
+    -webkit-backdrop-filter: blur(calc(18px * var(--bg-blur-scale, 1)));
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -2399,8 +2399,8 @@
     border: 1px solid rgba(255, 255, 255, 0.12);
     background: linear-gradient(165deg, rgba(32, 32, 32, 0.985), rgba(16, 16, 16, 0.985));
     box-shadow: 0 20px 48px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-    backdrop-filter: blur(20px);
-    -webkit-backdrop-filter: blur(20px);
+    backdrop-filter: blur(calc(20px * var(--bg-blur-scale, 1)));
+    -webkit-backdrop-filter: blur(calc(20px * var(--bg-blur-scale, 1)));
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -2557,8 +2557,8 @@
     font-weight: 800;
     white-space: nowrap;
     box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
+    backdrop-filter: blur(calc(14px * var(--bg-blur-scale, 1)));
+    -webkit-backdrop-filter: blur(calc(14px * var(--bg-blur-scale, 1)));
     pointer-events: none;
     transform: translate(14px, 14px);
   }
@@ -3125,8 +3125,8 @@
     align-items: center;
     justify-content: center;
     background: rgba(10, 10, 10, 0.68);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
+    backdrop-filter: blur(calc(10px * var(--bg-blur-scale, 1)));
+    -webkit-backdrop-filter: blur(calc(10px * var(--bg-blur-scale, 1)));
     color: #ffffff;
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.14);
     transition: transform 130ms cubic-bezier(0.2, 0, 0, 1), background-color 160ms ease;
@@ -3213,8 +3213,8 @@
     align-items: center;
     justify-content: center;
     background: rgba(10, 10, 10, 0.68);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
+    backdrop-filter: blur(calc(10px * var(--bg-blur-scale, 1)));
+    -webkit-backdrop-filter: blur(calc(10px * var(--bg-blur-scale, 1)));
     color: #ffffff;
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.14);
   }

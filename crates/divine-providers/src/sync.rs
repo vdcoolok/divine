@@ -47,6 +47,11 @@ impl Sync {
 
     /// Fetch from both providers and write tracks and playlists into the cache.
     pub fn sync_into(&self, db: &Database) -> Result<SyncReport> {
+        self.sync_into_with_playlists(db, true)
+    }
+
+    /// Fetch from both providers and write tracks into the cache, optionally importing playlists.
+    pub fn sync_into_with_playlists(&self, db: &Database, include_playlists: bool) -> Result<SyncReport> {
         let mut report = SyncReport::default();
         let mut errors: Vec<String> = Vec::new();
 
@@ -60,6 +65,7 @@ impl Sync {
                 }
                 Err(e) => errors.push(format!("Spotify library: {e}")),
             }
+            if include_playlists {
             match sp.get_playlists() {
                 Ok(playlists) => {
                     for playlist in &playlists {
@@ -93,6 +99,7 @@ impl Sync {
                 }
                 Err(e) => errors.push(format!("Spotify playlists: {e}")),
             }
+            }
         }
 
         if let Some(yt) = &self.youtube_music {
@@ -105,6 +112,7 @@ impl Sync {
                 }
                 Err(e) => errors.push(format!("YouTube Music library: {e}")),
             }
+            if include_playlists {
             match yt.get_playlists() {
                 Ok(playlists) => {
                     for playlist in &playlists {
@@ -135,6 +143,7 @@ impl Sync {
                     }
                 }
                 Err(e) => errors.push(format!("YouTube Music playlists: {e}")),
+            }
             }
         }
 

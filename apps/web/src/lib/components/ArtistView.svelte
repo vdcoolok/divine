@@ -490,8 +490,8 @@
     font-size: 13px;
     font-weight: 600;
     cursor: pointer;
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
+    backdrop-filter: blur(calc(14px * var(--bg-blur-scale, 1)));
+    -webkit-backdrop-filter: blur(calc(14px * var(--bg-blur-scale, 1)));
   }
 
   .back-btn:hover {
@@ -664,8 +664,8 @@
     border-radius: 999px;
     background: rgba(255, 255, 255, 0.05);
     border: 1px solid rgba(255, 255, 255, 0.08);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(calc(12px * var(--bg-blur-scale, 1)));
+    -webkit-backdrop-filter: blur(calc(12px * var(--bg-blur-scale, 1)));
   }
 
   .member-chip.former {

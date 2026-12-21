@@ -175,6 +175,18 @@ class PlaybackJsBridge(context: Context) {
 
   @JavascriptInterface
   fun getState(): String = PlaybackBridge.getSnapshot()
+
+  @JavascriptInterface
+  fun getDspCapabilities(): String =
+    JSONObject()
+      .put("native", true)
+      .put("eq", false)
+      .put("spatial", false)
+      .put("fx8d", false)
+      .put("karaoke", false)
+      .put("normalize", false)
+      .put("detail", "Android native playback handles speed, volume, and repeat only.")
+      .toString()
 }
 
 class PlaybackService : MediaSessionService() {

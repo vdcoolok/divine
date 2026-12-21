@@ -793,12 +793,9 @@ impl DownloadManager {
             .and_then(content_range_total)
             .or_else(|| response.content_length())
             .unwrap_or(0);
-        let extension = extension_for_content_type(&content_type);
         let stem = safe_stem(&track_id);
         let generation = control.generation;
-        let file_name = format!("{stem}-{generation}{extension}");
         let temp_path = self.dir.join(format!("{stem}-{generation}.part"));
-        let final_path = self.dir.join(&file_name);
         let _ = fs::remove_file(&temp_path);
         let mut file = match File::create(&temp_path) {
             Ok(file) => file,
@@ -809,6 +806,7 @@ impl DownloadManager {
 
         let mut downloaded = 0u64;
         let mut buffer = vec![0u8; 64 * 1024];
+        let mut sniff_sample = Vec::with_capacity(32);
         let mut last_emit = Instant::now() - PROGRESS_INTERVAL;
         loop {
             if !control.wait_while_paused()
@@ -833,6 +831,10 @@ impl DownloadManager {
                 let _ = fs::remove_file(&temp_path);
                 return WorkerOutcome::Failed(format!("could not write download file: {error}"));
             }
+            if sniff_sample.len() < 32 {
+                let remaining = 32 - sniff_sample.len();
+                sniff_sample.extend_from_slice(&buffer[..read.min(remaining)]);
+            }
             downloaded = downloaded.saturating_add(read as u64);
             if last_emit.elapsed() >= PROGRESS_INTERVAL {
                 self.update_progress(app, &track_id, control, downloaded, total);
@@ -854,6 +856,9 @@ impl DownloadManager {
             let _ = fs::remove_file(&temp_path);
             return WorkerOutcome::Cancelled;
         }
+        let extension = resolve_download_extension(&content_type, &resolved.url, &sniff_sample);
+        let file_name = format!("{stem}-{generation}{extension}");
+        let final_path = self.dir.join(&file_name);
         if final_path.exists() {
             let _ = fs::remove_file(&final_path);
         }
@@ -1147,17 +1152,145 @@ fn content_range_total(value: &str) -> Option<u64> {
     total.trim().parse::<u64>().ok()
 }
 
-fn extension_for_content_type(content_type: &str) -> &'static str {
+fn extension_for_content_type(content_type: &str) -> Option<&'static str> {
     let lower = content_type.to_ascii_lowercase();
-    if lower.contains("webm") {
-        ".webm"
-    } else if lower.contains("mpeg") || lower.contains("mp3") {
-        ".mp3"
-    } else if lower.contains("ogg") {
-        ".ogg"
-    } else {
-        ".m4a"
+    let base = lower.split(';').next().unwrap_or("").trim();
+    let exact = match base {
+        "audio/mpeg" | "audio/mp3" | "audio/mpeg3" | "audio/x-mpeg" | "audio/x-mp3" | "audio/mpg" => Some(".mp3"),
+        "audio/mp4" | "audio/x-m4a" | "audio/m4a" | "video/mp4" => Some(".m4a"),
+        "audio/x-m4b" | "audio/m4b" | "audio/mp4b" => Some(".m4b"),
+        "audio/ogg" | "application/ogg" | "audio/vorbis" => Some(".ogg"),
+        "audio/opus" => Some(".opus"),
+        "audio/webm" | "video/webm" | "audio/x-webm" => Some(".webm"),
+        "audio/flac" | "audio/x-flac" => Some(".flac"),
+        "audio/wav" | "audio/x-wav" | "audio/wave" | "audio/vnd.wave" => Some(".wav"),
+        "audio/aac" | "audio/aacp" | "audio/x-aac" => Some(".aac"),
+        "audio/3gpp" | "video/3gpp" | "audio/3gp" => Some(".3gp"),
+        "audio/amr" | "audio/amr-wb" => Some(".amr"),
+        "audio/aiff" | "audio/x-aiff" => Some(".aiff"),
+        "audio/x-matroska" | "audio/matroska" => Some(".mka"),
+        _ => None,
+    };
+    if exact.is_some() {
+        return exact;
     }
+    if lower.contains("webm") {
+        Some(".webm")
+    } else if lower.contains("mpeg") || lower.contains("mp3") {
+        Some(".mp3")
+    } else if lower.contains("flac") {
+        Some(".flac")
+    } else if lower.contains("wav") {
+        Some(".wav")
+    } else if lower.contains("aac") {
+        Some(".aac")
+    } else if lower.contains("ogg") {
+        Some(".ogg")
+    } else if lower.contains("opus") {
+        Some(".opus")
+    } else if lower.contains("m4b") {
+        Some(".m4b")
+    } else if lower.contains("mp4") || lower.contains("m4a") {
+        Some(".m4a")
+    } else if lower.contains("3gp") {
+        Some(".3gp")
+    } else {
+        None
+    }
+}
+
+fn is_generic_content_type(content_type: &str) -> bool {
+    let base = content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    base.is_empty()
+        || matches!(
+            base.as_str(),
+            "application/octet-stream"
+                | "binary/octet-stream"
+                | "application/unknown"
+                | "application/x-download"
+                | "application/binary"
+                | "application/force-download"
+                | "application/zip"
+                | "text/plain"
+        )
+}
+
+fn extension_for_url(url: &str) -> Option<&'static str> {
+    let no_fragment = url.split('#').next().unwrap_or(url);
+    let no_query = no_fragment.split('?').next().unwrap_or(no_fragment);
+    let segment = no_query.rsplit('/').next().unwrap_or(no_query);
+    let (_, ext) = segment.rsplit_once('.')?;
+    match ext.to_ascii_lowercase().as_str() {
+        "mp3" => Some(".mp3"),
+        "m4a" | "mp4" => Some(".m4a"),
+        "m4b" => Some(".m4b"),
+        "flac" => Some(".flac"),
+        "wav" | "wave" => Some(".wav"),
+        "aac" => Some(".aac"),
+        "ogg" | "oga" => Some(".ogg"),
+        "opus" => Some(".opus"),
+        "webm" | "weba" => Some(".webm"),
+        "3gp" | "3gpp" => Some(".3gp"),
+        "amr" => Some(".amr"),
+        "mka" => Some(".mka"),
+        "aif" | "aiff" => Some(".aiff"),
+        _ => None,
+    }
+}
+
+fn sniff_audio_extension(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        return Some(".m4a");
+    }
+    if bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        return Some(".webm");
+    }
+    if bytes.starts_with(b"OggS") {
+        return Some(".ogg");
+    }
+    if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WAVE" {
+        return Some(".wav");
+    }
+    if bytes.starts_with(b"fLaC") {
+        return Some(".flac");
+    }
+    if bytes.starts_with(b"ID3") {
+        return Some(".mp3");
+    }
+    if bytes.starts_with(b"ADIF") {
+        return Some(".aac");
+    }
+    if bytes.len() >= 2 && bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0 {
+        let layer = (bytes[1] >> 1) & 0x03;
+        if layer == 0 {
+            return Some(".aac");
+        }
+        return Some(".mp3");
+    }
+    None
+}
+
+fn resolve_download_extension(content_type: &str, url: &str, sample: &[u8]) -> &'static str {
+    if !is_generic_content_type(content_type) {
+        if let Some(ext) = extension_for_content_type(content_type) {
+            return ext;
+        }
+    }
+    if let Some(ext) = sniff_audio_extension(sample) {
+        return ext;
+    }
+    if let Some(ext) = extension_for_url(url) {
+        return ext;
+    }
+    if let Some(ext) = extension_for_content_type(content_type) {
+        return ext;
+    }
+    ".m4a"
 }
 
 
@@ -1346,11 +1479,69 @@ mod tests {
 
     #[test]
     fn extension_matches_content_type() {
-        assert_eq!(extension_for_content_type("audio/webm; codecs=opus"), ".webm");
-        assert_eq!(extension_for_content_type("audio/mpeg"), ".mp3");
-        assert_eq!(extension_for_content_type("audio/ogg"), ".ogg");
-        assert_eq!(extension_for_content_type("audio/mp4"), ".m4a");
-        assert_eq!(extension_for_content_type(""), ".m4a");
+        assert_eq!(extension_for_content_type("audio/webm; codecs=opus"), Some(".webm"));
+        assert_eq!(extension_for_content_type("audio/mpeg"), Some(".mp3"));
+        assert_eq!(extension_for_content_type("audio/ogg"), Some(".ogg"));
+        assert_eq!(extension_for_content_type("audio/mp4"), Some(".m4a"));
+        assert_eq!(extension_for_content_type("audio/x-m4a"), Some(".m4a"));
+        assert_eq!(extension_for_content_type("audio/x-m4b"), Some(".m4b"));
+        assert_eq!(extension_for_content_type("audio/flac"), Some(".flac"));
+        assert_eq!(extension_for_content_type("audio/x-wav"), Some(".wav"));
+        assert_eq!(extension_for_content_type("audio/aac"), Some(".aac"));
+        assert_eq!(extension_for_content_type("audio/opus"), Some(".opus"));
+        assert_eq!(extension_for_content_type("audio/3gpp"), Some(".3gp"));
+        assert_eq!(extension_for_content_type("application/octet-stream"), None);
+        assert_eq!(extension_for_content_type(""), None);
+    }
+
+    #[test]
+    fn resolves_extension_from_url_and_magic_bytes() {
+        assert_eq!(extension_for_url("https://cdn.example/track.flac?token=1"), Some(".flac"));
+        assert_eq!(extension_for_url("https://cdn.example/stream?id=42"), None);
+        assert_eq!(
+            resolve_download_extension("application/octet-stream", "https://cdn.example/a.m4b", b""),
+            ".m4b"
+        );
+        assert_eq!(
+            resolve_download_extension("audio/ogg; codecs=opus", "https://cdn.example/blob", b""),
+            ".ogg"
+        );
+        assert_eq!(
+            resolve_download_extension("application/octet-stream", "https://cdn.example/blob", b"\x00\x00\x00\x20ftypM4A "),
+            ".m4a"
+        );
+        assert_eq!(
+            resolve_download_extension("", "https://cdn.example/blob", b"\x1a\x45\xdf\xa3webm"),
+            ".webm"
+        );
+        assert_eq!(
+            resolve_download_extension("", "https://cdn.example/blob", b"OggS\x00\x02"),
+            ".ogg"
+        );
+        assert_eq!(
+            resolve_download_extension("", "https://cdn.example/blob", b"RIFF\x24\x00\x00\x00WAVEfmt "),
+            ".wav"
+        );
+        assert_eq!(
+            resolve_download_extension("", "https://cdn.example/blob", b"fLaC\x00\x00\x00\x22"),
+            ".flac"
+        );
+        assert_eq!(
+            resolve_download_extension("", "https://cdn.example/blob", b"ID3\x04\x00\x00"),
+            ".mp3"
+        );
+        assert_eq!(
+            resolve_download_extension("", "https://cdn.example/blob", b"\xff\xfb\x90\x64"),
+            ".mp3"
+        );
+        assert_eq!(
+            resolve_download_extension("", "https://cdn.example/blob", b"\xff\xf1\x50\x80"),
+            ".aac"
+        );
+        assert_eq!(
+            resolve_download_extension("application/octet-stream", "https://cdn.example/blob", b"nope"),
+            ".m4a"
+        );
     }
 
     #[test]

@@ -105,8 +105,8 @@
     box-shadow:
       inset 0 1px 0 rgba(255, 255, 255, 0.07),
       0 12px 28px rgba(0, 0, 0, 0.42);
-    backdrop-filter: blur(20px) saturate(1.3);
-    -webkit-backdrop-filter: blur(20px) saturate(1.3);
+    backdrop-filter: blur(calc(20px * var(--bg-blur-scale, 1))) saturate(1.3);
+    -webkit-backdrop-filter: blur(calc(20px * var(--bg-blur-scale, 1))) saturate(1.3);
     color: var(--text, #f2f2ee);
     animation: uc-in 300ms cubic-bezier(0.16, 1, 0.3, 1) both;
   }

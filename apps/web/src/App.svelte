@@ -1,6 +1,6 @@
 <script lang="ts">
   import { appState, setRoute, goBack, hasRememberedGuest, onStateChange, setLandscape, setAuthStatus, setLoginError, setLikedTrackIds, setShowMiniPlayer, setReducedMotion, setRouteChangeHook, syncRouteFromHistory } from "./lib/state.ts";
-  import { getSettings, getAuthStatus, completeGoogleLogin, completeSpotifyLogin, getLikedTracks } from "./lib/api.ts";
+  import { getSettings, getAuthStatus, completeGoogleLogin, completeSpotifyLogin, getLikedTracks, syncProviders } from "./lib/api.ts";
   import { initPlayer, setVolumeLevel, applyAudioSettings } from "./lib/player.ts";
   import { loadSettings, settingsStore } from "./lib/settings.svelte.ts";
   import { initDownloads } from "./lib/downloads.svelte.ts";
@@ -19,6 +19,7 @@
   import SettingsView from "./lib/components/SettingsView.svelte";
   import LoginView from "./lib/components/LoginView.svelte";
   import Dock from "./lib/components/Dock.svelte";
+  import GlobalSearch from "./lib/components/GlobalSearch.svelte";
   import { initUpdater } from "./lib/update.svelte.ts";
   import { startPlaylistOutro } from "./lib/playlistIntro.svelte.ts";
 
@@ -93,7 +94,6 @@
   }
 
   $effect(() => {
-    applyTheme();
     window.history.replaceState(
       { divineRoute: true, from: "", path: appState.route, root: true },
       "",
@@ -266,7 +266,39 @@
 
   $effect(() => {
     const s = settingsStore.value;
+    applyTheme(s);
+    if (!s || s.theme_mode !== "system" || typeof window.matchMedia !== "function") return;
+    const media = window.matchMedia("(prefers-color-scheme: light)");
+    const onChange = () => applyTheme(settingsStore.value);
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  });
+
+  $effect(() => {
+    const s = settingsStore.value;
     if (s) applyAudioSettings(s);
+  });
+
+  $effect(() => {
+    if (settingsStore.value?.auto_sync !== true) return;
+    let stopped = false;
+    const run = () => {
+      if (stopped || !appState.isAuthenticated) return;
+      if (!appState.spotifyConnected && !appState.youtubeMusicConnected) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      void syncProviders()
+        .then((report) => {
+          if (!stopped) {
+            window.dispatchEvent(new CustomEvent("divine:sync-finished", { detail: report }));
+          }
+        })
+        .catch(() => {});
+    };
+    const timer = setInterval(run, 30 * 60 * 1000);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
   });
 
   $effect(() => {
@@ -340,6 +372,9 @@
 
   {#if route !== "/login"}
     <Dock {route} />
+    {#if route !== "/player"}
+      <GlobalSearch />
+    {/if}
     <TrackContextMenu />
   {/if}
   {/if}
@@ -364,6 +399,7 @@
   }
 
   :global(:root) {
+    --bg-blur-scale: 1;
     --bg: #0a0a0a;
     --surface: #1a1a1a;
     --text: #f2f2ee;
@@ -566,5 +602,20 @@
   [data-reduced-motion="on"] :global(*) {
     transition-duration: 0ms !important;
     animation-duration: 0ms !important;
+  }
+
+  :global(:root[data-bg-blur="off"]) { --bg-blur-scale: 0; }
+  :global(:root[data-bg-blur="light"]) { --bg-blur-scale: 0.55; }
+  :global(:root[data-bg-blur="medium"]) { --bg-blur-scale: 1; }
+  :global(:root[data-bg-blur="heavy"]) { --bg-blur-scale: 1.65; }
+
+  :global(:root[data-compact="on"] .track-row),
+  :global(:root[data-compact="on"] .queue-row),
+  :global(:root[data-compact="on"] .track-item),
+  :global(:root[data-compact="on"] .song-row),
+  :global(:root[data-compact="on"] .result-row) {
+    min-height: 42px !important;
+    padding-top: 4px !important;
+    padding-bottom: 4px !important;
   }
 </style>

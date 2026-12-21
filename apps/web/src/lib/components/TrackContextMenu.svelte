@@ -214,8 +214,8 @@
     background: rgba(24, 24, 25, 0.97);
     border: 1px solid rgba(255, 255, 255, 0.1);
     box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
-    backdrop-filter: blur(24px) saturate(140%);
-    -webkit-backdrop-filter: blur(24px) saturate(140%);
+    backdrop-filter: blur(calc(24px * var(--bg-blur-scale, 1))) saturate(140%);
+    -webkit-backdrop-filter: blur(calc(24px * var(--bg-blur-scale, 1))) saturate(140%);
     color: #f2f2ee;
     animation: tm-in 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
     transform-origin: top left;

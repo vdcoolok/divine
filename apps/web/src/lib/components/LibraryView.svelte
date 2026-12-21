@@ -1638,8 +1638,8 @@
     padding-left: 16px;
     padding-right: 16px;
     background: linear-gradient(180deg, rgba(10, 10, 10, 0.94) 0%, rgba(10, 10, 10, 0.78) 70%, rgba(10, 10, 10, 0) 100%);
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
+    backdrop-filter: blur(calc(16px * var(--bg-blur-scale, 1)));
+    -webkit-backdrop-filter: blur(calc(16px * var(--bg-blur-scale, 1)));
   }
 
   .lib-header h1 {
@@ -1660,8 +1660,8 @@
     background: rgba(34, 34, 34, 0.72);
     border: 1px solid rgba(255, 255, 255, 0.09);
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 10px 24px rgba(0, 0, 0, 0.55);
-    backdrop-filter: blur(18px) saturate(140%);
-    -webkit-backdrop-filter: blur(18px) saturate(140%);
+    backdrop-filter: blur(calc(18px * var(--bg-blur-scale, 1))) saturate(140%);
+    -webkit-backdrop-filter: blur(calc(18px * var(--bg-blur-scale, 1))) saturate(140%);
   }
 
   .pill-btn {
@@ -2297,8 +2297,8 @@
     background: rgba(10, 10, 10, 0.78);
     border: 1px solid rgba(255, 255, 255, 0.14);
     color: var(--accent-red, #ff453a);
-    backdrop-filter: blur(8px);
-    -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: blur(calc(8px * var(--bg-blur-scale, 1)));
+    -webkit-backdrop-filter: blur(calc(8px * var(--bg-blur-scale, 1)));
   }
 
   .entry-tile .cover-box.round {
@@ -3023,8 +3023,8 @@
     background: rgba(28, 28, 28, 0.96);
     border: 1px solid rgba(255, 255, 255, 0.1);
     box-shadow: 0 22px 50px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-    backdrop-filter: blur(24px) saturate(140%);
-    -webkit-backdrop-filter: blur(24px) saturate(140%);
+    backdrop-filter: blur(calc(24px * var(--bg-blur-scale, 1))) saturate(140%);
+    -webkit-backdrop-filter: blur(calc(24px * var(--bg-blur-scale, 1))) saturate(140%);
     animation: ctx-in 160ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
   }
 
@@ -3363,8 +3363,8 @@
     background: rgba(28, 28, 28, 0.94);
     border: 1px solid rgba(255, 255, 255, 0.1);
     box-shadow: var(--shadow-float);
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
+    backdrop-filter: blur(calc(16px * var(--bg-blur-scale, 1)));
+    -webkit-backdrop-filter: blur(calc(16px * var(--bg-blur-scale, 1)));
     color: var(--text, #f2f2ee);
     font-size: 14px;
     font-weight: 600;

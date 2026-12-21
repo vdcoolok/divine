@@ -171,6 +171,7 @@ pub struct Settings {
     pub karaoke_other: f64,
     pub spatial_audio: bool,
     pub spatial_width: f64,
+    pub fx8d: bool,
     pub skip_silence: bool,
     pub playback_speed: f64,
     pub sleep_timer_fade: bool,
@@ -399,6 +400,7 @@ impl Default for Settings {
             karaoke_other: 1.0,
             spatial_audio: false,
             spatial_width: 0.35,
+            fx8d: false,
             skip_silence: false,
             playback_speed: 1.0,
             sleep_timer_fade: false,
@@ -711,6 +713,12 @@ impl Settings {
         match serde_json::from_value::<Settings>(Value::Object(map)) {
             Ok(mut next) => {
                 next.sanitize();
+                // Widening above zero implies spatial processing is on; keep the
+                // enable flag in the same persisted snapshot so the pair cannot
+                // land as width-without-spatial on reload.
+                if wanted == normalize_key("spatial_width") && next.spatial_width > 0.0 {
+                    next.spatial_audio = true;
+                }
                 *self = next;
                 true
             }

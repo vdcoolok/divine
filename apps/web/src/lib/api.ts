@@ -142,6 +142,7 @@ export interface DivineSettings {
   karaoke_other: number;
   spatial_audio: boolean;
   spatial_width: number;
+  fx8d: boolean;
   skip_silence: boolean;
   playback_speed: number;
   sleep_timer_fade: boolean;

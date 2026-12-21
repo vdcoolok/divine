@@ -678,8 +678,8 @@
     justify-content: center;
     padding: 20px;
     background: rgba(0, 0, 0, 0.66);
-    backdrop-filter: blur(18px) saturate(120%);
-    -webkit-backdrop-filter: blur(18px) saturate(120%);
+    backdrop-filter: blur(calc(18px * var(--bg-blur-scale, 1))) saturate(120%);
+    -webkit-backdrop-filter: blur(calc(18px * var(--bg-blur-scale, 1))) saturate(120%);
     animation: dlmFade 180ms ease-out both;
     -webkit-tap-highlight-color: transparent;
   }
@@ -1373,8 +1373,8 @@
     padding: 14px 22px calc(14px + env(safe-area-inset-bottom, 0px));
     border-top: 1px solid rgba(255, 255, 255, 0.07);
     background: rgba(12, 12, 13, 0.72);
-    backdrop-filter: blur(18px);
-    -webkit-backdrop-filter: blur(18px);
+    backdrop-filter: blur(calc(18px * var(--bg-blur-scale, 1)));
+    -webkit-backdrop-filter: blur(calc(18px * var(--bg-blur-scale, 1)));
   }
 
   .dlm-footer-copy {

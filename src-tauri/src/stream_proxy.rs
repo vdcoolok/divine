@@ -400,21 +400,65 @@ fn url_host(url: &str) -> String {
         .to_string()
 }
 
+fn audio_mime_for_extension(ext: &str) -> Option<&'static str> {
+    match ext {
+        "m4a" | "mp4" | "m4b" => Some("audio/mp4"),
+        "webm" | "weba" => Some("audio/webm"),
+        "mp3" => Some("audio/mpeg"),
+        "ogg" | "oga" => Some("audio/ogg"),
+        "opus" => Some("audio/opus"),
+        "flac" => Some("audio/flac"),
+        "wav" | "wave" => Some("audio/wav"),
+        "aac" => Some("audio/aac"),
+        "3gp" | "3gpp" => Some("audio/3gpp"),
+        "amr" => Some("audio/amr"),
+        "aif" | "aiff" => Some("audio/aiff"),
+        "mka" => Some("audio/x-matroska"),
+        "caf" => Some("audio/x-caf"),
+        _ => None,
+    }
+}
+
+fn audio_mime_for_magic(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        return Some("audio/mp4");
+    }
+    if bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        return Some("audio/webm");
+    }
+    if bytes.starts_with(b"OggS") {
+        return Some("audio/ogg");
+    }
+    if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WAVE" {
+        return Some("audio/wav");
+    }
+    if bytes.starts_with(b"fLaC") {
+        return Some("audio/flac");
+    }
+    if bytes.starts_with(b"ID3") || bytes.starts_with(b"ADIF") {
+        return Some(if bytes.starts_with(b"ID3") { "audio/mpeg" } else { "audio/aac" });
+    }
+    if bytes.len() >= 2 && bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0 {
+        let layer = (bytes[1] >> 1) & 0x03;
+        return Some(if layer == 0 { "audio/aac" } else { "audio/mpeg" });
+    }
+    None
+}
+
 fn audio_content_type(path: &Path) -> &'static str {
-    match path
+    let ext = path
         .extension()
         .and_then(|ext| ext.to_str())
         .unwrap_or("")
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "m4a" | "mp4" => "audio/mp4",
-        "webm" => "audio/webm",
-        "mp3" => "audio/mpeg",
-        "ogg" | "oga" => "audio/ogg",
-        "wav" => "audio/wav",
-        _ => "application/octet-stream",
+        .to_ascii_lowercase();
+    if let Some(mime) = audio_mime_for_extension(&ext) {
+        return mime;
     }
+    let mut sample = [0u8; 32];
+    let read = File::open(path)
+        .and_then(|mut file| file.read(&mut sample))
+        .unwrap_or(0);
+    audio_mime_for_magic(&sample[..read]).unwrap_or("application/octet-stream")
 }
 
 fn serve_local_file(
@@ -637,5 +681,33 @@ mod tests {
         assert!(full.ends_with("\r\n\r\n0123456789abcdef"), "{full}");
 
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn local_audio_content_type_expands_and_sniffs() {
+        assert_eq!(audio_content_type(Path::new("song.flac")), "audio/flac");
+        assert_eq!(audio_content_type(Path::new("song.wav")), "audio/wav");
+        assert_eq!(audio_content_type(Path::new("song.aac")), "audio/aac");
+        assert_eq!(audio_content_type(Path::new("song.opus")), "audio/opus");
+        assert_eq!(audio_content_type(Path::new("song.m4b")), "audio/mp4");
+        assert_eq!(audio_content_type(Path::new("song.3gp")), "audio/3gpp");
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir();
+        let ogg = dir.join(format!("divine-proxy-{}-{stamp}.bin", std::process::id()));
+        fs::write(&ogg, b"OggS\x00\x02audio").expect("write ogg sample");
+        assert_eq!(audio_content_type(&ogg), "audio/ogg");
+        let flac = dir.join(format!("divine-proxy-{}-{stamp}.data", std::process::id()));
+        fs::write(&flac, b"fLaC\x00\x00\x00\x22").expect("write flac sample");
+        assert_eq!(audio_content_type(&flac), "audio/flac");
+        let unknown = dir.join(format!("divine-proxy-{}-{stamp}.raw", std::process::id()));
+        fs::write(&unknown, b"plainbytes").expect("write unknown sample");
+        assert_eq!(audio_content_type(&unknown), "application/octet-stream");
+        let _ = fs::remove_file(&ogg);
+        let _ = fs::remove_file(&flac);
+        let _ = fs::remove_file(&unknown);
     }
 }

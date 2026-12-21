@@ -19,6 +19,7 @@
     updateState,
   } from "../update.svelte.ts";
   import { loadSettings, saveSetting, resetAllSettings, settingsStore } from "../settings.svelte.ts";
+  import { audioDspCapabilities } from "../player.ts";
   import {
     downloadState,
     initDownloads,
@@ -47,11 +48,102 @@
     { id: "network", label: "Network", icon: "radio", description: "Stream quality, proxy, remote libraries, and addon sources." },
     { id: "integrations", label: "Integrations", icon: "headset", description: "Last.fm, ListenBrainz, Resonance, and Discord presence." },
     { id: "storage", label: "Storage", icon: "hard-drive", description: "Offline downloads, cache, and download quality." },
-    { id: "system", label: "System", icon: "settings", description: "Backup, restore, cache limits, performance, and local library." },
+    { id: "system", label: "System", icon: "settings", description: "Backup, restore, and playback behavior." },
     { id: "about", label: "About", icon: "info", description: "App version, updates, and setting resets." },
     { id: "logs", label: "Logs", icon: "terminal", description: "Playback diagnostics and captured application logs." },
   ];
   let activeTab = $state<TabId>("appearance");
+
+  type SubTab = { id: string; label: string };
+  const subTabs: Record<TabId, SubTab[]> = {
+    appearance: [
+      { id: "theme", label: "Theme" },
+      { id: "layout", label: "Layout" },
+      { id: "blur", label: "Blur" },
+    ],
+    customize: [
+      { id: "player", label: "Player & Lyrics" },
+      { id: "home", label: "Home" },
+      { id: "library", label: "Library" },
+    ],
+    playback: [
+      { id: "playback", label: "Playback" },
+      { id: "offline", label: "Offline" },
+    ],
+    audio: [
+      { id: "output", label: "Output & Bit-Perfect" },
+      { id: "equalizer", label: "Equalizer" },
+      { id: "processing", label: "Playback Processing" },
+      { id: "karaoke", label: "Karaoke" },
+    ],
+    lyrics: [
+      { id: "lyrics", label: "Lyrics" },
+      { id: "providers", label: "Providers" },
+    ],
+    services: [
+      { id: "accounts", label: "Accounts" },
+      { id: "sync", label: "Sync" },
+    ],
+    network: [
+      { id: "streaming", label: "Streaming" },
+      { id: "proxy", label: "Proxy" },
+      { id: "remote", label: "Remote Libraries" },
+      { id: "addons", label: "Addon Sources" },
+      { id: "resolved", label: "Resolved Sources" },
+    ],
+    integrations: [
+      { id: "lastfm", label: "Last.fm & Libre.fm" },
+      { id: "listenbrainz", label: "ListenBrainz" },
+      { id: "resonance", label: "Resonance" },
+      { id: "outbox", label: "Scrobble & Outbox" },
+      { id: "discord", label: "Discord" },
+    ],
+    storage: [
+      { id: "downloads", label: "Downloads" },
+      { id: "cache", label: "Cache" },
+    ],
+    system: [
+      { id: "backup", label: "Backup & Restore" },
+      { id: "performance", label: "Playback & Display" },
+    ],
+    about: [
+      { id: "about", label: "About" },
+      { id: "updates", label: "Updates" },
+    ],
+    logs: [
+      { id: "diagnostics", label: "Diagnostics" },
+      { id: "logs", label: "Logs" },
+    ],
+  };
+  const parityTabs: TabId[] = ["audio", "lyrics", "network", "integrations", "system"];
+  let activeSubTabs = $state<Partial<Record<TabId, string>>>({});
+  const activeSubTabList = $derived(subTabs[activeTab] ?? []);
+  const activeSubTab = $derived(activeSubTabs[activeTab] ?? activeSubTabList[0]?.id ?? "");
+  const isParityTab = $derived(parityTabs.includes(activeTab));
+
+  function selectTab(id: TabId) {
+    activeTab = id;
+  }
+
+  function selectSubTab(id: string) {
+    activeSubTabs = { ...activeSubTabs, [activeTab]: id };
+  }
+
+  function handleSubTabKey(e: KeyboardEvent) {
+    const list = activeSubTabList;
+    const idx = list.findIndex((t) => t.id === activeSubTab);
+    let next = idx;
+    if (e.key === "ArrowRight" || e.key === "ArrowDown") next = (idx + 1) % list.length;
+    else if (e.key === "ArrowLeft" || e.key === "ArrowUp") next = (idx - 1 + list.length) % list.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = list.length - 1;
+    else return;
+    e.preventDefault();
+    selectSubTab(list[next].id);
+    const buttons = Array.from((e.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>(".sub-tab"));
+    buttons[next]?.focus();
+  }
+
   let tabEls: HTMLButtonElement[] = [];
   const activeTabMeta = $derived(tabs.find((tab) => tab.id === activeTab) ?? tabs[0]);
 
@@ -64,7 +156,7 @@
     else if (e.key === "End") next = tabs.length - 1;
     else return;
     e.preventDefault();
-    activeTab = tabs[next].id;
+    selectTab(tabs[next].id);
     tabEls[next]?.focus();
   }
 
@@ -88,6 +180,8 @@
   }
 
   let theme = $state("dot");
+  let themeMode = $state("system");
+  let playerTheme = $state("default");
   let bgBlur = $state("medium");
   let reducedMotionLocal = $state(false);
   let showLyrics = $state(true);
@@ -307,6 +401,20 @@
     { value: "medium", label: "Medium" },
     { value: "heavy", label: "Heavy" },
   ];
+  const themeOptions: SegmentedOption[] = [
+    { value: "dot", label: "Dot Dark" },
+    { value: "dot-light", label: "Dot Light" },
+  ];
+  const themeModeOptions: SegmentedOption[] = [
+    { value: "system", label: "System" },
+    { value: "dark", label: "Dark" },
+    { value: "light", label: "Light" },
+  ];
+  const playerThemeOptions: SegmentedOption[] = [
+    { value: "default", label: "Default" },
+    { value: "legacy", label: "Legacy" },
+    { value: "simple", label: "Simple" },
+  ];
   const qualityOptions: SegmentedOption[] = [
     { value: "High (320kbps)", label: "High · 320kbps" },
     { value: "Medium (160kbps)", label: "Medium · 160kbps" },
@@ -402,6 +510,8 @@
   function applySettings(s: DivineSettings | null | undefined) {
     if (!s) return;
     theme = s.theme || "dot";
+    themeMode = s.theme_mode || "system";
+    playerTheme = s.player_theme || "default";
     bgBlur = s.bg_blur || "medium";
     reducedMotionLocal = !!s.reduced_motion;
     showLyrics = !!s.show_lyrics;
@@ -457,7 +567,7 @@
       youtubeAccountName = appState.youtubeAccountName;
       spotifyAccountName = appState.spotifyAccountName;
       loginError = appState.loginError;
-      if (!wasSpotifyConnected && nowConnected) {
+      if (!wasSpotifyConnected && nowConnected && untrack(() => importPlaylists)) {
         openSpotifyImport();
       }
       wasSpotifyConnected = nowConnected;
@@ -474,6 +584,23 @@
     getSyncState()
       .then((s) => { if (alive) syncState = s; })
       .catch(() => {});
+    const onSyncFinished = (event: Event) => {
+      if (!alive) return;
+      const detail = (event as CustomEvent).detail;
+      const now = new Date().toISOString();
+      lastSync = now;
+      if (detail && typeof detail === "object") {
+        syncState = {
+          ...(syncState ?? { last_sync: now, spotify_tracks: 0, spotify_playlists: 0, youtube_music_tracks: 0, youtube_music_playlists: 0 }),
+          last_sync: now,
+          spotify_tracks: Number(detail.spotify_tracks ?? syncState?.spotify_tracks ?? 0),
+          spotify_playlists: Number(detail.spotify_playlists ?? syncState?.spotify_playlists ?? 0),
+          youtube_music_tracks: Number(detail.youtube_music_tracks ?? syncState?.youtube_music_tracks ?? 0),
+          youtube_music_playlists: Number(detail.youtube_music_playlists ?? syncState?.youtube_music_playlists ?? 0),
+        };
+      }
+    };
+    window.addEventListener("divine:sync-finished", onSyncFinished);
     void initDownloads().catch(() => {});
     untrack(() => {
       refreshDownloads().catch(() => {});
@@ -488,6 +615,7 @@
     return () => {
       alive = false;
       off();
+      window.removeEventListener("divine:sync-finished", onSyncFinished);
     };
   });
 
@@ -842,7 +970,7 @@
   }
 
   const reducedClass = $derived(reducedMotionLocal);
-  const themeLabel = $derived(theme === "dot" ? "Dot Dark" : theme);
+  const dspCaps = $derived(audioDspCapabilities());
   const lastSyncLabel = $derived(lastSync || syncState?.last_sync || "");
   const connectedCount = $derived((spotifyConnected ? 1 : 0) + (youtubeMusicConnected ? 1 : 0));
   const profileName = $derived(spotifyAccountName || youtubeAccountName || "Local library");
@@ -957,7 +1085,7 @@
           aria-selected={activeTab === tab.id}
           aria-controls="panel-{tab.id}"
           tabindex={activeTab === tab.id ? 0 : -1}
-          onclick={() => { activeTab = tab.id; }}
+          onclick={() => selectTab(tab.id)}
         >
           <span class="tab-icon" aria-hidden="true"><Icon name={tab.icon} size={17} /></span>
           <span class="tab-copy">
@@ -977,7 +1105,6 @@
         <div class="banner" role="status">{statusNote}</div>
       {/if}
 
-      {#key activeTab}
         <div
           class="settings-panel"
           class:single-group={activeTab === "about" || activeTab === "logs"}
@@ -986,112 +1113,177 @@
           aria-labelledby="tab-{activeTab}"
           tabindex="0"
         >
+          <div class="sub-tabs-wrap">
+            <div
+              class="sub-tabs"
+              role="tablist"
+              tabindex="-1"
+              aria-label="{activeTabMeta.label} sections"
+              use:horizontalWheel
+              onkeydown={handleSubTabKey}
+            >
+              {#each activeSubTabList as sub (sub.id)}
+                <button
+                  type="button"
+                  class="sub-tab"
+                  class:active={activeSubTab === sub.id}
+                  id="subtab-{activeTab}-{sub.id}"
+                  role="tab"
+                  aria-selected={activeSubTab === sub.id}
+                  aria-controls="subpanel-{activeTab}-{sub.id}"
+                  tabindex={activeSubTab === sub.id ? 0 : -1}
+                  onclick={() => selectSubTab(sub.id)}
+                >
+                  {sub.label}
+                </button>
+              {/each}
+            </div>
+          </div>
+
+          <div
+            class="sub-panel"
+            id="subpanel-{activeTab}-{activeSubTab}"
+            role="tabpanel"
+            aria-labelledby="subtab-{activeTab}-{activeSubTab}"
+            tabindex="0"
+          >
           {#if activeTab === "appearance"}
-            <section class="settings-group">
-              <h3 class="group-title">Look</h3>
-              <div class="group">
-                <div class="row">
-                  <div class="body">
-                    <span class="label">Theme</span>
-                    <span class="hint">Dark surface palette</span>
+            {#if activeSubTab === "theme"}
+              <section class="settings-group">
+                <h3 class="group-title">Theme</h3>
+                <div class="group">
+                  <div class="row">
+                    <div class="body">
+                      <span class="label">Surface theme</span>
+                      <span class="hint">Palette used across the interface</span>
+                    </div>
+                    {@render dropdown("theme", "Surface theme", theme, themeOptions, (value) => {
+                      theme = value;
+                      void save("theme", value);
+                    })}
                   </div>
-                  <span class="value-chip">{themeLabel}</span>
+                  <div class="row">
+                    <div class="body">
+                      <span class="label">Appearance mode</span>
+                      <span class="hint">Follow the system, or force dark or light</span>
+                    </div>
+                    {@render dropdown("theme-mode", "Appearance mode", themeMode, themeModeOptions, (value) => {
+                      themeMode = value;
+                      void save("theme_mode", value);
+                    })}
+                  </div>
+                  <div class="row">
+                    <div class="body">
+                      <span class="label">Player surface</span>
+                      <span class="hint">Layout density for the full-screen player</span>
+                    </div>
+                    {@render dropdown("player-theme", "Player surface", playerTheme, playerThemeOptions, (value) => {
+                      playerTheme = value;
+                      void save("player_theme", value);
+                    })}
+                  </div>
                 </div>
+              </section>
+            {:else if activeSubTab === "blur"}
+              <section class="settings-group">
+                <h3 class="group-title">Backdrop</h3>
+                <div class="group">
+                  <div class="row">
+                    <div class="body">
+                      <span class="label">Backdrop Blur</span>
+                      <span class="hint">Intensity of blurred surfaces</span>
+                    </div>
+                    {@render dropdown("bgBlur", "Backdrop blur", bgBlur, blurOptions, (value) => {
+                      bgBlur = value;
+                      void save("bgBlur", value);
+                    })}
+                  </div>
+                </div>
+              </section>
+            {:else}
+              <section class="settings-group">
+                <h3 class="group-title">Interface</h3>
+                <div class="group">
+                  <div class="row">
+                    <div class="body">
+                      <span class="label" id="lbl-reduced">Reduced Motion</span>
+                      <span class="hint">Disable animations for better performance</span>
+                    </div>
+                    <button
+                      type="button"
+                      class="switch"
+                      class:on={reducedMotionLocal}
+                      role="switch"
+                      aria-checked={reducedMotionLocal}
+                      aria-labelledby="lbl-reduced"
+                      onclick={() => setReducedMotion(!reducedMotionLocal)}
+                    >
+                      <span class="knob"></span>
+                    </button>
+                  </div>
 
-                <div class="row">
-                  <div class="body">
-                    <span class="label">Backdrop Blur</span>
-                    <span class="hint">Intensity of blurred surfaces</span>
+                  <div class="row">
+                    <div class="body">
+                      <span class="label" id="lbl-lyrics">Show Lyrics Panel</span>
+                      <span class="hint">Display lyrics in the player</span>
+                    </div>
+                    <button
+                      type="button"
+                      class="switch"
+                      class:on={showLyrics}
+                      role="switch"
+                      aria-checked={showLyrics}
+                      aria-labelledby="lbl-lyrics"
+                      onclick={() => setLyricsSetting(!showLyrics)}
+                    >
+                      <span class="knob"></span>
+                    </button>
                   </div>
-                  {@render dropdown("bgBlur", "Backdrop blur", bgBlur, blurOptions, (value) => {
-                    bgBlur = value;
-                    void save("bgBlur", value);
-                  })}
-                </div>
-              </div>
-            </section>
 
-            <section class="settings-group">
-              <h3 class="group-title">Interface</h3>
-              <div class="group">
-                <div class="row">
-                  <div class="body">
-                    <span class="label" id="lbl-reduced">Reduced Motion</span>
-                    <span class="hint">Disable animations for better performance</span>
+                  <div class="row">
+                    <div class="body">
+                      <span class="label" id="lbl-mini">Mini Player</span>
+                      <span class="hint">Show compact player pill</span>
+                    </div>
+                    <button
+                      type="button"
+                      class="switch"
+                      class:on={showMiniPlayer}
+                      role="switch"
+                      aria-checked={showMiniPlayer}
+                      aria-labelledby="lbl-mini"
+                      onclick={() => setMiniSetting(!showMiniPlayer)}
+                    >
+                      <span class="knob"></span>
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    class="switch"
-                    class:on={reducedMotionLocal}
-                    role="switch"
-                    aria-checked={reducedMotionLocal}
-                    aria-labelledby="lbl-reduced"
-                    onclick={() => setReducedMotion(!reducedMotionLocal)}
-                  >
-                    <span class="knob"></span>
-                  </button>
-                </div>
 
-                <div class="row">
-                  <div class="body">
-                    <span class="label" id="lbl-lyrics">Show Lyrics Panel</span>
-                    <span class="hint">Display lyrics in the player</span>
+                  <div class="row">
+                    <div class="body">
+                      <span class="label" id="lbl-compact">Compact Mode</span>
+                      <span class="hint">Denser list layouts</span>
+                    </div>
+                    <button
+                      type="button"
+                      class="switch"
+                      class:on={compactMode}
+                      role="switch"
+                      aria-checked={compactMode}
+                      aria-labelledby="lbl-compact"
+                      onclick={() => { compactMode = !compactMode; void save("compactMode", compactMode); }}
+                    >
+                      <span class="knob"></span>
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    class="switch"
-                    class:on={showLyrics}
-                    role="switch"
-                    aria-checked={showLyrics}
-                    aria-labelledby="lbl-lyrics"
-                    onclick={() => setLyricsSetting(!showLyrics)}
-                  >
-                    <span class="knob"></span>
-                  </button>
                 </div>
-
-                <div class="row">
-                  <div class="body">
-                    <span class="label" id="lbl-mini">Mini Player</span>
-                    <span class="hint">Show compact player pill</span>
-                  </div>
-                  <button
-                    type="button"
-                    class="switch"
-                    class:on={showMiniPlayer}
-                    role="switch"
-                    aria-checked={showMiniPlayer}
-                    aria-labelledby="lbl-mini"
-                    onclick={() => setMiniSetting(!showMiniPlayer)}
-                  >
-                    <span class="knob"></span>
-                  </button>
-                </div>
-
-                <div class="row">
-                  <div class="body">
-                    <span class="label" id="lbl-compact">Compact Mode</span>
-                    <span class="hint">Denser list layouts</span>
-                  </div>
-                  <button
-                    type="button"
-                    class="switch"
-                    class:on={compactMode}
-                    role="switch"
-                    aria-checked={compactMode}
-                    aria-labelledby="lbl-compact"
-                    onclick={() => { compactMode = !compactMode; void save("compactMode", compactMode); }}
-                  >
-                    <span class="knob"></span>
-                  </button>
-                </div>
-              </div>
-            </section>
+              </section>
+            {/if}
           {:else if activeTab === "customize"}
             {#if customizeNote}
               <div class="banner" role="status">{customizeNote}</div>
             {/if}
 
+            {#if activeSubTab === "player"}
             <section class="settings-group">
               <h3 class="group-title">Lyric Size</h3>
               <div class="group">
@@ -1242,7 +1434,7 @@
                 {@render switchRow("lbl-spin", "Spin Disc", "Rotate album art while playing", prefs.player.spinDisc, (next) => patchPlayer({ spinDisc: next }))}
               </div>
             </section>
-
+            {:else if activeSubTab === "home"}
             <section class="settings-group">
               <h3 class="group-title">Home Sections</h3>
               <div class="group">
@@ -1343,7 +1535,7 @@
                 {@render switchRow("lbl-round-art", "Round Album Art", "Use circular artwork on Home cards", prefs.home.roundArt, (next) => patchHome({ roundArt: next }))}
               </div>
             </section>
-
+            {:else if activeSubTab === "library"}
             <section class="settings-group">
               <h3 class="group-title">Library</h3>
               <div class="group">
@@ -1414,7 +1606,9 @@
                 </div>
               </div>
             </section>
+            {/if}
           {:else if activeTab === "playback"}
+            {#if activeSubTab === "playback"}
             <section class="settings-group">
               <h3 class="group-title">Playback</h3>
               <div class="group">
@@ -1430,6 +1624,8 @@
                     role="switch"
                     aria-checked={normalizeVolume}
                     aria-labelledby="lbl-norm"
+                    disabled={!dspCaps.normalize}
+                    title={dspCaps.normalize ? undefined : dspCaps.detail}
                     onclick={() => { normalizeVolume = !normalizeVolume; void save("normalizeVolume", normalizeVolume); }}
                   >
                     <span class="knob"></span>
@@ -1455,7 +1651,7 @@
                 </div>
               </div>
             </section>
-
+            {:else if activeSubTab === "offline"}
             <section class="settings-group">
               <h3 class="group-title">Offline</h3>
               <div class="group">
@@ -1471,9 +1667,9 @@
                 </div>
               </div>
             </section>
-          {:else if activeTab === "audio" || activeTab === "lyrics" || activeTab === "network" || activeTab === "integrations" || activeTab === "system"}
-            <ParitySettings tab={activeTab} />
+            {/if}
           {:else if activeTab === "services"}
+            {#if activeSubTab === "accounts"}
             <section class="settings-group">
               <h3 class="group-title">Music Services</h3>
               <div class="group">
@@ -1555,11 +1751,13 @@
                 </div>
               </div>
             </section>
+            {/if}
 
             {#if authError || loginError}
               <div class="banner error" role="alert">{authError || loginError}</div>
             {/if}
 
+            {#if activeSubTab === "sync"}
             <section class="settings-group">
               <h3 class="group-title">Sync</h3>
               <div class="group">
@@ -1618,11 +1816,13 @@
             {#if syncMessage}
               <div class="banner" class:error={syncError} role={syncError ? "alert" : "status"}>{syncMessage}</div>
             {/if}
+            {/if}
           {:else if activeTab === "storage"}
             {#if storageNote}
               <div class="banner" role="status">{storageNote}</div>
             {/if}
 
+            {#if activeSubTab === "downloads"}
             <section class="settings-group">
               <h3 class="group-title">Offline Downloads</h3>
               <div class="group">
@@ -1759,7 +1959,7 @@
                 </div>
               </div>
             </section>
-
+            {:else if activeSubTab === "cache"}
             <section class="settings-group">
               <h3 class="group-title">Cache</h3>
               <div class="group">
@@ -1794,13 +1994,17 @@
                 </div>
               </div>
             </section>
+            {/if}
 
             {#if storageError}
               <div class="banner error" role="alert">{storageError}</div>
             {/if}
           {:else if activeTab === "logs"}
-            <LogsPanel />
+            <div class="logs-host" data-subtab={activeSubTab}>
+              <LogsPanel />
+            </div>
           {:else if activeTab === "about"}
+            {#if activeSubTab === "about"}
             <section class="settings-group">
               <h3 class="group-title">About</h3>
               <div class="group">
@@ -1823,7 +2027,7 @@
                 </div>
               </div>
             </section>
-
+            {:else if activeSubTab === "updates"}
             <section class="settings-group">
               <h3 class="group-title">Update checker</h3>
               <div class="group update-panel">
@@ -1952,9 +2156,13 @@
                 {/if}
               </div>
             </section>
+            {/if}
           {/if}
+          <div class="parity-host" hidden={!isParityTab} aria-hidden={!isParityTab}>
+            <ParitySettings tab={isParityTab ? activeTab : ""} subTab={isParityTab ? activeSubTab : ""} />
+          </div>
+          </div>
         </div>
-      {/key}
     </div>
   </div>
   {#if spotifyImportOpen}
@@ -2141,10 +2349,16 @@
       inset 0 1px 0 rgba(255, 255, 255, 0.1),
       0 0 0 1px rgba(0, 0, 0, 0.5),
       0 6px 14px -8px rgba(0, 0, 0, 0.85);
-    padding: calc(18px + env(safe-area-inset-top, 0px)) 16px calc(220px + env(safe-area-inset-bottom, 0px));
+    padding:
+      calc(18px + env(safe-area-inset-top, 0px))
+      calc(16px + env(safe-area-inset-right, 0px))
+      calc(220px + env(safe-area-inset-bottom, 0px))
+      calc(16px + env(safe-area-inset-left, 0px));
     max-width: 820px;
     margin: 0 auto;
     color: var(--text, #f2f2ee);
+    min-width: 0;
+    overflow-x: clip;
   }
 
   .settings-view.reduced *,
@@ -2346,7 +2560,7 @@
   .settings-panel {
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: 14px;
     min-width: 0;
     animation: panel-in 260ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
     outline: none;
@@ -2356,6 +2570,108 @@
     outline: 2px solid rgba(242, 242, 238, 0.45);
     outline-offset: 8px;
     border-radius: 24px;
+  }
+
+  .sub-tabs-wrap {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .sub-tabs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    width: fit-content;
+    max-width: 100%;
+    padding: 4px;
+    border-radius: 999px;
+    background: var(--surface, #1a1a1a);
+    border: 1px solid rgba(255, 255, 255, 0.05);
+    box-shadow: var(--shadow-up);
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+  }
+
+  .sub-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .sub-tab {
+    flex: 0 0 auto;
+    min-height: 40px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 16px;
+    border: none;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--text-2, #8c8c87);
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 750;
+    line-height: 1.1;
+    white-space: nowrap;
+    cursor: pointer;
+    scroll-snap-align: start;
+    transition:
+      background-color 180ms ease,
+      color 180ms ease,
+      box-shadow 180ms ease,
+      transform 120ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .sub-tab:active {
+    transform: scale(0.95);
+  }
+
+  .sub-tab.active {
+    background: rgba(255, 69, 58, 0.16);
+    color: var(--text, #f2f2ee);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.08),
+      inset 0 0 0 1px rgba(255, 69, 58, 0.32);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .sub-tab:not(.active):hover {
+      color: var(--text, #f2f2ee);
+      background: rgba(255, 255, 255, 0.055);
+    }
+  }
+
+  .sub-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    min-width: 0;
+    outline: none;
+  }
+
+  .sub-panel:focus-visible {
+    outline: 2px solid rgba(242, 242, 238, 0.35);
+    outline-offset: 6px;
+    border-radius: 20px;
+  }
+
+  .parity-host {
+    min-width: 0;
+  }
+
+  .parity-host[hidden] {
+    display: none;
+  }
+
+  .logs-host {
+    min-width: 0;
+  }
+
+  .logs-host[data-subtab="diagnostics"] :global(.logs-view) > :global(.logs-section:nth-child(2)),
+  .logs-host[data-subtab="logs"] :global(.logs-view) > :global(.logs-section:nth-child(1)) {
+    display: none;
   }
 
   @keyframes panel-in {
@@ -2393,7 +2709,11 @@
 
   @media (min-width: 720px) {
     .settings-view {
-      padding: calc(24px + env(safe-area-inset-top, 0px)) 28px calc(220px + env(safe-area-inset-bottom, 0px));
+      padding:
+        calc(24px + env(safe-area-inset-top, 0px))
+        calc(28px + env(safe-area-inset-right, 0px))
+        calc(220px + env(safe-area-inset-bottom, 0px))
+        calc(28px + env(safe-area-inset-left, 0px));
     }
     .settings-header h1 {
       font-size: 38px;
@@ -2407,7 +2727,11 @@
   @media (orientation: landscape) and (min-width: 1000px) {
     .settings-view {
       max-width: 1440px;
-      padding: calc(24px + env(safe-area-inset-top, 0px)) clamp(24px, 2.5vw, 40px) calc(112px + env(safe-area-inset-bottom, 0px));
+      padding:
+        calc(24px + env(safe-area-inset-top, 0px))
+        calc(clamp(24px, 2.5vw, 40px) + env(safe-area-inset-right, 0px))
+        calc(112px + env(safe-area-inset-bottom, 0px))
+        calc(clamp(24px, 2.5vw, 40px) + env(safe-area-inset-left, 0px));
     }
 
     .settings-frame {
@@ -2661,26 +2985,52 @@
     }
 
     .settings-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      align-items: stretch;
+    }
+
+    .sub-tabs {
+      flex-wrap: wrap;
+      width: 100%;
+      padding: 5px;
+      border-radius: 18px;
+      overflow: visible;
+    }
+
+    .sub-tab {
+      padding: 0 18px;
+    }
+
+    .sub-panel {
       display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
       column-gap: 22px;
       row-gap: 26px;
       align-items: start;
     }
 
-    .settings-panel > :global(.parity) {
+    .sub-panel > .settings-group {
+      min-width: 0;
+    }
+
+    .sub-panel > .parity-host {
       grid-column: 1 / -1;
       min-width: 0;
     }
 
+    .sub-panel > .banner {
+      grid-column: 1 / -1;
+      margin-bottom: 0;
+    }
+
     .settings-panel.single-group {
-      grid-template-columns: minmax(0, 1fr);
       max-width: 880px;
     }
 
-    .settings-panel > .banner {
-      grid-column: 1 / -1;
-      margin-bottom: 0;
+    .settings-panel.single-group .sub-panel {
+      grid-template-columns: minmax(0, 1fr);
     }
 
     .settings-group .group-title {
@@ -3224,8 +3574,8 @@
     border-radius: 18px;
     border: 1px solid rgba(255, 255, 255, 0.09);
     background: rgba(24, 24, 24, 0.94);
-    -webkit-backdrop-filter: blur(26px) saturate(170%);
-    backdrop-filter: blur(26px) saturate(170%);
+    -webkit-backdrop-filter: blur(calc(26px * var(--bg-blur-scale, 1))) saturate(170%);
+    backdrop-filter: blur(calc(26px * var(--bg-blur-scale, 1))) saturate(170%);
     box-shadow:
       0 26px 60px rgba(0, 0, 0, 0.6),
       0 1px 0 rgba(255, 255, 255, 0.05) inset;
@@ -3461,6 +3811,7 @@
 
   /* Focus rings */
   .settings-tab:focus-visible,
+  .sub-tab:focus-visible,
   .segment:focus-visible,
   .mini-btn:focus-visible,
   .switch:focus-visible,
@@ -3811,8 +4162,8 @@
     justify-content: center;
     padding: 16px;
     background: rgba(0, 0, 0, 0.6);
-    -webkit-backdrop-filter: blur(10px);
-    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(calc(10px * var(--bg-blur-scale, 1)));
+    backdrop-filter: blur(calc(10px * var(--bg-blur-scale, 1)));
   }
 
   .spotify-import-sheet {
@@ -4179,8 +4530,8 @@
 
   @media (orientation: landscape) and (min-width: 1000px) and (max-width: 1199px) {
     .settings-view {
-      padding-left: 22px;
-      padding-right: 22px;
+      padding-left: calc(22px + env(safe-area-inset-left, 0px));
+      padding-right: calc(22px + env(safe-area-inset-right, 0px));
     }
 
     .settings-frame {
@@ -4198,7 +4549,7 @@
       font-size: 34px;
     }
 
-    .settings-panel {
+    .sub-panel {
       column-gap: 18px;
       row-gap: 22px;
     }
@@ -4311,6 +4662,80 @@
   }
 
   /* Responsive */
+  @media (max-width: 999px) {
+    .sub-tabs {
+      flex-wrap: nowrap;
+      width: fit-content;
+      max-width: 100%;
+      padding: 4px;
+      border-radius: 999px;
+      overflow-x: auto;
+      overflow-y: hidden;
+      scroll-snap-type: x proximity;
+    }
+
+    .sub-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .sub-tab {
+      min-height: 42px;
+      padding: 0 16px;
+    }
+
+    .settings-tab {
+      min-height: 44px;
+    }
+
+    .segment {
+      min-height: 40px;
+    }
+
+    .mini-btn {
+      min-height: 40px;
+    }
+
+    .mini-btn.icon-btn {
+      width: 40px;
+    }
+
+    .update-btn {
+      min-height: 40px;
+    }
+
+    .switch::before {
+      content: "";
+      position: absolute;
+      inset: -4px -2px;
+    }
+  }
+
+  @media (orientation: landscape) and (max-width: 999px) and (max-height: 520px) {
+    .settings-view {
+      padding-top: calc(10px + env(safe-area-inset-top, 0px));
+      padding-bottom: calc(150px + env(safe-area-inset-bottom, 0px));
+    }
+
+    .settings-frame {
+      gap: 10px;
+    }
+
+    .settings-header {
+      padding: 0 2px;
+    }
+
+    .settings-header h1 {
+      font-size: 26px;
+    }
+
+    .settings-header p {
+      margin-top: 2px;
+      font-size: 12px;
+    }
+  }
+
   @media (max-width: 560px) {
     .update-panel {
       padding: 14px;
@@ -4372,6 +4797,7 @@
   @media (prefers-reduced-motion: reduce) {
     .settings-tabs,
     .settings-panel,
+    .sub-tabs,
     .banner,
     .si-spinner,
     .si-item,
@@ -4387,6 +4813,7 @@
     }
 
     .settings-tab,
+    .sub-tab,
     .dropdown-trigger,
     .dropdown-trigger :global(svg),
     .dropdown-option,

@@ -5,7 +5,7 @@ use divine_core::{
         has_complete_youtube_login_cookies, has_youtube_login_cookie, normalize_auth_value,
         normalize_data_sync_id, AuthState, AuthStore,
     },
-    db::{Database, PlaylistEdit},
+    db::{fuzzy_search_score, normalize_search, search_track_identity, Database, PlaylistEdit},
     models::{Album, Artist, PlaybackState, Playlist, Track, TrackSource},
     settings::{Settings, SettingsState},
 };
@@ -367,6 +367,38 @@ fn merge_tracks(lists: Vec<Vec<Track>>, limit: usize) -> Vec<Track> {
         }
     }
     out
+}
+
+fn rank_tracks_for_query(query: &str, candidates: Vec<Track>, limit: usize) -> Vec<Track> {
+    let mut best: HashMap<String, (i64, Track)> = HashMap::new();
+    for track in candidates {
+        if track.id.is_empty() || track.title.trim().is_empty() {
+            continue;
+        }
+        let score = fuzzy_search_score(query, &track.title, &track.artist, &track.album);
+        if score <= 0 {
+            continue;
+        }
+        let key = search_track_identity(&track);
+        match best.get(&key) {
+            Some((existing_score, _)) if *existing_score >= score => {}
+            _ => {
+                best.insert(key, (score, track));
+            }
+        }
+    }
+    let mut scored: Vec<(i64, Track)> = best.into_values().collect();
+    scored.sort_by(|(sa, a), (sb, b)| {
+        sb.cmp(sa)
+            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+            .then_with(|| a.artist.to_lowercase().cmp(&b.artist.to_lowercase()))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    scored
+        .into_iter()
+        .take(limit)
+        .map(|(_, track)| track)
+        .collect()
 }
 
 fn merge_artist_tracks(lists: Vec<Vec<Track>>, limit: usize) -> Vec<Track> {
@@ -760,41 +792,26 @@ pub async fn search_tracks(
             return Ok(all);
         }
         let snapshot = auth.snapshot();
-        let mut provider_lists: Vec<Vec<Track>> = Vec::new();
-        let mut provider_ok = false;
+        let mut candidates: Vec<Track> = Vec::new();
 
         match YouTubeMusic::new(auth.clone()).search(&query, lim as u32) {
             Ok(tracks) => {
                 cache_tracks(&db, &tracks);
-                provider_ok = true;
-                provider_lists.push(tracks);
+                candidates.extend(tracks);
             }
             Err(_) => {}
         }
         if snapshot.spotify_connected() {
             if let Ok(tracks) = Spotify::new(auth.clone()).search(&query, lim as u32) {
                 cache_tracks(&db, &tracks);
-                provider_ok = true;
-                provider_lists.push(tracks);
+                candidates.extend(tracks);
             }
         }
-        let cached = db.search_tracks(&query, lim as u32).unwrap_or_default();
-        let merged = merge_tracks(provider_lists, lim);
-        let results = if provider_ok {
-            let mut seen: HashSet<String> = merged.iter().map(|t| t.id.clone()).collect();
-            let mut out = merged;
-            for track in cached {
-                if out.len() >= lim {
-                    break;
-                }
-                if seen.insert(track.id.clone()) {
-                    out.push(track);
-                }
-            }
-            out
-        } else {
-            cached
-        };
+        let local_limit = (lim.saturating_mul(8)).clamp(200, 1000) as u32;
+        if let Ok(cached) = db.search_tracks(&query, local_limit) {
+            candidates.extend(cached);
+        }
+        let results = rank_tracks_for_query(&query, candidates, lim);
         Ok(results)
     })
     .await
@@ -1291,23 +1308,10 @@ fn name_slug(value: &str) -> String {
     norm_match_name(value).replace([' ', '/', '\\'], "-")
 }
 
-fn artist_name_relevance(name: &str, query: &str) -> Option<u8> {
-    let name_n = norm_match_name(name);
-    let query_n = norm_match_name(query);
-    if name_n.is_empty() || query_n.is_empty() {
-        return None;
-    }
-    if name_n == query_n {
-        Some(0)
-    } else if name_n.starts_with(&query_n) {
-        Some(1)
-    } else if name_n.contains(&query_n) {
-        Some(2)
-    } else if query_n
-        .split_whitespace()
-        .all(|token| name_n.split_whitespace().any(|word| word.starts_with(token)))
-    {
-        Some(3)
+fn artist_name_relevance(name: &str, query: &str) -> Option<i64> {
+    let score = fuzzy_search_score(query, name, "", "");
+    if score > 0 {
+        Some(score)
     } else {
         None
     }
@@ -1514,11 +1518,11 @@ pub async fn search_artists(
         }
         let lim = limit.clamp(1, 50) as usize;
         let snapshot = auth.snapshot();
-        let mut candidates: HashMap<String, (u8, Artist)> = HashMap::new();
+        let mut candidates: HashMap<String, (i64, Artist)> = HashMap::new();
 
-        let mut consider = |artist: Artist, relevance: Option<u8>| {
+        let mut consider = |artist: Artist, relevance: Option<i64>| {
             let Some(rank) = relevance else { return };
-            let key = norm_match_name(&artist.name);
+            let key = normalize_search(&artist.name);
             if key.is_empty() {
                 return;
             }
@@ -1527,7 +1531,7 @@ pub async fn search_artists(
                     let (existing_rank, existing) = slot.get_mut();
                     let existing_fallback = existing.id.starts_with("artist:");
                     let incoming_fallback = artist.id.starts_with("artist:");
-                    let better_rank = rank < *existing_rank;
+                    let better_rank = rank > *existing_rank;
                     let better_source = rank == *existing_rank && existing_fallback && !incoming_fallback;
                     if better_rank || better_source {
                         *existing_rank = rank;
@@ -1612,9 +1616,9 @@ pub async fn search_artists(
                 rank,
             );
         }
-        let mut out: Vec<(u8, Artist)> = candidates.into_values().collect();
+        let mut out: Vec<(i64, Artist)> = candidates.into_values().collect();
         out.sort_by(|(ra, a), (rb, b)| {
-            ra.cmp(rb)
+            rb.cmp(ra)
                 .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         });
         Ok(out.into_iter().take(lim).map(|(_, artist)| artist).collect())
@@ -1947,16 +1951,18 @@ pub fn set_liked(
 pub async fn sync_providers(
     db: State<'_, Database>,
     auth: State<'_, Arc<AuthStore>>,
+    settings: State<'_, SettingsState>,
 ) -> Result<SyncReport, String> {
     let db = db.inner().clone();
     let auth = auth.inner().clone();
+    let include_playlists = settings.get().import_playlists;
     tauri::async_runtime::spawn_blocking(move || {
         let engine = Sync::from_auth(auth.clone());
         if !engine.is_configured() {
             return Err("Connect Spotify or YouTube Music to sync.".to_string());
         }
         let report = engine
-            .sync_into(&db)
+            .sync_into_with_playlists(&db, include_playlists)
             .map_err(|e| format!("sync failed: {e}"))?;
         let now = divine_core::models::now().to_rfc3339();
         let _ = db.set_sync_state("last_sync", &now);
@@ -2039,4 +2045,50 @@ pub fn clear_downloads(
 ) -> Result<StorageInfo, String> {
     downloads.remove_all(&app);
     storage_snapshot(&db, &downloads)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(id: &str, title: &str, artist: &str, album: &str) -> Track {
+        Track {
+            id: id.to_string(),
+            title: title.to_string(),
+            artist: artist.to_string(),
+            album: album.to_string(),
+            duration_ms: 180_000,
+            thumbnail: None,
+            color: None,
+            source: TrackSource::Local,
+            stream_url: None,
+        }
+    }
+
+    #[test]
+    fn rank_tracks_orders_and_dedupes_with_typos() {
+        let candidates = vec![
+            track("sub", "MyBohemianDream", "Other", "Album"),
+            track("token", "The Bohemian Song", "Other", "Album"),
+            track("prefix", "Bohemian Rhapsody", "Queen", "A Night at the Opera"),
+            track("exact", "Bohemian", "Queen", "Single"),
+            track("exact", "Bohemian", "Queen", "Single"),
+            track("typo", "Bohemain Rhapsody", "Queen", "A Night at the Opera"),
+        ];
+        let ranked = rank_tracks_for_query("bohemian", candidates.clone(), 10);
+        let ids: Vec<&str> = ranked.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, vec!["exact", "prefix", "token", "sub", "typo"], "{ids:?}");
+
+        let typo_ranked = rank_tracks_for_query("bohemain rhapsody", candidates, 10);
+        assert_eq!(typo_ranked.first().map(|t| t.id.as_str()), Some("typo"));
+    }
+
+    #[test]
+    fn artist_scoring_handles_prefix_and_typo() {
+        let exact = artist_name_relevance("Queen", "queen").unwrap();
+        let prefix = artist_name_relevance("Queens of the Stone Age", "queen").unwrap();
+        let typo = artist_name_relevance("Quean", "queen");
+        assert!(exact > prefix, "{exact} vs {prefix}");
+        assert!(typo.is_some());
+    }
 }

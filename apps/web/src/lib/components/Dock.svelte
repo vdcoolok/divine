@@ -362,8 +362,8 @@
     background: rgba(28, 28, 28, 0.82);
     border: 1px solid rgba(255, 255, 255, 0.08);
     box-shadow: var(--shadow-float);
-    backdrop-filter: blur(24px) saturate(150%);
-    -webkit-backdrop-filter: blur(24px) saturate(150%);
+    backdrop-filter: blur(calc(24px * var(--bg-blur-scale, 1))) saturate(150%);
+    -webkit-backdrop-filter: blur(calc(24px * var(--bg-blur-scale, 1))) saturate(150%);
     min-width: 0;
     transition:
       transform 140ms cubic-bezier(0.2, 0, 0, 1),
@@ -376,8 +376,8 @@
   .mini-pill.idle {
     background: rgba(32, 32, 32, 0.56);
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 10px 30px rgba(0, 0, 0, 0.55);
-    backdrop-filter: blur(30px) saturate(170%);
-    -webkit-backdrop-filter: blur(30px) saturate(170%);
+    backdrop-filter: blur(calc(30px * var(--bg-blur-scale, 1))) saturate(170%);
+    -webkit-backdrop-filter: blur(calc(30px * var(--bg-blur-scale, 1))) saturate(170%);
   }
 
   .mini-pill:active {
@@ -545,8 +545,8 @@
     background: rgba(28, 28, 28, 0.82);
     border: 1px solid rgba(255, 255, 255, 0.08);
     box-shadow: var(--shadow-float);
-    backdrop-filter: blur(24px) saturate(150%);
-    -webkit-backdrop-filter: blur(24px) saturate(150%);
+    backdrop-filter: blur(calc(24px * var(--bg-blur-scale, 1))) saturate(150%);
+    -webkit-backdrop-filter: blur(calc(24px * var(--bg-blur-scale, 1))) saturate(150%);
     gap: 2px;
   }
 
@@ -711,8 +711,8 @@
     border-radius: 27px;
     background: rgba(28, 28, 28, 0.82);
     box-shadow: var(--shadow-float);
-    backdrop-filter: blur(24px) saturate(150%);
-    -webkit-backdrop-filter: blur(24px) saturate(150%);
+    backdrop-filter: blur(calc(24px * var(--bg-blur-scale, 1))) saturate(150%);
+    -webkit-backdrop-filter: blur(calc(24px * var(--bg-blur-scale, 1))) saturate(150%);
     color: var(--text, #f2f2ee);
     display: flex;
     flex-direction: column;
@@ -734,8 +734,8 @@
     border-radius: 22px;
     justify-content: center;
     background: rgba(32, 32, 32, 0.56);
-    backdrop-filter: blur(30px) saturate(170%);
-    -webkit-backdrop-filter: blur(30px) saturate(170%);
+    backdrop-filter: blur(calc(30px * var(--bg-blur-scale, 1))) saturate(170%);
+    -webkit-backdrop-filter: blur(calc(30px * var(--bg-blur-scale, 1))) saturate(170%);
     cursor: pointer;
   }
 

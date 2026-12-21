@@ -1073,8 +1073,8 @@
     position: absolute;
     inset: 0;
     background: radial-gradient(120% 100% at 50% 0%, rgba(10, 10, 10, 0.52), rgba(2, 2, 2, 0.74));
-    backdrop-filter: blur(20px) saturate(130%);
-    -webkit-backdrop-filter: blur(20px) saturate(130%);
+    backdrop-filter: blur(calc(20px * var(--bg-blur-scale, 1))) saturate(130%);
+    -webkit-backdrop-filter: blur(calc(20px * var(--bg-blur-scale, 1))) saturate(130%);
   }
 
   .profile-sheet {
@@ -1091,8 +1091,8 @@
     background:
       radial-gradient(120% 60% at 50% 0%, rgba(255, 69, 58, 0.09), transparent 58%),
       linear-gradient(180deg, rgba(34, 34, 34, 0.7) 0%, rgba(18, 18, 18, 0.72) 52%, rgba(9, 9, 9, 0.76) 100%);
-    backdrop-filter: blur(38px) saturate(150%);
-    -webkit-backdrop-filter: blur(38px) saturate(150%);
+    backdrop-filter: blur(calc(38px * var(--bg-blur-scale, 1))) saturate(150%);
+    -webkit-backdrop-filter: blur(calc(38px * var(--bg-blur-scale, 1))) saturate(150%);
     color: var(--drawer-text, #f2f2ee);
     box-shadow:
       0 32px 90px rgba(0, 0, 0, 0.62),

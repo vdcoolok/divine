@@ -2,6 +2,7 @@
 
 use crate::models::{Playlist, Track, TrackSource};
 use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -103,6 +104,259 @@ pub struct Database {
 
 fn source_str(source: &TrackSource) -> &'static str {
     source.as_str()
+}
+
+fn fold_char(ch: char) -> Option<&'static str> {
+    Some(match ch {
+        'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' | 'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'Ā' | 'ā' | 'Ă' | 'ă' | 'Ą' | 'ą' => "a",
+        'Æ' | 'æ' => "ae",
+        'Ç' | 'ç' | 'Ć' | 'ć' | 'Ĉ' | 'ĉ' | 'Ċ' | 'ċ' | 'Č' | 'č' => "c",
+        'Ð' | 'ð' | 'Ď' | 'ď' | 'Đ' | 'đ' => "d",
+        'È' | 'É' | 'Ê' | 'Ë' | 'è' | 'é' | 'ê' | 'ë' | 'Ē' | 'ē' | 'Ĕ' | 'ĕ' | 'Ė' | 'ė' | 'Ę' | 'ę' | 'Ě' | 'ě' => "e",
+        'Ĝ' | 'ĝ' | 'Ğ' | 'ğ' | 'Ġ' | 'ġ' | 'Ģ' | 'ģ' => "g",
+        'Ĥ' | 'ĥ' | 'Ħ' | 'ħ' => "h",
+        'Ì' | 'Í' | 'Î' | 'Ï' | 'ì' | 'í' | 'î' | 'ï' | 'Ĩ' | 'ĩ' | 'Ī' | 'ī' | 'Ĭ' | 'ĭ' | 'Į' | 'į' | 'İ' | 'ı' => "i",
+        'Ĵ' | 'ĵ' => "j",
+        'Ķ' | 'ķ' => "k",
+        'Ĺ' | 'ĺ' | 'Ļ' | 'ļ' | 'Ľ' | 'ľ' | 'Ł' | 'ł' => "l",
+        'Ñ' | 'ñ' | 'Ń' | 'ń' | 'Ņ' | 'ņ' | 'Ň' | 'ň' => "n",
+        'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ø' | 'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'Ō' | 'ō' | 'Ŏ' | 'ŏ' | 'Ő' | 'ő' => "o",
+        'Œ' | 'œ' => "oe",
+        'Ŕ' | 'ŕ' | 'Ŗ' | 'ŗ' | 'Ř' | 'ř' => "r",
+        'Ś' | 'ś' | 'Ŝ' | 'ŝ' | 'Ş' | 'ş' | 'Š' | 'š' => "s",
+        'ß' => "ss",
+        'Ţ' | 'ţ' | 'Ť' | 'ť' | 'Ŧ' | 'ŧ' => "t",
+        'Ù' | 'Ú' | 'Û' | 'Ü' | 'ù' | 'ú' | 'û' | 'ü' | 'Ũ' | 'ũ' | 'Ū' | 'ū' | 'Ŭ' | 'ŭ' | 'Ů' | 'ů' | 'Ű' | 'ű' | 'Ų' | 'ų' => "u",
+        'Ŵ' | 'ŵ' => "w",
+        'Ý' | 'ý' | 'ÿ' | 'Ÿ' | 'Ŷ' | 'ŷ' => "y",
+        'Ź' | 'ź' | 'Ż' | 'ż' | 'Ž' | 'ž' => "z",
+        'Þ' | 'þ' => "th",
+        _ => return None,
+    })
+}
+
+pub fn normalize_search(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut pending_space = false;
+    for ch in input.chars() {
+        let mapped: String = match fold_char(ch) {
+            Some(value) => value.to_string(),
+            None => ch.to_lowercase().collect(),
+        };
+        for c in mapped.chars() {
+            if c == '\'' || c == '’' || c == '`' {
+                continue;
+            }
+            if c.is_alphanumeric() {
+                if pending_space && !out.is_empty() {
+                    out.push(' ');
+                }
+                pending_space = false;
+                out.push(c);
+            } else {
+                pending_space = true;
+            }
+        }
+    }
+    out
+}
+
+pub fn search_track_identity(track: &Track) -> String {
+    let id = track.id.trim();
+    if !id.is_empty() {
+        id.to_string()
+    } else {
+        format!(
+            "{}|{}|{}",
+            normalize_search(&track.title),
+            normalize_search(&track.artist),
+            normalize_search(&track.album)
+        )
+    }
+}
+
+fn levenshtein(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    if a.is_empty() {
+        return b.len();
+    }
+    if b.is_empty() {
+        return a.len();
+    }
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut curr = vec![0usize; b.len() + 1];
+    for (i, ca) in a.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let cost = if ca == cb { 0 } else { 1 };
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[b.len()]
+}
+
+fn trigram_similarity(a: &str, b: &str) -> f32 {
+    let a_chars: Vec<char> = a.chars().collect();
+    let b_chars: Vec<char> = b.chars().collect();
+    if a_chars.len() < 3 || b_chars.len() < 3 {
+        return 0.0;
+    }
+    let a_set: HashSet<(char, char, char)> = a_chars
+        .windows(3)
+        .map(|w| (w[0], w[1], w[2]))
+        .collect();
+    let b_set: HashSet<(char, char, char)> = b_chars
+        .windows(3)
+        .map(|w| (w[0], w[1], w[2]))
+        .collect();
+    let inter = a_set.intersection(&b_set).count();
+    if inter == 0 {
+        return 0.0;
+    }
+    let dice = (2 * inter) as f32 / (a_set.len() + b_set.len()) as f32;
+    dice
+}
+
+fn token_match_quality(query_token: &str, field_tokens: &[&str]) -> Option<u8> {
+    let mut best: Option<u8> = None;
+    for field in field_tokens {
+        if *field == query_token {
+            return Some(2);
+        }
+        if field.starts_with(query_token) || query_token.starts_with(*field) {
+            best = Some(best.unwrap_or(1).max(1));
+        }
+    }
+    best
+}
+
+fn allowed_typo_distance(query_token: &str) -> usize {
+    let len = query_token.chars().count();
+    if len < 3 {
+        0
+    } else {
+        (len / 3).clamp(1, 3)
+    }
+}
+
+pub fn fuzzy_search_score(query: &str, title: &str, artist: &str, album: &str) -> i64 {
+    let q = normalize_search(query);
+    if q.is_empty() {
+        return 0;
+    }
+    let t = normalize_search(title);
+    let a = normalize_search(artist);
+    let al = normalize_search(album);
+    if t.is_empty() && a.is_empty() && al.is_empty() {
+        return 0;
+    }
+
+    if !t.is_empty() && t == q {
+        return 1000;
+    }
+    if !t.is_empty() && t.starts_with(&q) {
+        return 920;
+    }
+    if !a.is_empty() && a == q {
+        return 880;
+    }
+    if !a.is_empty() && a.starts_with(&q) {
+        return 860;
+    }
+
+    let q_tokens: Vec<&str> = q.split(' ').filter(|t| !t.is_empty()).collect();
+    let t_tokens: Vec<&str> = t.split(' ').filter(|t| !t.is_empty()).collect();
+    let a_tokens: Vec<&str> = a.split(' ').filter(|t| !t.is_empty()).collect();
+    let al_tokens: Vec<&str> = al.split(' ').filter(|t| !t.is_empty()).collect();
+    let mut combined_tokens: Vec<&str> = Vec::with_capacity(t_tokens.len() + a_tokens.len());
+    combined_tokens.extend(t_tokens.iter().copied());
+    combined_tokens.extend(a_tokens.iter().copied());
+
+    let mut exact_tokens = 0usize;
+    let mut all_matched = !q_tokens.is_empty();
+    for qt in &q_tokens {
+        match token_match_quality(qt, &combined_tokens) {
+            Some(2) => exact_tokens += 1,
+            Some(_) => {}
+            None => {
+                all_matched = false;
+                break;
+            }
+        }
+    }
+    if all_matched {
+        let bonus = (exact_tokens as i64 * 10).min(40);
+        return 760 + bonus;
+    }
+
+    let mut score = 0i64;
+
+    if !t.is_empty() && t.contains(&q) {
+        score = score.max(650);
+    }
+    if !a.is_empty() && a.contains(&q) {
+        score = score.max(620);
+    }
+    if !combined_tokens.is_empty() && format!("{t} {a}").trim().contains(&q) {
+        score = score.max(600);
+    }
+    if !al.is_empty() && al.contains(&q) {
+        score = score.max(540);
+    }
+
+    let q_len = q.chars().count();
+    let full_title_distance = levenshtein(&q, &t);
+    let full_artist_distance = levenshtein(&q, &a);
+    let full_allowed = if q_len < 4 { 0 } else { (q_len / 3).clamp(1, 3) };
+    if full_allowed > 0 {
+        let dist = full_title_distance.min(full_artist_distance);
+        if dist <= full_allowed {
+            score = score.max(520 - dist as i64 * 40);
+        }
+    }
+
+    let mut fuzzy_total_dist = 0usize;
+    let mut fuzzy_tokens_matched = !q_tokens.is_empty();
+    for qt in &q_tokens {
+        let allowed = allowed_typo_distance(qt);
+        if allowed == 0 {
+            fuzzy_tokens_matched = false;
+            break;
+        }
+        let mut best_dist: Option<usize> = None;
+        for ft in t_tokens.iter().chain(a_tokens.iter()).chain(al_tokens.iter()) {
+            let dist = levenshtein(qt, ft);
+            if dist <= allowed && best_dist.map_or(true, |best| dist < best) {
+                best_dist = Some(dist);
+            }
+        }
+        match best_dist {
+            Some(dist) => fuzzy_total_dist += dist,
+            None => {
+                fuzzy_tokens_matched = false;
+                break;
+            }
+        }
+    }
+    if fuzzy_tokens_matched {
+        let base = 500 - fuzzy_total_dist as i64 * 35;
+        score = score.max(base.max(300));
+    }
+
+    let mut best_trigram = trigram_similarity(&q, &t).max(trigram_similarity(&q, &a));
+    for qt in &q_tokens {
+        for ft in combined_tokens.iter().chain(al_tokens.iter()) {
+            best_trigram = best_trigram.max(trigram_similarity(qt, ft));
+        }
+    }
+    if q_len >= 3 && best_trigram >= 0.34 {
+        let trigram_score = (280.0 + best_trigram * 190.0) as i64;
+        score = score.max(trigram_score.min(440));
+    }
+
+    score
 }
 
 impl Database {
@@ -312,16 +566,57 @@ impl Database {
             return rows.collect();
         }
         let conn = self.conn.lock().unwrap();
+        let mut candidates: Vec<Track> = Vec::new();
         let fts = Self::fts_query(trimmed);
+        if !fts.is_empty() {
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT t.id, t.title, t.artist, t.album, t.duration_ms, t.thumbnail, t.color, t.source, t.stream_url
+                 FROM track_search ts
+                 JOIN tracks t ON t.id = ts.track_id
+                 WHERE track_search MATCH ?1",
+            ) {
+                if let Ok(rows) = stmt.query_map(params![fts], Self::row_to_track) {
+                    for track in rows.flatten() {
+                        candidates.push(track);
+                    }
+                }
+            }
+        }
         let mut stmt = conn.prepare(
-            "SELECT t.id, t.title, t.artist, t.album, t.duration_ms, t.thumbnail, t.color, t.source, t.stream_url
-             FROM track_search ts
-             JOIN tracks t ON t.id = ts.track_id
-             WHERE track_search MATCH ?1
-             LIMIT ?2",
+            "SELECT id, title, artist, album, duration_ms, thumbnail, color, source, stream_url
+             FROM tracks",
         )?;
-        let rows = stmt.query_map(params![fts, limit], Self::row_to_track)?;
-        rows.collect()
+        let rows = stmt.query_map([], Self::row_to_track)?;
+        for track in rows {
+            candidates.push(track?);
+        }
+
+        let mut best: HashMap<String, (i64, Track)> = HashMap::new();
+        for track in candidates {
+            let score = fuzzy_search_score(trimmed, &track.title, &track.artist, &track.album);
+            if score <= 0 {
+                continue;
+            }
+            let key = search_track_identity(&track);
+            match best.get(&key) {
+                Some((existing_score, _)) if *existing_score >= score => {}
+                _ => {
+                    best.insert(key, (score, track));
+                }
+            }
+        }
+        let mut scored: Vec<(i64, Track)> = best.into_values().collect();
+        scored.sort_by(|(sa, a), (sb, b)| {
+            sb.cmp(sa)
+                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+                .then_with(|| a.artist.to_lowercase().cmp(&b.artist.to_lowercase()))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Ok(scored
+            .into_iter()
+            .take(limit as usize)
+            .map(|(_, track)| track)
+            .collect())
     }
 
     pub fn get_all_tracks(&self) -> rusqlite::Result<Vec<Track>> {
@@ -1098,4 +1393,83 @@ impl Default for Database {
 
 pub fn get_db() -> Database {
     Database::open().expect("failed to open database")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn track(id: &str, title: &str, artist: &str, album: &str) -> Track {
+        Track {
+            id: id.to_string(),
+            title: title.to_string(),
+            artist: artist.to_string(),
+            album: album.to_string(),
+            duration_ms: 180_000,
+            thumbnail: None,
+            color: None,
+            source: TrackSource::Local,
+            stream_url: None,
+        }
+    }
+
+    fn temp_db(name: &str) -> (Database, PathBuf) {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir().join(format!(
+            "divine-db-{name}-{}-{stamp}.sqlite",
+            std::process::id()
+        ));
+        (Database::open_at(path.clone()).expect("open db"), path)
+    }
+
+    #[test]
+    fn normalize_strips_case_diacritics_and_punctuation() {
+        assert_eq!(normalize_search("  Beyoncé — Déjà Vu!  "), "beyonce deja vu");
+        assert_eq!(normalize_search("Don't Stop"), "dont stop");
+        assert_eq!(normalize_search("AC/DC"), "ac dc");
+    }
+
+    #[test]
+    fn score_orders_exact_prefix_token_substring_typo() {
+        let query = "bohemian";
+        let exact = fuzzy_search_score(query, "Bohemian", "Queen", "Opera");
+        let prefix = fuzzy_search_score(query, "Bohemian Rhapsody", "Queen", "Opera");
+        let token = fuzzy_search_score(query, "The Bohemian Song", "Other", "Album");
+        let substring = fuzzy_search_score(query, "MyBohemianDream", "Other", "Album");
+        let typo = fuzzy_search_score("bohemain", "Bohemian Rhapsody", "Queen", "Opera");
+        assert!(exact > prefix, "{exact} vs {prefix}");
+        assert!(prefix > token, "{prefix} vs {token}");
+        assert!(token > substring, "{token} vs {substring}");
+        assert!(substring > 0);
+        assert!(typo > 0, "typo should match, got {typo}");
+        assert!(substring > typo, "{substring} vs {typo}");
+    }
+
+    #[test]
+    fn database_search_ranks_and_handles_typos() {
+        let (db, path) = temp_db("search");
+        for item in [
+            track("t1", "Bohemian Rhapsody", "Queen", "A Night at the Opera"),
+            track("t2", "Bohemian", "Queen", "Single"),
+            track("t3", "The Bohemian Song", "Other", "Album"),
+            track("t4", "MyBohemianDream", "Other", "Album"),
+            track("t5", "Unrelated", "Nobody", "Nothing"),
+        ] {
+            db.insert_track(&item).expect("insert");
+        }
+        let results = db.search_tracks("bohemian", 10).expect("search");
+        let ids: Vec<&str> = results.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, vec!["t2", "t1", "t3", "t4"], "{ids:?}");
+
+        let typo = db.search_tracks("bohemain rhapsody", 10).expect("typo search");
+        assert_eq!(typo.first().map(|t| t.id.as_str()), Some("t1"));
+
+        let limited = db.search_tracks("bohemian", 2).expect("limited");
+        assert_eq!(limited.len(), 2);
+        let _ = std::fs::remove_file(&path);
+    }
 }

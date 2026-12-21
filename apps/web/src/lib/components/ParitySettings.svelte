@@ -24,22 +24,25 @@
     type SourceEntry,
     type ProxyConfig,
   } from "../api.ts";
-  import { saveSetting, settingsStore, syncSettings } from "../settings.svelte.ts";
+  import { saveSetting, saveSettingsBatch, settingsStore, syncSettings } from "../settings.svelte.ts";
+  import { audioDspCapabilities } from "../player.ts";
   import { dropdownState, toggleDropdown } from "../settingDropdown.svelte.ts";
   import Icon from "./Icon.svelte";
 
-  let { tab }: { tab: string } = $props();
+  let { tab, subTab = "" }: { tab: string; subTab?: string } = $props();
 
   const s = $derived(settingsStore.value);
+  const dspCaps = $derived(audioDspCapabilities());
   let note = $state("");
   let error = $state("");
 
   async function save(key: string, value: unknown): Promise<boolean> {
     error = "";
     try {
-      await saveSetting(key, value);
       if (key === "spatial_width" && Number(value) > 0 && settingsStore.value?.spatial_audio !== true) {
-        await saveSetting("spatial_audio", true);
+        await saveSettingsBatch([["spatial_width", value], ["spatial_audio", true]]);
+      } else {
+        await saveSetting(key, value);
       }
       note = "";
       return true;
@@ -430,17 +433,42 @@
     }
   }
 
+  const fallbackSubTab: Record<string, string> = {
+    audio: "output",
+    lyrics: "lyrics",
+    network: "streaming",
+    integrations: "lastfm",
+    system: "backup",
+  };
+  const section = $derived(subTab || fallbackSubTab[tab] || "");
+  let devicesRequested = false;
+  let providersRequested = false;
+  let sourcesRequested = false;
+  let outboxRequested = false;
+
   $effect(() => {
-    if (tab === "audio") void refreshDevices();
+    if (tab === "audio" && section === "output" && !devicesRequested) {
+      devicesRequested = true;
+      void refreshDevices();
+    }
   });
   $effect(() => {
-    if (tab === "lyrics") void refreshProviders();
+    if (tab === "lyrics" && section === "providers" && !providersRequested) {
+      providersRequested = true;
+      void refreshProviders();
+    }
   });
   $effect(() => {
-    if (tab === "network") void refreshSources();
+    if (tab === "network" && (section === "addons" || section === "resolved") && !sourcesRequested) {
+      sourcesRequested = true;
+      void refreshSources();
+    }
   });
   $effect(() => {
-    if (tab === "integrations") void refreshOutbox();
+    if (tab === "integrations" && section === "outbox" && !outboxRequested) {
+      outboxRequested = true;
+      void refreshOutbox();
+    }
   });
 
   // --- Snippets ---
@@ -476,41 +504,15 @@
     { value: "https", label: "HTTPS" },
     { value: "socks5", label: "SOCKS5" },
   ];
-  const discordStatuses = [
-    { value: "online", label: "Online" },
-    { value: "idle", label: "Idle" },
-    { value: "dnd", label: "Do Not Disturb" },
-    { value: "invisible", label: "Invisible" },
-  ];
   const discordActivityTypes = [
     { value: "listening", label: "Listening" },
     { value: "playing", label: "Playing" },
     { value: "watching", label: "Watching" },
     { value: "competing", label: "Competing" },
   ];
-  const backupFrequencies = [
-    { value: "off", label: "Off" },
-    { value: "daily", label: "Daily" },
-    { value: "weekly", label: "Weekly" },
-    { value: "monthly", label: "Monthly" },
-  ];
-  const sortOptions = [
-    { value: "title_asc", label: "Title A–Z" },
-    { value: "title_desc", label: "Title Z–A" },
-    { value: "date_added", label: "Date added" },
-    { value: "date_modified", label: "Date modified" },
-  ];
-  const librarySortOptions = [
-    { value: "compact", label: "Compact" },
-    { value: "tracks", label: "Tracks" },
-  ];
-  const viewOptions = [
-    { value: "list", label: "List" },
-    { value: "grid", label: "Grid" },
-  ];
 </script>
 
-{#snippet dropdown(id: string, label: string, current: string, options: { value: string; label: string }[], onPick: (value: string) => void)}
+{#snippet dropdown(id: string, label: string, current: string, options: { value: string; label: string }[], onPick: (value: string) => void, disabled = false)}
   {@const currentLabel = options.find((option) => option.value === current)?.label ?? current}
   <button
     type="button"
@@ -518,6 +520,7 @@
     aria-haspopup="listbox"
     aria-expanded={dropdownState.current?.id === id}
     aria-label={label}
+    disabled={disabled}
     onclick={(event) => {
       toggleDropdown(id, event.currentTarget, { label, current, options, onPick });
     }}
@@ -527,7 +530,7 @@
   </button>
 {/snippet}
 
-{#snippet toggle(key: string, label: string, hint: string)}
+{#snippet toggle(key: string, label: string, hint: string, disabled = false)}
   <div class="row">
     <div class="body">
       <span class="label">{label}</span>
@@ -540,6 +543,7 @@
       role="switch"
       aria-checked={boolVal(key)}
       aria-label={label}
+      disabled={disabled}
       onclick={() => save(key, !boolVal(key))}
     >
       <span class="knob"></span>
@@ -547,13 +551,13 @@
   </div>
 {/snippet}
 
-{#snippet selectRow(key: string, label: string, hint: string, options: { value: string; label: string }[])}
+{#snippet selectRow(key: string, label: string, hint: string, options: { value: string; label: string }[], disabled = false)}
   <div class="row">
     <div class="body">
       <span class="label">{label}</span>
       <span class="hint">{hint}</span>
     </div>
-    {@render dropdown(`parity-${key}`, label, strVal(key), options, (value) => void save(key, value))}
+    {@render dropdown(`parity-${key}`, label, strVal(key), options, (value) => void save(key, value), disabled)}
   </div>
 {/snippet}
 
@@ -594,7 +598,7 @@
   </div>
 {/snippet}
 
-{#snippet sliderRow(key: string, label: string, hint: string, min: number, max: number, step: number, format: (v: number) => string)}
+{#snippet sliderRow(key: string, label: string, hint: string, min: number, max: number, step: number, format: (v: number) => string, disabled = false)}
   <div class="row slider-row">
     <div class="body row">
       <div>
@@ -611,6 +615,7 @@
       max={max}
       step={step}
       value={numVal(key, min)}
+      disabled={disabled}
       onchange={(e) => save(key, clampedNumber(inputNumber(e, min), min, max))}
     />
   </div>
@@ -624,7 +629,14 @@
     <div class="banner" role="status">{note}</div>
   {/if}
 
+  {#if tab === "audio" && !dspCaps.eq && !dspCaps.spatial}
+    <div class="banner" role="note">
+      {dspCaps.detail || "Equalizer, spatial widening, 8D, and karaoke are unavailable in the current playback backend."}
+    </div>
+  {/if}
+
   {#if tab === "audio"}
+    {#if section === "output"}
     <section class="settings-group">
       <h3 class="group-title">Output &amp; Bit-Perfect</h3>
       <div class="group">
@@ -704,21 +716,21 @@
         {/if}
       </div>
     </section>
-
+    {:else if section === "equalizer"}
     <section class="settings-group">
       <h3 class="group-title">Equalizer</h3>
       <div class="group">
-        {@render toggle("eq_enabled", "Equalizer", "Apply the 10-band EQ and tone pad to playback.")}
+        {@render toggle("eq_enabled", "Equalizer", "Apply the 10-band EQ and tone pad to playback.", !dspCaps.eq)}
         {@render selectRow("eq_mode", "EQ mode", "Manual profile or dynamic stage.", [
           { value: "manual", label: "Manual" },
           { value: "dynamic", label: "Dynamic" },
-        ])}
+        ], !dspCaps.eq)}
         <div class="row">
           <div class="body">
             <span class="label">EQ preset</span>
             <span class="hint">Load a 10-band profile into the equalizer.</span>
           </div>
-          {@render dropdown("parity-eq-preset", "EQ preset", strVal("eq_preset") || "flat", eqPresetOptions, (value) => applyPreset(value))}
+          {@render dropdown("parity-eq-preset", "EQ preset", strVal("eq_preset") || "flat", eqPresetOptions, (value) => applyPreset(value), !dspCaps.eq)}
         </div>
         <div class="eq-grid" role="group" aria-label="10-band equalizer">
           {#each EQ_BANDS as band, i (band)}
@@ -732,28 +744,30 @@
                 max="12"
                 step="0.5"
                 value={(s?.eq_gains as number[] | undefined)?.[i] ?? 0}
+                disabled={!dspCaps.eq}
                 onchange={(e) => setEqBand(i, inputNumber(e, 0))}
               />
               <span class="eq-freq">{band >= 1000 ? `${band / 1000}k` : band}</span>
             </div>
           {/each}
         </div>
-        {@render sliderRow("tone_pad_x", "Tone pad · tilt", "Low ↔ high frequency tilt", -5, 5, 0.1, (v) => `${v > 0 ? "+" : ""}${v.toFixed(1)}`)}
-        {@render sliderRow("tone_pad_y", "Tone pad · mid", "Midrange emphasis", -5, 5, 0.1, (v) => `${v > 0 ? "+" : ""}${v.toFixed(1)}`)}
+        {@render sliderRow("tone_pad_x", "Tone pad · tilt", "Low ↔ high frequency tilt", -5, 5, 0.1, (v) => `${v > 0 ? "+" : ""}${v.toFixed(1)}`, !dspCaps.eq)}
+        {@render sliderRow("tone_pad_y", "Tone pad · mid", "Midrange emphasis", -5, 5, 0.1, (v) => `${v > 0 ? "+" : ""}${v.toFixed(1)}`, !dspCaps.eq)}
         {@render selectRow("tone_pad_bandwidth", "Tone pad width", "Broad tilt or focused midrange curve.", [
           { value: "broad", label: "Broad" },
           { value: "focused", label: "Focused" },
-        ])}
-        {@render sliderRow("balance", "Channel balance", "Left ↔ right", -1, 1, 0.05, (v) => `${v > 0 ? "R" : v < 0 ? "L" : "C"} ${Math.round(Math.abs(v) * 100)}%`)}
+        ], !dspCaps.eq)}
+        {@render sliderRow("balance", "Channel balance", "Left ↔ right", -1, 1, 0.05, (v) => `${v > 0 ? "R" : v < 0 ? "L" : "C"} ${Math.round(Math.abs(v) * 100)}%`, !dspCaps.spatial)}
       </div>
     </section>
-
+    {:else if section === "processing"}
     <section class="settings-group">
       <h3 class="group-title">Playback Processing</h3>
       <div class="group">
         {@render sliderRow("playback_speed", "Playback speed", "Tape-style rate: tempo and pitch change together (0.85× slowed, 1.15× sped up)", 0.25, 4, 0.05, (v) => `${v.toFixed(2)}×`)}
-        {@render toggle("spatial_audio", "Spatial audio", "Widen the stereo field.")}
-        {@render sliderRow("spatial_width", "Spatial width", "Stereo widening amount", 0, 1, 0.05, (v) => `${Math.round(v * 100)}%`)}
+        {@render toggle("spatial_audio", "Spatial audio", "Widen the stereo field.", !dspCaps.spatial)}
+        {@render sliderRow("spatial_width", "Spatial width", "Stereo widening amount", 0, 1, 0.05, (v) => `${Math.round(v * 100)}%`, !dspCaps.spatial)}
+        {@render toggle("fx8d", "8D audio", "Rotate the mix left and right around the listener.", !dspCaps.fx8d)}
         {@render toggle("sleep_timer_fade", "Sleep timer fade", "Fade out before the sleep timer pauses playback.")}
         {@render sliderRow("sleep_timer_fade_seconds", "Fade duration", "Sleep timer fade length", 0.5, 30, 0.5, (v) => `${v.toFixed(1)}s`)}
         {@render toggle("auto_play_on_bluetooth", "Auto-play on Bluetooth", "Resume playback when a Bluetooth output connects.")}
@@ -766,17 +780,19 @@
         {@render toggle("dont_repeat_suggestions", "Don't repeat suggestions", "Skip tracks already suggested this session.")}
       </div>
     </section>
-
+    {:else if section === "karaoke"}
     <section class="settings-group">
       <h3 class="group-title">Karaoke</h3>
       <div class="group">
-        {@render toggle("karaoke_enabled", "Center vocal reduction", "Attenuate center-panned vocals on stereo tracks.")}
-        {@render sliderRow("karaoke_vocals", "Center channel level", "0% removes center-panned vocals; 100% leaves the mix unchanged.", 0, 1, 0.05, (v) => `${Math.round(v * 100)}%`)}
+        {@render toggle("karaoke_enabled", "Center vocal reduction", "Attenuate center-panned vocals on stereo tracks.", !dspCaps.karaoke)}
+        {@render sliderRow("karaoke_vocals", "Center channel level", "0% removes center-panned vocals; 100% leaves the mix unchanged.", 0, 1, 0.05, (v) => `${Math.round(v * 100)}%`, !dspCaps.karaoke)}
       </div>
     </section>
+    {/if}
   {/if}
 
   {#if tab === "lyrics"}
+    {#if section === "lyrics"}
     <section class="settings-group">
       <h3 class="group-title">Lyrics</h3>
       <div class="group">
@@ -791,7 +807,7 @@
         {@render textRow("lyrics_translation_language", "Translation language", "Language code for translated lyrics (empty to disable).", "e.g. es, ja")}
       </div>
     </section>
-
+    {:else if section === "providers"}
     <section class="settings-group">
       <h3 class="group-title">Lyrics Providers</h3>
       <div class="group">
@@ -834,24 +850,21 @@
         {/each}
       </div>
     </section>
+    {/if}
   {/if}
 
   {#if tab === "network"}
+    {#if section === "streaming"}
     <section class="settings-group">
       <h3 class="group-title">Streaming</h3>
       <div class="group">
         {@render selectRow("stream_quality_wifi", "Wi-Fi quality", "Preferred stream quality on Wi-Fi.", qualityOptions)}
-        {@render selectRow("stream_quality_cellular", "Cellular quality", "Preferred stream quality on cellular.", qualityOptions)}
         {@render toggle("youtube_premium_audio", "YouTube Premium audio", "Request higher-bitrate streams when available.")}
-        {@render toggle("direct_source_stream", "Direct source streaming", "Stream from the source CDN without proxying.")}
-        {@render toggle("prefer_music_only", "Prefer music only", "Filter non-music results from search and radio.")}
         {@render toggle("jiosaavn_enabled", "JioSaavn", "Enable JioSaavn as a search and playback source.")}
         {@render toggle("youtube_music_enabled", "YouTube Music", "Enable YouTube Music as a source.")}
-        {@render textRow("custom_module_url", "Custom module URL", "Optional URL for a source module manifest.", "https://…")}
-        {@render numberRow("stream_upgrade_length_slack_sec", "Upgrade length slack", "Extra allowed seconds when upgrading a stream quality.", 0, 30, 1, "s")}
       </div>
     </section>
-
+    {:else if section === "proxy"}
     <section class="settings-group">
       <h3 class="group-title">Proxy</h3>
       <div class="group">
@@ -870,21 +883,17 @@
         </div>
       </div>
     </section>
-
+    {:else if section === "remote"}
     <section class="settings-group">
       <h3 class="group-title">Remote Libraries</h3>
       <div class="group">
         {@render textRow("webdav_url", "WebDAV URL", "Base URL of your WebDAV music folder.", "https://dav.example.com/music")}
-        {@render textRow("webdav_username", "WebDAV username", "WebDAV account name.")}
-        {@render textRow("webdav_password", "WebDAV password", "Stored locally and excluded from backups.")}
         {@render textRow("smb_host", "SMB host", "File server address.", "192.168.1.10")}
         {@render textRow("smb_share", "SMB share", "Share name.")}
         {@render textRow("smb_path", "SMB path", "Optional subfolder inside the share.")}
-        {@render textRow("smb_username", "SMB username", "SMB account name.")}
-        {@render textRow("smb_password", "SMB password", "Stored locally and excluded from backups.")}
       </div>
     </section>
-
+    {:else if section === "addons"}
     <section class="settings-group">
       <h3 class="group-title">Addon Sources</h3>
       <div class="group">
@@ -932,7 +941,7 @@
         </div>
       </div>
     </section>
-
+    {:else if section === "resolved"}
     <section class="settings-group">
       <h3 class="group-title">Resolved Sources</h3>
       <div class="group">
@@ -954,9 +963,11 @@
         {/each}
       </div>
     </section>
+    {/if}
   {/if}
 
   {#if tab === "integrations"}
+    {#if section === "lastfm"}
     <section class="settings-group">
       <h3 class="group-title">Last.fm &amp; Libre.fm</h3>
       <div class="group">
@@ -964,14 +975,13 @@
         {@render toggle("lastfm_scrobble_enabled", "Scrobble tracks", "Send completed listens to Last.fm.")}
         {@render toggle("lastfm_now_playing", "Now playing", "Update now-playing status when a track starts.")}
         {@render toggle("lastfm_primary_artist_only", "Primary artist only", "Strip featured artists before submitting.")}
-        {@render textRow("lastfm_username", "Last.fm username", "Account name for display.")}
         {@render textRow("lastfm_api_key", "API key", "Last.fm application API key.")}
         {@render textRow("lastfm_api_secret", "API secret", "Used to sign API requests; excluded from backups.")}
         {@render textRow("lastfm_session_key", "Session key", "Authorized session key; excluded from backups.")}
         {@render textRow("lastfm_endpoint", "API endpoint", "Defaults to ws.audioscrobbler.com; use https://libre.fm/2.0/ for Libre.fm.", "https://ws.audioscrobbler.com/2.0/")}
       </div>
     </section>
-
+    {:else if section === "listenbrainz"}
     <section class="settings-group">
       <h3 class="group-title">ListenBrainz</h3>
       <div class="group">
@@ -980,7 +990,7 @@
         {@render textRow("listenbrainz_token", "User token", "ListenBrainz user token; excluded from backups.")}
       </div>
     </section>
-
+    {:else if section === "resonance"}
     <section class="settings-group">
       <h3 class="group-title">Resonance</h3>
       <div class="group">
@@ -992,7 +1002,7 @@
         {@render sliderRow("resonance_threshold_percent", "Scrobble threshold", "Share of the track required before submitting.", 0, 100, 1, (v) => `${Math.round(v)}%`)}
       </div>
     </section>
-
+    {:else if section === "outbox"}
     <section class="settings-group">
       <h3 class="group-title">Scrobble Rules &amp; Outbox</h3>
       <div class="group">
@@ -1032,27 +1042,18 @@
         {/each}
       </div>
     </section>
-
+    {:else if section === "discord"}
     <section class="settings-group">
       <h3 class="group-title">Discord Rich Presence</h3>
       <div class="group">
-        {@render toggle("discord_rpc_enabled", "Discord RPC", "Publish listening activity to Discord.")}
-        {@render textRow("discord_username", "Discord username", "Display name for presence checks.")}
-        {@render textRow("discord_token", "Discord token", "Stored locally and excluded from backups.")}
-        {@render selectRow("discord_status", "Status", "Presence status shown in Discord.", discordStatuses)}
         {@render selectRow("discord_activity_type", "Activity type", "How the activity is labeled.", discordActivityTypes)}
         {@render textRow("discord_activity_name", "Activity name", "Optional custom activity name.")}
         {@render toggle("discord_use_details", "Use details", "Show track — artist in the details line.")}
         {@render toggle("discord_show_audio_quality", "Show audio quality", "Append codec and bit depth to the state line.")}
-        {@render toggle("discord_advanced", "Advanced options", "Expose activity name and custom buttons.")}
         {@render toggle("discord_button1_visible", "Show button 1", "Display the first presence button.")}
         {@render textRow("discord_button1_text", "Button 1 label", "Label for the first presence button.", "Listen")}
         {@render toggle("discord_button2_visible", "Show button 2", "Display the second presence button.")}
         {@render textRow("discord_button2_text", "Button 2 label", "Label for the second presence button.", "Library")}
-        {@render toggle("discord_info_dismissed", "Hide Discord info", "Dismiss the Discord setup notice.")}
-        {@render toggle("listen_together_use_custom", "Custom Listen Together server", "Use your own server instead of the default.")}
-        {@render textRow("listen_together_custom_server", "Listen Together server", "Base URL of a custom session server.", "https://…")}
-        {@render toggle("replay_genres", "Replay genres", "Include genre metadata in replay statistics.")}
         <div class="row">
           <div class="body">
             <span class="label">Presence payload preview</span>
@@ -1062,9 +1063,11 @@
         </div>
       </div>
     </section>
+    {/if}
   {/if}
 
   {#if tab === "system"}
+    {#if section === "backup"}
     <section class="settings-group">
       <h3 class="group-title">Backup &amp; Restore</h3>
       <div class="group">
@@ -1102,46 +1105,16 @@
           </div>
           <input type="file" accept="application/json,.json" disabled={importing} aria-label="Import settings file" onchange={(e) => void handleImport(e, true)} />
         </div>
-        {@render selectRow("backup_frequency", "Backup schedule", "How often to create an automatic backup.", backupFrequencies)}
-        {@render toggle("backup_over_cellular", "Backup over cellular", "Allow scheduled backups on mobile data.")}
-        {@render textRow("drive_account", "Drive account", "Account email for cloud backup sync.")}
-        {@render textRow("drive_device_id", "Drive device ID", "Device identifier registered with the backup service.")}
-        <div class="row">
-          <div class="body">
-            <span class="label">Last cloud sync</span>
-            <span class="hint">
-              {strVal("drive_last_sync") || "Never synced"}
-              {strVal("drive_last_error") ? ` · ${strVal("drive_last_error")}` : ""}
-            </span>
-          </div>
-        </div>
       </div>
     </section>
-
+    {:else if section === "performance"}
     <section class="settings-group">
       <h3 class="group-title">Cache &amp; Performance</h3>
       <div class="group">
-        {@render toggle("cache_unlimited", "Unlimited audio cache", "Do not evict cached streams by size.")}
-        {@render numberRow("audio_cache_limit_bytes", "Audio cache limit", "Maximum cache size in bytes.", 16777216, 17179869184, 1048576, "bytes")}
-        {@render toggle("high_performance_mode", "High performance mode", "Prefer smoother animation over battery savings.")}
-        {@render numberRow("performance_refresh_rate", "Refresh rate cap", "Target UI refresh rate in Hz (0 = device default).", 0, 240, 1, "Hz")}
-        {@render toggle("stop_on_close", "Stop on close", "Stop playback when the app window closes.")}
         {@render toggle("keep_screen_on", "Keep screen on", "Prevent the screen from sleeping while playing.")}
-        {@render toggle("show_cache_folder", "Show cache folder", "Display the cache folder management entry.")}
       </div>
     </section>
-
-    <section class="settings-group">
-      <h3 class="group-title">Local Library</h3>
-      <div class="group">
-        {@render textRow("local_music_folder", "Local music folder", "Folder scanned for local audio files.", "/Music")}
-        {@render toggle("local_use_all_folders", "Use all folders", "Scan storage for local audio files.")}
-        {@render toggle("local_filter_non_music", "Filter non-music", "Skip short clips and non-music files.")}
-        {@render selectRow("local_sort", "Local sort", "Default local library sort order.", sortOptions)}
-        {@render selectRow("local_view", "Local view", "Default local library layout.", viewOptions)}
-        {@render selectRow("library_sort", "Library sort", "Library grouping style.", librarySortOptions)}
-      </div>
-    </section>
+    {/if}
   {/if}
 </div>
 
@@ -1593,8 +1566,7 @@
   @media (orientation: landscape) and (min-width: 1000px) {
     .parity {
       display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      column-gap: 24px;
+      grid-template-columns: minmax(0, 1fr);
       row-gap: 22px;
       align-items: start;
       grid-column: 1 / -1;
@@ -1617,5 +1589,22 @@
     .parity .hint {
       font-size: 12px;
     }
+  }
+  @media (max-width: 999px) {
+    .switch::before {
+      content: "";
+      position: absolute;
+      inset: -4px -2px;
+    }
+    input[type="file"]::file-selector-button {
+      min-height: 40px;
+    }
+  }
+  .switch:disabled,
+  .dropdown-trigger:disabled,
+  .range:disabled,
+  .eq-grid input:disabled {
+    opacity: 0.42;
+    cursor: not-allowed;
   }
 </style>
