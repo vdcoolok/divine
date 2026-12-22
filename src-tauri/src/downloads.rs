@@ -1,7 +1,9 @@
 //! Offline track downloads: persisted index, background download workers,
 //! progress events, and local file resolution for the loopback proxy.
 
-use crate::commands::{PlayTrackPayload, resolve_track_stream_with_quality};
+use crate::commands::{
+    PlayTrackPayload, requested_quality_is_lossless, resolve_track_stream_with_options,
+};
 use divine_core::auth::AuthStore;
 use divine_core::db::Database;
 use divine_core::models::{Track, TrackSource};
@@ -64,6 +66,9 @@ pub struct ResolvedDownload {
     pub url: String,
     pub user_agent: Option<String>,
     pub referer: Option<String>,
+    /// Effective quality after provider fallback (e.g. High 320 for a track
+    /// that had no Monochrome lossless match).
+    pub quality: String,
 }
 
 struct DownloadControl {
@@ -746,6 +751,7 @@ impl DownloadManager {
                 };
             }
         };
+        self.update_quality(app, &track_id, control, &resolved.quality);
         if !control.wait_while_paused()
             || control.is_cancelled()
             || !self.worker_is_active(&track_id, control)
@@ -906,6 +912,32 @@ impl DownloadManager {
                     )
                 })
                 .unwrap_or(false)
+    }
+
+    fn update_quality(
+        &self,
+        app: &AppHandle,
+        track_id: &str,
+        control: &Arc<DownloadControl>,
+        quality: &str,
+    ) {
+        let changed = {
+            let mut inner = self.lock();
+            if !Self::is_current(&inner, track_id, control) {
+                return;
+            }
+            match inner.entries.get_mut(track_id) {
+                Some(entry) if entry.quality != quality => {
+                    entry.quality = quality.to_string();
+                    true
+                }
+                _ => false,
+            }
+        };
+        if changed {
+            self.persist();
+            self.emit_changed(app);
+        }
     }
 
     fn update_progress(
@@ -1348,19 +1380,22 @@ pub fn queue_downloads(
         let resolve_auth = auth.clone();
         let resolve_monochrome = monochrome_store.clone();
         let resolve_quality = quality.clone();
+        let prefer_monochrome = requested_quality_is_lossless(Some(&resolve_quality));
         let resolve = Box::new(move || {
-            let (url, user_agent, referer) = resolve_track_stream_with_quality(
+            let stream = resolve_track_stream_with_options(
                 &resolve_track.source,
                 &resolve_track,
                 &resolve_db,
                 &resolve_auth,
                 &resolve_monochrome,
                 Some(&resolve_quality),
+                prefer_monochrome,
             )?;
             Ok(ResolvedDownload {
-                url,
-                user_agent,
-                referer,
+                url: stream.url,
+                user_agent: stream.user_agent,
+                referer: stream.referer,
+                quality: stream.quality,
             })
         });
         pending.push(PendingDownload {

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { onDestroy, tick, untrack } from "svelte";
   import {
     clonePlaylist,
     getPlaylistTracks,
@@ -59,6 +59,94 @@
 
   let coverInput = $state<HTMLInputElement | undefined>();
   let coverTarget = $state<"clone" | "details">("clone");
+
+  let sheetEl = $state<HTMLDivElement | undefined>();
+  let closing = $state(false);
+  let dragY = $state(0);
+  let dragging = $state(false);
+  let pointerId = $state<number | null>(null);
+  let dragStartY = 0;
+  let dragStartTime = 0;
+  let suppressClickUntil = 0;
+  let closeTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const backdropDim = $derived(Math.max(0.15, 0.55 - dragY / 900));
+
+  $effect(() => {
+    if (!sheetEl) return;
+    void tick().then(() => sheetEl?.focus({ preventScroll: true }));
+  });
+
+  function onSheetKeydown(e: KeyboardEvent) {
+    if (e.key === "Escape" && !busy && !closing) {
+      e.stopPropagation();
+      dismiss();
+    }
+  }
+
+  onDestroy(() => {
+    if (closeTimer) clearTimeout(closeTimer);
+  });
+
+  function dismiss(after?: () => void) {
+    if (closing) return;
+    closing = true;
+    dragging = false;
+    dragY = 0;
+    closeTimer = setTimeout(() => {
+      onClose();
+      after?.();
+    }, 230);
+  }
+
+  function onDragStart(e: PointerEvent) {
+    if (busy || closing || e.button !== 0) return;
+    const target = e.target as HTMLElement;
+    const zone = target.closest(".pt-drag-zone");
+    if (!zone) return;
+    if (target.closest("button:not(.pt-handle-btn), input, textarea, select, a, label")) return;
+    dragging = true;
+    pointerId = e.pointerId;
+    dragStartY = e.clientY;
+    dragStartTime = performance.now();
+    dragY = 0;
+    sheetEl?.setPointerCapture(e.pointerId);
+  }
+
+  function onDragMove(e: PointerEvent) {
+    if (!dragging || e.pointerId !== pointerId) return;
+    dragY = Math.max(0, e.clientY - dragStartY);
+  }
+
+  function onDragEnd(e: PointerEvent) {
+    if (!dragging || e.pointerId !== pointerId) return;
+    const elapsed = Math.max(1, performance.now() - dragStartTime);
+    const velocity = dragY / elapsed;
+    const moved = dragY;
+    dragging = false;
+    pointerId = null;
+    if (sheetEl?.hasPointerCapture(e.pointerId)) sheetEl.releasePointerCapture(e.pointerId);
+    if (moved > 110 || (moved > 36 && velocity > 0.55)) {
+      suppressClickUntil = Date.now() + 250;
+      dismiss();
+    } else {
+      if (moved > 8) suppressClickUntil = Date.now() + 250;
+      dragY = 0;
+    }
+  }
+
+  function onDragCancel(e: PointerEvent) {
+    if (!dragging || e.pointerId !== pointerId) return;
+    dragging = false;
+    pointerId = null;
+    dragY = 0;
+    if (sheetEl?.hasPointerCapture(e.pointerId)) sheetEl.releasePointerCapture(e.pointerId);
+  }
+
+  function onHandleTap() {
+    if (busy || closing || Date.now() < suppressClickUntil) return;
+    dismiss();
+  }
 
   function chooseCover(target: "clone" | "details") {
     coverTarget = target;
@@ -195,7 +283,7 @@
       });
       onUpdated(updated);
       onToast("Playlist updated");
-      onClose();
+      dismiss();
     } catch (e) {
       error = errorMessage(e, "Could not save changes.");
     } finally {
@@ -219,7 +307,7 @@
         duration: "Sorted by duration",
       };
       onToast(labels[sortMode] ?? "Playlist reordered");
-      onClose();
+      dismiss();
     } catch (e) {
       error = errorMessage(e, "Could not reorder this playlist.");
     } finally {
@@ -267,8 +355,7 @@
         "keep",
       );
       onToast(`Created ${selectedBucket.label} playlist`);
-      onClose();
-      onOpenPlaylist(created.id);
+      dismiss(() => onOpenPlaylist(created.id));
     } catch (e) {
       error = errorMessage(e, "Could not create the color playlist.");
     } finally {
@@ -292,7 +379,7 @@
       await setPlaylistTrackOrder(playlist.id, ordered.map((track) => track.id));
       onReload();
       onToast(`Sorted by closeness to ${selectedBucket.label.toLowerCase()}`);
-      onClose();
+      dismiss();
     } catch (e) {
       error = errorMessage(e, "Could not sort by color.");
     } finally {
@@ -325,8 +412,7 @@
         } catch {}
       }
       onToast("Playlist cloned");
-      onClose();
-      onOpenPlaylist(created.id);
+      dismiss(() => onOpenPlaylist(created.id));
     } catch (e) {
       error = errorMessage(e, "Could not clone this playlist.");
     } finally {
@@ -350,8 +436,7 @@
     try {
       const created = await mergePlaylists([playlist.id, ...mergeIds], trimmed, mergeMode, null);
       onToast("Merged playlist created");
-      onClose();
-      onOpenPlaylist(created.id);
+      dismiss(() => onOpenPlaylist(created.id));
     } catch (e) {
       error = errorMessage(e, "Could not merge those playlists.");
     } finally {
@@ -366,15 +451,38 @@
   ];
 </script>
 
-<div class="pt-backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}>
-  <div class="pt-sheet" role="dialog" aria-modal="true" aria-label={`Playlist tools for ${playlist.name}`}>
-    <div class="pt-handle" aria-hidden="true"></div>
-    <div class="pt-head">
+<div
+  class="pt-backdrop"
+  class:closing
+  role="presentation"
+  style="--pt-dim:{backdropDim}"
+  onclick={(e) => { if (e.target === e.currentTarget && !busy && !closing) dismiss(); }}
+>
+  <div
+    class="pt-sheet"
+    class:dragging
+    class:closing
+    bind:this={sheetEl}
+    style:transform={dragY > 0 ? `translateY(${dragY}px)` : null}
+    role="dialog"
+    aria-modal="true"
+    aria-label={`Playlist tools for ${playlist.name}`}
+    tabindex="-1"
+    onkeydown={onSheetKeydown}
+    onpointerdown={onDragStart}
+    onpointermove={onDragMove}
+    onpointerup={onDragEnd}
+    onpointercancel={onDragCancel}
+  >
+    <button type="button" class="pt-handle-btn pt-drag-zone" aria-label="Close playlist tools" onclick={onHandleTap}>
+      <span class="pt-handle" aria-hidden="true"></span>
+    </button>
+    <div class="pt-head pt-drag-zone">
       <div class="pt-head-copy">
         <span class="pt-eyebrow">Playlist tools</span>
         <h2 class="pt-title">{playlist.name}</h2>
       </div>
-      <button type="button" class="pt-close" aria-label="Close" onclick={onClose} disabled={busy}>
+      <button type="button" class="pt-close" aria-label="Close" onclick={() => dismiss()} disabled={busy || closing}>
         <Icon name="close" size={18} />
       </button>
     </div>
@@ -643,36 +751,97 @@
   .pt-backdrop {
     position: fixed;
     inset: 0;
-    z-index: 90;
-    background: var(--scrim, rgba(0, 0, 0, 0.55));
+    z-index: 130;
+    background: rgba(0, 0, 0, var(--pt-dim, 0.55));
     display: flex;
     align-items: flex-end;
     justify-content: center;
     padding: 0 10px calc(10px + env(safe-area-inset-bottom, 0px));
+    animation: pt-fade 200ms ease both;
+  }
+
+  .pt-backdrop.closing {
+    pointer-events: none;
+    animation: pt-fade-out 210ms ease both;
   }
 
   .pt-sheet {
     width: min(560px, 100%);
     max-height: min(86vh, 760px);
+    max-height: min(86dvh, 760px);
     display: flex;
     flex-direction: column;
-    padding: 8px 12px 14px;
+    padding: 4px 12px 14px;
     border-radius: 24px;
     background: var(--float, #1c1c1c);
     border: 1px solid var(--chrome-fill-strong);
     box-shadow: var(--shadow-float);
-    animation: pt-up 220ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+    animation: pt-up 260ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+    transition: transform 220ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1));
+    outline: none;
+  }
+
+  .pt-sheet.dragging {
+    transition: none;
+  }
+
+  .pt-sheet.closing {
+    animation: pt-down 220ms cubic-bezier(0.4, 0, 1, 1) both;
+  }
+
+  @keyframes pt-fade {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  @keyframes pt-fade-out {
+    from {
+      opacity: 1;
+    }
+    to {
+      opacity: 0;
+    }
   }
 
   @keyframes pt-up {
     from {
-      transform: translateY(24px);
-      opacity: 0;
+      transform: translateY(100%);
     }
     to {
       transform: translateY(0);
-      opacity: 1;
     }
+  }
+
+  @keyframes pt-down {
+    from {
+      transform: translateY(0);
+    }
+    to {
+      transform: translateY(110%);
+    }
+  }
+
+  .pt-handle-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 28px;
+    flex: 0 0 auto;
+    margin: 0 0 2px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    cursor: grab;
+    touch-action: none;
+  }
+
+  .pt-handle-btn:active {
+    cursor: grabbing;
   }
 
   .pt-handle {
@@ -680,7 +849,6 @@
     height: 4px;
     border-radius: 2px;
     background: var(--chrome-border-strong);
-    margin: 0 auto 10px;
     flex: 0 0 auto;
   }
 
@@ -690,6 +858,7 @@
     justify-content: space-between;
     gap: 12px;
     padding: 0 4px 10px;
+    touch-action: none;
   }
 
   .pt-eyebrow {
@@ -755,6 +924,8 @@
 
   .pt-body {
     overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
     padding: 2px 4px 4px;
     display: flex;
     flex-direction: column;
@@ -1027,5 +1198,35 @@
     font-size: 12.5px;
     font-weight: 700;
     color: var(--danger-text, #ff6961);
+  }
+
+  .pt-close:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  @media (max-width: 640px) {
+    .pt-backdrop {
+      padding: 0;
+    }
+
+    .pt-sheet {
+      width: 100%;
+      max-width: none;
+      max-height: min(88dvh, 760px);
+      border-radius: 22px 22px 0 0;
+      border-left: none;
+      border-right: none;
+      border-bottom: none;
+      padding: 4px 12px calc(14px + env(safe-area-inset-bottom, 0px));
+    }
+
+    .pt-handle-btn {
+      height: 32px;
+    }
+
+    .pt-song-list {
+      max-height: 34dvh;
+    }
   }
 </style>

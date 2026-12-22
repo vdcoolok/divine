@@ -3,7 +3,7 @@
 // a separate cover flight layer and veil/screen opacity curves. Only
 // transform, opacity and (for flat pills) frame dimensions are animated.
 
-import { appState, setRoute } from "./state.ts";
+import { appState, setRoute, syncRouteFromHistory } from "./state.ts";
 
 export interface PlayerOrigin {
   x: number;
@@ -366,7 +366,6 @@ function applyFrame(els: StageEls, o: PlayerOrigin, pv: number) {
 
   if (pv >= 0.999) {
     normalizeFullStage(els);
-    lastAppliedOrigin = o;
     notifyProgress(pv);
     return;
   }
@@ -450,7 +449,6 @@ function applyFrame(els: StageEls, o: PlayerOrigin, pv: number) {
   setFlyArt(els.flyClip);
   els.fly.style.pointerEvents =
     live && !openAnim && appState.route !== "/player" && els.stage.style.display !== "none" ? "auto" : "none";
-  lastAppliedOrigin = o;
   notifyProgress(pv);
 }
 
@@ -572,10 +570,19 @@ function stopMoving(els: StageEls | null, o: PlayerOrigin | null) {
 }
 
 function finishClose() {
-  if (appState.route === "/player" || !live || unmountTimer !== undefined) return;
+  if (appState.route === "/player") {
+    // Route did not leave the player (e.g. a close was cancelled); do not
+    // leave the closing flag stuck.
+    if (!live) return;
+    closingAnim = false;
+    openAnim = false;
+    return;
+  }
   clearSafety();
+  clearUnmount();
   openAnim = false;
   closingAnim = false;
+  dragging = false;
   setPlayerSettled(false);
   notifyClosed();
   unmountTimer = setTimeout(() => {
@@ -859,12 +866,15 @@ function startOpen(origin: PlayerOrigin | null): void {
   p = 0;
   openAnim = false;
   closingAnim = false;
-  const tokenBefore = activeToken + 1;
+  dragging = false;
+  cancelAnim();
+  const tokenBefore = activeToken;
   void waitForStage().then((els) => {
     if (!els) return;
-    // A close could have started while waiting; only animate if still opening.
+    // A close or another transition could have started while waiting.
     if (appState.route !== "/player") return;
-    if (tokenBefore < activeToken) return;
+    if (openAnim || closingAnim) return;
+    if (tokenBefore !== activeToken) return;
     showStage(els);
     animateOpenFrom(els, startOrigin, 0, 0);
   });
@@ -876,6 +886,7 @@ export function reopenPlayer(): void {
   appState.previousRoute = prev && prev !== "/login" ? prev : "/home";
   clearUnmount();
   setRoute("/player");
+  openSize = { w: window.innerWidth, h: window.innerHeight };
   if (!live || !currentOrigin) {
     // Fall back to a fresh open from the registered origin.
     registeredOrigin ??= lastOrigin ?? null;
@@ -891,12 +902,19 @@ export function reopenPlayer(): void {
 
 function startOpenReopen(o: PlayerOrigin) {
   clearUnmount();
-  artOff = prefersReducedMotion();
+  cancelAnim();
   if (!currentOrigin) currentOrigin = cloneOrigin(o);
   live = true;
   p = 0;
+  openAnim = false;
+  closingAnim = false;
+  dragging = false;
+  artOff = prefersReducedMotion();
+  const tokenBefore = activeToken;
   void waitForStage().then((els) => {
     if (!els || appState.route !== "/player") return;
+    if (openAnim || closingAnim) return;
+    if (tokenBefore !== activeToken) return;
     showStage(els);
     animateOpenFrom(els, currentOrigin!, 0, 0);
   });
@@ -910,7 +928,10 @@ function playerReturnTarget(): string {
 function leavePlayer(target: string): void {
   const state = typeof window !== "undefined" ? window.history.state : null;
   if (state && state.divineRoute === true && state.from === target) {
-    window.history.back();
+    // Update the route synchronously so the close animation can finish even
+    // if the webview delivers popstate late; history.back() mirrors it.
+    syncRouteFromHistory(target);
+    try { window.history.back(); } catch {}
     return;
   }
   setRoute(target, { replace: true });
@@ -939,16 +960,19 @@ function refreshOriginForResize(vw: number, vh: number): PlayerOrigin {
 }
 
 export function closePlayer(): void {
+  if (closingAnim) return;
   const target = playerReturnTarget();
   const els = getEls();
   if (!els) {
     live = false;
     openAnim = false;
     closingAnim = false;
+    dragging = false;
     p = 0;
     setPlayerSettled(false);
     leavePlayer(target);
     notifyProgress(0);
+    notifyClosed();
     return;
   }
   const vw = window.innerWidth;
@@ -956,15 +980,18 @@ export function closePlayer(): void {
   const o = refreshOriginForResize(vw, vh);
   currentOrigin = o;
   closingAnim = true;
+  openAnim = false;
   leavePlayer(target);
   animateClose(els, o);
 }
 
 export function syncPlayerStage(): void {
   cancelAnim();
+  clearUnmount();
   openAnim = false;
   closingAnim = false;
   dragging = false;
+  dragOrigin = null;
   const els = getEls();
   if (appState.route === "/player") {
     live = true;
@@ -976,7 +1003,6 @@ export function syncPlayerStage(): void {
     notifyProgress(1);
     return;
   }
-  clearUnmount();
   live = false;
   p = 0;
   if (els) hideStage(els);
@@ -1011,3 +1037,4 @@ export function clearPlayerTransitionOverlay(): void {
   setPlayerSettled(false);
   notifyProgress(0);
 }
+

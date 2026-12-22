@@ -201,7 +201,6 @@
   let popShadowColor = $state("ink");
   let popPattern = $state("plain");
   let dockMode = $state("bar");
-  let dockLabels = $state(true);
   let dockMerged = $state(false);
   let bgBlur = $state("medium");
   let reducedMotionLocal = $state(false);
@@ -467,7 +466,7 @@
   ];
   const dockModeOptions: SegmentedOption[] = [
     { value: "apple", label: "Apple" },
-    { value: "zyx", label: "ZYX" },
+    { value: "divine", label: "Divine" },
     { value: "bar", label: "Bar" },
   ];
   const colorPaletteOptions: SegmentedOption[] = COLOR_PALETTES.map((palette) => ({
@@ -590,8 +589,7 @@
     popShadow = s.pop_shadow || "short";
     popShadowColor = s.pop_shadow_color === "accent" ? "accent" : "ink";
     popPattern = s.pop_pattern || "plain";
-    dockMode = s.dock_mode === "apple" || s.dock_mode === "zyx" ? s.dock_mode : "bar";
-    dockLabels = s.dock_labels !== false;
+    dockMode = s.dock_mode === "apple" || s.dock_mode === "divine" ? s.dock_mode : "bar";
     dockMerged = dockMode === "bar" && !!s.dock_merged;
     bgBlur = s.bg_blur || "medium";
     reducedMotionLocal = !!s.reduced_motion;
@@ -1375,10 +1373,6 @@
                       if (value !== "bar") void save("dock_merged", false);
                     })}
                   </div>
-                  {@render switchRow("dock-labels", "Dock labels", "Show labels under dock tabs", dockLabels, (next) => {
-                    dockLabels = next;
-                    void save("dock_labels", next);
-                  })}
                   {#if dockMode === "bar"}
                     {@render switchRow("dock-merged", "Merge mini player into dock", "Place the player in the bar dock", dockMerged, (next) => {
                       dockMerged = next;

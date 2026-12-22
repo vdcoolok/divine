@@ -1,12 +1,14 @@
 //! Audio file metadata probing for local libraries and M3U imports.
 
+use base64::Engine as _;
+use image::codecs::jpeg::JpegEncoder;
 use std::fs::File;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use symphonia::core::codecs::audio::well_known::CODEC_ID_ALAC;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::FormatOptions;
 use symphonia::core::io::MediaSourceStream;
-use symphonia::core::meta::{MetadataOptions, StandardTag};
+use symphonia::core::meta::{MetadataOptions, StandardTag, StandardVisualKey, Visual};
 use symphonia::default::get_probe;
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -20,6 +22,7 @@ pub struct AudioFileInfo {
     pub bit_depth: u16,
     pub channels: u16,
     pub codec: String,
+    pub thumbnail: Option<String>,
 }
 
 fn fallback_info(path: &Path) -> AudioFileInfo {
@@ -49,6 +52,7 @@ fn fallback_info(path: &Path) -> AudioFileInfo {
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_ascii_uppercase(),
+        thumbnail: folder_cover_data_url(path),
     }
 }
 
@@ -85,6 +89,97 @@ fn strip_track_number(stem: &str) -> String {
         }
     }
     trimmed.to_string()
+}
+
+
+const COVER_NAMES: &[&str] = &[
+    "cover.jpg",
+    "cover.jpeg",
+    "cover.png",
+    "cover.webp",
+    "folder.jpg",
+    "folder.jpeg",
+    "folder.png",
+    "folder.webp",
+    "front.jpg",
+    "front.jpeg",
+    "front.png",
+    "front.webp",
+    "album.jpg",
+    "album.jpeg",
+    "album.png",
+    "album.webp",
+    "albumart.jpg",
+    "albumart.jpeg",
+    "albumart.png",
+    "artwork.jpg",
+    "artwork.jpeg",
+    "artwork.png",
+];
+
+fn cover_data_url(bytes: &[u8], media_type: Option<&str>) -> Option<String> {
+    let img = image::load_from_memory(bytes).ok();
+    if let Some(img) = img {
+        let thumb = img.thumbnail(512, 512);
+        let rgb = thumb.to_rgb8();
+        let mut encoded = Vec::new();
+        let mut encoder = JpegEncoder::new_with_quality(&mut encoded, 82);
+        if encoder
+            .encode_image(&rgb)
+            .is_ok()
+            && !encoded.is_empty()
+        {
+            let b64 = base64::engine::general_purpose::STANDARD.encode(encoded);
+            return Some(format!("data:image/jpeg;base64,{b64}"));
+        }
+    }
+    let mime = media_type.unwrap_or("").to_ascii_lowercase();
+    if mime.starts_with("image/") && bytes.len() <= 512 * 1024 {
+        let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+        return Some(format!("data:{mime};base64,{b64}"));
+    }
+    None
+}
+
+fn visual_cover_data_url(visuals: &[Visual]) -> Option<String> {
+    let visual = visuals
+        .iter()
+        .find(|visual| visual.usage == Some(StandardVisualKey::FrontCover))
+        .or_else(|| visuals.first())?;
+    cover_data_url(&visual.data, visual.media_type.as_deref())
+}
+
+fn folder_cover_data_url(path: &Path) -> Option<String> {
+    let dir = path.parent()?;
+    let entries = std::fs::read_dir(dir).ok()?;
+    let files: Vec<(String, PathBuf)> = entries
+        .flatten()
+        .filter(|entry| entry.path().is_file())
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            Some((name, entry.path()))
+        })
+        .collect();
+    for wanted in COVER_NAMES {
+        if let Some((_, cover_path)) = files.iter().find(|(name, _)| name == wanted) {
+            let bytes = std::fs::read(cover_path).ok()?;
+            let mime = match cover_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "png" => Some("image/png"),
+                "webp" => Some("image/webp"),
+                _ => Some("image/jpeg"),
+            };
+            if let Some(url) = cover_data_url(&bytes, mime) {
+                return Some(url);
+            }
+        }
+    }
+    None
 }
 
 fn alac_bit_depth(extra: Option<&[u8]>) -> Option<u16> {
@@ -155,6 +250,7 @@ pub fn probe_audio_file(path: &Path) -> AudioFileInfo {
     let mut title = String::new();
     let mut artist = String::new();
     let mut album = String::new();
+    let mut thumbnail: Option<String> = None;
     {
         let metadata = format.metadata();
         if let Some(revision) = metadata.current() {
@@ -169,7 +265,11 @@ pub fn probe_audio_file(path: &Path) -> AudioFileInfo {
                     _ => {}
                 }
             }
+            thumbnail = visual_cover_data_url(&revision.media.visuals);
         }
+    }
+    if thumbnail.is_none() {
+        thumbnail = folder_cover_data_url(path);
     }
 
     let (fallback_artist, fallback_title) = split_artist_title(&fallback.title);
@@ -195,5 +295,6 @@ pub fn probe_audio_file(path: &Path) -> AudioFileInfo {
         bit_depth,
         channels,
         codec: fallback.codec,
+        thumbnail,
     }
 }

@@ -3181,7 +3181,7 @@ fn score_candidate(
     Some(score)
 }
 
-fn rank_match_candidates(
+pub(crate) fn rank_match_candidates(
     target_title: &str,
     target_artist: &str,
     target_album: &str,
@@ -3227,7 +3227,7 @@ fn rank_match_candidates(
     ranked
 }
 
-fn build_match_queries(title: &str, artist: &str) -> Vec<String> {
+pub(crate) fn build_match_queries(title: &str, artist: &str) -> Vec<String> {
     let core_title = strip_title_noise_groups(title.trim())
         .split_whitespace()
         .collect::<Vec<_>>()

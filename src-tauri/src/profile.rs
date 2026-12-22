@@ -163,9 +163,10 @@ pub async fn get_playlist_tracks_page(
         } else if id.starts_with("spotify:") {
             spotify_page(&db, &auth, &id, offset, limit, refresh)
         } else {
-            let tracks = db
+            let mut tracks = db
                 .get_playlist_tracks_range(&id, offset, limit)
                 .map_err(|e| e.to_string())?;
+            crate::playlist_tools::ensure_local_thumbnails(&db, &mut tracks);
             let loaded = db.playlist_track_count(&id).unwrap_or(0);
             let has_more = (offset + tracks.len() as u32) < loaded;
             let mut playlist = db.get_playlist(&id).ok().flatten();

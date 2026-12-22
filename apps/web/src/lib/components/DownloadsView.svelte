@@ -26,6 +26,7 @@
   let { playlistId = "" } = $props();
 
   type FilterId = "all" | "missing" | "active" | "paused" | "offline" | "failed";
+  type SortId = "playlist" | "status" | "title" | "artist" | "duration";
 
   const LOSSLESS_QUALITY = "Lossless (FLAC)";
   const HIGH_QUALITY = "High (320kbps)";
@@ -36,6 +37,14 @@
     { value: "Low (96kbps)", short: "Low", detail: "96 kbps" },
   ] as const;
 
+  const SORT_OPTIONS: { value: SortId; label: string }[] = [
+    { value: "playlist", label: "Playlist order" },
+    { value: "status", label: "Download status" },
+    { value: "title", label: "Title A-Z" },
+    { value: "artist", label: "Artist A-Z" },
+    { value: "duration", label: "Duration" },
+  ];
+
   function normalizeQuality(value: string | null | undefined, fallback = HIGH_QUALITY): string {
     return QUALITY_OPTIONS.some((option) => option.value === value) ? (value as string) : fallback;
   }
@@ -43,9 +52,11 @@
   let meta = $state<DivinePlaylist | null>(null);
   let tracks = $state<DivineTrack[]>([]);
   let loading = $state(true);
+  let loadError = $state("");
   let error = $state("");
   let filter = $state<FilterId>("all");
-  let filterChosen = $state(false);
+  let query = $state("");
+  let sort = $state<SortId>("playlist");
   let quality = $state(normalizeQuality(settingsStore.value?.download_quality));
   let qualityTouched = $state(false);
   const hasMonochrome = $derived(tracks.some((track) => track.source === "monochrome"));
@@ -60,7 +71,7 @@
   });
 
   const rows = $derived.by(() =>
-    tracks.map((track) => {
+    tracks.map((track, index) => {
       const entry = entriesById.get(track.id);
       const progress = downloadState.progress[track.id];
       const status = (entry?.status ?? progress?.status ?? "none") as DownloadStatus | "none";
@@ -75,9 +86,10 @@
       const total = progress?.total ?? entry?.total ?? 0;
       const percent =
         status === "completed" ? 100 : total > 0 ? Math.max(0, Math.min(100, (downloaded / total) * 100)) : 0;
-      const missing = !isLocal && !offline && !active && !paused;
+      const missing = !isLocal && !offline && !active && !paused && !failed;
       return {
         track,
+        index,
         entry,
         status,
         isLocal,
@@ -105,12 +117,46 @@
   });
 
   const filteredRows = $derived.by(() => {
-    if (filter === "missing") return rows.filter((row) => row.missing);
-    if (filter === "active") return rows.filter((row) => row.active);
-    if (filter === "paused") return rows.filter((row) => row.paused);
-    if (filter === "offline") return rows.filter((row) => row.offline);
-    if (filter === "failed") return rows.filter((row) => row.failed);
-    return rows;
+    let list = rows;
+    if (filter === "missing") list = list.filter((row) => row.missing);
+    else if (filter === "active") list = list.filter((row) => row.active);
+    else if (filter === "paused") list = list.filter((row) => row.paused);
+    else if (filter === "offline") list = list.filter((row) => row.offline);
+    else if (filter === "failed") list = list.filter((row) => row.failed);
+
+    const needle = query.trim().toLowerCase();
+    if (needle) {
+      list = list.filter((row) => {
+        const haystack = `${row.track.title} ${row.track.artist} ${row.track.album}`.toLowerCase();
+        return haystack.includes(needle);
+      });
+    }
+
+    const sorted = list.slice();
+    const statusRank = (row: (typeof rows)[number]): number => {
+      if (row.downloading) return 0;
+      if (row.queued) return 1;
+      if (row.paused) return 2;
+      if (row.failed) return 3;
+      if (row.missing) return 4;
+      if (row.isLocal) return 5;
+      return 6;
+    };
+    if (sort === "status") {
+      sorted.sort((a, b) => statusRank(a) - statusRank(b) || a.index - b.index);
+    } else if (sort === "title") {
+      sorted.sort((a, b) => a.track.title.localeCompare(b.track.title) || a.index - b.index);
+    } else if (sort === "artist") {
+      sorted.sort(
+        (a, b) =>
+          a.track.artist.localeCompare(b.track.artist) ||
+          a.track.title.localeCompare(b.track.title) ||
+          a.index - b.index,
+      );
+    } else if (sort === "duration") {
+      sorted.sort((a, b) => (a.track.duration_ms || 0) - (b.track.duration_ms || 0) || a.index - b.index);
+    }
+    return sorted;
   });
 
   const missingTracks = $derived(rows.filter((row) => row.missing).map((row) => row.track));
@@ -122,15 +168,23 @@
   const offlineBytes = $derived(
     rows.reduce((sum, row) => sum + (row.entry?.status === "completed" ? row.entry.downloaded || 0 : 0), 0),
   );
-
-  const filterOptions = $derived<{ id: FilterId; label: string; count: number }[]>([
-    { id: "all", label: "All", count: counts.all },
-    { id: "missing", label: "Missing", count: counts.missing },
-    { id: "active", label: "Active", count: counts.active },
-    { id: "paused", label: "Paused", count: counts.paused },
-    { id: "offline", label: "Offline", count: counts.offline },
-    { id: "failed", label: "Failed", count: counts.failed },
+  const showTransport = $derived(activeCount > 0 || pausedCount > 0);
+  const filterOptions = $derived<{ id: FilterId; label: string; count: number; tone: string }[]>([
+    { id: "all", label: "All", count: counts.all, tone: "all" },
+    { id: "active", label: "Active", count: counts.active, tone: "active" },
+    { id: "paused", label: "Paused", count: counts.paused, tone: "paused" },
+    { id: "offline", label: "Offline", count: counts.offline, tone: "offline" },
+    { id: "missing", label: "Not saved", count: counts.missing, tone: "missing" },
+    { id: "failed", label: "Failed", count: counts.failed, tone: "failed" },
   ]);
+  const qualityDetail = $derived(
+    QUALITY_OPTIONS.find((option) => option.value === quality)?.detail ?? "FLAC",
+  );
+  const qualityTitle = $derived(
+    quality === LOSSLESS_QUALITY
+      ? "Lossless FLAC. Songs matched on Monochrome download as FLAC; other songs use the best stream from their provider."
+      : quality,
+  );
 
   function formatBytes(bytes: number): string {
     const n = Number(bytes) || 0;
@@ -154,6 +208,15 @@
     return `${m}:${s.toString().padStart(2, "0")}`;
   }
 
+  function formatQuality(qualityLabel: string | undefined): string {
+    if (!qualityLabel) return "";
+    if (qualityLabel.startsWith("Lossless")) return "FLAC";
+    if (qualityLabel.startsWith("High")) return "320 kbps";
+    if (qualityLabel.startsWith("Medium")) return "160 kbps";
+    if (qualityLabel.startsWith("Low")) return "96 kbps";
+    return qualityLabel.replace(/\s*\(.*\)/, "");
+  }
+
   function errorMessage(e: unknown, fallback: string): string {
     if (typeof e === "string" && e.trim()) return e;
     if (e && typeof e === "object" && "message" in e) {
@@ -171,7 +234,7 @@
 
   async function loadAll() {
     loading = true;
-    error = "";
+    loadError = "";
     try {
       const all: DivineTrack[] = [];
       let offset = 0;
@@ -187,11 +250,8 @@
         if (!page.has_more || page.tracks.length === 0) break;
       }
       meta = pageMeta;
-      if (!filterChosen && downloadState.entries.some((entry) => entry.status === "queued" || entry.status === "downloading" || entry.status === "paused")) {
-        filter = "active";
-      }
     } catch (e) {
-      error = errorMessage(e, "Could not load this playlist.");
+      loadError = errorMessage(e, "Could not load this playlist.");
     } finally {
       loading = false;
     }
@@ -233,7 +293,7 @@
       const queued = await queueTracks(list, quality);
       if (queued.length > 0) {
         filter = "active";
-        filterChosen = true;
+        query = "";
         flash(`Queued ${queued.length} ${queued.length === 1 ? "track" : "tracks"}`);
       } else error = "Nothing new to queue.";
     } catch (e) {
@@ -276,12 +336,17 @@
   async function rowAction(kind: string, track: DivineTrack) {
     if (busy) return;
     busy = `${kind}:${track.id}`;
+    error = "";
     try {
       if (kind === "pause") await pauseTrackDownload(track.id);
       else if (kind === "resume") await resumeTrackDownload(track.id);
       else if (kind === "cancel") { await cancelTrackDownload(track.id); flash("Download stopped"); }
       else if (kind === "remove") { await removeTrackDownload(track.id); flash("Removed download"); }
-      else if (kind === "retry") { const q = await queueTracks([track], quality); if (q.length === 0) error = "Track is already queued or offline."; }
+      else if (kind === "retry") {
+        const queued = await queueTracks([track], quality);
+        if (queued.length > 0) flash(`Queued ${track.title}`);
+        else error = "Track is already queued or offline.";
+      }
     } catch (e) {
       error = errorMessage(e, "Download action failed.");
     } finally {
@@ -290,51 +355,104 @@
   }
 
   function statusText(row: (typeof rows)[number]): string {
-    if (row.isLocal) return "On device";
+    if (row.isLocal) return "Local file";
     if (row.status === "completed") return "Offline";
     if (row.status === "downloading") return "Downloading";
     if (row.status === "queued") return "Queued";
     if (row.status === "paused") return "Paused";
     if (row.status === "failed") return "Failed";
     if (row.status === "cancelled") return "Stopped";
-    return "Online";
+    return "Not saved";
+  }
+
+  function statusTone(row: (typeof rows)[number]): string {
+    if (row.isLocal) return "local";
+    if (row.status === "completed") return "offline";
+    if (row.status === "downloading") return "active";
+    if (row.status === "queued") return "queued";
+    if (row.status === "paused") return "paused";
+    if (row.status === "failed") return "failed";
+    if (row.status === "cancelled") return "cancelled";
+    return "missing";
+  }
+
+  function progressLabel(row: (typeof rows)[number]): string {
+    if (row.status === "queued") return "Waiting in queue";
+    if (row.paused) {
+      return row.total > 0
+        ? `Paused at ${formatBytes(row.downloaded)} of ${formatBytes(row.total)}`
+        : "Paused";
+    }
+    if (row.total > 0) return `${formatBytes(row.downloaded)} / ${formatBytes(row.total)}`;
+    return "Starting...";
+  }
+
+  function clearFilters() {
+    filter = "all";
+    query = "";
   }
 </script>
 
 <div class="downloads-page">
-  <header class="dl-head">
-    <button type="button" class="back-btn" onclick={() => goBack()} aria-label="Back to playlist">
+  <header class="dl-header">
+    <button type="button" class="dl-back" onclick={() => goBack()} aria-label="Back to playlist">
       <Icon name="back" size={18} />
-      <span>Back</span>
+      <span class="dl-back-label">Back</span>
     </button>
-    <div class="dl-head-copy">
+    <div class="dl-heading">
       <span class="dl-eyebrow">Download manager</span>
       <h1 class="dl-title">{meta?.name ?? "Playlist"}</h1>
       <p class="dl-subtitle">
-        {counts.offline} of {counts.all} offline
+        {counts.all} {counts.all === 1 ? "track" : "tracks"} · {counts.offline} offline
         {#if offlineBytes > 0} · {formatBytes(offlineBytes)} stored{/if}
       </p>
     </div>
-    <div class="dl-ring" style="--p:{overallPercent}%" aria-label={`${overallPercent}% offline`}>
+    <div
+      class="dl-ring"
+      style="--p:{overallPercent}%"
+      role="img"
+      aria-label={`${overallPercent}% of tracks offline`}
+      title={`${overallPercent}% offline`}
+    >
       <span>{overallPercent}%</span>
     </div>
   </header>
 
-  <section class="dl-overview" aria-label="Download summary">
-    <div class="dl-overview-bar"><span style="width:{overallPercent}%"></span></div>
-    <div class="dl-overview-stats">
-      <div class="dl-metric active"><strong>{counts.active}</strong><span>Active</span></div>
-      <div class="dl-metric paused"><strong>{counts.paused}</strong><span>Paused</span></div>
-      <div class="dl-metric done"><strong>{counts.offline}</strong><span>Offline</span></div>
-      <div class="dl-metric missing"><strong>{counts.missing}</strong><span>Missing</span></div>
-      <div class="dl-metric failed"><strong>{counts.failed}</strong><span>Failed</span></div>
+  <section class="dl-summary" aria-label="Download summary and filters">
+    <div
+      class="dl-summary-track"
+      role="progressbar"
+      aria-valuemin="0"
+      aria-valuemax="100"
+      aria-valuenow={overallPercent}
+      aria-valuetext={`${counts.offline} of ${counts.all} tracks offline`}
+    >
+      <span style="width:{overallPercent}%"></span>
+    </div>
+    <div class="dl-filters" role="group" aria-label="Filter tracks">
+      {#each filterOptions as option (option.id)}
+        <button
+          type="button"
+          class="dl-filter tone-{option.tone}"
+          class:active={filter === option.id}
+          aria-pressed={filter === option.id}
+          onclick={() => { filter = option.id; }}
+        >
+          <i class="dl-dot"></i>
+          <span class="dl-filter-label">{option.label}</span>
+          <span class="dl-filter-count">{option.count}</span>
+        </button>
+      {/each}
     </div>
   </section>
 
-  <section class="dl-toolbar">
-    <div class="dl-toolbar-row">
-      <div class="dl-control-group">
-        <span class="dl-label">Quality</span>
+  <section class="dl-controls" aria-label="Download controls">
+    <div class="dl-controls-primary">
+      <div class="dl-quality">
+        <div class="dl-quality-head">
+          <span class="dl-label">Download quality</span>
+          <span class="dl-quality-detail" title={qualityTitle}>{qualityDetail}</span>
+        </div>
         <div class="dl-segmented" role="group" aria-label="Download quality">
           {#each QUALITY_OPTIONS as option (option.value)}
             <button
@@ -342,6 +460,7 @@
               class="dl-segment"
               class:active={quality === option.value}
               aria-pressed={quality === option.value}
+              title={option.value === LOSSLESS_QUALITY ? qualityTitle : option.value}
               onclick={() => void pickQuality(option.value)}
             >
               {option.short}
@@ -349,10 +468,15 @@
           {/each}
         </div>
       </div>
-      <div class="dl-bulk-actions">
-        <button type="button" class="dl-btn primary" disabled={busy !== "" || missingTracks.length === 0} onclick={() => void queueList(missingTracks)}>
+      <div class="dl-cta">
+        <button
+          type="button"
+          class="dl-btn primary"
+          disabled={busy !== "" || missingTracks.length === 0}
+          onclick={() => void queueList(missingTracks)}
+        >
           <Icon name="download" size={16} />
-          Download missing{missingTracks.length ? ` (${missingTracks.length})` : ""}
+          {busy === "queue" ? "Queueing..." : `Download missing${missingTracks.length ? ` (${missingTracks.length})` : ""}`}
         </button>
         {#if failedTracks.length > 0}
           <button type="button" class="dl-btn" disabled={busy !== ""} onclick={() => void queueList(failedTracks)}>
@@ -361,121 +485,284 @@
         {/if}
       </div>
     </div>
-    <div class="dl-toolbar-row second">
-      <div class="dl-filters" role="tablist" aria-label="Filter tracks">
-        {#each filterOptions as option (option.id)}
+
+    <div class="dl-controls-secondary">
+      <label class="dl-search">
+        <Icon name="search" size={15} />
+        <span class="dl-sr">Search tracks</span>
+        <input
+          type="search"
+          placeholder="Search tracks or artists"
+          autocomplete="off"
+          spellcheck="false"
+          bind:value={query}
+        />
+        {#if query}
+          <button type="button" class="dl-search-clear" aria-label="Clear search" onclick={() => (query = "")}>
+            <Icon name="close" size={14} />
+          </button>
+        {/if}
+      </label>
+
+      <label class="dl-sort">
+        <span class="dl-sr">Sort tracks</span>
+        <select bind:value={sort} aria-label="Sort tracks">
+          {#each SORT_OPTIONS as option (option.value)}
+            <option value={option.value}>{option.label}</option>
+          {/each}
+        </select>
+        <Icon name="chevron-down" size={14} />
+      </label>
+
+      {#if showTransport}
+        <div class="dl-transport" role="group" aria-label="Queue controls">
           <button
             type="button"
-            role="tab"
-            class="dl-filter"
-            class:active={filter === option.id}
-            aria-selected={filter === option.id}
-            onclick={() => { filter = option.id; filterChosen = true; }}
+            class="dl-chip-btn"
+            disabled={busy !== "" || activeCount === 0}
+            title="Pause all active downloads"
+            onclick={() => void pauseAll()}
           >
-            {option.label}<span>{option.count}</span>
+            <Icon name="pause" size={13} /> Pause all
           </button>
-        {/each}
-      </div>
-      <div class="dl-transport">
-        <button type="button" class="dl-btn compact" disabled={busy !== "" || activeCount === 0} onclick={() => void pauseAll()}>
-          <Icon name="pause" size={14} /> Pause all
-        </button>
-        <button type="button" class="dl-btn compact" disabled={busy !== "" || pausedCount === 0} onclick={() => void resumeAll()}>
-          <Icon name="play" size={14} /> Resume all
-        </button>
-        <button type="button" class="dl-btn compact danger" disabled={busy !== "" || stoppedCount === 0} onclick={() => void stopAll()}>
-          <Icon name="stop" size={14} /> Stop all
-        </button>
-      </div>
+          <button
+            type="button"
+            class="dl-chip-btn"
+            disabled={busy !== "" || pausedCount === 0}
+            title="Resume all paused downloads"
+            onclick={() => void resumeAll()}
+          >
+            <Icon name="play" size={13} /> Resume all
+          </button>
+          <button
+            type="button"
+            class="dl-chip-btn danger"
+            disabled={busy !== "" || stoppedCount === 0}
+            title="Stop all active and paused downloads"
+            onclick={() => void stopAll()}
+          >
+            <Icon name="stop" size={12} /> Stop all
+          </button>
+        </div>
+      {/if}
     </div>
   </section>
 
   {#if error}
-    <div class="dl-error" role="alert"><Icon name="info" size={16} /><span>{error}</span></div>
+    <div class="dl-error" role="alert">
+      <Icon name="info" size={16} />
+      <span>{error}</span>
+      <button type="button" class="dl-error-close" aria-label="Dismiss error" onclick={() => (error = "")}>
+        <Icon name="close" size={14} />
+      </button>
+    </div>
   {/if}
 
-  <section class="dl-list" aria-label="Playlist download list">
+  <section class="dl-list-shell" aria-label="Playlist download list" aria-busy={loading}>
     {#if loading && rows.length === 0}
-      <div class="dl-empty"><span class="dl-spinner"></span><p>Loading playlist tracks…</p></div>
+      <ul class="dl-list" role="list" aria-label="Loading tracks">
+        {#each Array(6) as _, i}
+          <li class="dl-row dl-skeleton" style="animation-delay:{i * 70}ms" aria-hidden="true">
+            <span class="dl-sk-art"></span>
+            <span class="dl-sk-main"><i></i><b></b></span>
+            <span class="dl-sk-action"></span>
+          </li>
+        {/each}
+      </ul>
+    {:else if loadError && rows.length === 0}
+      <div class="dl-state" role="alert">
+        <span class="dl-state-icon error"><Icon name="info" size={22} /></span>
+        <h2>Could not load this playlist</h2>
+        <p>{loadError}</p>
+        <button type="button" class="dl-btn primary" onclick={() => void loadAll()}>Try again</button>
+      </div>
     {:else if rows.length === 0}
-      <div class="dl-empty"><p>This playlist has no tracks yet.</p></div>
+      <div class="dl-state">
+        <span class="dl-state-icon"><Icon name="cloud-download" size={24} /></span>
+        <h2>Nothing to download yet</h2>
+        <p>Add tracks to this playlist, then return here to save them offline.</p>
+      </div>
     {:else if filteredRows.length === 0}
-      <div class="dl-empty"><p>No tracks in this view.</p></div>
+      <div class="dl-state">
+        <span class="dl-state-icon"><Icon name="filter" size={22} /></span>
+        <h2>{query.trim() ? `No matches for "${query.trim()}"` : "No tracks in this view"}</h2>
+        <p>Try a different search or show the whole playlist.</p>
+        <button type="button" class="dl-btn" onclick={clearFilters}>Show all tracks</button>
+      </div>
     {:else}
-      {#each filteredRows as row (row.track.id)}
-        <article class="dl-row" class:offline={row.offline} class:active={row.active} class:paused={row.paused} class:failed={row.failed}>
-          <div class="dl-art">
-            {#if row.track.thumbnail}<img src={row.track.thumbnail} alt="" loading="lazy" draggable="false" />{:else}<Icon name="music" size={20} />{/if}
-          </div>
-          <div class="dl-main">
-            <div class="dl-title-line">
-              <span class="dl-track-title">{row.track.title}</span>
-              <span class="dl-chip {row.offline ? "done" : row.status}">{statusText(row)}</span>
-            </div>
-            <div class="dl-meta-line">
-              <span>{row.track.artist || "Unknown artist"}</span>
-              <span class="dl-dot">·</span>
-              <span>{formatTime(row.track.duration_ms)}</span>
-              {#if row.entry?.quality && (row.offline || row.active || row.paused)}
-                <span class="dl-dot">·</span>
-                <span>{row.entry.quality.replace(/\s*\(.*\)/, "")}</span>
+      <ul class="dl-list" role="list">
+        {#each filteredRows as row (row.track.id)}
+          {@const showQuality = !!row.entry?.quality && (row.offline || row.active || row.paused)}
+          <li
+            class="dl-row"
+            class:is-offline={row.offline}
+            class:is-active={row.active}
+            class:is-paused={row.paused}
+            class:is-failed={row.failed}
+            class:is-local={row.isLocal}
+          >
+            <div class="dl-art">
+              {#if row.track.thumbnail}
+                <img src={row.track.thumbnail} alt="" loading="lazy" draggable="false" />
+              {:else}
+                <Icon name="music" size={20} />
+              {/if}
+              {#if row.status === "completed"}
+                <span class="dl-art-mark" aria-hidden="true"><Icon name="check" size={11} /></span>
               {/if}
             </div>
-            {#if row.active || row.paused}
-              <div class="dl-progress-wrap">
-                <div class="dl-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(row.percent)}>
-                  <span style="width:{Math.max(row.percent, row.total > 0 ? 2 : 0)}%"></span>
-                </div>
-                <span class="dl-progress-text">
-                  {row.status === "queued" ? "Waiting…" : row.total > 0 ? `${formatBytes(row.downloaded)} / ${formatBytes(row.total)}` : row.paused ? "Paused" : "Starting…"}
-                </span>
+
+            <div class="dl-main">
+              <div class="dl-title-line">
+                <span class="dl-track-title" title={row.track.title}>{row.track.title}</span>
+                <span class="dl-status tone-{statusTone(row)}"><i></i>{statusText(row)}</span>
               </div>
-            {:else if row.entry?.error && row.failed}
-              <p class="dl-row-error" title={row.entry.error}>{row.entry.error}</p>
-            {/if}
-          </div>
-          <div class="dl-actions">
-            {#if row.missing}
-              <button type="button" class="dl-icon-btn" title="Download" aria-label={`Download ${row.track.title}`} disabled={busy !== ""} onclick={() => void rowAction("retry", row.track)}>
-                <Icon name="download" size={17} />
-              </button>
-            {/if}
-            {#if row.active}
-              <button type="button" class="dl-icon-btn" title="Pause" aria-label={`Pause ${row.track.title}`} disabled={busy !== ""} onclick={() => void rowAction("pause", row.track)}>
-                <Icon name="pause" size={16} />
-              </button>
-              <button type="button" class="dl-icon-btn danger" title="Stop" aria-label={`Stop ${row.track.title}`} disabled={busy !== ""} onclick={() => void rowAction("cancel", row.track)}>
-                <Icon name="close" size={17} />
-              </button>
-            {:else if row.paused}
-              <button type="button" class="dl-icon-btn" title="Resume" aria-label={`Resume ${row.track.title}`} disabled={busy !== ""} onclick={() => void rowAction("resume", row.track)}>
-                <Icon name="play" size={16} />
-              </button>
-              <button type="button" class="dl-icon-btn danger" title="Stop" aria-label={`Stop ${row.track.title}`} disabled={busy !== ""} onclick={() => void rowAction("cancel", row.track)}>
-                <Icon name="close" size={17} />
-              </button>
-            {:else if row.failed}
-              <button type="button" class="dl-icon-btn" title="Retry" aria-label={`Retry ${row.track.title}`} disabled={busy !== ""} onclick={() => void rowAction("retry", row.track)}>
-                <Icon name="download" size={17} />
-              </button>
-              <button type="button" class="dl-icon-btn danger" title="Remove" aria-label={`Remove ${row.track.title}`} disabled={busy !== ""} onclick={() => void rowAction("remove", row.track)}>
-                <Icon name="trash" size={16} />
-              </button>
-            {:else if row.status === "completed"}
-              <button type="button" class="dl-icon-btn danger" title="Remove download" aria-label={`Remove ${row.track.title}`} disabled={busy !== ""} onclick={() => void rowAction("remove", row.track)}>
-                <Icon name="trash" size={16} />
-              </button>
-            {:else if row.isLocal}
-              <span class="dl-local-mark"><Icon name="check" size={14} /></span>
-            {/if}
-          </div>
-        </article>
-      {/each}
+              <div class="dl-meta-line">
+                <span class="dl-artist" title={row.track.artist}>{row.track.artist || "Unknown artist"}</span>
+                <span class="dl-dot-sep">·</span>
+                <span>{formatTime(row.track.duration_ms)}</span>
+                {#if showQuality}
+                  <span class="dl-dot-sep">·</span>
+                  <span class="dl-format-badge" title={row.entry?.quality}>{formatQuality(row.entry?.quality)}</span>
+                {/if}
+                {#if row.isLocal}
+                  <span class="dl-dot-sep">·</span>
+                  <span class="dl-local-tag">On device</span>
+                {/if}
+              </div>
+
+              {#if row.active || row.paused}
+                <div class="dl-progress-line">
+                  <div
+                    class="dl-progress"
+                    role="progressbar"
+                    aria-label={`${row.track.title} download progress`}
+                    aria-valuemin="0"
+                    aria-valuemax="100"
+                    aria-valuenow={Math.round(row.percent)}
+                    aria-valuetext={progressLabel(row)}
+                  >
+                    <span style="width:{row.total > 0 ? Math.max(row.percent, 2) : row.status === 'queued' ? 4 : 0}%"></span>
+                  </div>
+                  <span class="dl-progress-text">
+                    {#if row.downloading && row.total > 0}{Math.round(row.percent)}% · {/if}{progressLabel(row)}
+                  </span>
+                </div>
+              {:else if row.failed && row.entry?.error}
+                <p class="dl-row-error" title={row.entry.error}>
+                  <Icon name="info" size={12} />
+                  <span>{row.entry.error}</span>
+                </p>
+              {:else if row.status === "cancelled"}
+                <p class="dl-row-note">Stopped before completion</p>
+              {/if}
+            </div>
+
+            <div class="dl-actions">
+              {#if row.missing}
+                <button
+                  type="button"
+                  class="dl-row-btn primary"
+                  title={`Download ${row.track.title}`}
+                  aria-label={`Download ${row.track.title}`}
+                  disabled={busy !== ""}
+                  onclick={() => void rowAction("retry", row.track)}
+                >
+                  <Icon name="download" size={15} />
+                  <span class="dl-action-label">Download</span>
+                </button>
+              {:else if row.active}
+                <button
+                  type="button"
+                  class="dl-icon-btn"
+                  title="Pause download"
+                  aria-label={`Pause ${row.track.title}`}
+                  disabled={busy !== ""}
+                  onclick={() => void rowAction("pause", row.track)}
+                >
+                  <Icon name="pause" size={16} />
+                </button>
+                <button
+                  type="button"
+                  class="dl-icon-btn danger"
+                  title="Stop download"
+                  aria-label={`Stop ${row.track.title}`}
+                  disabled={busy !== ""}
+                  onclick={() => void rowAction("cancel", row.track)}
+                >
+                  <Icon name="stop" size={13} />
+                </button>
+              {:else if row.paused}
+                <button
+                  type="button"
+                  class="dl-icon-btn"
+                  title="Resume download"
+                  aria-label={`Resume ${row.track.title}`}
+                  disabled={busy !== ""}
+                  onclick={() => void rowAction("resume", row.track)}
+                >
+                  <Icon name="play" size={16} />
+                </button>
+                <button
+                  type="button"
+                  class="dl-icon-btn danger"
+                  title="Stop download"
+                  aria-label={`Stop ${row.track.title}`}
+                  disabled={busy !== ""}
+                  onclick={() => void rowAction("cancel", row.track)}
+                >
+                  <Icon name="stop" size={13} />
+                </button>
+              {:else if row.failed}
+                <button
+                  type="button"
+                  class="dl-row-btn"
+                  title={`Retry ${row.track.title}`}
+                  aria-label={`Retry ${row.track.title}`}
+                  disabled={busy !== ""}
+                  onclick={() => void rowAction("retry", row.track)}
+                >
+                  <Icon name="download" size={15} />
+                  <span class="dl-action-label">Retry</span>
+                </button>
+                <button
+                  type="button"
+                  class="dl-icon-btn danger"
+                  title="Remove from list"
+                  aria-label={`Remove ${row.track.title}`}
+                  disabled={busy !== ""}
+                  onclick={() => void rowAction("remove", row.track)}
+                >
+                  <Icon name="trash" size={15} />
+                </button>
+              {:else if row.status === "completed"}
+                <button
+                  type="button"
+                  class="dl-icon-btn danger"
+                  title="Delete download"
+                  aria-label={`Delete download ${row.track.title}`}
+                  disabled={busy !== ""}
+                  onclick={() => void rowAction("remove", row.track)}
+                >
+                  <Icon name="trash" size={15} />
+                </button>
+              {:else if row.isLocal}
+                <span class="dl-local-mark" title="Stored on this device" aria-label="Stored on this device">
+                  <Icon name="check" size={15} />
+                </span>
+              {/if}
+            </div>
+          </li>
+        {/each}
+      </ul>
     {/if}
   </section>
 
   {#if notice}
-    <div class="dl-toast" role="status">{notice}</div>
+    <div class="dl-toast" role="status" aria-live="polite">
+      <Icon name="check" size={14} />
+      <span>{notice}</span>
+    </div>
   {/if}
 </div>
 
@@ -483,27 +770,51 @@
   .downloads-page {
     --dl-surface: var(--chrome-fill-soft);
     --dl-border: var(--chrome-fill-strong);
+    --dl-border-strong: var(--chrome-fill-stronger);
     width: 100%;
-    max-width: 1180px;
+    max-width: 1120px;
     margin: 0 auto;
-    padding: calc(14px + env(safe-area-inset-top, 0px)) clamp(12px, 2.4vw, 28px) 200px;
+    padding: calc(16px + env(safe-area-inset-top, 0px)) clamp(12px, 2.4vw, 28px) 200px;
     color: var(--text, #f2f2ee);
     box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
   }
 
-  .dl-head {
+  .dl-sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .downloads-page button:focus-visible,
+  .downloads-page input:focus-visible,
+  .downloads-page select:focus-visible {
+    outline: 2px solid var(--accent, #f2f2ee);
+    outline-offset: 2px;
+  }
+
+  .dl-header {
     display: flex;
     align-items: center;
     gap: 16px;
-    padding: 10px 0 16px;
+    padding: 4px 2px 2px;
   }
 
-  .back-btn {
+  .dl-back {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: 6px;
-    height: 38px;
-    padding: 0 12px;
+    height: 40px;
+    padding: 0 13px;
     border-radius: 12px;
     border: 1px solid var(--dl-border);
     background: var(--dl-surface);
@@ -513,11 +824,12 @@
     font-weight: 700;
     cursor: pointer;
     flex-shrink: 0;
+    transition: background-color 120ms ease, border-color 120ms ease;
   }
 
-  .back-btn:hover { background: var(--chrome-fill-strong); }
+  .dl-back:hover { background: var(--chrome-fill-strong); border-color: var(--dl-border-strong); }
 
-  .dl-head-copy { flex: 1; min-width: 0; }
+  .dl-heading { flex: 1; min-width: 0; }
 
   .dl-eyebrow {
     display: block;
@@ -529,17 +841,18 @@
   }
 
   .dl-title {
-    margin: 2px 0 0;
-    font-size: clamp(22px, 3.4vw, 36px);
-    line-height: 1.08;
+    margin: 3px 0 0;
+    font-size: clamp(24px, 3.2vw, 38px);
+    line-height: 1.06;
     letter-spacing: -0.03em;
+    font-weight: 800;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
   .dl-subtitle {
-    margin: 5px 0 0;
+    margin: 6px 0 0;
     font-size: 12px;
     color: var(--ink-soft);
     font-variant-numeric: tabular-nums;
@@ -547,8 +860,8 @@
 
   .dl-ring {
     --p: 0%;
-    width: 64px;
-    height: 64px;
+    width: 68px;
+    height: 68px;
     flex-shrink: 0;
     display: grid;
     place-items: center;
@@ -562,69 +875,112 @@
     position: absolute;
     inset: 5px;
     border-radius: 50%;
-    background: var(--bg);
+    background: var(--bg, #0c0c0c);
   }
 
   .dl-ring span {
     position: relative;
-    font-size: 13px;
+    font-size: 14px;
     font-weight: 800;
     font-variant-numeric: tabular-nums;
+    letter-spacing: -0.01em;
   }
 
-  .dl-overview {
+  .dl-summary {
     padding: 14px 16px;
     border-radius: 18px;
     border: 1px solid var(--dl-border);
-    background: linear-gradient(180deg, var(--chrome-fill), var(--chrome-fill-soft));
+    background: linear-gradient(180deg, var(--chrome-fill), var(--dl-surface));
   }
 
-  .dl-overview-bar {
-    height: 7px;
+  .dl-summary-track {
+    height: 8px;
     border-radius: 999px;
     background: var(--chrome-fill-strong);
     overflow: hidden;
   }
 
-  .dl-overview-bar span {
+  .dl-summary-track span {
     display: block;
     height: 100%;
     border-radius: inherit;
-    background: linear-gradient(90deg, var(--accent, #f2f2ee), rgba(255, 255, 255, 0.72));
-    transition: width 240ms ease;
+    background: linear-gradient(90deg, var(--accent, #f2f2ee), color-mix(in srgb, var(--accent, #f2f2ee) 62%, transparent));
+    transition: width 260ms ease;
   }
 
-  .dl-overview-stats {
-    display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: 8px;
-    margin-top: 13px;
+  .dl-filters {
+    display: flex;
+    gap: 6px;
+    margin-top: 12px;
+    flex-wrap: wrap;
   }
 
-  .dl-metric {
+  .dl-filter {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 32px;
+    padding: 0 11px;
+    border: 1px solid transparent;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--ink-soft);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+  }
+
+  .dl-filter:hover { background: var(--chrome-fill); color: var(--text, #f2f2ee); }
+  .dl-filter.active {
+    background: var(--chrome-fill-stronger);
+    border-color: var(--dl-border-strong);
+    color: var(--text, #f2f2ee);
+  }
+
+  .dl-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--ink-muted);
+    flex-shrink: 0;
+  }
+
+  .dl-filter.tone-active .dl-dot { background: var(--info-text, #7dd3fc); }
+  .dl-filter.tone-paused .dl-dot { background: var(--warn-text, #fbbf24); }
+  .dl-filter.tone-offline .dl-dot { background: var(--ok-text, #86efac); }
+  .dl-filter.tone-missing .dl-dot { background: var(--ink-muted); }
+  .dl-filter.tone-failed .dl-dot { background: var(--danger-text, #ff453a); }
+
+  .dl-filter-count {
+    display: inline-grid;
+    place-items: center;
+    min-width: 19px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--chrome-fill-strong);
+    font-size: 10px;
+    font-weight: 800;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-soft);
+  }
+
+  .dl-filter.active .dl-filter-count { background: var(--accent, #f2f2ee); color: var(--on-accent, #0a0a0a); }
+
+  .dl-controls {
     display: flex;
     flex-direction: column;
-    gap: 1px;
-    padding: 8px 10px;
-    border-radius: 12px;
-    background: var(--chrome-fill-soft);
+    gap: 12px;
+    padding: 14px 16px;
+    border-radius: 18px;
+    border: 1px solid var(--dl-border);
+    background: var(--dl-surface);
   }
 
-  .dl-metric strong { font-size: 18px; line-height: 1.1; font-variant-numeric: tabular-nums; }
-  .dl-metric span { font-size: 10px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-muted); }
-  .dl-metric.active strong { color: var(--info-text); }
-  .dl-metric.paused strong { color: var(--warn-text); }
-  .dl-metric.done strong { color: var(--ok-text); }
-  .dl-metric.failed strong { color: var(--danger-text); }
-
-  .dl-toolbar {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    margin: 14px 0;
-  }
-
-  .dl-toolbar-row {
+  .dl-controls-primary {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -632,9 +988,18 @@
     flex-wrap: wrap;
   }
 
-  .dl-toolbar-row.second { align-items: flex-start; }
+  .dl-quality {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+  }
 
-  .dl-control-group { display: flex; align-items: center; gap: 10px; }
+  .dl-quality-head {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+  }
 
   .dl-label {
     font-size: 10px;
@@ -644,6 +1009,12 @@
     color: var(--ink-muted);
   }
 
+  .dl-quality-detail {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--ink-soft);
+  }
+
   .dl-segmented {
     display: inline-flex;
     padding: 3px;
@@ -651,181 +1022,341 @@
     border-radius: 12px;
     background: var(--chrome-fill);
     border: 1px solid var(--dl-border);
+    align-self: flex-start;
   }
 
   .dl-segment {
-    height: 28px;
-    padding: 0 11px;
+    height: 30px;
+    padding: 0 12px;
     border: none;
     border-radius: 9px;
     background: transparent;
     color: var(--ink-soft);
     font: inherit;
-    font-size: 11px;
+    font-size: 11.5px;
     font-weight: 700;
     cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease;
   }
 
+  .dl-segment:hover:not(.active) { color: var(--text, #f2f2ee); }
   .dl-segment.active { background: var(--accent, #f2f2ee); color: var(--on-accent, #0a0a0a); }
 
-  .dl-bulk-actions, .dl-transport { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .dl-cta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
   .dl-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 7px;
-    height: 38px;
-    padding: 0 14px;
+    height: 40px;
+    padding: 0 15px;
     border-radius: 12px;
     border: 1px solid var(--dl-border);
     background: var(--chrome-fill);
     color: inherit;
     font: inherit;
-    font-size: 12px;
+    font-size: 12.5px;
     font-weight: 700;
     cursor: pointer;
     white-space: nowrap;
+    transition: background-color 120ms ease, border-color 120ms ease, transform 90ms ease;
   }
 
-  .dl-btn:hover:not(:disabled) { background: var(--chrome-fill-stronger); }
-  .dl-btn.primary { background: var(--accent, #f2f2ee); color: var(--on-accent, #0a0a0a); border-color: transparent; }
-  .dl-btn.compact { height: 32px; padding: 0 10px; font-size: 11px; border-radius: 10px; }
-  .dl-btn.danger:hover:not(:disabled) { background: rgba(255, 69, 58, 0.16); color: var(--danger-text); }
+  .dl-btn:hover:not(:disabled) { background: var(--chrome-fill-strong); border-color: var(--dl-border-strong); }
+  .dl-btn:active:not(:disabled) { transform: translateY(1px); }
+  .dl-btn.primary {
+    background: var(--accent, #f2f2ee);
+    color: var(--on-accent, #0a0a0a);
+    border-color: transparent;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
+  }
+  .dl-btn.primary:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--accent, #f2f2ee) 88%, #000);
+    border-color: transparent;
+  }
   .dl-btn:disabled { opacity: 0.38; cursor: default; }
 
-  .dl-filters { display: flex; gap: 4px; flex-wrap: wrap; }
-
-  .dl-filter {
-    display: inline-flex;
+  .dl-controls-secondary {
+    display: flex;
     align-items: center;
-    gap: 6px;
-    height: 32px;
-    padding: 0 11px;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .dl-search {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1 1 220px;
+    min-width: 0;
+    height: 38px;
+    padding: 0 10px;
+    border-radius: 11px;
+    border: 1px solid var(--dl-border);
+    background: var(--chrome-fill);
+    color: var(--ink-muted);
+  }
+
+  .dl-search:focus-within { border-color: var(--dl-border-strong); color: var(--ink-soft); }
+
+  .dl-search input {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
     border: none;
-    border-radius: 10px;
+    background: transparent;
+    color: var(--text, #f2f2ee);
+    font: inherit;
+    font-size: 12.5px;
+    outline: none;
+  }
+
+  .dl-search input::placeholder { color: var(--ink-muted); }
+  .dl-search input::-webkit-search-cancel-button { display: none; }
+
+  .dl-search-clear {
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    border: none;
+    border-radius: 7px;
     background: transparent;
     color: var(--ink-soft);
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .dl-search-clear:hover { background: var(--chrome-fill-strong); color: var(--text, #f2f2ee); }
+
+  .dl-sort {
+    position: relative;
+    display: flex;
+    align-items: center;
+    height: 38px;
+    border-radius: 11px;
+    border: 1px solid var(--dl-border);
+    background: var(--chrome-fill);
+    color: var(--ink-soft);
+    flex-shrink: 0;
+  }
+
+  .dl-sort select {
+    appearance: none;
+    height: 100%;
+    padding: 0 30px 0 11px;
+    border: none;
+    border-radius: inherit;
+    background: transparent;
+    color: inherit;
     font: inherit;
     font-size: 12px;
     font-weight: 700;
     cursor: pointer;
+    outline: none;
   }
 
-  .dl-filter:hover { color: var(--text, #f2f2ee); }
-  .dl-filter.active { background: var(--chrome-fill-stronger); color: var(--text, #f2f2ee); }
-  .dl-filter span {
-    display: inline-grid;
-    place-items: center;
-    min-width: 18px;
-    height: 17px;
-    padding: 0 4px;
-    border-radius: 999px;
-    background: var(--chrome-fill-strong);
-    font-size: 10px;
-    font-weight: 800;
-    font-variant-numeric: tabular-nums;
+  .dl-sort select option { background: var(--float, #181818); color: var(--text, #f2f2ee); }
+  .dl-sort > :global(svg) { position: absolute; right: 9px; pointer-events: none; }
+
+  .dl-transport { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+
+  .dl-chip-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 36px;
+    padding: 0 11px;
+    border-radius: 10px;
+    border: 1px solid var(--dl-border);
+    background: var(--chrome-fill);
+    color: var(--ink-bright, var(--text, #f2f2ee));
+    font: inherit;
+    font-size: 11.5px;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 120ms ease, border-color 120ms ease;
   }
+
+  .dl-chip-btn:hover:not(:disabled) { background: var(--chrome-fill-strong); border-color: var(--dl-border-strong); }
+  .dl-chip-btn.danger:hover:not(:disabled) { background: rgba(255, 69, 58, 0.14); color: var(--danger-text, #ff453a); }
+  .dl-chip-btn:disabled { opacity: 0.35; cursor: default; }
 
   .dl-error {
     display: flex;
     align-items: center;
     gap: 8px;
-    margin-bottom: 10px;
-    padding: 10px 13px;
-    border-radius: 12px;
-    background: rgba(255, 69, 58, 0.12);
+    padding: 10px 12px;
+    border-radius: 14px;
+    background: rgba(255, 69, 58, 0.11);
     border: 1px solid rgba(255, 69, 58, 0.28);
-    color: var(--danger-text);
+    color: var(--danger-text, #ff453a);
     font-size: 12px;
   }
 
+  .dl-error span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+
+  .dl-error-close {
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .dl-error-close:hover { background: rgba(255, 69, 58, 0.16); }
+
+  .dl-list-shell {
+    border-radius: 20px;
+    border: 1px solid var(--dl-border);
+    background: var(--dl-surface);
+    padding: 6px;
+    min-height: 120px;
+  }
+
   .dl-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
     display: flex;
     flex-direction: column;
-    gap: 5px;
-    border-radius: 18px;
-    border: 1px solid var(--dl-border);
-    background: var(--chrome-fill-soft);
-    padding: 6px;
+    gap: 4px;
   }
 
   .dl-row {
     display: grid;
-    grid-template-columns: 52px minmax(0, 1fr) auto;
+    grid-template-columns: 54px minmax(0, 1fr) auto;
     align-items: center;
-    gap: 12px;
-    padding: 8px 10px;
-    border-radius: 13px;
+    gap: 14px;
+    padding: 10px 12px;
+    border-radius: 14px;
     border: 1px solid transparent;
     transition: background-color 120ms ease, border-color 120ms ease;
   }
 
   .dl-row:hover { background: var(--chrome-fill); }
-  .dl-row.active { background: rgba(125, 211, 252, 0.055); border-color: rgba(125, 211, 252, 0.14); }
-  .dl-row.paused { background: rgba(251, 191, 36, 0.045); border-color: rgba(251, 191, 36, 0.13); }
-  .dl-row.failed { border-color: rgba(255, 69, 58, 0.12); }
+  .dl-row.is-active {
+    background: color-mix(in srgb, var(--info-text, #7dd3fc) 6%, transparent);
+    border-color: color-mix(in srgb, var(--info-text, #7dd3fc) 17%, transparent);
+  }
+  .dl-row.is-paused {
+    background: color-mix(in srgb, var(--warn-text, #fbbf24) 5%, transparent);
+    border-color: color-mix(in srgb, var(--warn-text, #fbbf24) 15%, transparent);
+  }
+  .dl-row.is-failed { border-color: color-mix(in srgb, var(--danger-text, #ff453a) 16%, transparent); }
 
   .dl-art {
-    width: 52px;
-    height: 52px;
-    border-radius: 11px;
+    position: relative;
+    width: 54px;
+    height: 54px;
+    border-radius: 13px;
     overflow: hidden;
     display: grid;
     place-items: center;
-    background: var(--chrome-fill);
+    background: var(--chrome-fill-strong);
     color: var(--ink-muted);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05);
   }
 
   .dl-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+  .dl-art-mark {
+    position: absolute;
+    right: 4px;
+    bottom: 4px;
+    width: 18px;
+    height: 18px;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    background: var(--ok-text, #86efac);
+    color: #06210f;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
+  }
+
   .dl-main { min-width: 0; }
 
-  .dl-title-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .dl-title-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
 
   .dl-track-title {
     font-size: 14px;
     font-weight: 700;
+    letter-spacing: -0.005em;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    min-width: 0;
   }
 
-  .dl-chip {
+  .dl-status {
     flex-shrink: 0;
-    padding: 2px 7px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
     border-radius: 999px;
     background: var(--chrome-fill-strong);
-    color: var(--ink-bright);
-    font-size: 9px;
+    color: var(--ink-soft);
+    font-size: 9.5px;
     font-weight: 800;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.05em;
     text-transform: uppercase;
+    white-space: nowrap;
   }
 
-  .dl-chip.done, .dl-chip.completed { background: rgba(134, 239, 172, 0.13); color: var(--ok-text); }
-  .dl-chip.downloading, .dl-chip.queued { background: rgba(125, 211, 252, 0.13); color: var(--info-text); }
-  .dl-chip.paused { background: rgba(251, 191, 36, 0.14); color: var(--warn-text); }
-  .dl-chip.failed, .dl-chip.cancelled { background: rgba(255, 69, 58, 0.13); color: var(--danger-text); }
+  .dl-status i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+  .dl-status.tone-active, .dl-status.tone-queued { background: rgba(125, 211, 252, 0.13); color: var(--info-text, #7dd3fc); }
+  .dl-status.tone-queued { opacity: 0.82; }
+  .dl-status.tone-paused { background: rgba(251, 191, 36, 0.14); color: var(--warn-text, #fbbf24); }
+  .dl-status.tone-offline, .dl-status.tone-local { background: rgba(134, 239, 172, 0.13); color: var(--ok-text, #86efac); }
+  .dl-status.tone-failed, .dl-status.tone-cancelled { background: rgba(255, 69, 58, 0.13); color: var(--danger-text, #ff453a); }
+  .dl-status.tone-cancelled { opacity: 0.82; }
 
   .dl-meta-line {
     display: flex;
     align-items: center;
     gap: 6px;
-    margin-top: 2px;
+    margin-top: 3px;
+    min-width: 0;
     font-size: 12px;
     color: var(--ink-soft);
     white-space: nowrap;
     overflow: hidden;
-    text-overflow: ellipsis;
   }
 
-  .dl-dot { opacity: 0.4; }
+  .dl-artist { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
+  .dl-dot-sep { opacity: 0.4; flex-shrink: 0; }
+  .dl-meta-line > span:not(.dl-artist) { flex-shrink: 0; }
 
-  .dl-progress-wrap { display: flex; align-items: center; gap: 9px; margin-top: 7px; }
+  .dl-format-badge {
+    padding: 1px 6px;
+    border-radius: 6px;
+    background: var(--chrome-fill-strong);
+    color: var(--ink-bright, var(--text, #f2f2ee));
+    font-size: 9.5px;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+
+  .dl-local-tag { color: var(--ok-text, #86efac); font-weight: 700; }
+
+  .dl-progress-line { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
 
   .dl-progress {
     flex: 1;
-    max-width: 360px;
+    max-width: 420px;
     height: 5px;
     border-radius: 999px;
     background: var(--chrome-fill-strong);
@@ -837,118 +1368,269 @@
     height: 100%;
     border-radius: inherit;
     background: var(--accent, #f2f2ee);
-    transition: width 140ms linear;
+    transition: width 160ms linear;
   }
 
-  .dl-row.paused .dl-progress span { background: var(--warn-text); }
-  .dl-progress-text { font-size: 10px; font-variant-numeric: tabular-nums; color: var(--ink-soft); white-space: nowrap; }
+  .dl-row.is-active .dl-progress span {
+    background: linear-gradient(90deg, var(--info-text, #7dd3fc), color-mix(in srgb, var(--info-text, #7dd3fc) 70%, #fff));
+  }
+  .dl-row.is-paused .dl-progress span { background: var(--warn-text, #fbbf24); }
+
+  .dl-progress-text {
+    font-size: 10.5px;
+    color: var(--ink-soft);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
 
   .dl-row-error {
-    margin: 4px 0 0;
-    font-size: 11px;
-    color: var(--danger-text);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin: 6px 0 0;
+    font-size: 11.5px;
+    line-height: 1.3;
+    color: var(--danger-text, #ff453a);
+    min-width: 0;
   }
 
-  .dl-actions { display: flex; align-items: center; gap: 4px; }
+  .dl-row-error :global(svg) { flex-shrink: 0; }
+  .dl-row-error span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .dl-row-note { margin: 6px 0 0; font-size: 11.5px; color: var(--ink-soft); }
+
+  .dl-actions { display: flex; align-items: center; gap: 6px; }
+
+  .dl-row-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 36px;
+    padding: 0 12px;
+    border-radius: 10px;
+    border: 1px solid var(--dl-border);
+    background: var(--chrome-fill);
+    color: var(--ink-bright, var(--text, #f2f2ee));
+    font: inherit;
+    font-size: 11.5px;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  }
+
+  .dl-row-btn:hover:not(:disabled) { background: var(--chrome-fill-strong); border-color: var(--dl-border-strong); }
+  .dl-row-btn.primary { border-color: var(--dl-border-strong); background: var(--chrome-fill-strong); }
+  .dl-row-btn:disabled { opacity: 0.4; cursor: default; }
 
   .dl-icon-btn {
-    width: 34px;
-    height: 34px;
+    width: 36px;
+    height: 36px;
     display: grid;
     place-items: center;
     border: 1px solid transparent;
     border-radius: 10px;
     background: transparent;
-    color: var(--ink-bright);
+    color: var(--ink-bright, var(--text, #f2f2ee));
     cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease;
   }
 
-  .dl-icon-btn:hover:not(:disabled) { background: var(--chrome-fill-strong); color: var(--text, #f2f2ee); }
-  .dl-icon-btn.danger:hover:not(:disabled) { background: rgba(255, 69, 58, 0.13); color: var(--danger-text); }
+  .dl-icon-btn:hover:not(:disabled) { background: var(--chrome-fill-strong); }
+  .dl-icon-btn.danger:hover:not(:disabled) { background: rgba(255, 69, 58, 0.14); color: var(--danger-text, #ff453a); }
   .dl-icon-btn:disabled { opacity: 0.35; cursor: default; }
-  .dl-local-mark { width: 34px; height: 34px; display: grid; place-items: center; color: var(--ok-text); }
 
-  .dl-empty {
+  .dl-local-mark {
+    width: 36px;
+    height: 36px;
+    display: grid;
+    place-items: center;
+    color: var(--ok-text, #86efac);
+  }
+
+  .dl-state {
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 12px;
-    padding: 52px 20px;
+    gap: 8px;
+    padding: 54px 20px;
+    text-align: center;
     color: var(--ink-soft);
-    font-size: 13px;
   }
 
-  .dl-empty p { margin: 0; }
-
-  .dl-spinner {
-    width: 26px;
-    height: 26px;
-    border-radius: 50%;
-    border: 2px solid var(--chrome-fill-stronger);
-    border-top-color: var(--accent, #f2f2ee);
-    animation: dlSpin 800ms linear infinite;
+  .dl-state-icon {
+    width: 50px;
+    height: 50px;
+    display: grid;
+    place-items: center;
+    border-radius: 16px;
+    background: var(--chrome-fill);
+    color: var(--ink-muted);
+    margin-bottom: 2px;
   }
 
-  @keyframes dlSpin { to { transform: rotate(360deg); } }
+  .dl-state-icon.error { color: var(--danger-text, #ff453a); background: rgba(255, 69, 58, 0.11); }
+  .dl-state h2 { margin: 0; font-size: 16px; font-weight: 800; color: var(--text, #f2f2ee); }
+  .dl-state p { margin: 0 0 8px; font-size: 12.5px; max-width: 360px; line-height: 1.45; }
+
+  .dl-skeleton { pointer-events: none; animation: dlSkeletonIn 260ms ease both; }
+  .dl-sk-art {
+    width: 54px;
+    height: 54px;
+    border-radius: 13px;
+    background: var(--chrome-fill-strong);
+  }
+  .dl-sk-main { display: flex; flex-direction: column; gap: 9px; }
+  .dl-sk-main i, .dl-sk-main b {
+    display: block;
+    border-radius: 6px;
+    background: var(--chrome-fill-strong);
+  }
+  .dl-sk-main i { width: min(46%, 260px); height: 13px; }
+  .dl-sk-main b { width: min(30%, 170px); height: 10px; }
+  .dl-sk-action { width: 72px; height: 34px; border-radius: 10px; background: var(--chrome-fill-strong); }
+  .dl-skeleton .dl-sk-art,
+  .dl-skeleton .dl-sk-main i,
+  .dl-skeleton .dl-sk-main b,
+  .dl-skeleton .dl-sk-action { animation: dlPulse 1.35s ease-in-out infinite; }
+
+  @keyframes dlPulse {
+    0%, 100% { opacity: 0.55; }
+    50% { opacity: 0.95; }
+  }
+
+  @keyframes dlSkeletonIn {
+    from { opacity: 0; transform: translateY(4px); }
+    to { opacity: 1; transform: none; }
+  }
 
   .dl-toast {
     position: fixed;
     left: 50%;
-    bottom: calc(34px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(32px + env(safe-area-inset-bottom, 0px));
     transform: translateX(-50%);
     z-index: 1000;
+    display: flex;
+    align-items: center;
+    gap: 8px;
     padding: 10px 16px;
     border-radius: 999px;
-    background: var(--toast-bg);
+    background: var(--toast-bg, #1c1c1c);
     border: 1px solid var(--chrome-fill-stronger);
     box-shadow: 0 14px 40px rgba(0, 0, 0, 0.5);
     font-size: 12px;
     font-weight: 700;
+    white-space: nowrap;
+    max-width: calc(100vw - 32px);
+    animation: dlToastIn 180ms ease-out;
+  }
+
+  @keyframes dlToastIn {
+    from { opacity: 0; transform: translate(-50%, 8px); }
+    to { opacity: 1; transform: translate(-50%, 0); }
   }
 
   @media (max-width: 760px) {
-    .downloads-page { padding-left: 10px; padding-right: 10px; }
-    .dl-head { gap: 10px; padding-top: 6px; }
-    .back-btn span { display: none; }
-    .back-btn { width: 38px; padding: 0; justify-content: center; }
+    .downloads-page {
+      padding: calc(10px + env(safe-area-inset-top, 0px)) 10px 190px;
+      gap: 10px;
+    }
+    .dl-header { gap: 10px; padding-top: 2px; }
+    .dl-back { width: 40px; padding: 0; }
+    .dl-back-label { display: none; }
+    .dl-title { font-size: clamp(20px, 6.2vw, 26px); }
+    .dl-subtitle { font-size: 11.5px; }
     .dl-ring { width: 52px; height: 52px; }
-    .dl-ring span { font-size: 11px; }
-    .dl-overview-stats { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; }
-    .dl-metric { padding: 6px 5px; align-items: center; }
-    .dl-metric strong { font-size: 15px; }
-    .dl-metric span { font-size: 8px; letter-spacing: 0.02em; }
-    .dl-toolbar-row { align-items: stretch; }
-    .dl-bulk-actions, .dl-transport { width: 100%; }
-    .dl-bulk-actions .dl-btn { flex: 1; padding: 0 8px; font-size: 11px; }
-    .dl-transport .dl-btn { flex: 1; }
-    .dl-filters { width: 100%; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; }
+    .dl-ring::before { inset: 4px; }
+    .dl-ring span { font-size: 11.5px; }
+    .dl-summary, .dl-controls { padding: 12px; border-radius: 16px; }
+    .dl-filters {
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      margin: 10px -4px -2px;
+      padding: 0 4px 4px;
+      scrollbar-width: none;
+      -webkit-overflow-scrolling: touch;
+    }
     .dl-filters::-webkit-scrollbar { display: none; }
-    .dl-filter { flex-shrink: 0; }
-    .dl-row { grid-template-columns: 44px minmax(0, 1fr) auto; gap: 9px; padding: 8px 7px; }
-    .dl-art { width: 44px; height: 44px; border-radius: 9px; }
-    .dl-track-title { font-size: 13px; }
-    .dl-chip { display: none; }
+    .dl-filter { flex-shrink: 0; height: 31px; padding: 0 10px; font-size: 11.5px; }
+    .dl-controls-primary { align-items: stretch; gap: 10px; }
+    .dl-quality { width: 100%; }
+    .dl-segmented { align-self: stretch; }
+    .dl-segment { flex: 1; padding: 0 6px; }
+    .dl-cta { width: 100%; }
+    .dl-cta .dl-btn { flex: 1; padding: 0 10px; font-size: 12px; height: 42px; }
+    .dl-controls-secondary { gap: 7px; }
+    .dl-search { flex: 1 1 100%; height: 40px; }
+    .dl-sort { height: 36px; flex: 1 1 auto; }
+    .dl-sort select { flex: 1; width: 100%; }
+    .dl-transport { width: 100%; margin-left: 0; }
+    .dl-transport .dl-chip-btn { flex: 1; justify-content: center; height: 36px; padding: 0 6px; font-size: 11px; }
+    .dl-list-shell { padding: 4px; border-radius: 16px; }
+    .dl-row {
+      grid-template-columns: 46px minmax(0, 1fr) auto;
+      gap: 10px;
+      padding: 9px 8px;
+    }
+    .dl-art, .dl-sk-art { width: 46px; height: 46px; border-radius: 11px; }
+    .dl-title-line { gap: 6px; align-items: flex-start; }
+    .dl-track-title { font-size: 13px; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.25; }
+    .dl-status { font-size: 8.5px; padding: 2px 6px; margin-top: 1px; }
+    .dl-meta-line { gap: 5px; margin-top: 2px; font-size: 11.5px; }
+    .dl-progress-line { gap: 7px; margin-top: 7px; }
     .dl-progress { max-width: none; }
-    .dl-icon-btn { width: 32px; height: 32px; }
+    .dl-progress-text { font-size: 9.5px; }
+    .dl-row-btn { width: 36px; padding: 0; }
+    .dl-action-label { display: none; }
+    .dl-icon-btn { width: 34px; height: 34px; }
+    .dl-actions { gap: 2px; }
+    .dl-row-error { font-size: 11px; }
+    .dl-sk-main i { width: 65%; }
+    .dl-toast { bottom: calc(94px + env(safe-area-inset-bottom, 0px)); font-size: 11.5px; }
+  }
+
+  @media (max-width: 360px) {
+    .dl-row { grid-template-columns: 42px minmax(0, 1fr) auto; gap: 8px; padding: 8px 6px; }
+    .dl-art, .dl-sk-art { width: 42px; height: 42px; border-radius: 10px; }
+    .dl-icon-btn, .dl-row-btn { width: 32px; height: 32px; }
+    .dl-status { display: none; }
   }
 
   @media (orientation: landscape) and (max-height: 600px) {
-    .downloads-page { max-width: none; padding: 8px 12px 150px; }
-    .dl-head { padding: 2px 0 10px; }
+    .downloads-page { max-width: none; padding: 8px 12px 150px; gap: 8px; }
+    .dl-header { padding: 0; }
     .dl-title { font-size: 20px; }
     .dl-ring { width: 46px; height: 46px; }
-    .dl-overview { padding: 10px 12px; }
-    .dl-overview-stats { margin-top: 8px; }
-    .dl-metric { flex-direction: row; align-items: baseline; gap: 6px; padding: 5px 8px; }
-    .dl-metric strong { font-size: 14px; }
-    .dl-toolbar { gap: 6px; margin: 9px 0; }
-    .dl-toolbar-row { flex-wrap: nowrap; }
-    .dl-filters { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
-    .dl-row { grid-template-columns: 42px minmax(0, 1fr) auto; padding: 6px 8px; }
-    .dl-art { width: 42px; height: 42px; }
-    .dl-progress-wrap { margin-top: 4px; }
-  }</style>
+    .dl-ring::before { inset: 4px; }
+    .dl-ring span { font-size: 10.5px; }
+    .dl-summary, .dl-controls { padding: 10px 12px; border-radius: 14px; }
+    .dl-filters { margin-top: 8px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+    .dl-filters::-webkit-scrollbar { display: none; }
+    .dl-filter { flex-shrink: 0; height: 29px; }
+    .dl-controls { gap: 8px; }
+    .dl-controls-primary { flex-wrap: nowrap; }
+    .dl-controls-secondary { flex-wrap: nowrap; }
+    .dl-search { flex: 1 1 160px; height: 34px; }
+    .dl-sort { height: 34px; }
+    .dl-chip-btn { height: 32px; padding: 0 8px; font-size: 10.5px; }
+    .dl-segment { height: 28px; }
+    .dl-btn { height: 36px; }
+    .dl-row { grid-template-columns: 44px minmax(0, 1fr) auto; padding: 7px 9px; gap: 10px; }
+    .dl-art, .dl-sk-art { width: 44px; height: 44px; }
+    .dl-progress-line { margin-top: 5px; }
+    .dl-list-shell { padding: 4px; }
+    .dl-toast { bottom: calc(76px + env(safe-area-inset-bottom, 0px)); }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .downloads-page *,
+    .downloads-page *::before,
+    .downloads-page *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+</style>

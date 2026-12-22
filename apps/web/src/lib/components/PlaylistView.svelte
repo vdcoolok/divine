@@ -1847,7 +1847,7 @@
     left: 50%;
     bottom: calc(156px + env(safe-area-inset-bottom, 0px));
     transform: translateX(-50%);
-    z-index: 45;
+    z-index: 1300;
     max-width: calc(100vw - 40px);
     padding: 10px 16px;
     border-radius: 16px;

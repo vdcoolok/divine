@@ -379,6 +379,58 @@ impl Monochrome {
         })
     }
 
+    /// Match a track's metadata against the Monochrome catalog and return the
+    /// highest scoring candidate at or above the shared match threshold. Does
+    /// not require a playback session.
+    pub fn find_best_match(
+        &self,
+        title: &str,
+        artist: &str,
+        album: &str,
+        duration_ms: u32,
+    ) -> Result<Option<Track>> {
+        if title.trim().is_empty() {
+            return Ok(None);
+        }
+        let queries = crate::youtube_music::build_match_queries(title, artist);
+        let mut candidates: Vec<Track> = Vec::new();
+        let mut seen_ids: HashSet<String> = HashSet::new();
+        let mut last_error: Option<anyhow::Error> = None;
+        let mut matched: Option<Track> = None;
+        for query in &queries {
+            match self.search(query, 12) {
+                Ok(rows) => {
+                    for candidate in rows {
+                        if seen_ids.insert(candidate.id.clone()) {
+                            candidates.push(candidate);
+                        }
+                    }
+                    if let Some(found) = pick_best_match(
+                        title,
+                        artist,
+                        album,
+                        duration_ms,
+                        candidates.clone(),
+                    ) {
+                        matched = Some(found);
+                        break;
+                    }
+                }
+                Err(err) => last_error = Some(err),
+            }
+        }
+        if matched.is_none() {
+            matched = pick_best_match(title, artist, album, duration_ms, candidates);
+        }
+        if matched.is_some() {
+            return Ok(matched);
+        }
+        match last_error {
+            Some(err) if !queries.is_empty() => Err(err),
+            _ => Ok(None),
+        }
+    }
+
     pub fn get_track_stream_with_quality(
         &self,
         track_id: &str,
@@ -463,6 +515,21 @@ impl Monochrome {
             last_error.unwrap_or_else(|| "no response".to_string())
         )
     }
+}
+
+const MONOCHROME_MATCH_ACCEPT_SCORE: i32 = 175;
+
+fn pick_best_match(
+    title: &str,
+    artist: &str,
+    album: &str,
+    duration_ms: u32,
+    candidates: Vec<Track>,
+) -> Option<Track> {
+    crate::youtube_music::rank_match_candidates(title, artist, album, duration_ms, candidates)
+        .into_iter()
+        .find(|(score, _)| *score >= MONOCHROME_MATCH_ACCEPT_SCORE)
+        .map(|(_, track)| track)
 }
 
 fn build_client(timeout: Duration, follow_redirects: bool) -> Client {
@@ -865,5 +932,35 @@ mod tests {
         assert_eq!(quality_param(Some("High (320kbps)")), "high");
         assert_eq!(quality_param(Some("low")), "low");
         assert_eq!(quality_param(Some("HIGH")), "high");
+    }
+
+    #[test]
+    fn best_match_rejects_unrelated_and_picks_exact_track() {
+        let track = |id: &str, title: &str, artist: &str, duration_ms: u32| Track {
+            id: format!("monochrome:{id}"),
+            title: title.to_string(),
+            artist: artist.to_string(),
+            album: "Album".to_string(),
+            duration_ms,
+            thumbnail: None,
+            color: None,
+            source: TrackSource::Monochrome,
+            stream_url: None,
+        };
+        let candidates = vec![
+            track("wrong", "Different Midnight", "Other Artist", 180_000),
+            track("live", "Midnight (Live)", "Artist", 183_000),
+            track("exact", "Midnight", "Artist", 182_400),
+        ];
+        let found = pick_best_match("Midnight", "Artist", "Album", 182_000, candidates).unwrap();
+        assert_eq!(found.id, "monochrome:exact");
+        let none = pick_best_match(
+            "Midnight",
+            "Artist",
+            "Album",
+            182_000,
+            vec![track("wrong", "Different Midnight", "Other Artist", 180_000)],
+        );
+        assert!(none.is_none());
     }
 }

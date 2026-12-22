@@ -189,6 +189,7 @@ export interface DivineSettings {
   lyrics_word_by_word: boolean;
   stream_quality_wifi: string;
   stream_quality_cellular: string;
+  monochrome_streaming: boolean;
   youtube_premium_audio: boolean;
   dolby_atmos: boolean;
   direct_source_stream: boolean;
@@ -232,7 +233,6 @@ export interface DivineSettings {
   pop_shadow_color: string;
   pop_pattern: string;
   dock_mode: string;
-  dock_labels: boolean;
   dock_merged: boolean;
   restore_last_player_screen: boolean;
   last_player_screen: string;

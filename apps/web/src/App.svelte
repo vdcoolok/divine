@@ -36,8 +36,8 @@
   const dockMode = $derived(
     settingsStore.value?.dock_mode === "apple"
       ? "apple"
-      : settingsStore.value?.dock_mode === "zyx"
-        ? "zyx"
+      : settingsStore.value?.dock_mode === "divine"
+        ? "divine"
         : "bar",
   );
 
@@ -626,7 +626,6 @@
 
   .content {
     position: relative;
-    z-index: 1;
     flex: 1;
     min-height: 0;
     overflow-y: auto;

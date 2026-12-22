@@ -176,10 +176,48 @@ fn track_from_probe(info: &AudioFileInfo, fallback: &M3uEntry) -> Track {
         },
         album: info.album.clone(),
         duration_ms: info.duration_ms,
-        thumbnail: None,
+        thumbnail: info.thumbnail.clone(),
         color: None,
         source: TrackSource::Local,
         stream_url: Some(format!("file://{}", info.path)),
+    }
+}
+
+pub(crate) fn ensure_local_thumbnails(db: &Database, tracks: &mut [Track]) {
+    for track in tracks.iter_mut() {
+        if track.source != TrackSource::Local {
+            continue;
+        }
+        if track
+            .thumbnail
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|value| !value.is_empty())
+        {
+            continue;
+        }
+        let Some(path) = crate::commands::local_path_from_track(track) else {
+            continue;
+        };
+        let info = probe_audio_file(&path);
+        if let Some(thumbnail) = info.thumbnail {
+            track.thumbnail = Some(thumbnail);
+            let _ = db.insert_track(track);
+        }
+    }
+}
+
+fn apply_local_playlist_cover(playlist: &mut Playlist, tracks: &[Track]) {
+    if playlist
+        .thumbnail
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|value| !value.is_empty())
+    {
+        return;
+    }
+    if let Some(thumbnail) = tracks.iter().find_map(|track| track.thumbnail.clone()) {
+        playlist.thumbnail = Some(thumbnail);
     }
 }
 
@@ -356,6 +394,7 @@ pub async fn import_m3u_playlist(
         let mut playlist = insert_local_playlist(&db, &playlist_name)?;
         db.append_playlist_tracks(&playlist.id, &tracks)
             .map_err(|e| e.to_string())?;
+        apply_local_playlist_cover(&mut playlist, &tracks);
         refresh_playlist_count(&db, &mut playlist);
         let dto = playlist_dto(&db, playlist).ok_or_else(|| "playlist was deleted".to_string())?;
         Ok(M3uImportResult {
@@ -417,6 +456,7 @@ pub async fn add_local_files(
         let added_track_ids = db
             .append_playlist_tracks(&id, &tracks)
             .map_err(|e| e.to_string())?;
+        apply_local_playlist_cover(&mut playlist, &tracks);
         refresh_playlist_count(&db, &mut playlist);
         let dto = playlist_dto(&db, playlist).ok_or_else(|| "playlist was deleted".to_string())?;
         Ok(LocalFileImportResult {
@@ -478,6 +518,7 @@ pub async fn import_m3u_into_playlist(
         let added_track_ids = db
             .append_playlist_tracks(&id, &tracks)
             .map_err(|e| e.to_string())?;
+        apply_local_playlist_cover(&mut playlist, &tracks);
         refresh_playlist_count(&db, &mut playlist);
         let dto = playlist_dto(&db, playlist).ok_or_else(|| "playlist was deleted".to_string())?;
         Ok(LocalFileImportResult {

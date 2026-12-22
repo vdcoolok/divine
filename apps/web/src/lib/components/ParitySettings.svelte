@@ -859,6 +859,7 @@
       <h3 class="group-title">Streaming</h3>
       <div class="group">
         {@render selectRow("stream_quality_wifi", "Wi-Fi quality", "Preferred stream quality on Wi-Fi.", qualityOptions)}
+        {@render toggle("monochrome_streaming", "Monochrome streaming", "Match streaming songs through Monochrome for lossless FLAC when available, falling back to the original source.")}
         {@render toggle("youtube_premium_audio", "YouTube Premium audio", "Request higher-bitrate streams when available.")}
         {@render toggle("jiosaavn_enabled", "JioSaavn", "Enable JioSaavn as a search and playback source.")}
         {@render toggle("youtube_music_enabled", "YouTube Music", "Enable YouTube Music as a source.")}

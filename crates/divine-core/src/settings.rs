@@ -221,6 +221,7 @@ pub struct Settings {
     // sources & network
     pub stream_quality_wifi: String,
     pub stream_quality_cellular: String,
+    pub monochrome_streaming: bool,
     pub youtube_premium_audio: bool,
     pub dolby_atmos: bool,
     pub direct_source_stream: bool,
@@ -268,7 +269,6 @@ pub struct Settings {
     pub pop_shadow_color: String,
     pub pop_pattern: String,
     pub dock_mode: String,
-    pub dock_labels: bool,
     pub dock_merged: bool,
     pub restore_last_player_screen: bool,
     pub last_player_screen: String,
@@ -459,6 +459,7 @@ impl Default for Settings {
 
             stream_quality_wifi: "lossless".to_string(),
             stream_quality_cellular: "lossless".to_string(),
+            monochrome_streaming: true,
             youtube_premium_audio: false,
             dolby_atmos: false,
             direct_source_stream: true,
@@ -504,7 +505,6 @@ impl Default for Settings {
             pop_shadow_color: "ink".to_string(),
             pop_pattern: "plain".to_string(),
             dock_mode: "bar".to_string(),
-            dock_labels: true,
             dock_merged: false,
             restore_last_player_screen: true,
             last_player_screen: "main".to_string(),
@@ -716,7 +716,10 @@ impl Settings {
         pick_enum(&mut self.pop_shadow, &["none", "short", "long"], "short");
         pick_enum(&mut self.pop_shadow_color, &["ink", "accent"], "ink");
         pick_enum(&mut self.pop_pattern, &["plain", "dots", "grid"], "plain");
-        pick_enum(&mut self.dock_mode, &["apple", "zyx", "bar"], "bar");
+        if self.dock_mode == "zyx" {
+            self.dock_mode = "divine".to_string();
+        }
+        pick_enum(&mut self.dock_mode, &["apple", "divine", "bar"], "bar");
         if self.dock_mode != "bar" {
             self.dock_merged = false;
         }
@@ -1196,6 +1199,26 @@ mod tests {
         assert!(settings.import_settings(&serde_json::json!({"unknown": true})).is_err());
         assert!(settings.import_settings(&serde_json::json!({"crossfade": "loud"})).is_err());
         assert_eq!(settings.crossfade, 0.0);
+    }
+
+    #[test]
+    fn dock_mode_migrates_zyx_to_divine() {
+        let mut settings = Settings::new();
+        settings.dock_mode = "zyx".to_string();
+        settings.sanitize();
+        assert_eq!(settings.dock_mode, "divine");
+    }
+
+    #[test]
+    fn monochrome_streaming_setting_round_trips() {
+        let mut settings = Settings::new();
+        assert!(settings.monochrome_streaming);
+        assert!(settings.set("monochromeStreaming", &serde_json::json!(false)));
+        assert!(!settings.monochrome_streaming);
+        assert!(!settings.set("monochromeStreaming", &serde_json::json!("yes")));
+        assert!(!settings.monochrome_streaming);
+        let restored = settings_from_map(&settings_to_map(&settings));
+        assert!(!restored.monochrome_streaming);
     }
 
     #[test]

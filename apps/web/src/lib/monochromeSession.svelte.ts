@@ -13,6 +13,7 @@ import {
   type MonochromeSessionStatus,
 } from "./api.ts";
 import { log, logError, errorMessage } from "./logger.ts";
+import { settingsStore } from "./settings.svelte.ts";
 
 const CHALLENGE_ORIGIN = "https://monochrome.st";
 const TURNSTILE_SITE_KEY = "0x4AAAAAAGmew3RJQYpSCpQZ";
@@ -380,20 +381,28 @@ export function warmMonochromeSession(): void {
 
 /** Runs a backend stream call for a Monochrome track with one automatic
  * session renewal if the backend reports the session missing or rejected. */
+function monochromeStreamingEnabled(): boolean {
+  // Backend defaults the setting to true; a missing store value mirrors that.
+  return settingsStore.value?.monochrome_streaming !== false;
+}
+
 export async function withMonochromeSession<T>(
   track: { source?: string; id?: string } | null | undefined,
   run: () => Promise<T>,
 ): Promise<T> {
-  if (!isMonochromeTrack(track)) return run();
-  await ensureMonochromeSession({ surface: true, reason: "playback" });
-  if (!isMonochromeSessionFresh(monochromeSessionState.status)) {
-    throw new Error(lastMonochromeError() || "Monochrome verification is required before playback.");
+  const monochromeTrack = isMonochromeTrack(track);
+  if (monochromeTrack) {
+    await ensureMonochromeSession({ surface: true, reason: "playback" });
+    if (!isMonochromeSessionFresh(monochromeSessionState.status)) {
+      throw new Error(lastMonochromeError() || "Monochrome verification is required before playback.");
+    }
   }
   try {
     return await run();
   } catch (error) {
     if (!isMonochromeSessionError(error)) throw error;
-    log("warn", "Monochrome", "stream rejected the session, renewing", errorMessage(error));
+    if (!monochromeTrack && !monochromeStreamingEnabled()) throw error;
+    log("warn", "Monochrome", "stream requires a fresh session, renewing", errorMessage(error));
     await renewMonochromeSession("playback-retry");
     if (!isMonochromeSessionFresh(monochromeSessionState.status)) {
       throw new Error(lastMonochromeError() || "Monochrome verification is required before playback.");

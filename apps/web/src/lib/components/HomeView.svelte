@@ -2390,7 +2390,7 @@
 
   .props-popover {
     position: fixed;
-    z-index: 70;
+    z-index: 130;
     width: min(320px, calc(100vw - 24px));
     max-height: min(460px, calc(100vh - 24px));
     overflow-y: auto;
@@ -2544,7 +2544,7 @@
 
   .drag-ghost {
     position: fixed;
-    z-index: 90;
+    z-index: 140;
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -3432,7 +3432,7 @@
     left: 50%;
     bottom: calc(156px + env(safe-area-inset-bottom, 0px));
     transform: translateX(-50%);
-    z-index: 45;
+    z-index: 1300;
     max-width: calc(100vw - 40px);
     padding: 10px 16px;
     border-radius: 16px;

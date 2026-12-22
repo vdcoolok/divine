@@ -379,7 +379,7 @@ fn merge_tracks(lists: Vec<Vec<Track>>, limit: usize) -> Vec<Track> {
     out
 }
 
-fn local_path_from_track(track: &Track) -> Option<std::path::PathBuf> {
+pub(crate) fn local_path_from_track(track: &Track) -> Option<std::path::PathBuf> {
     let raw = track
         .stream_url
         .as_deref()
@@ -460,24 +460,156 @@ fn merge_artist_tracks(lists: Vec<Vec<Track>>, limit: usize) -> Vec<Track> {
     out
 }
 
-fn resolve_track_stream(
-    source: &TrackSource,
-    track: &Track,
-    db: &Database,
-    auth: &Arc<AuthStore>,
-    monochrome: &Arc<MonochromeSessionStore>,
-) -> Result<(String, Option<String>, Option<String>), String> {
-    resolve_track_stream_with_quality(source, track, db, auth, monochrome, None)
+pub(crate) const LOSSLESS_DOWNLOAD_QUALITY: &str = "Lossless (FLAC)";
+pub(crate) const HIGH_DOWNLOAD_QUALITY: &str = "High (320kbps)";
+
+pub(crate) fn requested_quality_is_lossless(quality: Option<&str>) -> bool {
+    let Some(label) = quality else {
+        return false;
+    };
+    let lower = label.to_ascii_lowercase();
+    lower.contains("lossless") || lower.contains("flac")
 }
 
-pub(crate) fn resolve_track_stream_with_quality(
+fn monochrome_session_error(message: &str) -> bool {
+    message.contains("MONOCHROME_SESSION_REQUIRED") || message.contains("MONOCHROME_SESSION_REJECTED")
+}
+
+fn monochrome_quality_label(quality: Option<&str>) -> String {
+    match quality {
+        Some(label) if !label.trim().is_empty() && !requested_quality_is_lossless(quality) => {
+            label.to_string()
+        }
+        _ => LOSSLESS_DOWNLOAD_QUALITY.to_string(),
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ResolvedTrackStream {
+    pub url: String,
+    pub user_agent: Option<String>,
+    pub referer: Option<String>,
+    /// Effective quality of the resolved stream after any provider fallback.
+    pub quality: String,
+    pub via_monochrome: bool,
+}
+
+fn monochrome_cache_key(track_id: &str) -> String {
+    format!("mono:{track_id}")
+}
+
+/// Resolve a non-Monochrome track to a Monochrome lossless stream when the
+/// catalog has a confident metadata match. Returns `Ok(None)` when there is no
+/// match or the matched entry is unplayable; session errors are returned as
+/// `Err` so the frontend can acquire or renew a playback session and retry.
+fn resolve_via_monochrome_match(
+    track: &Track,
+    db: &Database,
+    monochrome: &Arc<MonochromeSessionStore>,
+    quality: Option<&str>,
+) -> Result<Option<ResolvedTrackStream>, String> {
+    let mono = Monochrome::new(monochrome.clone());
+    let cache_key = monochrome_cache_key(&track.id);
+    let cached = db
+        .get_stream_match(&cache_key)
+        .ok()
+        .flatten()
+        .filter(|id| !id.trim().is_empty());
+    if let Some(target) = cached.as_deref() {
+        match mono.get_track_stream_with_quality(target, quality) {
+            Ok(stream) => {
+                dlog!("DivineRust", "monochrome cached match {} -> {}", track.id, target);
+                return Ok(Some(ResolvedTrackStream {
+                    url: stream.url,
+                    user_agent: stream.user_agent,
+                    referer: stream.referer,
+                    quality: monochrome_quality_label(quality),
+                    via_monochrome: true,
+                }));
+            }
+            Err(err) if monochrome_session_error(&err.to_string()) => {
+                return Err(err.to_string());
+            }
+            Err(err) => {
+                derr!(
+                    "DivineRust",
+                    "monochrome cached match {} -> {} failed: {}",
+                    track.id,
+                    target,
+                    err
+                );
+            }
+        }
+    }
+    let matched = match mono.find_best_match(
+        &track.title,
+        &track.artist,
+        &track.album,
+        track.duration_ms,
+    ) {
+        Ok(Some(matched)) => matched,
+        Ok(None) => return Ok(None),
+        Err(err) => {
+            derr!("DivineRust", "monochrome match search failed for {}: {}", track.id, err);
+            return Ok(None);
+        }
+    };
+    if cached.as_deref() == Some(matched.id.as_str()) {
+        return Ok(None);
+    }
+    match mono.get_track_stream_with_quality(&matched.id, quality) {
+        Ok(stream) => {
+            if let Err(save_err) = db.set_stream_match(&cache_key, &matched.id) {
+                derr!(
+                    "DivineRust",
+                    "failed to persist monochrome match {} -> {}: {}",
+                    track.id,
+                    matched.id,
+                    save_err
+                );
+            }
+            dlog!(
+                "DivineRust",
+                "monochrome match {} -> {} ({} - {})",
+                track.id,
+                matched.id,
+                matched.title,
+                matched.artist
+            );
+            Ok(Some(ResolvedTrackStream {
+                url: stream.url,
+                user_agent: stream.user_agent,
+                referer: stream.referer,
+                quality: monochrome_quality_label(quality),
+                via_monochrome: true,
+            }))
+        }
+        Err(err) if monochrome_session_error(&err.to_string()) => {
+            let _ = db.set_stream_match(&cache_key, &matched.id);
+            Err(err.to_string())
+        }
+        Err(err) => {
+            derr!(
+                "DivineRust",
+                "monochrome matched stream {} -> {} failed: {}",
+                track.id,
+                matched.id,
+                err
+            );
+            Ok(None)
+        }
+    }
+}
+
+pub(crate) fn resolve_track_stream_with_options(
     source: &TrackSource,
     track: &Track,
     db: &Database,
     auth: &Arc<AuthStore>,
     monochrome: &Arc<MonochromeSessionStore>,
     quality: Option<&str>,
-) -> Result<(String, Option<String>, Option<String>), String> {
+    prefer_monochrome: bool,
+) -> Result<ResolvedTrackStream, String> {
     match source {
         TrackSource::Monochrome => {
             let stream = Monochrome::new(monochrome.clone())
@@ -486,7 +618,13 @@ pub(crate) fn resolve_track_stream_with_quality(
                     derr!("DivineRust", "monochrome stream failed {}: {}", track.id, e);
                     e.to_string()
                 })?;
-            Ok((stream.url, stream.user_agent, stream.referer))
+            Ok(ResolvedTrackStream {
+                url: stream.url,
+                user_agent: stream.user_agent,
+                referer: stream.referer,
+                quality: monochrome_quality_label(quality),
+                via_monochrome: true,
+            })
         }
         TrackSource::Local => {
             let local = if let Some(url) = track.stream_url.clone().filter(|u| !u.is_empty()) {
@@ -502,25 +640,55 @@ pub(crate) fn resolve_track_stream_with_quality(
                 let path = track.id.strip_prefix("local:").unwrap_or(&track.id);
                 format!("file://{path}")
             };
-            Ok((local, None, None))
+            Ok(ResolvedTrackStream {
+                url: local,
+                user_agent: None,
+                referer: None,
+                quality: "Local".to_string(),
+                via_monochrome: false,
+            })
         }
-        TrackSource::YouTubeMusic => {
-            let stream = YouTubeMusic::new(auth.clone())
-                .get_track_stream_with_quality(&track.id, quality)
-                .map_err(|e| {
-                    derr!("DivineRust", "yt stream failed {}: {}", track.id, e);
-                    format!("YouTube Music stream failed: {e}")
-                })?;
-            Ok((stream.url, stream.user_agent, stream.referer))
-        }
-        TrackSource::Spotify => {
+        TrackSource::YouTubeMusic | TrackSource::Spotify => {
+            let wants_lossless = requested_quality_is_lossless(quality);
+            if prefer_monochrome || wants_lossless {
+                match resolve_via_monochrome_match(track, db, monochrome, quality) {
+                    Ok(Some(stream)) => return Ok(stream),
+                    Err(session_error) => return Err(session_error),
+                    Ok(None) => {}
+                }
+            }
+            let provider_quality = if wants_lossless {
+                Some(HIGH_DOWNLOAD_QUALITY)
+            } else {
+                quality
+            };
+            let fallback_quality = if wants_lossless {
+                HIGH_DOWNLOAD_QUALITY.to_string()
+            } else {
+                quality.unwrap_or(HIGH_DOWNLOAD_QUALITY).to_string()
+            };
+            if *source == TrackSource::YouTubeMusic {
+                let stream = YouTubeMusic::new(auth.clone())
+                    .get_track_stream_with_quality(&track.id, provider_quality)
+                    .map_err(|e| {
+                        derr!("DivineRust", "yt stream failed {}: {}", track.id, e);
+                        format!("YouTube Music stream failed: {e}")
+                    })?;
+                return Ok(ResolvedTrackStream {
+                    url: stream.url,
+                    user_agent: stream.user_agent,
+                    referer: stream.referer,
+                    quality: fallback_quality,
+                    via_monochrome: false,
+                });
+            }
             let yt = YouTubeMusic::new(auth.clone());
             // Spotify audio previews are rate-limited (429) and often missing.
             // Match the track metadata straight to YouTube Music instead and
             // reuse the persisted match until YouTube stops serving it.
             let stream = 'resolve: {
                 if let Ok(Some(target)) = db.get_stream_match(&track.id) {
-                    match yt.get_track_stream_with_quality(&target, quality) {
+                    match yt.get_track_stream_with_quality(&target, provider_quality) {
                         Ok(stream) => {
                             dlog!("DivineRust", "spotify cached match {} -> {}", track.id, target);
                             break 'resolve stream;
@@ -542,7 +710,7 @@ pub(crate) fn resolve_track_stream_with_quality(
                         &track.artist,
                         &track.album,
                         track.duration_ms,
-                        quality,
+                        provider_quality,
                     )
                     .map_err(|e| format!("Spotify stream failed: {e}"))?;
                 if let Err(save_err) = db.set_stream_match(&track.id, &matched.id) {
@@ -564,7 +732,13 @@ pub(crate) fn resolve_track_stream_with_quality(
                 );
                 stream
             };
-            Ok((stream.url, stream.user_agent, stream.referer))
+            Ok(ResolvedTrackStream {
+                url: stream.url,
+                user_agent: stream.user_agent,
+                referer: stream.referer,
+                quality: fallback_quality,
+                via_monochrome: false,
+            })
         }
     }
 }
@@ -638,9 +812,18 @@ pub async fn play_track(
             track.stream_url = None;
             proxied
         } else {
-            let (url, user_agent, referer) =
-                resolve_track_stream(&source, &track, &db, &auth, &monochrome_store)?;
-            dlog!("DivineRust", "play_track {} src={} url={}", track.id, track.source.as_str(), &url.chars().take(90).collect::<String>());
+            let stream = resolve_track_stream_with_options(
+                &source,
+                &track,
+                &db,
+                &auth,
+                &monochrome_store,
+                None,
+                settings_snapshot.monochrome_streaming,
+            )?;
+            let via_monochrome = stream.via_monochrome;
+            let (url, user_agent, referer) = (stream.url, stream.user_agent, stream.referer);
+            dlog!("DivineRust", "play_track {} src={} via_monochrome={} url={}", track.id, track.source.as_str(), via_monochrome, &url.chars().take(90).collect::<String>());
             if url.starts_with("http://") || url.starts_with("https://") {
                 let proxied = proxy.register(&url, user_agent.as_deref(), referer.as_deref());
                 dlog!("DivineRust", "play_track {} proxy={}", track.id, proxied);
@@ -697,6 +880,7 @@ pub async fn play_track(
 
 #[tauri::command]
 pub async fn prefetch_track_stream(
+    settings: State<'_, SettingsState>,
     db: State<'_, Database>,
     auth: State<'_, Arc<AuthStore>>,
     stream_proxy: State<'_, crate::stream_proxy::StreamProxy>,
@@ -704,6 +888,7 @@ pub async fn prefetch_track_stream(
     monochrome: State<'_, Arc<MonochromeSessionStore>>,
     payload: PlayTrackPayload,
 ) -> Result<Option<String>, String> {
+    let settings_snapshot = settings.get();
     let db = db.inner().clone();
     let auth = auth.inner().clone();
     let proxy = stream_proxy.inner().clone();
@@ -732,8 +917,16 @@ pub async fn prefetch_track_stream(
             dlog!("DivineRust", "prefetch_track {} offline local", track.id);
             return Ok(Some(proxy.register_file(&path)));
         }
-        let (url, user_agent, referer) =
-            resolve_track_stream(&source, &track, &db, &auth, &monochrome_store)?;
+        let stream = resolve_track_stream_with_options(
+            &source,
+            &track,
+            &db,
+            &auth,
+            &monochrome_store,
+            None,
+            settings_snapshot.monochrome_streaming,
+        )?;
+        let (url, user_agent, referer) = (stream.url, stream.user_agent, stream.referer);
         let playable = if url.starts_with("http://") || url.starts_with("https://") {
             proxy.register(&url, user_agent.as_deref(), referer.as_deref())
         } else {
@@ -1185,10 +1378,11 @@ pub async fn get_playlist_tracks(
                 }
             }
         } else {
-            let cached = db.get_playlist_tracks(&id).unwrap_or_default();
+            let mut cached = db.get_playlist_tracks(&id).unwrap_or_default();
             if cached.is_empty() {
                 Err(format!("unknown playlist source for {id}"))
             } else {
+                crate::playlist_tools::ensure_local_thumbnails(&db, &mut cached);
                 Ok(cached)
             }
         }
@@ -1198,12 +1392,13 @@ pub async fn get_playlist_tracks(
 }
 
 fn merge_local_additions(db: &Database, playlist_id: &str, mut tracks: Vec<Track>) -> Vec<Track> {
-    let local: Vec<Track> = db
+    let mut local: Vec<Track> = db
         .get_playlist_tracks(playlist_id)
         .unwrap_or_default()
         .into_iter()
         .filter(|track| track.source == TrackSource::Local || track.id.starts_with("local:"))
         .collect();
+    crate::playlist_tools::ensure_local_thumbnails(db, &mut local);
     for track in local {
         if !tracks.iter().any(|existing| existing.id == track.id) {
             tracks.push(track);

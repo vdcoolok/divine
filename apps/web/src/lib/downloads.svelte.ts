@@ -179,12 +179,6 @@ export async function queueTracks(tracks: (Partial<DivineTrack> & { id?: string 
     (track) => track && track.id && String(track.id).trim() && track.source !== "local",
   );
   if (eligible.length === 0) return [];
-  if (eligible.some((track) => isMonochromeTrack(track))) {
-    await ensureMonochromeSession({ surface: true, reason: "download" });
-    if (!isMonochromeSessionFresh(monochromeSessionState.status)) {
-      throw new Error(lastMonochromeError() || "Monochrome verification is required to download this track.");
-    }
-  }
   const baseQuality = quality || settingsStore.value?.download_quality || "High (320kbps)";
   const groups = new Map<string, typeof eligible>();
   for (const track of eligible) {
@@ -192,6 +186,15 @@ export async function queueTracks(tracks: (Partial<DivineTrack> & { id?: string 
     const list = groups.get(effective);
     if (list) list.push(track);
     else groups.set(effective, [track]);
+  }
+  const needsMonochromeSession =
+    eligible.some((track) => isMonochromeTrack(track)) ||
+    [...groups.keys()].some((label) => label.startsWith("Lossless"));
+  if (needsMonochromeSession) {
+    await ensureMonochromeSession({ surface: true, reason: "download" });
+    if (!isMonochromeSessionFresh(monochromeSessionState.status)) {
+      throw new Error(lastMonochromeError() || "Monochrome verification is required to download this track.");
+    }
   }
   const queued: string[] = [];
   for (const [groupQuality, list] of groups) {
@@ -205,7 +208,6 @@ export async function queueTracks(tracks: (Partial<DivineTrack> & { id?: string 
 }
 
 const LOSSLESS_QUALITY = "Lossless (FLAC)";
-const HIGH_QUALITY = "High (320kbps)";
 
 function effectiveDownloadQuality(
   track: Partial<DivineTrack>,
@@ -218,7 +220,9 @@ function effectiveDownloadQuality(
     if (baseQuality.startsWith("Lossless")) return LOSSLESS_QUALITY;
     return baseQuality;
   }
-  if (baseQuality.startsWith("Lossless")) return HIGH_QUALITY;
+  // Streaming providers keep the requested lossless label; the Rust resolver
+  // matches the track on Monochrome and reports the effective quality if it
+  // has to fall back to the provider's best lossy stream.
   return baseQuality;
 }
 
