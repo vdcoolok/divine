@@ -15,11 +15,15 @@ export const trackMenu = $state<{
   openedAt: number;
   x: number;
   y: number;
+  anchorX: number;
+  anchorY: number;
 }>({
   target: null,
   openedAt: 0,
   x: 0,
   y: 0,
+  anchorX: 0,
+  anchorY: 0,
 });
 
 function nowMs() {
@@ -33,9 +37,11 @@ export function openTrackMenu(
   opts: Omit<TrackMenuTarget, "track"> = {},
 ) {
   const width = 252;
-  const height = 500;
+  const height = 360;
   const vw = typeof window !== "undefined" ? window.innerWidth : 1024;
   const vh = typeof window !== "undefined" ? window.innerHeight : 768;
+  trackMenu.anchorX = x;
+  trackMenu.anchorY = y;
   trackMenu.x = Math.max(10, Math.min(x, vw - width - 10));
   trackMenu.y = Math.max(10, Math.min(y, vh - height - 10));
   trackMenu.target = { ...opts, track };

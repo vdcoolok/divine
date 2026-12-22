@@ -211,6 +211,7 @@ export interface DivineSettings {
   download_sort: string;
   download_view: string;
   theme_mode: string;
+  color_palette: string;
   app_font: string;
   player_theme: string;
   restore_last_player_screen: boolean;

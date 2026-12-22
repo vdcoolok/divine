@@ -148,18 +148,228 @@ const DOT_LIGHT = {
   scrim: "rgba(20, 20, 18, 0.32)",
 };
 
+export const COLOR_PALETTES = [
+  { id: "soft-pink", label: "Soft Pink", color: "#F8C8DC" },
+  { id: "soft-lavender", label: "Soft Lavender", color: "#E6D6F8" },
+  { id: "soft-mint", label: "Soft Mint", color: "#CDEFE0" },
+  { id: "soft-peach", label: "Soft Peach", color: "#FDE0CF" },
+  { id: "soft-sky", label: "Soft Sky", color: "#D4EAF8" },
+  { id: "divine", label: "Divine", color: "#F2F2EE" },
+] as const;
+
+export type ColorPaletteId = (typeof COLOR_PALETTES)[number]["id"];
+export type ThemePalette = typeof DOT_DARK;
+
+function parseHex(hex: string): [number, number, number] {
+  const clean = hex.replace("#", "");
+  const value = clean.length === 3
+    ? clean.split("").map((c) => c + c).join("")
+    : clean;
+  return [
+    parseInt(value.slice(0, 2), 16),
+    parseInt(value.slice(2, 4), 16),
+    parseInt(value.slice(4, 6), 16),
+  ];
+}
+
+function toHex(rgb: [number, number, number]): string {
+  const clampByte = (n: number) => Math.max(0, Math.min(255, Math.round(n)));
+  return `#${rgb.map((n) => clampByte(n).toString(16).padStart(2, "0")).join("")}`;
+}
+
+function rgbToHsl([r, g, b]: [number, number, number]): [number, number, number] {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const l = (max + min) / 2;
+  if (max === min) return [0, 0, l * 100];
+  const d = max - min;
+  const sat = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = 0;
+  if (max === rn) h = ((gn - bn) / d + (gn < bn ? 6 : 0)) / 6;
+  else if (max === gn) h = ((bn - rn) / d + 2) / 6;
+  else h = ((rn - gn) / d + 4) / 6;
+  return [h * 360, sat * 100, l * 100];
+}
+
+function hslToHex(h: number, s: number, l: number): string {
+  const hue = ((h % 360) + 360) % 360;
+  const sn = Math.max(0, Math.min(100, s)) / 100;
+  const ln = Math.max(0, Math.min(100, l)) / 100;
+  const c = (1 - Math.abs(2 * ln - 1)) * sn;
+  const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
+  const m = ln - c / 2;
+  let r = 0, g = 0, b = 0;
+  if (hue < 60) [r, g, b] = [c, x, 0];
+  else if (hue < 120) [r, g, b] = [x, c, 0];
+  else if (hue < 180) [r, g, b] = [0, c, x];
+  else if (hue < 240) [r, g, b] = [0, x, c];
+  else if (hue < 300) [r, g, b] = [x, 0, c];
+  else [r, g, b] = [c, 0, x];
+  return toHex([(r + m) * 255, (g + m) * 255, (b + m) * 255]);
+}
+
+function alpha(hex: string, opacity: number): string {
+  const [r, g, b] = parseHex(hex);
+  return `rgba(${r}, ${g}, ${b}, ${opacity})`;
+}
+
+function buildSoftPinkPalette(): ThemePalette {
+  const soft = COLOR_PALETTES[0].color;
+  return {
+    ...DOT_LIGHT,
+    bg: soft,
+    surface: "#FBD9E7",
+    card: "#FBD9E7",
+    text: "#2B1A22",
+    textSecondary: "#72505F",
+    accent: "#FFFCFE",
+    accentText: "#FFF7FB",
+    onAccent: "#3A1E2B",
+    onAccentFill: "rgba(58, 30, 43, 0.10)",
+    onAccentSoft: "rgba(58, 30, 43, 0.68)",
+    dangerText: "#B42332",
+    warnText: "#9A6500",
+    infoText: "#2B6CB0",
+    okText: "#237A4B",
+    frostTint: "rgba(255, 245, 250, 0.45)",
+    border: "#E7ADC4",
+    recessed: "#F2BDD1",
+    float: "#FCDDE9",
+    knob: "#FAD2E2",
+    panelDark: "#F5C1D6",
+    shadowUp: "inset 0px 1px 0px rgba(255,255,255,0.85), 0px 0px 0px 1px rgba(122,60,84,0.10), 0px 8px 16px rgba(122,60,84,0.12)",
+    shadowDn: "inset 0px 2px 5px rgba(122,60,84,0.14), inset 0px -1px 0px rgba(255,255,255,0.8)",
+    shadowFloat: "inset 0px 1px 0px rgba(255,255,255,0.85), 0px 0px 0px 1px rgba(122,60,84,0.10), 0px 12px 26px rgba(122,60,84,0.18)",
+    shadowKnob: "inset 0px 1px 0px rgba(255,255,255,0.85), 0px 3px 8px rgba(122,60,84,0.18)",
+    shadowWell: "inset 0px 2px 5px rgba(122,60,84,0.14), inset 0px -1px 0px rgba(255,255,255,0.7)",
+    skeleton: "rgba(255, 252, 254, 0.38)",
+    glassChrome: "rgba(250, 213, 228, 0.86)",
+    glassIdle: "rgba(251, 220, 233, 0.72)",
+    glassPanel: "rgba(252, 226, 237, 0.94)",
+    glassMenu: "rgba(253, 232, 241, 0.96)",
+    glassHover: "rgba(255, 244, 249, 0.92)",
+    glassBorder: "rgba(122, 60, 84, 0.16)",
+    glassBorderSoft: "rgba(122, 60, 84, 0.10)",
+    glassBorderStrong: "rgba(122, 60, 84, 0.26)",
+    glassFill: "rgba(255, 252, 254, 0.32)",
+    glassFillSoft: "rgba(255, 252, 254, 0.22)",
+    glassFillStrong: "rgba(255, 252, 254, 0.45)",
+    glassFillStronger: "rgba(255, 252, 254, 0.60)",
+    glassFillActive: "rgba(255, 252, 254, 0.50)",
+    inkBright: "rgba(43, 26, 34, 0.86)",
+    inkSoft: "rgba(43, 26, 34, 0.62)",
+    inkMuted: "rgba(43, 26, 34, 0.46)",
+    inkFaint: "rgba(43, 26, 34, 0.38)",
+    scrollThumb: "rgba(122, 60, 84, 0.22)",
+    chromeHover: "#F9D2E2",
+    accentHover: "#FFFFFF",
+    vinyl1: "#FBE0EB",
+    vinyl2: "#F5C7D9",
+    vinyl3: "#EAB0C8",
+    vinylBg: "#F7CEDF",
+    vinylRing: "rgba(122, 60, 84, 0.16)",
+    glassShadow: "0 24px 60px rgba(122, 60, 84, 0.20)",
+    menuShadow: "0 12px 28px rgba(122, 60, 84, 0.18)",
+    toastBg: "rgba(253, 238, 245, 0.97)",
+    toastBorder: "rgba(122, 60, 84, 0.12)",
+    cardGradient: "linear-gradient(160deg, #FDEAF2 0%, #FBD9E7 58%, #F8CCDF 100%)",
+    tileGradient: "linear-gradient(160deg, #FDE8F1 0%, #FAD5E5 100%)",
+    popoverGradient: "linear-gradient(165deg, rgba(253, 238, 246, 0.98), rgba(250, 219, 232, 0.98))",
+    skeletonGradient: "linear-gradient(100deg, #F7C9DB 30%, #FBE0EB 50%, #F7C9DB 70%)",
+    artBg: "#F7CCDE",
+    headerFade: "linear-gradient(180deg, rgba(248, 200, 220, 0.94) 0%, rgba(248, 200, 220, 0.78) 70%, rgba(248, 200, 220, 0) 100%)",
+    scrolledHeader: "rgba(248, 200, 220, 0.86)",
+    landscapeBg: "linear-gradient(180deg, #F8CCDF 0%, #F8C8DC 100%)",
+    chipBg: "rgba(255, 250, 252, 0.42)",
+    placeholderGradient: "radial-gradient(circle at 38% 30%, #FDE8F1, #F4BBD2)",
+    scrim: "rgba(70, 32, 48, 0.30)",
+  };
+}
+
+function buildPalette(base: ThemePalette, palette: (typeof COLOR_PALETTES)[number], mode: "dark" | "light"): ThemePalette {
+  if (palette.id === "soft-pink") return buildSoftPinkPalette();
+  if (palette.id === "divine") return base;
+  const dark = mode === "dark";
+  const [h, rawSat] = rgbToHsl(parseHex(palette.color));
+  const sat = Math.max(32, Math.min(82, rawSat));
+  const tint = (satScale: number, light: number) => hslToHex(h, sat * satScale, light);
+  const bg = dark ? tint(0.34, 7) : tint(0.72, 95);
+  const surface = dark ? tint(0.30, 11) : tint(0.45, 99);
+  const surfaceSoft = dark ? tint(0.32, 14) : tint(0.45, 97);
+  const border = dark ? tint(0.30, 21) : tint(0.42, 86);
+  const recessed = dark ? tint(0.28, 5) : tint(0.45, 91);
+  const float = dark ? tint(0.28, 13) : tint(0.35, 100);
+  const knob = dark ? tint(0.28, 16) : tint(0.40, 97);
+  const panelDark = dark ? tint(0.28, 9) : tint(0.42, 92);
+  const accent = palette.color;
+  const accentText = dark ? tint(0.88, 78) : tint(0.78, 47);
+  const onAccent = dark ? tint(0.42, 9) : tint(0.46, 15);
+  return {
+    ...base,
+    bg,
+    surface,
+    card: surface,
+    text: dark ? tint(0.16, 95) : tint(0.26, 11),
+    textSecondary: dark ? tint(0.14, 62) : tint(0.14, 39),
+    accent,
+    accentText,
+    onAccent,
+    onAccentFill: alpha(onAccent, 0.10),
+    onAccentSoft: alpha(onAccent, 0.68),
+    border,
+    recessed,
+    float,
+    knob,
+    panelDark,
+    skeleton: alpha(palette.color, dark ? 0.10 : 0.24),
+    glassChrome: alpha(surface, dark ? 0.82 : 0.86),
+    glassIdle: alpha(surfaceSoft, dark ? 0.56 : 0.72),
+    glassPanel: alpha(surface, dark ? 0.90 : 0.96),
+    glassMenu: alpha(tint(0.26, dark ? 13 : 100), dark ? 0.95 : 0.97),
+    glassHover: alpha(tint(0.32, dark ? 17 : 97), dark ? 0.86 : 0.98),
+    chromeHover: dark ? tint(0.32, 17) : tint(0.45, 95),
+    accentHover: dark ? tint(0.95, 88) : tint(0.92, 86),
+    vinyl1: dark ? tint(0.18, 13) : tint(0.35, 96),
+    vinyl2: dark ? tint(0.18, 8) : tint(0.35, 90),
+    vinyl3: dark ? tint(0.16, 5) : tint(0.35, 84),
+    vinylBg: dark ? tint(0.18, 10) : tint(0.35, 93),
+    toastBg: alpha(tint(0.28, dark ? 13 : 100), dark ? 0.94 : 0.96),
+    cardGradient: dark
+      ? `linear-gradient(160deg, ${tint(0.34, 14)} 0%, ${tint(0.28, 10)} 58%, ${tint(0.24, 8)} 100%)`
+      : `linear-gradient(160deg, ${tint(0.30, 100)} 0%, ${tint(0.45, 98)} 58%, ${tint(0.52, 95)} 100%)`,
+    tileGradient: dark
+      ? `linear-gradient(160deg, ${tint(0.32, 13)} 0%, ${tint(0.26, 9)} 100%)`
+      : `linear-gradient(160deg, ${tint(0.30, 100)} 0%, ${tint(0.48, 96)} 100%)`,
+    popoverGradient: dark
+      ? `linear-gradient(165deg, ${alpha(tint(0.32, 14), 0.96)}, ${alpha(tint(0.26, 10), 0.96)})`
+      : `linear-gradient(165deg, ${alpha(tint(0.35, 100), 0.98)}, ${alpha(tint(0.50, 96), 0.98)})`,
+    skeletonGradient: dark
+      ? `linear-gradient(100deg, ${tint(0.26, 13)} 30%, ${tint(0.32, 18)} 50%, ${tint(0.26, 13)} 70%)`
+      : `linear-gradient(100deg, ${tint(0.42, 95)} 30%, ${tint(0.45, 92)} 50%, ${tint(0.42, 95)} 70%)`,
+    artBg: dark ? tint(0.30, 11) : tint(0.45, 96),
+    headerFade: `linear-gradient(180deg, ${alpha(bg, 0.94)} 0%, ${alpha(bg, 0.78)} 70%, ${alpha(bg, 0)} 100%)`,
+    scrolledHeader: alpha(bg, dark ? 0.74 : 0.86),
+    landscapeBg: `linear-gradient(180deg, ${tint(0.36, dark ? 8 : 96)} 0%, ${bg} 100%)`,
+    chipBg: alpha(tint(0.38, dark ? 16 : 96), dark ? 0.72 : 0.86),
+    placeholderGradient: `radial-gradient(circle at 38% 30%, ${tint(0.48, dark ? 17 : 97)}, ${tint(0.38, dark ? 10 : 93)})`,
+  };
+}
+
 export interface ThemeSettings {
   theme?: string;
   theme_mode?: string;
   player_theme?: string;
+  color_palette?: string;
   bg_blur?: string;
   compact_mode?: boolean;
 }
 
-export function resolveThemeMode(mode: string | undefined, theme: string | undefined): "dark" | "light" {
+export function resolveThemeMode(mode: string | undefined, _theme?: string): "dark" | "light" {
   if (mode === "light") return "light";
   if (mode === "dark") return "dark";
-  if (theme === "dot-light") return "light";
   if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
     return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
   }
@@ -171,7 +381,12 @@ export function applyTheme(settings?: ThemeSettings | null) {
   const rootEl = document.documentElement;
   const root = rootEl.style;
   const resolved = resolveThemeMode(settings?.theme_mode, settings?.theme);
-  const palette = resolved === "light" ? DOT_LIGHT : DOT_DARK;
+  const basePalette = resolved === "light" ? DOT_LIGHT : DOT_DARK;
+  const selectedPalette = COLOR_PALETTES.find((entry) => entry.id === settings?.color_palette)
+    ?? COLOR_PALETTES.find((entry) => entry.id === "divine")
+    ?? COLOR_PALETTES[0];
+  const palette = buildPalette(basePalette, selectedPalette, resolved);
+  const effectiveMode = selectedPalette.id === "soft-pink" ? "light" : resolved;
   root.setProperty("--bg", palette.bg);
   root.setProperty("--surface", palette.surface);
   root.setProperty("--text", palette.text);
@@ -237,10 +452,24 @@ export function applyTheme(settings?: ThemeSettings | null) {
   root.setProperty("--chip-bg", palette.chipBg);
   root.setProperty("--placeholder-gradient", palette.placeholderGradient);
   root.setProperty("--scrim", palette.scrim);
-  rootEl.dataset.themeMode = resolved;
-  rootEl.dataset.theme = settings?.theme || "dot";
-  rootEl.dataset.playerTheme = settings?.player_theme || "default";
+  rootEl.dataset.themeMode = effectiveMode;
+  rootEl.dataset.theme = "dot";
+  rootEl.dataset.playerTheme = "default";
+  rootEl.dataset.colorPalette = selectedPalette.id;
   rootEl.dataset.bgBlur = settings?.bg_blur || "medium";
   rootEl.dataset.compact = settings?.compact_mode ? "on" : "off";
-  rootEl.style.colorScheme = resolved;
+  rootEl.style.colorScheme = effectiveMode;
+  if (settings && typeof localStorage !== "undefined") {
+    try {
+      localStorage.setItem(
+        "divine.theme.cache",
+        JSON.stringify({
+          theme_mode: settings.theme_mode,
+          color_palette: selectedPalette.id,
+          bg_blur: settings.bg_blur,
+          compact_mode: settings.compact_mode,
+        }),
+      );
+    } catch {}
+  }
 }

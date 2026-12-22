@@ -7,11 +7,21 @@
   import Icon from "./Icon.svelte";
 
   let target = $derived(trackMenu.target);
+  let menuEl = $state<HTMLDivElement | null>(null);
   let liked = $derived(target ? appState.likedTrackIds.includes(target.track.id) : false);
   let removing = $state(false);
   let offlineBusy = $state(false);
   let offlineEntry = $derived(target ? entryFor(target.track.id) : undefined);
   let offlineActive = $derived(offlineEntry?.status === "queued" || offlineEntry?.status === "downloading");
+
+  $effect(() => {
+    if (!target || !menuEl) return;
+    const rect = menuEl.getBoundingClientRect();
+    const maxX = window.innerWidth - rect.width - 10;
+    const maxY = window.innerHeight - rect.height - 10;
+    trackMenu.x = Math.max(10, Math.min(trackMenu.anchorX, maxX));
+    trackMenu.y = Math.max(10, Math.min(trackMenu.anchorY, maxY));
+  });
 
   $effect(() => {
     if (!target) return;
@@ -130,10 +140,11 @@
     oncontextmenu={dismissTrackMenu}
   ></div>
   <div
+    bind:this={menuEl}
     class="tm-menu"
     role="menu"
     aria-label={`${target.track.title} options`}
-    style="left:${trackMenu.x}px; top:${trackMenu.y}px;"
+    style="left:{trackMenu.x}px; top:{trackMenu.y}px;"
   >
     <div class="tm-head">
       <span class="tm-art">
@@ -217,8 +228,9 @@
     backdrop-filter: blur(calc(24px * var(--bg-blur-scale, 1))) saturate(140%);
     -webkit-backdrop-filter: blur(calc(24px * var(--bg-blur-scale, 1))) saturate(140%);
     color: var(--text);
-    animation: tm-in 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
+    animation: tm-in 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
     transform-origin: top left;
+    will-change: transform, opacity;
     max-height: calc(100dvh - 20px);
     overflow-y: auto;
     overflow-x: hidden;
@@ -232,11 +244,17 @@
   @keyframes tm-in {
     from {
       opacity: 0;
-      transform: translateY(-6px) scale(0.96);
+      transform: translateY(10px) scale(0.96);
     }
     to {
       opacity: 1;
       transform: translateY(0) scale(1);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .tm-menu {
+      animation: none;
     }
   }
 

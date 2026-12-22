@@ -802,6 +802,7 @@ build_linux() {
       export GSTREAMER_HELPERS_DIR="$stage_helpers"
     fi
   fi
+  rm -rf "$CARGO_TARGET/release/bundle/appimage" "$CARGO_TARGET/release/bundle/deb"
   (cd "$ROOT" && cargo tauri build --bundles appimage,deb --config "$TAURI_OVERRIDE")
   mkdir -p "$DIST"
   local found=0

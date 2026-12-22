@@ -1,4 +1,4 @@
-export type DropdownOption = { value: string; label: string };
+export type DropdownOption = { value: string; label: string; swatch?: string };
 
 export type SettingDropdown = {
   id: string;

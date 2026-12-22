@@ -621,7 +621,6 @@
   const speedIndex = $derived(Math.max(0, SPEED_STOPS.findIndex((s) => s.id === fxSpeed)));
   const speedShown = $derived(speedPreview ?? speedIndex);
   const dspCaps = $derived(audioDspCapabilities());
-  const playerTheme = $derived(settingsStore.value?.player_theme || "default");
   const fxOn = $derived(fx8d || spatialEnabled || fxSpeed !== "normal");
   const fxSummary = $derived(
     [fx8d ? "8D" : "", spatialEnabled ? "Spatial" : "", fxSpeed !== "normal" ? SPEED_STOPS[speedIndex].label : ""]
@@ -2649,8 +2648,6 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
   class:landscape={geo.land}
   class:wide={wide}
   class:reduce-motion={reducedMotion}
-  class:player-legacy={playerTheme === "legacy"}
-  class:player-simple={playerTheme === "simple"}
   class:lyrics-blur={settingsStore.value?.lyrics_blur !== false}
   style="--lyric-scale:{lyricsScale}; --disc-scale:{discScale}; --lyric-gap:{playerPrefs.lyricLineGap}"
   bind:this={rootEl}
@@ -3385,21 +3382,6 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
 
   .player-view.landscape {
     height: 100%;
-  }
-
-  .player-view.player-legacy,
-  .player-view.player-simple {
-    background: var(--surface, #1a1a1a);
-  }
-
-  .player-view.player-legacy .bg-wrap,
-  .player-view.player-simple .bg-wrap {
-    display: none;
-  }
-
-  .player-view.player-simple .disc-layer {
-    opacity: 0;
-    pointer-events: none;
   }
 
   .bg-wrap {

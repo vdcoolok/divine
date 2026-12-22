@@ -250,6 +250,7 @@ pub struct Settings {
 
     // appearance extensions
     pub theme_mode: String,
+    pub color_palette: String,
     pub app_font: String,
     pub player_theme: String,
     pub restore_last_player_screen: bool,
@@ -474,6 +475,7 @@ impl Default for Settings {
             download_view: "list".to_string(),
 
             theme_mode: "system".to_string(),
+            color_palette: "divine".to_string(),
             app_font: "default".to_string(),
             player_theme: "default".to_string(),
             restore_last_player_screen: true,
@@ -663,9 +665,15 @@ impl Settings {
         pick_enum(&mut self.download_sort, &["title_asc", "title_desc", "date_added", "date_modified"], "title_asc");
         pick_enum(&mut self.download_view, &["list", "grid"], "list");
 
+        self.theme = "dot".to_string();
         pick_enum(&mut self.theme_mode, &["system", "light", "dark"], "system");
+        pick_enum(
+            &mut self.color_palette,
+            &["soft-pink", "soft-lavender", "soft-mint", "soft-peach", "soft-sky", "divine"],
+            "divine",
+        );
         pick_enum(&mut self.app_font, &["default", "legacy"], "default");
-        pick_enum(&mut self.player_theme, &["default", "legacy", "simple"], "default");
+        self.player_theme = "default".to_string();
         pick_enum(&mut self.last_player_screen, &["main", "lyrics", "queue"], "main");
 
         pick_enum(&mut self.local_sort, &["title_asc", "title_desc", "date_added", "date_modified"], "title_asc");

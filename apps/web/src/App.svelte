@@ -285,8 +285,9 @@
 
   $effect(() => {
     const s = settingsStore.value;
+    if (!s) return;
     applyTheme(s);
-    if (!s || s.theme_mode !== "system" || typeof window.matchMedia !== "function") return;
+    if (s.theme_mode !== "system" || typeof window.matchMedia !== "function") return;
     const media = window.matchMedia("(prefers-color-scheme: light)");
     const onChange = () => applyTheme(settingsStore.value);
     media.addEventListener("change", onChange);
@@ -535,6 +536,7 @@
     height: 100vh;
     width: 100vw;
     overflow: hidden;
+    transition: background-color 320ms ease, color 320ms ease;
   }
 
   :global(button) {
@@ -563,6 +565,7 @@
     overflow: hidden;
     background: var(--bg, #0a0a0a);
     color: var(--text, #f2f2ee);
+    transition: background-color 320ms ease, color 320ms ease;
   }
 
   .content {

@@ -34,6 +34,7 @@
   import LogsPanel from "./LogsPanel.svelte";
   import ParitySettings from "./ParitySettings.svelte";
   import { closeDropdown, dropdownState, toggleDropdown } from "../settingDropdown.svelte.ts";
+  import { COLOR_PALETTES } from "../theme.ts";
 
   let { reducedMotion = appState.reducedMotion, onReducedMotionChange = (_v: boolean) => {} } = $props();
 
@@ -181,6 +182,7 @@
 
   let theme = $state("dot");
   let themeMode = $state("system");
+  let colorPalette = $state("divine");
   let playerTheme = $state("default");
   let bgBlur = $state("medium");
   let reducedMotionLocal = $state(false);
@@ -341,19 +343,24 @@
   let statusNote = $state("");
   let customizeNote = $state("");
 
-  type SegmentedOption = { value: string; label: string };
+  type SegmentedOption = { value: string; label: string; swatch?: string };
   let prefs = $state<DivinePreferences>(readPreferences());
 
   $effect(() => {
     if (typeof window === "undefined") return;
     const close = () => closeDropdown();
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
+    const onScroll = (e: Event) => {
+      const target = e.target;
+      if (target instanceof Element && target.closest(".dropdown-panel")) return;
+      close();
+    };
     window.addEventListener("keydown", onKey);
-    window.addEventListener("scroll", close, true);
+    window.addEventListener("scroll", onScroll, true);
     window.addEventListener("resize", close);
     return () => {
       window.removeEventListener("keydown", onKey);
-      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("resize", close);
     };
   });
@@ -402,18 +409,20 @@
     { value: "heavy", label: "Heavy" },
   ];
   const themeOptions: SegmentedOption[] = [
-    { value: "dot", label: "Dot Dark" },
-    { value: "dot-light", label: "Dot Light" },
+    { value: "dot", label: "Divine" },
   ];
+  const colorPaletteOptions: SegmentedOption[] = COLOR_PALETTES.map((palette) => ({
+    value: palette.id,
+    label: palette.label,
+    swatch: palette.color,
+  }));
   const themeModeOptions: SegmentedOption[] = [
     { value: "system", label: "System" },
     { value: "dark", label: "Dark" },
     { value: "light", label: "Light" },
   ];
   const playerThemeOptions: SegmentedOption[] = [
-    { value: "default", label: "Default" },
-    { value: "legacy", label: "Legacy" },
-    { value: "simple", label: "Simple" },
+    { value: "default", label: "Divine" },
   ];
   const qualityOptions: SegmentedOption[] = [
     { value: "High (320kbps)", label: "High · 320kbps" },
@@ -509,9 +518,10 @@
 
   function applySettings(s: DivineSettings | null | undefined) {
     if (!s) return;
-    theme = s.theme || "dot";
+    theme = "dot";
     themeMode = s.theme_mode || "system";
-    playerTheme = s.player_theme || "default";
+    colorPalette = s.color_palette || "divine";
+    playerTheme = "default";
     bgBlur = s.bg_blur || "medium";
     reducedMotionLocal = !!s.reduced_motion;
     showLyrics = !!s.show_lyrics;
@@ -994,7 +1004,8 @@
   {/snippet}
 
   {#snippet dropdown(id: string, ariaLabel: string, current: string, options: SegmentedOption[], onPick: (value: string) => void)}
-    {@const currentLabel = options.find((option) => option.value === current)?.label ?? current}
+    {@const currentOption = options.find((option) => option.value === current)}
+    {@const currentLabel = currentOption?.label ?? current}
     <button
       type="button"
       class="dropdown-trigger"
@@ -1010,7 +1021,12 @@
         });
       }}
     >
-      <span>{currentLabel}</span>
+      <span class="dropdown-value">
+        {#if currentOption?.swatch}
+          <span class="palette-swatch" style="background:{currentOption.swatch}"></span>
+        {/if}
+        <span>{currentLabel}</span>
+      </span>
       <Icon name="chevron-down" size={15} strokeWidth={2.4} />
     </button>
   {/snippet}
@@ -1152,6 +1168,16 @@
               <section class="settings-group">
                 <h3 class="group-title">Theme</h3>
                 <div class="group">
+                  <div class="row">
+                    <div class="body">
+                      <span class="label">Color palette</span>
+                      <span class="hint">Soft tint applied across the whole interface</span>
+                    </div>
+                    {@render dropdown("color-palette", "Color palette", colorPalette, colorPaletteOptions, (value) => {
+                      colorPalette = value;
+                      void save("color_palette", value);
+                    })}
+                  </div>
                   <div class="row">
                     <div class="body">
                       <span class="label">Surface theme</span>
@@ -2329,7 +2355,12 @@
             pick(value);
           }}
         >
-          <span>{option.label}</span>
+          <span class="dropdown-option-label">
+            {#if option.swatch}
+              <span class="palette-swatch" style="background:{option.swatch}"></span>
+            {/if}
+            <span>{option.label}</span>
+          </span>
           {#if menu.current === option.value}
             <Icon name="check" size={14} strokeWidth={2.6} />
           {/if}
@@ -3539,6 +3570,30 @@
     white-space: nowrap;
   }
 
+  .dropdown-value,
+  .dropdown-option-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .dropdown-value > span:last-child,
+  .dropdown-option-label > span:last-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .palette-swatch {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    border-radius: 50%;
+    border: 1px solid var(--chrome-border-strong);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  }
+
   .dropdown-trigger :global(svg) {
     flex-shrink: 0;
     color: var(--text-2, #8c8c87);
@@ -3581,6 +3636,7 @@
       0 1px 0 var(--chrome-fill) inset;
     transform-origin: top right;
     animation: dropdown-in 160ms cubic-bezier(0.2, 0, 0, 1);
+    overscroll-behavior: contain;
     scrollbar-width: thin;
     scrollbar-color: var(--chrome-border-strong) transparent;
   }

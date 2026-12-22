@@ -1,6 +1,6 @@
 {
   "productName": "Divine",
-  "version": "1.150.0",
+  "version": "1.151.5",
   "identifier": "com.divine.music",
   "build": {
     "beforeDevCommand": "bun run dev",
@@ -15,7 +15,8 @@
         "width": 1200,
         "height": 800,
         "resizable": true,
-        "fullscreen": false
+        "fullscreen": false,
+        "backgroundColor": "#0a0a0a"
       }
     ],
     "security": {

@@ -4,8 +4,14 @@
 import { mount } from "svelte";
 import App from "./App.svelte";
 import { installLogging } from "./lib/logger.ts";
+import { applyTheme } from "./lib/theme.ts";
 
 installLogging();
+
+try {
+  const cached = JSON.parse(localStorage.getItem("divine.theme.cache") || "null");
+  if (cached) applyTheme(cached);
+} catch {}
 
 const isAndroidNative =
   typeof (window as any).DivineNative === "object" || /Android/i.test(navigator.userAgent);

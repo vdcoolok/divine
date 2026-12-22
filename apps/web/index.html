@@ -6,9 +6,27 @@
     <style>
       html,
       body {
+        margin: 0;
+        padding: 0;
+        background: var(--boot-bg, #0a0a0a);
+        color: var(--boot-fg, #f2f2ee);
         touch-action: pan-x pan-y;
       }
     </style>
+    <script>
+      try {
+        var cached = JSON.parse(localStorage.getItem("divine.theme.cache") || "null");
+        if (cached) {
+          var light = cached.theme_mode === "light"
+            || (cached.theme_mode === "system"
+              && window.matchMedia
+              && window.matchMedia("(prefers-color-scheme: light)").matches);
+          var pink = cached.color_palette === "soft-pink";
+          document.documentElement.style.setProperty("--boot-bg", pink ? "#F8C8DC" : light ? "#F4F3EE" : "#0A0A0A");
+          document.documentElement.style.setProperty("--boot-fg", pink ? "#2B1A22" : light ? "#141412" : "#F2F2EE");
+        }
+      } catch (e) {}
+    </script>
     <link rel="icon" type="image/png" href="/logo.png" />
     <title>Divine</title>
   </head>

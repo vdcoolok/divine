@@ -72,6 +72,77 @@ function normalizePath(value: string): string {
 }
 
 const GUEST_KEY = "divine.guest";
+const LAST_PLAYBACK_KEY = "divine.playback.last.v1";
+
+interface LastPlaybackSnapshot {
+  track: DivineTrack;
+  queue: DivineTrack[];
+  queueIndex: number;
+  queueSource: QueueSource | null;
+}
+
+function isDivineTrack(value: unknown): value is DivineTrack {
+  if (!value || typeof value !== "object") return false;
+  const track = value as Record<string, unknown>;
+  return (
+    typeof track.id === "string" &&
+    track.id.length > 0 &&
+    typeof track.title === "string" &&
+    typeof track.artist === "string"
+  );
+}
+
+function readLastPlayback(): LastPlaybackSnapshot | null {
+  try {
+    if (typeof window === "undefined") return null;
+    const raw = window.localStorage.getItem(LAST_PLAYBACK_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || !isDivineTrack(parsed.track)) return null;
+    const queue = Array.isArray(parsed.queue)
+      ? parsed.queue.filter(isDivineTrack)
+      : [];
+    const track = parsed.track;
+    let queueIndex =
+      typeof parsed.queueIndex === "number" && Number.isFinite(parsed.queueIndex)
+        ? Math.trunc(parsed.queueIndex)
+        : -1;
+    if (queue.length === 0) {
+      queue.push(track);
+      queueIndex = 0;
+    } else if (queue[queueIndex]?.id !== track.id) {
+      const match = queue.findIndex((item) => item.id === track.id);
+      if (match >= 0) queueIndex = match;
+      else {
+        queue.push(track);
+        queueIndex = queue.length - 1;
+      }
+    }
+    const source = parsed.queueSource;
+    const queueSource =
+      source && typeof source === "object" && (source as any).kind === "playlist"
+        ? (source as QueueSource)
+        : null;
+    return { track, queue, queueIndex, queueSource };
+  } catch {
+    return null;
+  }
+}
+
+function persistPlayback() {
+  try {
+    if (typeof window === "undefined") return;
+    const track = appState.currentTrack;
+    if (!track) return;
+    const snapshot: LastPlaybackSnapshot = {
+      track,
+      queue: appState.queue,
+      queueIndex: appState.queueIndex,
+      queueSource: appState.queueSource,
+    };
+    window.localStorage.setItem(LAST_PLAYBACK_KEY, JSON.stringify(snapshot));
+  } catch {}
+}
 
 export function hasRememberedGuest(): boolean {
   try {
@@ -143,6 +214,16 @@ export const appState: AppState = {
   previousRoute: "/home",
   openPlaylistId: null,
 };
+
+const restoredPlayback = readLastPlayback();
+if (restoredPlayback) {
+  appState.currentTrack = restoredPlayback.track;
+  appState.durationMs = restoredPlayback.track.duration_ms ?? 0;
+  appState.queue = restoredPlayback.queue;
+  appState.queueIndex = restoredPlayback.queueIndex;
+  appState.queueSource = restoredPlayback.queueSource;
+  appState.recentTracks = [restoredPlayback.track];
+}
 
 type Listener = () => void;
 const listeners = new Set<Listener>();
@@ -292,6 +373,7 @@ export function setCurrentTrack(track: DivineTrack | null) {
   if (track) {
     rememberRecent(track);
     syncQueueForTrack(track);
+    persistPlayback();
   }
   emit();
 }
@@ -309,6 +391,7 @@ export function setPlaybackState(state: PlaybackInfo) {
   if (state.track) {
     rememberRecent(state.track);
     syncQueueForTrack(state.track);
+    persistPlayback();
   }
   emit();
 }
@@ -374,12 +457,14 @@ export function setQueue(tracks: DivineTrack[], startIndex = 0, source: QueueSou
   appState.queueIndex = appState.queue.length
     ? Math.max(0, Math.min(startIndex, appState.queue.length - 1))
     : -1;
+  persistPlayback();
   emit();
 }
 
 export function selectQueueIndex(index: number) {
   if (index < 0 || index >= appState.queue.length) return;
   appState.queueIndex = index;
+  persistPlayback();
   emit();
 }
 
@@ -420,6 +505,16 @@ export function removeQueueIndex(index: number) {
     appState.queueIndex = Math.min(appState.queueIndex, appState.queue.length - 1);
   }
   if (appState.queue.length === 0) appState.queueIndex = -1;
+  persistPlayback();
+  emit();
+}
+
+export function restoreQueueSnapshot(tracks: DivineTrack[], index: number) {
+  appState.queue = tracks.slice();
+  appState.queueIndex = appState.queue.length
+    ? Math.max(0, Math.min(index, appState.queue.length - 1))
+    : -1;
+  persistPlayback();
   emit();
 }
 
@@ -433,6 +528,7 @@ export function moveQueueIndex(from: number, to: number) {
   if (appState.queueIndex === from) appState.queueIndex = to;
   else if (from < appState.queueIndex && to >= appState.queueIndex) appState.queueIndex -= 1;
   else if (from > appState.queueIndex && to <= appState.queueIndex) appState.queueIndex += 1;
+  persistPlayback();
   emit();
 }
 
@@ -442,11 +538,13 @@ export function appendQueueTracks(tracks: DivineTrack[]) {
   const additions = tracks.filter((t) => !existing.has(t.id));
   if (!additions.length) return;
   appState.queue = [...appState.queue, ...additions];
+  persistPlayback();
   emit();
 }
 
 export function setQueueSource(source: QueueSource | null) {
   appState.queueSource = source;
+  persistPlayback();
   emit();
 }
 
@@ -459,5 +557,6 @@ export function clearUpNext() {
     appState.queue = [appState.queue[cur]];
     appState.queueIndex = 0;
   }
+  persistPlayback();
   emit();
 }
