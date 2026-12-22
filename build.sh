@@ -861,6 +861,7 @@ build_macos() {
     args+=(--target "$target")
     bundle_dir="$CARGO_TARGET/$target/release/bundle/dmg"
   fi
+  rm -rf "$bundle_dir"
   (cd "$ROOT" && cargo tauri build "${args[@]}")
   mkdir -p "$DIST"
   local found=0 f
@@ -976,6 +977,7 @@ build_windows() {
   export CARGO_TARGET_DIR="$CARGO_TARGET"
   local bundle_dir
   if [ "$(host_os)" = "windows" ]; then
+    rm -rf "$CARGO_TARGET/release/bundle/nsis"
     (cd "$ROOT" && cargo tauri build --bundles nsis --config "$TAURI_OVERRIDE")
     bundle_dir="$CARGO_TARGET/release/bundle/nsis"
   else
@@ -983,6 +985,7 @@ build_windows() {
     ensure_rust_target "$target"
     ensure_cargo_xwin
     prepare_windows_nsis
+    rm -rf "$CARGO_TARGET/$target/release/bundle/nsis"
     local build_path="$PATH"
     if [ -n "$WINDOWS_NSIS_BIN" ]; then
       build_path="$WINDOWS_NSIS_BIN:$build_path"
