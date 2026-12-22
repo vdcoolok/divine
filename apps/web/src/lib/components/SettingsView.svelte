@@ -1399,7 +1399,7 @@
                     <div class="body row">
                       <div>
                         <span class="label">Dock size</span>
-                        <span class="hint">Icon and cell scale on desktop</span>
+                        <span class="hint">Dock icon and cell scale</span>
                       </div>
                       <div class="slider-meta">
                         <span class="value-chip">{Math.round(prefs.dock.size * 100)}%</span>
@@ -1421,7 +1421,7 @@
                     <div class="body row">
                       <div>
                         <span class="label">Mini player size</span>
-                        <span class="hint">Mini player scale on desktop</span>
+                        <span class="hint">Mini player scale</span>
                       </div>
                       <div class="slider-meta">
                         <span class="value-chip">{Math.round(prefs.dock.miniSize * 100)}%</span>
@@ -1443,7 +1443,7 @@
                     <div class="body row">
                       <div>
                         <span class="label">Dock width</span>
-                        <span class="hint">Dock and mini player width on desktop</span>
+                        <span class="hint">Dock and mini player width</span>
                       </div>
                       <div class="slider-meta">
                         <span class="value-chip">{Math.round(prefs.dock.width * 100)}%</span>

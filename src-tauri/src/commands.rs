@@ -894,7 +894,7 @@ pub async fn play_track(
         let cached_proxy = payload
             .stream_url
             .clone()
-            .filter(|u| u.starts_with("http://127.0.0.1:"));
+            .filter(|u| proxy.owns_url(u));
         let local_download = if source != TrackSource::Local {
             download_manager.local_file(&track.id)
         } else {
@@ -1019,7 +1019,9 @@ pub async fn prefetch_track_stream(
             return Ok(None);
         }
         if source == TrackSource::Local {
-            return Ok(payload.stream_url.filter(|u| !u.is_empty()));
+            return Ok(payload
+                .stream_url
+                .filter(|u| !u.is_empty() && !u.starts_with("http://127.0.0.1:")));
         }
         if let Some(path) = download_manager.local_file(&track.id) {
             dlog!("DivineRust", "prefetch_track {} offline local", track.id);

@@ -1,6 +1,6 @@
 [package]
 name = "divine"
-version = "1.152.3"
+version = "1.152.4"
 edition = "2024"
 
 [lib]

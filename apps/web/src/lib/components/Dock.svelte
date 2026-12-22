@@ -74,7 +74,6 @@
   let isPlaying = $state(appState.isPlaying);
   let showMini = $state(appState.showMiniPlayer);
   let isLandscape = $state(appState.isLandscape);
-  const desktop = $derived(viewportW >= 900);
   let dockPrefs = $state<DockPrefs>(readPreferences().dock);
   let reducedMotion = $state(appState.reducedMotion);
   let playerProgress = $state(0);
@@ -128,9 +127,9 @@
         : "bar",
   );
   const dockLabels = $derived(dockMode === "divine" ? true : dockPrefs.labels);
-  const dockSize = $derived(desktop ? dockPrefs.size : 1);
-  const dockMiniScale = $derived(desktop ? dockPrefs.miniSize : 1);
-  const dockWidthScale = $derived(desktop ? dockPrefs.width : 1);
+  const dockSize = $derived(dockPrefs.size);
+  const dockMiniScale = $derived(dockPrefs.miniSize);
+  const dockWidthScale = $derived(dockPrefs.width);
   const dockMerged = $derived(dockMode === "bar" && !!settingsStore.value?.dock_merged && !!track);
   const effPos = $derived<Pos>(isLandscape && dockMode === "bar" ? "right" : dockPos);
   const dockHidden = $derived(route === "/player" || playerUp);
@@ -239,7 +238,7 @@
   const barVertical = $derived(effPos !== "top" && effPos !== "bottom");
   const barIcon = $derived(Math.round((dockLabels ? 25 : 27) * dockSize));
 
-  const miniBubbleSize = $derived(desktop ? Math.round(MP * dockMiniScale) : MP);
+  const miniBubbleSize = $derived(Math.round(MP * dockMiniScale));
   const miniRadius = $derived(Math.round(miniBubbleSize * 0.3));
   const miniAnchor = $derived<MiniAnchor>(isLandscape && dockMode === "bar" ? { edge: "bottom", t: 1 } : anchor);
   const miniRect = $derived(resolveMini(miniAnchor, barRect, dockMerged));
@@ -256,8 +255,8 @@
     const base = vertical
       ? (dockLabels ? { main: 56, cross: 68 } : { main: 52, cross: 56 })
       : (dockLabels ? { main: 80, cross: 62 } : { main: 72, cross: 58 });
-    const mainBase = Math.round(base.main * (desktop ? dockSize : 1));
-    const crossBase = Math.round(base.cross * (desktop ? dockWidthScale : 1));
+    const mainBase = Math.round(base.main * dockSize);
+    const crossBase = Math.round(base.cross * dockWidthScale);
     const room = (vertical ? viewportH : viewportW) - MARGIN * 2 - DOCK_PADDING * 2 - Math.max(0, count - 1) * DOCK_GAP;
     return { main: Math.max(40, Math.min(mainBase, Math.floor(room / Math.max(1, count)))), cross: crossBase };
   }

@@ -92,6 +92,21 @@ function isDivineTrack(value: unknown): value is DivineTrack {
   );
 }
 
+// Loopback stream-proxy URLs are bound to the current app process (ephemeral
+// port + token). Persisting them across restarts leaves playback pointed at a
+// dead token until another track forces a fresh resolve.
+function stripLoopbackStreamUrl(track: DivineTrack): DivineTrack {
+  const url = track.stream_url;
+  if (typeof url === "string" && /^http:\/\/(?:127\.0\.0\.1|localhost):\d+\/stream\//.test(url)) {
+    return { ...track, stream_url: null };
+  }
+  return track;
+}
+
+function sanitizePersistedTrack(track: DivineTrack): DivineTrack {
+  return stripLoopbackStreamUrl(track);
+}
+
 function readLastPlayback(): LastPlaybackSnapshot | null {
   try {
     if (typeof window === "undefined") return null;
@@ -100,9 +115,9 @@ function readLastPlayback(): LastPlaybackSnapshot | null {
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     if (!parsed || !isDivineTrack(parsed.track)) return null;
     const queue = Array.isArray(parsed.queue)
-      ? parsed.queue.filter(isDivineTrack)
+      ? parsed.queue.filter(isDivineTrack).map(sanitizePersistedTrack)
       : [];
-    const track = parsed.track;
+    const track = sanitizePersistedTrack(parsed.track);
     let queueIndex =
       typeof parsed.queueIndex === "number" && Number.isFinite(parsed.queueIndex)
         ? Math.trunc(parsed.queueIndex)
@@ -135,8 +150,8 @@ function persistPlayback() {
     const track = appState.currentTrack;
     if (!track) return;
     const snapshot: LastPlaybackSnapshot = {
-      track,
-      queue: appState.queue,
+      track: sanitizePersistedTrack(track),
+      queue: appState.queue.map(sanitizePersistedTrack),
       queueIndex: appState.queueIndex,
       queueSource: appState.queueSource,
     };

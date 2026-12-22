@@ -97,6 +97,24 @@ impl StreamProxy {
         })
     }
 
+    /// True when the URL belongs to this proxy instance and its token is still
+    /// live. Persisted URLs from a previous process have a dead port/token and
+    /// must be re-resolved instead of reused.
+    pub fn owns_url(&self, url: &str) -> bool {
+        let Some(rest) = url.strip_prefix(&self.base) else {
+            return false;
+        };
+        let Some(token) = rest.strip_prefix("/stream/") else {
+            return false;
+        };
+        let token = token.split('?').next().unwrap_or("").trim_end_matches('/');
+        if token.is_empty() {
+            return false;
+        }
+        let map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        map.contains_key(token)
+    }
+
     fn insert(&self, entry: StreamEntry) -> String {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
