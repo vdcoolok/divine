@@ -148,11 +148,15 @@
   const appleActiveIndex = $derived(appleTabs.findIndex((t) => t.id === activeTabId));
   const divineActiveIndex = $derived(TABS.findIndex((t) => t.id === activeTabId));
 
-  const appleFullW = $derived(viewportW - 40 - (10 + 62));
+  const appleSpanW = $derived(Math.min(viewportW - 40, 350));
+  const appleSide = $derived(Math.max(20, (viewportW - appleSpanW) / 2));
+  const appleFullW = $derived(appleSpanW - (10 + 62));
   const appleTw = $derived((appleFullW - 8) / Math.max(1, appleTabs.length));
   const appleSqueeze = $derived(1 - (1 - 62 / Math.max(1, appleFullW)) * 0.45);
-  const appleColW = $derived(viewportW - 40 - 62 * 2 - 10 * 2);
-  const divineDockW = $derived(viewportW - 28);
+  const appleColW = $derived(appleSpanW - 62 * 2 - 10 * 2);
+  const divineSpanW = $derived(Math.min(viewportW - 28, 362));
+  const divineSide = $derived(Math.max(14, (viewportW - divineSpanW) / 2));
+  const divineDockW = $derived(divineSpanW);
   const divineInner = $derived(divineDockW - 12);
   const divineWs = $derived(Math.min(58, divineInner / (TABS.length + 1.2)));
   const divineWa = $derived(divineInner - divineWs * (TABS.length - 1));
@@ -360,28 +364,28 @@
       const y = viewportH - landBase - landMiniSize;
       const cr = landMiniSize / 2 + (dockMode === "divine" ? 1 : 0);
       const inset = Math.round((landMiniSize - landMiniArtSize) / 2);
-      return mkOrigin(x, y, landMiniSize, landMiniSize, cr, x + inset, y + inset, landMiniArtSize, landMiniArtSize, landMiniArtSize / 2, false, false, false, dockMode !== "divine");
+      return mkOrigin(x, y, landMiniSize, landMiniSize, cr, x + inset, y + inset, landMiniArtSize, landMiniArtSize, landMiniArtSize / 2, false, false, false, true);
     }
     if (dockMode === "apple") {
       if (collapsed) {
         const w = appleColW;
         const h = AM.MH;
-        const x = 92;
+        const x = appleSide + 72;
         const y = viewportH - 14 - 5 - h;
-        return mkOrigin(x, y, w, h, 26, x + 12, y + (h - 36) / 2, 36, 36, 8, w / h > 2.2, true, false, true);
+        return mkOrigin(x, y, w, h, 26, x + 12, y + (h - 36) / 2, 36, 36, 18, w / h > 2.2, true, false, true);
       }
-      const w = viewportW - 40;
+      const w = appleSpanW;
       const h = AM.MH;
-      const x = 20;
+      const x = appleSide;
       const y = viewportH - 14 - 70 - h;
-      return mkOrigin(x, y, w, h, 26, x + 12, y + (h - 36) / 2, 36, 36, 8, true, true, false, true);
+      return mkOrigin(x, y, w, h, 26, x + 12, y + (h - 36) / 2, 36, 36, 18, true, true, false, true);
     }
     if (dockMode === "divine") {
-      const w = viewportW - 28;
+      const w = divineDockW;
       const h = ZX.SH;
-      const x = 14;
+      const x = divineSide;
       const y = viewportH - 14 - 74 - h;
-      return mkOrigin(x, y, w, h, 27, x + 7, y + 8, 38, 38, 9, w / h > 2.2, true, false, false);
+      return mkOrigin(x, y, w, h, 27, x + 7, y + 8, 38, 38, 19, w / h > 2.2, true, false, true);
     }
     if (dockMerged) return null;
     const r = miniRect;
@@ -901,7 +905,6 @@
         {#if track && showMini}
           <button
             class="land-mini chrome"
-            class:square={dockMode === "divine"}
             style="right:{LAND_RIGHT}px; bottom:{landBase}px; width:{landMiniSize}px; height:{landMiniSize}px; border-radius:{landMiniSize / 2 + (dockMode === "divine" ? 1 : 0)}px; opacity:{landMiniStyle().opacity}; transform:{landMiniStyle().transform} scale({landMiniPress ? 1.08 : 1})"
             aria-label={`Open player: ${track.title} by ${track.artist}`}
             onpointerdown={() => { landMiniPress = !reducedMotion; }}
@@ -913,23 +916,15 @@
               class="land-mini-art"
               style="width:{landMiniArtSize}px; height:{landMiniArtSize}px; border-radius:{Math.round(landMiniArtSize / 2)}px; opacity:{isPlaying ? 1 : 0.6}"
             >
-              {#if dockMode === "divine"}
-                {#if track.thumbnail}
-                  <img src={track.thumbnail} alt="" draggable="false" />
-                {:else}
-                  <Icon name="music" size={20} />
-                {/if}
-              {:else}
-                <span class="vinyl-stage">
-                  <span class="vinyl-disc">
-                    {#if track.thumbnail}
-                      <img src={track.thumbnail} alt="" draggable="false" />
-                    {:else}
-                      <Icon name="music" size={20} />
-                    {/if}
-                  </span>
+              <span class="vinyl-stage">
+                <span class="vinyl-disc" class:spinning={isPlaying && !reducedMotion}>
+                  {#if track.thumbnail}
+                    <img src={track.thumbnail} alt="" draggable="false" />
+                  {:else}
+                    <Icon name="music" size={20} />
+                  {/if}
                 </span>
-              {/if}
+              </span>
             </span>
           </button>
         {/if}
@@ -991,17 +986,18 @@
           class="mini-pill apple-mini full chrome"
           class:shown={!collapsed}
           class:pressed={miniPress}
-          style="left:20px; bottom:70px; width:{viewportW - 40}px; opacity:{appleMiniOpacity(false)};"
+          style="left:{appleSide}px; bottom:70px; width:{appleSpanW}px; opacity:{appleMiniOpacity(false)};"
           role="button"
           tabindex="0"
           aria-label={`Open player: ${track.title} by ${track.artist}`}
           onpointerdown={() => { miniPress = !reducedMotion; }}
           onpointerup={() => { miniPress = false; openMini(); }}
           onpointercancel={() => { miniPress = false; }}
+          onpointerleave={() => { miniPress = false; }}
         >
           <span class="mini-art apple-mini-art">
             <span class="vinyl-stage">
-              <span class="vinyl-disc">
+              <span class="vinyl-disc" class:spinning={isPlaying && !reducedMotion}>
                 {#if track.thumbnail}
                   <img src={track.thumbnail} alt="" draggable="false" />
                 {:else}
@@ -1017,14 +1013,14 @@
             </span>
             <span class="mini-artist">{track.artist}</span>
           </span>
-          <span class="mini-controls">
-            <button class="mini-prev" aria-label="Previous track" onpointerup={(e) => e.stopPropagation()} onclick={(e) => { e.stopPropagation(); skipQueue(-1); }}>
+          <span class="mini-controls" onpointerdown={(e) => { e.stopPropagation(); miniPress = false; }} onpointerup={(e) => e.stopPropagation()} onclick={(e) => e.stopPropagation()}>
+            <button type="button" class="mini-prev" aria-label="Previous track" onpointerdown={(e) => e.stopPropagation()} onpointerup={(e) => e.stopPropagation()} onclick={(e) => { e.stopPropagation(); skipQueue(-1); }}>
               <Icon name="skip-back" size={24} />
             </button>
-            <button class="mini-play" aria-label={isPlaying ? "Pause" : "Play"} onpointerup={(e) => e.stopPropagation()} onclick={(e) => { e.stopPropagation(); togglePlay(); }}>
+            <button type="button" class="mini-play" aria-label={isPlaying ? "Pause" : "Play"} onpointerdown={(e) => e.stopPropagation()} onpointerup={(e) => e.stopPropagation()} onclick={(e) => { e.stopPropagation(); togglePlay(); }}>
               <Icon name={isPlaying ? "pause" : "play"} size={22} />
             </button>
-            <button class="mini-next" aria-label="Next track" onpointerup={(e) => e.stopPropagation()} onclick={(e) => { e.stopPropagation(); skipQueue(1); }}>
+            <button type="button" class="mini-next" aria-label="Next track" onpointerdown={(e) => e.stopPropagation()} onpointerup={(e) => e.stopPropagation()} onclick={(e) => { e.stopPropagation(); skipQueue(1); }}>
               <Icon name="skip-forward" size={24} />
             </button>
           </span>
@@ -1033,17 +1029,18 @@
           class="mini-pill apple-mini short chrome"
           class:shown={collapsed}
           class:pressed={miniPress}
-          style="left:92px; bottom:5px; width:{appleColW}px; opacity:{appleMiniOpacity(true)};"
+          style="left:{appleSide + 72}px; bottom:5px; width:{appleColW}px; opacity:{appleMiniOpacity(true)};"
           role="button"
           tabindex="0"
           aria-label={`Open player: ${track.title} by ${track.artist}`}
           onpointerdown={() => { miniPress = !reducedMotion; }}
           onpointerup={() => { miniPress = false; openMini(); }}
           onpointercancel={() => { miniPress = false; }}
+          onpointerleave={() => { miniPress = false; }}
         >
           <span class="mini-art apple-mini-art">
             <span class="vinyl-stage">
-              <span class="vinyl-disc">
+              <span class="vinyl-disc" class:spinning={isPlaying && !reducedMotion}>
                 {#if track.thumbnail}
                   <img src={track.thumbnail} alt="" draggable="false" />
                 {:else}
@@ -1059,14 +1056,14 @@
             </span>
             <span class="mini-artist">{track.artist}</span>
           </span>
-          <span class="mini-controls">
-            <button class="mini-prev" aria-label="Previous track" onpointerup={(e) => e.stopPropagation()} onclick={(e) => { e.stopPropagation(); skipQueue(-1); }}>
+          <span class="mini-controls" onpointerdown={(e) => { e.stopPropagation(); miniPress = false; }} onpointerup={(e) => e.stopPropagation()} onclick={(e) => e.stopPropagation()}>
+            <button type="button" class="mini-prev" aria-label="Previous track" onpointerdown={(e) => e.stopPropagation()} onpointerup={(e) => e.stopPropagation()} onclick={(e) => { e.stopPropagation(); skipQueue(-1); }}>
               <Icon name="skip-back" size={24} />
             </button>
-            <button class="mini-play" aria-label={isPlaying ? "Pause" : "Play"} onpointerup={(e) => e.stopPropagation()} onclick={(e) => { e.stopPropagation(); togglePlay(); }}>
+            <button type="button" class="mini-play" aria-label={isPlaying ? "Pause" : "Play"} onpointerdown={(e) => e.stopPropagation()} onpointerup={(e) => e.stopPropagation()} onclick={(e) => { e.stopPropagation(); togglePlay(); }}>
               <Icon name={isPlaying ? "pause" : "play"} size={22} />
             </button>
-            <button class="mini-next" aria-label="Next track" onpointerup={(e) => e.stopPropagation()} onclick={(e) => { e.stopPropagation(); skipQueue(1); }}>
+            <button type="button" class="mini-next" aria-label="Next track" onpointerdown={(e) => e.stopPropagation()} onpointerup={(e) => e.stopPropagation()} onclick={(e) => { e.stopPropagation(); skipQueue(1); }}>
               <Icon name="skip-forward" size={24} />
             </button>
           </span>
@@ -1075,7 +1072,7 @@
 
       <div
         class="apple-bar-wrap"
-        style="left:20px; bottom:0; width:{appleFullW}px; height:62px; opacity:{appleBarsStyle().opacity}; transform:{appleBarsStyle().transform}"
+        style="left:{appleSide}px; bottom:0; width:{appleFullW}px; height:62px; opacity:{appleBarsStyle().opacity}; transform:{appleBarsStyle().transform}"
         bind:this={appleBarEl}
       >
         <div class="bar-round chrome" class:shown={collapsed} aria-hidden={!collapsed}>
@@ -1137,7 +1134,7 @@
       <button
         class="apple-search chrome"
         class:active={route === "/search"}
-        style="right:20px; bottom:0; width:62px; height:62px; opacity:{appleBarsStyle().opacity}; transform:{appleBarsStyle().transform} scale({searchPress ? 1.12 : 1})"
+        style="right:{appleSide}px; bottom:0; width:62px; height:62px; opacity:{appleBarsStyle().opacity}; transform:{appleBarsStyle().transform} scale({searchPress ? 1.12 : 1})"
         aria-label="Search"
         aria-current={route === "/search" ? "page" : undefined}
         onpointerdown={() => { searchPress = !reducedMotion; }}
@@ -1155,20 +1152,25 @@
         <div
           class="mini-pill divine-mini chrome"
           class:pressed={miniPress}
-          style="left:14px; bottom:74px; width:{divineDockW}px; opacity:{divineMiniOpacity()};"
+          style="left:{divineSide}px; bottom:74px; width:{divineDockW}px; opacity:{divineMiniOpacity()};"
           role="button"
           tabindex="0"
           aria-label={`Open player: ${track.title} by ${track.artist}`}
           onpointerdown={() => { miniPress = !reducedMotion; }}
           onpointerup={() => { miniPress = false; openMini(); }}
           onpointercancel={() => { miniPress = false; }}
+          onpointerleave={() => { miniPress = false; }}
         >
           <span class="mini-art divine-mini-art">
-            {#if track.thumbnail}
-              <img src={track.thumbnail} alt="" draggable="false" />
-            {:else}
-              <Icon name="music" size={18} />
-            {/if}
+            <span class="vinyl-stage">
+              <span class="vinyl-disc" class:spinning={isPlaying && !reducedMotion}>
+                {#if track.thumbnail}
+                  <img src={track.thumbnail} alt="" draggable="false" />
+                {:else}
+                  <Icon name="music" size={18} />
+                {/if}
+              </span>
+            </span>
           </span>
           <span class="mini-text">
             <span class="mini-title-row">
@@ -1177,14 +1179,14 @@
             </span>
             <span class="mini-artist">{track.artist}</span>
           </span>
-          <span class="mini-controls">
-            <button class="mini-prev" aria-label="Previous track" onpointerup={(e) => e.stopPropagation()} onclick={(e) => { e.stopPropagation(); skipQueue(-1); }}>
+          <span class="mini-controls" onpointerdown={(e) => { e.stopPropagation(); miniPress = false; }} onpointerup={(e) => e.stopPropagation()} onclick={(e) => e.stopPropagation()}>
+            <button type="button" class="mini-prev" aria-label="Previous track" onpointerdown={(e) => e.stopPropagation()} onpointerup={(e) => e.stopPropagation()} onclick={(e) => { e.stopPropagation(); skipQueue(-1); }}>
               <Icon name="skip-back" size={24} />
             </button>
-            <button class="mini-play" aria-label={isPlaying ? "Pause" : "Play"} onpointerup={(e) => e.stopPropagation()} onclick={(e) => { e.stopPropagation(); togglePlay(); }}>
+            <button type="button" class="mini-play" aria-label={isPlaying ? "Pause" : "Play"} onpointerdown={(e) => e.stopPropagation()} onpointerup={(e) => e.stopPropagation()} onclick={(e) => { e.stopPropagation(); togglePlay(); }}>
               <Icon name={isPlaying ? "pause" : "play"} size={22} />
             </button>
-            <button class="mini-next" aria-label="Next track" onpointerup={(e) => e.stopPropagation()} onclick={(e) => { e.stopPropagation(); skipQueue(1); }}>
+            <button type="button" class="mini-next" aria-label="Next track" onpointerdown={(e) => e.stopPropagation()} onpointerup={(e) => e.stopPropagation()} onclick={(e) => { e.stopPropagation(); skipQueue(1); }}>
               <Icon name="skip-forward" size={24} />
             </button>
           </span>
@@ -1193,7 +1195,7 @@
 
       <div
         class="divine-dock chrome"
-        style="left:14px; bottom:0; width:{divineDockW}px; height:66px; opacity:{divineDockStyle().opacity}; transform:{divineDockStyle().transform}"
+        style="left:{divineSide}px; bottom:0; width:{divineDockW}px; height:66px; opacity:{divineDockStyle().opacity}; transform:{divineDockStyle().transform}"
       >
         <span
           class="divine-well"
@@ -1407,7 +1409,8 @@
     display: block;
   }
 
-  .apple-mini-art {
+  .apple-mini-art,
+  .divine-mini-art {
     border-radius: 50%;
     background: var(--vinyl-bg, #101010);
   }
@@ -1441,10 +1444,19 @@
     box-shadow: 0 0 0 1.5px var(--vinyl-ring, rgba(0, 0, 0, 0.9));
   }
 
+  .vinyl-disc.spinning {
+    animation: mini-vinyl-spin 8s linear infinite;
+  }
+
+  @keyframes mini-vinyl-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
   .divine-mini .mini-art {
     width: 38px;
     height: 38px;
-    border-radius: 9px;
   }
 
   .mini-text {

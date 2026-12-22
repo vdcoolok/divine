@@ -3813,6 +3813,10 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
     margin-top: 2px;
   }
 
+  .info .info-title-row {
+    justify-content: center;
+  }
+
   .info-title-row .info-title {
     flex: 0 1 auto;
     min-width: 0;
