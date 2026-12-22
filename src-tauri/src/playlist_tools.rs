@@ -235,41 +235,49 @@ pub async fn pick_local_audio_files(app: AppHandle) -> Result<Vec<String>, Strin
 
 #[tauri::command]
 pub async fn pick_audio_folder(app: AppHandle) -> Result<Vec<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let picked = app
-            .dialog()
-            .file()
-            .set_title("Choose a music folder")
-            .blocking_pick_folder();
-        let Some(folder) = picked.and_then(|file| file.into_path().ok()) else {
-            return Ok(Vec::new());
-        };
-        let mut files = Vec::new();
-        let mut stack = vec![folder];
-        while let Some(dir) = stack.pop() {
-            let Ok(read_dir) = std::fs::read_dir(&dir) else {
-                continue;
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = app;
+        return Err("Folder picking is not supported on this platform".to_string());
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            let picked = app
+                .dialog()
+                .file()
+                .set_title("Choose a music folder")
+                .blocking_pick_folder();
+            let Some(folder) = picked.and_then(|file| file.into_path().ok()) else {
+                return Ok(Vec::new());
             };
-            for entry in read_dir.flatten() {
-                let path = entry.path();
-                let Ok(file_type) = entry.file_type() else {
+            let mut files = Vec::new();
+            let mut stack = vec![folder];
+            while let Some(dir) = stack.pop() {
+                let Ok(read_dir) = std::fs::read_dir(&dir) else {
                     continue;
                 };
-                if file_type.is_dir() {
-                    stack.push(path);
-                } else if file_type.is_file() && is_audio_path(&path) {
-                    files.push(path.to_string_lossy().to_string());
-                    if files.len() >= 5000 {
-                        return Ok(files);
+                for entry in read_dir.flatten() {
+                    let path = entry.path();
+                    let Ok(file_type) = entry.file_type() else {
+                        continue;
+                    };
+                    if file_type.is_dir() {
+                        stack.push(path);
+                    } else if file_type.is_file() && is_audio_path(&path) {
+                        files.push(path.to_string_lossy().to_string());
+                        if files.len() >= 5000 {
+                            return Ok(files);
+                        }
                     }
                 }
             }
-        }
-        files.sort();
-        Ok(files)
-    })
-    .await
-    .map_err(|e| format!("folder picker failed: {e}"))?
+            files.sort();
+            Ok(files)
+        })
+        .await
+        .map_err(|e| format!("folder picker failed: {e}"))?
+    }
 }
 
 #[tauri::command]
