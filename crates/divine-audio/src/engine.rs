@@ -156,7 +156,17 @@ impl NativeEngine {
             let _ = worker.join();
             anyhow::bail!("decode failed: {err}");
         }
-        stream.play()?;
+        if let Err(err) = stream.play() {
+            if let Ok(mut state) = shared.state.lock() {
+                state.generation = state.generation.wrapping_add(1);
+                state.eof = true;
+                state.samples.clear();
+            }
+            shared.space_ready.notify_all();
+            shared.data_ready.notify_all();
+            let _ = worker.join();
+            return Err(err.into());
+        }
 
         Ok(NativeEngine {
             shared,

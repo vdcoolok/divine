@@ -2799,6 +2799,11 @@ fn strip_bracket_groups(value: &str) -> String {
         out.push(chars[i]);
         i += 1;
     }
+    // Titles that are entirely a bracketed word ("(sic)", "(Intro)") must
+    // keep their text instead of collapsing to an empty match token list.
+    if !out.chars().any(|ch| ch.is_alphanumeric()) {
+        return value.to_string();
+    }
     out
 }
 
@@ -4531,6 +4536,26 @@ mod tests {
         );
         assert_eq!(ranked[0].1.id, "ytmusic:two");
         assert!(ranked.iter().all(|(_, track)| track.id != "ytmusic:one"));
+    }
+
+    #[test]
+    fn match_ranker_matches_bracketed_only_title() {
+        let ranked = rank_match_candidates(
+            "(sic)",
+            "Slipknot",
+            "Slipknot",
+            188_000,
+            vec![
+                test_track("(sic)", "Slipknot", "Slipknot", 188_000, "right"),
+                test_track("Sic", "Slipknot", "Slipknot", 188_000, "alt"),
+            ],
+        );
+        assert!(ranked
+            .iter()
+            .any(|(score, track)| track.id == "ytmusic:right" && *score >= MIN_MATCH_SCORE));
+        assert!(ranked
+            .iter()
+            .any(|(score, track)| track.id == "ytmusic:alt" && *score >= MIN_MATCH_SCORE));
     }
 
     #[test]

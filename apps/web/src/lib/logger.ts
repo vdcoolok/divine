@@ -11,6 +11,7 @@ export interface LogEntry {
   message: string;
   detail?: string;
   native?: boolean;
+  nativeId?: number;
 }
 
 interface NativeLogEntry {
@@ -22,11 +23,17 @@ interface NativeLogEntry {
 }
 
 const MAX_ENTRIES = 2500;
+const STORAGE_KEY = "divine.logs.v1";
 let entries: LogEntry[] = [];
 const listeners = new Set<() => void>();
 let nextLocalId = 1;
 let installed = false;
-const nativeSeen = new Set<number>();
+let saveTimer: ReturnType<typeof setTimeout> | undefined;
+const nativeSeen = new Set<string>();
+
+function nativeKey(id: number, ts: number): string {
+  return `${id}:${ts}`;
+}
 
 function notify(): void {
   for (const fn of listeners) {
@@ -34,6 +41,85 @@ function notify(): void {
       fn();
     } catch {}
   }
+}
+
+function saveLogsNow(): void {
+  if (typeof window === "undefined") return;
+  if (saveTimer !== undefined) {
+    clearTimeout(saveTimer);
+    saveTimer = undefined;
+  }
+  try {
+    if (entries.length === 0) {
+      localStorage.removeItem(STORAGE_KEY);
+      return;
+    }
+    let list = entries;
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+        return;
+      } catch {
+        if (list.length <= 1) break;
+        list = list.slice(Math.max(1, Math.floor(list.length / 4)));
+      }
+    }
+    localStorage.removeItem(STORAGE_KEY);
+  } catch {}
+}
+
+function scheduleSave(): void {
+  if (typeof window === "undefined") return;
+  if (saveTimer !== undefined) return;
+  saveTimer = setTimeout(() => {
+    saveTimer = undefined;
+    saveLogsNow();
+  }, 250);
+}
+
+function loadPersistedLogs(): void {
+  if (typeof window === "undefined") return;
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return;
+    const loaded: LogEntry[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== "object") continue;
+      const ts = typeof item.ts === "number" && Number.isFinite(item.ts) ? item.ts : Date.now();
+      const level = normalizeLevel(typeof item.level === "string" ? item.level : "info");
+      const source = typeof item.source === "string" ? item.source : "App";
+      const message = typeof item.message === "string" ? item.message : "(empty)";
+      const detail = typeof item.detail === "string" && item.detail ? item.detail : undefined;
+      const native = item.native === true;
+      const nativeId =
+        typeof item.nativeId === "number" && Number.isFinite(item.nativeId) ? item.nativeId : undefined;
+      if (nativeId !== undefined) nativeSeen.add(nativeKey(nativeId, ts));
+      loaded.push({
+        id: typeof item.id === "number" && Number.isFinite(item.id) ? item.id : 0,
+        ts,
+        level,
+        source,
+        message,
+        detail,
+        native: native || undefined,
+        nativeId,
+      });
+    }
+    loaded.sort((a, b) => a.ts - b.ts || a.id - b.id);
+    const used = new Set<number>();
+    let maxId = 0;
+    for (const entry of loaded) {
+      if (!Number.isFinite(entry.id) || entry.id <= 0 || used.has(entry.id)) {
+        entry.id = maxId + 1;
+      }
+      used.add(entry.id);
+      if (entry.id > maxId) maxId = entry.id;
+    }
+    entries = loaded.slice(-MAX_ENTRIES);
+    nextLocalId = maxId + 1;
+  } catch {}
 }
 
 function normalizeLevel(raw: string): LogLevel {
@@ -127,6 +213,7 @@ function addEntry(
     message: string;
     detail?: string;
     native?: boolean;
+    nativeId?: number;
   },
   silent = false,
 ): void {
@@ -138,12 +225,16 @@ function addEntry(
     message: input.message || "(empty)",
     detail: input.detail || undefined,
     native: input.native,
+    nativeId: input.nativeId,
   };
   entries.push(entry);
   if (entries.length > MAX_ENTRIES) {
     entries.splice(0, entries.length - MAX_ENTRIES);
   }
-  if (!silent) notify();
+  if (!silent) {
+    notify();
+    scheduleSave();
+  }
 }
 
 export function log(level: LogLevel, source: string, message: string, detail?: string): void {
@@ -161,15 +252,18 @@ export function logError(source: string, message: string, error?: unknown): void
 
 function acceptNative(raw: NativeLogEntry, silent = false): boolean {
   if (!raw || typeof raw.id !== "number") return false;
-  if (nativeSeen.has(raw.id)) return false;
-  nativeSeen.add(raw.id);
+  const ts = typeof raw.ts === "number" ? raw.ts : Date.now();
+  const key = nativeKey(raw.id, ts);
+  if (nativeSeen.has(key)) return false;
+  nativeSeen.add(key);
   addEntry(
     {
-      ts: typeof raw.ts === "number" ? raw.ts : Date.now(),
+      ts,
       level: normalizeLevel(raw.level),
       source: raw.source || "Native",
       message: raw.message || "(empty)",
       native: true,
+      nativeId: raw.id,
     },
     silent,
   );
@@ -213,6 +307,9 @@ function logEnvironment(): void {
 export function installLogging(): void {
   if (installed || typeof window === "undefined") return;
   installed = true;
+  loadPersistedLogs();
+  window.addEventListener("pagehide", saveLogsNow);
+  window.addEventListener("beforeunload", saveLogsNow);
 
   const methods: Array<[string, LogLevel]> = [
     ["debug", "debug"],
@@ -326,6 +423,7 @@ export function installLogging(): void {
       if (added) {
         entries.sort((a, b) => a.ts - b.ts || a.id - b.id);
         notify();
+        scheduleSave();
       }
     } catch (err) {
       addEntry({
@@ -350,8 +448,15 @@ export function subscribeLogs(fn: () => void): () => void {
 }
 
 export async function clearAllLogs(): Promise<void> {
+  if (saveTimer !== undefined) {
+    clearTimeout(saveTimer);
+    saveTimer = undefined;
+  }
   entries = [];
   nativeSeen.clear();
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+  } catch {}
   notify();
   try {
     if (typeof (window as any).__TAURI_INTERNALS__ === "object") {

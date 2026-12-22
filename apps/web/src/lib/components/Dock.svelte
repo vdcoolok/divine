@@ -183,6 +183,30 @@
   const divineWs = $derived(Math.min(Math.round(58 * dockSize), divineInner / (TABS.length + 1.2)));
   const divineWa = $derived(divineInner - divineWs * (TABS.length - 1));
 
+  // Vertical Divine dock (landscape / fullscreen desktop): the portrait pill
+  // rotated onto the right edge. Same sliding well and expanding active tab,
+  // with the label revealed under the glyph instead of beside it.
+  const divineLandThick = $derived(Math.round(ZX.H * dockWidthScale));
+  const divineLandPad = $derived(Math.round(6 * dockWidthScale));
+  const divineLandInner = $derived(divineLandThick - divineLandPad * 2);
+  const divineLandMetrics = $derived.by(() => {
+    const avail = viewportH - 28 - (track ? landMiniSize + landGap : 0);
+    const targetWs = Math.round(58 * dockSize);
+    const targetExtra = Math.round(26 * dockSize);
+    const maxWs = Math.max(34, Math.floor((avail - divineLandPad * 2 - targetExtra) / TABS.length));
+    const ws = Math.min(targetWs, maxWs);
+    const extra = Math.round(targetExtra * (ws / Math.max(1, targetWs)));
+    const wa = ws + extra;
+    const totalH = TABS.length * ws + extra + divineLandPad * 2;
+    return { ws, wa, totalH };
+  });
+  const divineLandH = $derived(divineLandMetrics.totalH);
+  const divineLandWs = $derived(divineLandMetrics.ws);
+  const divineLandWa = $derived(divineLandMetrics.wa);
+  const divineLandStackH = $derived(divineLandH + (track ? landMiniSize + landGap : 0));
+  const divineLandBase = $derived(Math.max(14, Math.round((viewportH - divineLandStackH) / 2)));
+  const divineLandDockBottom = $derived(divineLandBase + (track ? landMiniSize + landGap : 0));
+
   const landColW = $derived(Math.round(COL * dockWidthScale));
   const landMiniSize = $derived(Math.round(COL * dockMiniScale));
   const landMiniArtSize = $derived(Math.round((landMiniSize * 54) / 64));
@@ -200,11 +224,11 @@
   const landStackH = $derived((landSearchSize + landGap) + landColH + (track ? landMiniSize + landGap : 0));
   const landBase = $derived(Math.max(14, Math.round((viewportH - landStackH) / 2)));
   const landColBottom = $derived(landBase + (track ? landMiniSize + landGap : 0));
-  const landColR = $derived(dockMode === "divine" ? Math.round(ZX.R * dockWidthScale) : landColW / 2);
-  const landMarkerR = $derived(dockMode === "divine" ? Math.max(8, Math.round((ZX.R - 4) * dockWidthScale)) : 999);
-  const landMiniR = $derived(dockMode === "divine" ? Math.round(ZX.R * dockMiniScale) : landMiniSize / 2);
-  const landMiniArtR = $derived(dockMode === "divine" ? landMiniR - 6 : Math.round(landMiniArtSize / 2));
-  const landSearchR = $derived(dockMode === "divine" ? Math.round(ZX.R * dockWidthScale) : landSearchSize / 2);
+  const landColR = $derived(landColW / 2);
+  const landMarkerR = $derived(999);
+  const landMiniR = $derived(landMiniSize / 2);
+  const landMiniArtR = $derived(Math.round(landMiniArtSize / 2));
+  const landSearchR = $derived(landSearchSize / 2);
 
   const barCount = $derived(barItems.length);
   const barCell = $derived(dockCell(effPos, barCount));
@@ -396,7 +420,7 @@
         return mkOrigin(r.x, r.y, miniBubbleSize, miniBubbleSize, miniRadius, r.x, r.y, miniBubbleSize, miniBubbleSize, miniRadius, false, false, true, false);
       }
       const x = viewportW - LAND_RIGHT - landMiniSize;
-      const y = viewportH - landBase - landMiniSize;
+      const y = viewportH - (dockMode === "divine" ? divineLandBase : landBase) - landMiniSize;
       const inset = Math.round((landMiniSize - landMiniArtSize) / 2);
       return mkOrigin(x, y, landMiniSize, landMiniSize, landMiniR, x + inset, y + inset, landMiniArtSize, landMiniArtSize, landMiniArtR, false, false, false, true);
     }
@@ -943,8 +967,68 @@
           {/each}
         </div>
       </div>
+    {:else if dockMode === "divine"}
+      <div class="land-stack divine-land" class:hidden={dockHidden}>
+        {#if track && showMini}
+          <button
+            class="land-mini chrome"
+            style="right:{LAND_RIGHT}px; bottom:{divineLandBase}px; width:{landMiniSize}px; height:{landMiniSize}px; border-radius:{landMiniSize / 2}px; opacity:{landMiniStyle().opacity}; transform:{landMiniStyle().transform} scale({landMiniPress ? 1.08 : 1})"
+            aria-label={`Open player: ${track.title} by ${track.artist}`}
+            onpointerdown={() => { landMiniPress = !reducedMotion; }}
+            onpointerup={() => { landMiniPress = false; openMini(); }}
+            onpointercancel={() => { landMiniPress = false; }}
+            onpointerleave={() => { landMiniPress = false; }}
+          >
+            <span
+              class="land-mini-art"
+              style="width:{landMiniArtSize}px; height:{landMiniArtSize}px; border-radius:{landMiniArtSize / 2}px; opacity:{isPlaying ? 1 : 0.6}"
+            >
+              <span class="vinyl-stage">
+                <span class="vinyl-disc" class:spinning={isPlaying && !reducedMotion}>
+                  {#if track.thumbnail}
+                    <img src={track.thumbnail} alt="" draggable="false" />
+                  {:else}
+                    <Icon name="music" size={20} />
+                  {/if}
+                </span>
+              </span>
+            </span>
+          </button>
+        {/if}
+
+        <nav
+          class="divine-dock divine-land-dock chrome"
+          aria-label="Tabs"
+          style="right:{LAND_RIGHT}px; bottom:{divineLandDockBottom}px; width:{divineLandThick}px; height:{divineLandH}px; border-radius:{Math.round(divineLandThick / 2)}px; opacity:{landDockStyle().opacity}; transform:{landDockStyle().transform}"
+        >
+          <span
+            class="divine-well"
+            aria-hidden="true"
+            style="left:{divineLandPad}px; top:{divineLandPad}px; width:{divineLandInner}px; height:{divineLandWa}px; border-radius:{Math.round(divineLandInner / 2)}px; transform: translateY({divineSel * divineLandWs}px)"
+          ></span>
+          {#each TABS as tab, i (tab.id)}
+            {@const open = clamp(1 - Math.abs(divineSel - i), 0, 1)}
+            <button
+              class="divine-tab"
+              class:active={tab.id === activeTabId}
+              style="left:{divineLandPad}px; top:{divineLandPad}px; width:{divineLandInner}px; height:{divineLandWa}px; border-radius:{Math.round(divineLandInner / 2)}px; transform: translateY({i * divineLandWs + (divineLandWa - divineLandWs) * clamp(i - divineSel, 0, 1)}px)"
+              aria-label={tab.label}
+              aria-current={tab.id === activeTabId ? "page" : undefined}
+              onclick={() => { divineSel = i; setRouteTab(tab.path); }}
+            >
+              <span class="divine-glyph" style="width:{divineLandInner}px; height:{divineLandWs}px; border-radius:{Math.round(divineLandInner / 2)}px">
+                <Icon name={tab.icon} size={divineIcon} />
+              </span>
+              <span
+                class="divine-label"
+                style="opacity:{open * open}; transform: translateY({(1 - open) * -8}px)"
+              >{tab.label}</span>
+            </button>
+          {/each}
+        </nav>
+      </div>
     {:else}
-      <div class="land-stack" class:hidden={dockHidden} style="--land-right:16px">
+      <div class="land-stack apple-land" class:hidden={dockHidden} style="--land-right:16px">
         {#if track && showMini}
           <button
             class="land-mini chrome"
@@ -974,7 +1058,6 @@
 
         <nav
           class="land-col chrome"
-          class:square={dockMode === "divine"}
           aria-label="Tabs"
           style="right:{LAND_RIGHT}px; bottom:{landColBottom}px; width:{landColW}px; height:{landColH}px; border-radius:{landColR}px; opacity:{landDockStyle().opacity}; transform:{landDockStyle().transform}"
         >
@@ -1012,7 +1095,7 @@
           onpointercancel={() => { landSearchPress = false; }}
           onpointerleave={() => { landSearchPress = false; }}
         >
-          <span class="search-inner" class:active={route === "/search"} class:square={dockMode === "divine"}>
+          <span class="search-inner" class:active={route === "/search"}>
             <Icon name="search" size={landSearchIcon} />
           </span>
         </button>
@@ -1974,6 +2057,37 @@
 
   :global(:root[data-theme="material"]) .divine-label {
     color: var(--on-accent);
+  }
+
+  /* Vertical Divine (landscape / fullscreen): portrait pill rotated onto the right edge */
+  .divine-land-dock {
+    display: block;
+    padding: 0;
+  }
+
+  .divine-land-dock .divine-tab {
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+  }
+
+  .divine-land-dock .divine-glyph {
+    flex-shrink: 0;
+  }
+
+  .divine-land-dock .divine-label {
+    flex: 1;
+    width: 100%;
+    margin-left: 0;
+    padding: 0 2px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    line-height: 1;
+    letter-spacing: -0.01em;
+    text-align: center;
+    transition: opacity 220ms linear, transform 360ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   /* ---------- Landscape column ---------- */

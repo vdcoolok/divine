@@ -139,7 +139,7 @@
       {:else}
         <div class="ok-banner">
           <span class="ok-dot" aria-hidden="true"></span>
-          <span>No errors captured this session</span>
+          <span>No errors captured</span>
         </div>
       {/if}
 

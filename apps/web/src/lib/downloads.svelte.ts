@@ -25,7 +25,6 @@ import {
   ensureMonochromeSession,
   isMonochromeSessionFresh,
   isMonochromeTrack,
-  lastMonochromeError,
   monochromeSessionState,
 } from "./monochromeSession.svelte.ts";
 
@@ -174,6 +173,11 @@ export function initDownloads(): Promise<void> {
   return initPromise;
 }
 
+function isAndroidClient(): boolean {
+  if (typeof window === "undefined") return false;
+  return typeof (window as any).DivineNative === "object" || /Android/i.test(navigator.userAgent);
+}
+
 export async function queueTracks(tracks: (Partial<DivineTrack> & { id?: string })[], quality?: string | null): Promise<string[]> {
   const eligible = tracks.filter(
     (track) => track && track.id && String(track.id).trim() && track.source !== "local",
@@ -190,14 +194,22 @@ export async function queueTracks(tracks: (Partial<DivineTrack> & { id?: string 
   const needsMonochromeSession =
     eligible.some((track) => isMonochromeTrack(track)) ||
     [...groups.keys()].some((label) => label.startsWith("Lossless"));
-  if (needsMonochromeSession) {
-    await ensureMonochromeSession({ surface: true, reason: "download" });
-    if (!isMonochromeSessionFresh(monochromeSessionState.status)) {
-      throw new Error(lastMonochromeError() || "Monochrome verification is required to download this track.");
+  if (needsMonochromeSession && !isAndroidClient()) {
+    await ensureMonochromeSession({ surface: true, reason: "download" }).catch(() => {});
+  }
+  let effectiveGroups = groups;
+  if (needsMonochromeSession && !isMonochromeSessionFresh(monochromeSessionState.status)) {
+    const downgraded = new Map<string, typeof eligible>();
+    for (const [label, list] of groups) {
+      const target = label.startsWith("Lossless") ? "High (320kbps)" : label;
+      const existing = downgraded.get(target);
+      if (existing) existing.push(...list);
+      else downgraded.set(target, [...list]);
     }
+    effectiveGroups = downgraded;
   }
   const queued: string[] = [];
-  for (const [groupQuality, list] of groups) {
+  for (const [groupQuality, list] of effectiveGroups) {
     const ids = await queueDownloads(list, groupQuality);
     if (ids.length > 0) queued.push(...ids);
   }

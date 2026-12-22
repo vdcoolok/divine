@@ -500,8 +500,8 @@ fn monochrome_cache_key(track_id: &str) -> String {
 
 /// Resolve a non-Monochrome track to a Monochrome lossless stream when the
 /// catalog has a confident metadata match. Returns `Ok(None)` when there is no
-/// match or the matched entry is unplayable; session errors are returned as
-/// `Err` so the frontend can acquire or renew a playback session and retry.
+/// match, the matched entry is unplayable, or no Monochrome session is
+/// available so the caller can fall back to the original provider.
 fn resolve_via_monochrome_match(
     track: &Track,
     db: &Database,
@@ -528,7 +528,14 @@ fn resolve_via_monochrome_match(
                 }));
             }
             Err(err) if monochrome_session_error(&err.to_string()) => {
-                return Err(err.to_string());
+                dlog!(
+                    "DivineRust",
+                    "monochrome cached match {} -> {} skipped without session: {}",
+                    track.id,
+                    target,
+                    err
+                );
+                return Ok(None);
             }
             Err(err) => {
                 derr!(
@@ -586,7 +593,14 @@ fn resolve_via_monochrome_match(
         }
         Err(err) if monochrome_session_error(&err.to_string()) => {
             let _ = db.set_stream_match(&cache_key, &matched.id);
-            Err(err.to_string())
+            dlog!(
+                "DivineRust",
+                "monochrome matched stream {} -> {} skipped without session: {}",
+                track.id,
+                matched.id,
+                err
+            );
+            Ok(None)
         }
         Err(err) => {
             derr!(
@@ -601,6 +615,84 @@ fn resolve_via_monochrome_match(
     }
 }
 
+fn resolve_monochrome_fallback(
+    track: &Track,
+    db: &Database,
+    auth: &Arc<AuthStore>,
+    quality: Option<&str>,
+) -> Result<ResolvedTrackStream, String> {
+    let wants_lossless = quality.map_or(true, |label| requested_quality_is_lossless(Some(label)));
+    let provider_quality = if wants_lossless {
+        Some(HIGH_DOWNLOAD_QUALITY)
+    } else {
+        quality
+    };
+    let fallback_quality = if wants_lossless {
+        HIGH_DOWNLOAD_QUALITY.to_string()
+    } else {
+        quality.unwrap_or(HIGH_DOWNLOAD_QUALITY).to_string()
+    };
+    let yt = YouTubeMusic::new(auth.clone());
+    let stream = 'resolve: {
+        if let Ok(Some(target)) = db.get_stream_match(&track.id) {
+            match yt.get_track_stream_with_quality(&target, provider_quality) {
+                Ok(stream) => {
+                    dlog!(
+                        "DivineRust",
+                        "monochrome fallback cached match {} -> {}",
+                        track.id,
+                        target
+                    );
+                    break 'resolve stream;
+                }
+                Err(err) => {
+                    derr!(
+                        "DivineRust",
+                        "monochrome fallback cached match {} -> {} failed: {}",
+                        track.id,
+                        target,
+                        err
+                    );
+                }
+            }
+        }
+        let (stream, matched) = yt
+            .resolve_best_match_stream_with_quality(
+                &track.title,
+                &track.artist,
+                &track.album,
+                track.duration_ms,
+                provider_quality,
+            )
+            .map_err(|e| format!("YouTube Music fallback failed: {e}"))?;
+        if let Err(save_err) = db.set_stream_match(&track.id, &matched.id) {
+            derr!(
+                "DivineRust",
+                "failed to persist monochrome fallback match {} -> {}: {}",
+                track.id,
+                matched.id,
+                save_err
+            );
+        }
+        dlog!(
+            "DivineRust",
+            "monochrome fallback match {} -> {} ({} - {})",
+            track.id,
+            matched.id,
+            matched.title,
+            matched.artist
+        );
+        stream
+    };
+    Ok(ResolvedTrackStream {
+        url: stream.url,
+        user_agent: stream.user_agent,
+        referer: stream.referer,
+        quality: fallback_quality,
+        via_monochrome: false,
+    })
+}
+
 pub(crate) fn resolve_track_stream_with_options(
     source: &TrackSource,
     track: &Track,
@@ -612,19 +704,28 @@ pub(crate) fn resolve_track_stream_with_options(
 ) -> Result<ResolvedTrackStream, String> {
     match source {
         TrackSource::Monochrome => {
-            let stream = Monochrome::new(monochrome.clone())
+            match Monochrome::new(monochrome.clone())
                 .get_track_stream_with_quality(&track.id, quality)
-                .map_err(|e| {
-                    derr!("DivineRust", "monochrome stream failed {}: {}", track.id, e);
-                    e.to_string()
-                })?;
-            Ok(ResolvedTrackStream {
-                url: stream.url,
-                user_agent: stream.user_agent,
-                referer: stream.referer,
-                quality: monochrome_quality_label(quality),
-                via_monochrome: true,
-            })
+            {
+                Ok(stream) => Ok(ResolvedTrackStream {
+                    url: stream.url,
+                    user_agent: stream.user_agent,
+                    referer: stream.referer,
+                    quality: monochrome_quality_label(quality),
+                    via_monochrome: true,
+                }),
+                Err(err) => {
+                    derr!(
+                        "DivineRust",
+                        "monochrome stream failed {}: {}; falling back to YouTube Music",
+                        track.id,
+                        err
+                    );
+                    resolve_monochrome_fallback(track, db, auth, quality).map_err(|fallback_err| {
+                        format!("Monochrome stream failed: {err}; {fallback_err}")
+                    })
+                }
+            }
         }
         TrackSource::Local => {
             let local = if let Some(url) = track.stream_url.clone().filter(|u| !u.is_empty()) {
@@ -653,8 +754,15 @@ pub(crate) fn resolve_track_stream_with_options(
             if prefer_monochrome || wants_lossless {
                 match resolve_via_monochrome_match(track, db, monochrome, quality) {
                     Ok(Some(stream)) => return Ok(stream),
-                    Err(session_error) => return Err(session_error),
                     Ok(None) => {}
+                    Err(session_error) => {
+                        dlog!(
+                            "DivineRust",
+                            "monochrome match skipped for {}: {}",
+                            track.id,
+                            session_error
+                        );
+                    }
                 }
             }
             let provider_quality = if wants_lossless {

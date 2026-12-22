@@ -24,6 +24,8 @@ pub struct Decoder {
     sample_rate: u32,
     channels: u16,
     bits_per_sample: u16,
+    pending: Vec<f32>,
+    pending_pos: usize,
 }
 
 fn alac_bit_depth(extra: Option<&[u8]>) -> Option<u16> {
@@ -116,6 +118,8 @@ impl Decoder {
             sample_rate,
             channels,
             bits_per_sample,
+            pending: Vec::new(),
+            pending_pos: 0,
         })
     }
 
@@ -141,6 +145,23 @@ impl Decoder {
         let max_frames = output.len() / frame_size;
         let mut frames_written = 0usize;
 
+        if self.pending_pos < self.pending.len() {
+            let pending_frames = (self.pending.len() - self.pending_pos) / frame_size;
+            let take_frames = pending_frames.min(max_frames);
+            if take_frames > 0 {
+                let start = self.pending_pos;
+                let end = start + take_frames * frame_size;
+                output[..take_frames * frame_size]
+                    .copy_from_slice(&self.pending[start..end]);
+                self.pending_pos = end;
+                frames_written += take_frames;
+            }
+            if self.pending_pos >= self.pending.len() {
+                self.pending.clear();
+                self.pending_pos = 0;
+            }
+        }
+
         while frames_written < max_frames {
             let packet = match self.format.next_packet() {
                 Ok(Some(p)) => p,
@@ -155,16 +176,28 @@ impl Decoder {
             if decoded_frames == 0 {
                 continue;
             }
+            let decoded_channels = decoded.spec().channels().count();
+            if decoded_channels != frame_size {
+                return Err(anyhow::anyhow!(
+                    "decoded channel count {decoded_channels} does not match stream channel count {frame_size}"
+                ));
+            }
+            let total_samples = decoded_frames * frame_size;
             let remaining_frames = max_frames - frames_written;
-            let take_frames = decoded_frames.min(remaining_frames);
-            let start = frames_written * frame_size;
-            let end = start + take_frames * frame_size;
-            decoded.copy_to_slice_interleaved(&mut output[start..end]);
-            frames_written += take_frames;
-            if take_frames < decoded_frames {
-                // The decoder buffer is consumed in full by the next packet; partial
-                // packets are only possible when the caller's output slice is tiny.
-                // Callers use a buffer large enough for one FLAC block.
+            if decoded_frames <= remaining_frames {
+                let start = frames_written * frame_size;
+                let end = start + total_samples;
+                decoded.copy_to_slice_interleaved(&mut output[start..end]);
+                frames_written += decoded_frames;
+            } else {
+                self.pending.resize(total_samples, 0.0);
+                decoded.copy_to_slice_interleaved(&mut self.pending);
+                let take_frames = remaining_frames;
+                let start = frames_written * frame_size;
+                output[start..start + take_frames * frame_size]
+                    .copy_from_slice(&self.pending[..take_frames * frame_size]);
+                self.pending_pos = take_frames * frame_size;
+                frames_written += take_frames;
             }
         }
 
@@ -185,11 +218,15 @@ impl Decoder {
             )
             .map_err(|e| anyhow::anyhow!("seek failed: {e}"))?;
         self.decoder.reset();
+        self.pending.clear();
+        self.pending_pos = 0;
         Ok(())
     }
 
     pub fn reset(&mut self) -> anyhow::Result<()> {
         self.decoder.reset();
+        self.pending.clear();
+        self.pending_pos = 0;
         Ok(())
     }
 }
@@ -284,6 +321,35 @@ mod tests {
         assert!(buf[..frames].iter().any(|s| s.abs() > 0.01));
         decoder.seek(100).expect("seek alac");
         let frames = decoder.decode_frames(&mut buf).expect("decode after seek");
+        assert!(frames > 0);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn decodes_flac_with_small_output_buffer() {
+        let path = std::env::temp_dir().join(format!(
+            "divine-audio-test-small-{}-{}.flac",
+            std::process::id(),
+            rate_seed()
+        ));
+        if !make_flac(&path, 44_100, "s16") {
+            return;
+        }
+        let mut decoder = Decoder::from_file(&path).expect("open flac");
+        assert_eq!(decoder.channels(), 1);
+        let mut buf = vec![0.0f32; 37];
+        let mut total_frames = 0usize;
+        loop {
+            let frames = decoder.decode_frames(&mut buf).expect("decode small buffer");
+            if frames == 0 {
+                break;
+            }
+            assert!(frames <= 37);
+            total_frames += frames;
+        }
+        assert!(total_frames > 20_000, "decoded {total_frames} frames");
+        decoder.seek(100).expect("seek small buffer");
+        let frames = decoder.decode_frames(&mut buf).expect("decode after seek small buffer");
         assert!(frames > 0);
         let _ = std::fs::remove_file(&path);
     }

@@ -386,16 +386,18 @@ function monochromeStreamingEnabled(): boolean {
   return settingsStore.value?.monochrome_streaming !== false;
 }
 
+function isAndroidClient(): boolean {
+  if (typeof window === "undefined") return false;
+  return typeof (window as any).DivineNative === "object" || /Android/i.test(navigator.userAgent);
+}
+
 export async function withMonochromeSession<T>(
   track: { source?: string; id?: string } | null | undefined,
   run: () => Promise<T>,
 ): Promise<T> {
   const monochromeTrack = isMonochromeTrack(track);
-  if (monochromeTrack) {
-    await ensureMonochromeSession({ surface: true, reason: "playback" });
-    if (!isMonochromeSessionFresh(monochromeSessionState.status)) {
-      throw new Error(lastMonochromeError() || "Monochrome verification is required before playback.");
-    }
+  if (monochromeTrack && !isAndroidClient()) {
+    await ensureMonochromeSession({ surface: true, reason: "playback" }).catch(() => {});
   }
   try {
     return await run();
@@ -403,9 +405,17 @@ export async function withMonochromeSession<T>(
     if (!isMonochromeSessionError(error)) throw error;
     if (!monochromeTrack && !monochromeStreamingEnabled()) throw error;
     log("warn", "Monochrome", "stream requires a fresh session, renewing", errorMessage(error));
-    await renewMonochromeSession("playback-retry");
-    if (!isMonochromeSessionFresh(monochromeSessionState.status)) {
-      throw new Error(lastMonochromeError() || "Monochrome verification is required before playback.");
+    if (!isAndroidClient()) {
+      await renewMonochromeSession("playback-retry");
+      if (!isMonochromeSessionFresh(monochromeSessionState.status)) {
+        log(
+          "warn",
+          "Monochrome",
+          "session unavailable, retrying with provider fallback",
+          lastMonochromeError(),
+        );
+        return await run();
+      }
     }
     return await run();
   }
