@@ -32,6 +32,8 @@ import type { DivineTrack, PlaybackInfo } from "./api.ts";
 import type { QueueSource, SpeedId } from "./state.ts";
 import { log, logError, errorMessage, errorDetail } from "./logger.ts";
 import { maybeAutoDownload } from "./downloads.svelte.ts";
+import { withMonochromeSession } from "./monochromeSession.svelte.ts";
+import { clearStreamQuality, refreshStreamQuality } from "./streamQuality.svelte.ts";
 
 export const SPEED_RATES: Record<SpeedId, number> = {
   slowed: 0.85,
@@ -177,7 +179,7 @@ function prefetchTrack(track: DivineTrack): void {
   const currentId = appState.currentTrack?.id ?? "";
   if (track.id === currentId) return;
   prefetching.add(track.id);
-  prefetchTrackStream(track)
+  withMonochromeSession(track, () => prefetchTrackStream(track))
     .then((url) => {
       if (!url) return;
       streamCache.set(track.id, { url, at: Date.now() });
@@ -268,6 +270,9 @@ let nativeExpectingId = "";
 let nativeExpectingQueueIndex = -1;
 let nativeExpectingUntil = 0;
 let nativeAdvanceBusy = false;
+let rustNative = false;
+let rustNativePoll: ReturnType<typeof setInterval> | undefined;
+let rustNativeAdvanceBusy = false;
 
 function clearNativeStartExpectation(): void {
   nativeExpectingId = "";
@@ -404,7 +409,7 @@ function nativeTrackPayload(track: DivineTrack, queueIndex: number, url: string)
 async function nativeResolveUrl(track: DivineTrack): Promise<string> {
   const cached = cachedStreamFor(track.id);
   if (cached) return cached;
-  const url = await prefetchTrackStream(track);
+  const url = await withMonochromeSession(track, () => prefetchTrackStream(track));
   const finalUrl = url ?? "";
   if (finalUrl) streamCache.set(track.id, { url: finalUrl, at: Date.now() });
   return finalUrl;
@@ -448,6 +453,7 @@ async function startNativeTrack(track: DivineTrack, positionMs = 0, explicitInde
   nativeAppendCursor = queueIndex;
   nativeFillAgain = false;
   setCurrentTrack(track);
+  clearStreamQuality();
   void maybeAutoDownload(track);
   setPlaying(false);
   const cachedUrl = cachedStreamFor(track.id);
@@ -455,7 +461,7 @@ async function startNativeTrack(track: DivineTrack, positionMs = 0, explicitInde
   log("info", "Player", `native play requested · ${track.title} — ${track.artist}`, `id=${track.id} source=${track.source} cached=${!!cachedUrl}`);
   let info: PlaybackInfo;
   try {
-    info = await apiPlayTrack(requestTrack);
+    info = await withMonochromeSession(requestTrack, () => apiPlayTrack(requestTrack));
   } catch (e) {
     if (token === loadToken) {
       nativePendingStart = null;
@@ -481,6 +487,7 @@ async function startNativeTrack(track: DivineTrack, positionMs = 0, explicitInde
   setCurrentTrack(resolved);
   nativeCurrentUrl = url;
   nativeCurrentId = resolved.id;
+  refreshStreamQuality(resolved.id, url);
   nativeLastPushedRepeat = appState.repeat;
   nativeErrorStreak = 0;
   streamCache.set(resolved.id, { url, at: Date.now() });
@@ -661,6 +668,7 @@ function applyNativeSnapshot(snap: NativePlaybackSnapshot, event: string): void 
       nativeSnapshot = {};
       nativeCurrentId = "";
       nativeCurrentUrl = "";
+      clearStreamQuality();
       setPlaying(false);
       updateProgress(0, 0);
     }
@@ -692,6 +700,11 @@ function applyNativeSnapshot(snap: NativePlaybackSnapshot, event: string): void 
   nativeSnapshot = snap;
   nativeSnapshotAt = nowMs();
   nativeCurrentId = id;
+  const snapshotUrl = cachedStreamFor(id)?.url ?? "";
+  if (changed) {
+    if (snapshotUrl) refreshStreamQuality(id, snapshotUrl);
+    else clearStreamQuality();
+  }
   if (queueIndex >= 0 && queueIndex < appState.queue.length && appState.queueIndex !== queueIndex) {
     selectQueueIndex(queueIndex);
   }
@@ -756,6 +769,81 @@ function syncNativeSettings(): void {
   try {
     bridge.setRepeat(appState.repeat);
   } catch {}
+}
+
+function stopRustNativePoll(): void {
+  if (rustNativePoll) {
+    clearInterval(rustNativePoll);
+    rustNativePoll = undefined;
+  }
+}
+
+function stopRustNative(): void {
+  stopRustNativePoll();
+  rustNative = false;
+}
+
+function startRustNativePoll(): void {
+  stopRustNativePoll();
+  rustNativePoll = setInterval(() => {
+    if (!rustNative) {
+      stopRustNativePoll();
+      return;
+    }
+    getPlaybackState()
+      .then((info) => {
+        if (!rustNative || !info) return;
+        const track = appState.currentTrack;
+        const duration = info.track?.duration_ms ?? track?.duration_ms ?? appState.durationMs ?? 0;
+        if (info.ended) {
+          void handleRustNativeEnded();
+          return;
+        }
+        const playing = info.state === "playing";
+        if (appState.isPlaying !== playing) setPlaying(playing);
+        updateProgress(Math.max(0, info.position_ms ?? 0), duration);
+      })
+      .catch(() => {});
+  }, 200);
+}
+
+async function handleRustNativeEnded(): Promise<void> {
+  if (!rustNative || rustNativeAdvanceBusy) return;
+  rustNativeAdvanceBusy = true;
+  const token = loadToken;
+  try {
+    const track = appState.currentTrack;
+    if (!track) {
+      stopRustNative();
+      return;
+    }
+    if (appState.repeat === "one") {
+      apiSeek(0).catch(() => {});
+      apiResumeTrack().catch(() => {});
+      setPlaying(true);
+      updateProgress(0, track.duration_ms ?? 0);
+      return;
+    }
+    let next = nextQueueIndex(1);
+    if (next === null && appState.queueSource?.hasMore) {
+      await loadMoreQueue();
+      if (token !== loadToken || !rustNative) return;
+      next = nextQueueIndex(1);
+    }
+    if (next === null && appState.repeat === "all" && appState.queue.length > 0) next = 0;
+    if (next !== null && appState.queue[next]) {
+      const nextTrack = appState.queue[next];
+      selectQueueIndex(next);
+      await playNow(nextTrack, undefined, next, appState.queueSource ?? null);
+      return;
+    }
+    stopRustNative();
+    setPlaying(false);
+    updateProgress(0, track.duration_ms ?? 0);
+    apiStopTrack().catch(() => {});
+  } finally {
+    rustNativeAdvanceBusy = false;
+  }
 }
 
 function initNativePlayer(): void {
@@ -1551,6 +1639,7 @@ function audioErrorFallback(): void {
   log("error", "Player", "stream failed; clearing audio source", describeAudioElement(audio));
   currentStreamUrl = "";
   currentStreamId = "";
+  clearStreamQuality();
   hasPlayed = false;
   try {
     audio.removeAttribute("src");
@@ -1703,6 +1792,11 @@ export function initPlayer(): void {
       if (info.state === "stopped") return;
       setCurrentTrack(info.track);
       setPlaying(info.state === "playing");
+      if (info.native) {
+        rustNative = true;
+        updateProgress(info.position_ms ?? 0, info.track.duration_ms ?? 0);
+        startRustNativePoll();
+      }
     })
     .catch(() => {});
 }
@@ -1717,6 +1811,7 @@ function teardownCurrent() {
   } catch {}
   currentStreamUrl = "";
   currentStreamId = "";
+  clearStreamQuality();
   hasPlayed = false;
   pendingSeekMs = null;
 }
@@ -1884,6 +1979,8 @@ export async function playNow(
     return;
   }
 
+  stopRustNativePoll();
+  rustNative = false;
   const el = audio;
   if (!el) return;
   const token = ++loadToken;
@@ -1896,13 +1993,30 @@ export async function playNow(
     const cachedUrl = cachedStreamFor(track.id);
     const requestTrack = cachedUrl && !track.stream_url ? { ...track, stream_url: cachedUrl } : track;
     log("info", "Player", `play requested · ${track.title} — ${track.artist}`, `id=${track.id} source=${track.source} cached=${!!cachedUrl}`);
-    const info: PlaybackInfo = await apiPlayTrack(requestTrack);
+    const info: PlaybackInfo = await withMonochromeSession(requestTrack, () =>
+      apiPlayTrack(requestTrack),
+    );
     if (token !== loadToken) return;
     const resolved: DivineTrack = info.track ?? requestTrack;
+    if (info.native) {
+      rustNative = true;
+      switchingTrack = false;
+      hasPlayed = false;
+      setCurrentTrack(resolved);
+      const duration = resolved.duration_ms ?? 0;
+      setPlaying(true);
+      updateProgress(info.position_ms ?? 0, duration);
+      updateMediaSession(resolved);
+      refreshStreamQuality(resolved.id, resolved.stream_url ?? "");
+      startRustNativePoll();
+      prefetchQueueTracks();
+      return;
+    }
     const url = resolved.stream_url ?? requestTrack.stream_url ?? "";
     if (!url) throw new Error("No stream URL resolved for track");
     currentStreamUrl = url;
     currentStreamId = resolved.id;
+    refreshStreamQuality(resolved.id, url);
     hasPlayed = false;
     corsFallbackUsed = false;
     setCurrentTrack(resolved);
@@ -1931,6 +2045,7 @@ export async function playNow(
   } catch (e) {
     if (token !== loadToken) return;
     switchingTrack = false;
+    clearStreamQuality();
     setPlaying(false);
     log(
       "error",
@@ -1946,6 +2061,16 @@ export async function togglePlayback(): Promise<void> {
   if (!initialized) initPlayer();
   if (nativeMode) {
     await toggleNativePlayback();
+    return;
+  }
+  if (rustNative) {
+    if (appState.isPlaying) {
+      apiPauseTrack().catch(() => {});
+      setPlaying(false);
+    } else {
+      setPlaying(true);
+      apiResumeTrack().catch(() => setPlaying(false));
+    }
     return;
   }
   if (!audio) return;
@@ -1993,6 +2118,11 @@ export async function togglePlayback(): Promise<void> {
 }
 
 export function pausePlayback(): void {
+  if (rustNative) {
+    apiPauseTrack().catch(() => {});
+    setPlaying(false);
+    return;
+  }
   if (nativeMode) {
     try {
       nativeBridge()?.pause();
@@ -2011,6 +2141,11 @@ export function pausePlayback(): void {
 }
 
 export function resumePlayback(): void {
+  if (rustNative) {
+    setPlaying(true);
+    apiResumeTrack().catch(() => setPlaying(false));
+    return;
+  }
   if (nativeMode) {
     const bridge = nativeBridge();
     const track = appState.currentTrack;
@@ -2046,6 +2181,16 @@ export function resumePlayback(): void {
 }
 
 export function stopPlaybackNow(): void {
+  if (rustNative) {
+    loadToken += 1;
+    rustNativeAdvanceBusy = false;
+    stopRustNative();
+    apiStopTrack().catch(() => {});
+    setPlaying(false);
+    updateProgress(0, 0);
+    updateMediaSession(null);
+    return;
+  }
   if (nativeMode) {
     loadToken += 1;
     nativeEpoch += 1;
@@ -2056,6 +2201,7 @@ export function stopPlaybackNow(): void {
     nativeSnapshot = {};
     nativeCurrentId = "";
     nativeCurrentUrl = "";
+    clearStreamQuality();
     try {
       nativeBridge()?.stop();
     } catch {}
@@ -2076,6 +2222,7 @@ export function stopPlaybackNow(): void {
   } catch {}
   currentStreamUrl = "";
   currentStreamId = "";
+  clearStreamQuality();
   setPlaying(false);
   updateProgress(0, 0);
   updateMediaSession(null);
@@ -2083,6 +2230,7 @@ export function stopPlaybackNow(): void {
 }
 
 export function currentPlaybackMs(): number {
+  if (rustNative) return appState.positionMs ?? 0;
   if (nativeMode) {
     const id = String(nativeSnapshot.id || nativeSnapshot.mediaId || "");
     if (id) {
@@ -2107,6 +2255,13 @@ export function currentPlaybackMs(): number {
 }
 
 export function seekToMs(ms: number): void {
+  if (rustNative) {
+    const duration = appState.durationMs || appState.currentTrack?.duration_ms || 0;
+    const clamped = Math.max(0, Math.min(duration > 0 ? duration : ms, ms));
+    apiSeek(Math.round(clamped)).catch(() => {});
+    updateProgress(clamped, duration);
+    return;
+  }
   if (nativeMode) {
     const duration = appState.durationMs || appState.currentTrack?.duration_ms || 0;
     const clamped = Math.max(0, Math.min(duration > 0 ? duration : ms, ms));

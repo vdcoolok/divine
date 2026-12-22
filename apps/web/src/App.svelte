@@ -2,10 +2,11 @@
   import { appState, setRoute, goBack, hasRememberedGuest, onStateChange, setLandscape, setAuthStatus, setLoginError, setLikedTrackIds, setShowMiniPlayer, setReducedMotion, setRouteChangeHook, syncRouteFromHistory } from "./lib/state.ts";
   import { getSettings, getAuthStatus, completeGoogleLogin, completeSpotifyLogin, getLikedTracks, syncProviders } from "./lib/api.ts";
   import { initPlayer, setVolumeLevel, applyAudioSettings } from "./lib/player.ts";
+  import { warmMonochromeSession } from "./lib/monochromeSession.svelte.ts";
   import { loadSettings, settingsStore } from "./lib/settings.svelte.ts";
   import { initDownloads } from "./lib/downloads.svelte.ts";
   import { applyTheme } from "./lib/theme.ts";
-  import { setPrewarmHook, warmPlayerStage, syncPlayerStage, syncStageViewport, closePlayer, isPlayerClosing } from "./lib/transition.ts";
+  import { setPrewarmHook, warmPlayerStage, syncPlayerStage, syncStageViewport, closePlayer, isPlayerClosing, onPlayerClosed, reopenPlayer } from "./lib/transition.ts";
 
   import HomeView from "./lib/components/HomeView.svelte";
   import LibraryView from "./lib/components/LibraryView.svelte";
@@ -30,7 +31,15 @@
   let isLandscape = $state(appState.isLandscape);
   let bootChecked = $state(appState.route !== "/login");
   let playerMounted = $state(false);
+  let playerUp = $state(false);
   let contentEl = $state<HTMLElement | null>(null);
+  const dockMode = $derived(
+    settingsStore.value?.dock_mode === "apple"
+      ? "apple"
+      : settingsStore.value?.dock_mode === "zyx"
+        ? "zyx"
+        : "bar",
+  );
 
   const playlistImportId = $derived.by(() => {
     if (!route.startsWith("/playlist/")) return "";
@@ -161,6 +170,12 @@
     syncPlayerStage();
   });
 
+  $effect(() => {
+    if (route === "/player") playerUp = true;
+  });
+
+  $effect(() => onPlayerClosed(() => { playerUp = false; }));
+
 
 
   $effect(() => {
@@ -212,6 +227,7 @@
 
   $effect(() => {
     initPlayer();
+    warmMonochromeSession();
     let alive = true;
     getLikedTracks()
       .then((ids) => { if (alive) setLikedTrackIds(ids ?? []); })
@@ -287,7 +303,10 @@
     const s = settingsStore.value;
     if (!s) return;
     applyTheme(s);
-    if (s.theme_mode !== "system" || typeof window.matchMedia !== "function") return;
+    const followSystem =
+      (s.theme !== "material" && s.theme !== "pop" && s.theme_mode === "system") ||
+      (s.theme === "pop" && !!s.pop_follow_system);
+    if (!followSystem || typeof window.matchMedia !== "function") return;
     const media = window.matchMedia("(prefers-color-scheme: light)");
     const onChange = () => applyTheme(settingsStore.value);
     media.addEventListener("change", onChange);
@@ -341,6 +360,7 @@
 </script>
 
 <div class="app" class:landscape={isLandscape} data-reduced-motion={reducedMotion ? "on" : undefined}>
+  <div class="app-pattern" aria-hidden="true"></div>
   {#if bootChecked}
   <main
     bind:this={contentEl}
@@ -348,6 +368,7 @@
     class:content-player={route === "/player"}
     class:content-login={route === "/login"}
     class:content-land={isLandscape && route !== "/login" && route !== "/player"}
+    class:content-land-bar={dockMode === "bar"}
   >
     {#if route === "/login"}
       <LoginView externalError={loginError} onLogin={() => { navigate("/home"); }} />
@@ -386,14 +407,24 @@
         </div>
       </div>
       <div class="player-veil" data-player-veil></div>
-      <div class="player-fly" data-player-fly>
+      <div
+        class="player-fly"
+        data-player-fly
+        onpointerdown={(e) => {
+          if (appState.route === "/player") return;
+          e.preventDefault();
+          reopenPlayer();
+        }}
+      >
+        <div class="player-fly-shadow" data-player-fly-shadow></div>
         <div class="player-fly-clip" data-player-fly-clip></div>
+        <div class="player-fly-slab" data-player-fly-slab></div>
       </div>
     </div>
   {/if}
 
   {#if route !== "/login"}
-    <Dock {route} />
+    <Dock {route} {playerUp} onReopen={reopenPlayer} />
     <TrackContextMenu />
   {/if}
   {/if}
@@ -557,6 +588,7 @@
   }
 
   .app {
+    position: relative;
     display: flex;
     flex-direction: column;
     height: 100vh;
@@ -568,7 +600,33 @@
     transition: background-color 320ms ease, color 320ms ease;
   }
 
+  .app-pattern {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    display: none;
+  }
+
+  :global(:root[data-theme="pop"][data-pop-pattern="dots"]) .app-pattern {
+    display: block;
+    background-image: radial-gradient(circle at center, var(--text) 1.3px, transparent 1.5px);
+    background-size: 18px 18px;
+    opacity: 0.18;
+  }
+
+  :global(:root[data-theme="pop"][data-pop-pattern="grid"]) .app-pattern {
+    display: block;
+    background-image:
+      linear-gradient(to right, var(--text) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--text) 1px, transparent 1px);
+    background-size: 22px 22px;
+    opacity: 0.09;
+  }
+
   .content {
+    position: relative;
+    z-index: 1;
     flex: 1;
     min-height: 0;
     overflow-y: auto;
@@ -589,14 +647,12 @@
   }
 
   .content-land {
-    --dock-gutter: calc(72px + env(safe-area-inset-right, 0px));
+    --dock-gutter: calc(96px + env(safe-area-inset-right, 0px));
     padding-right: var(--dock-gutter);
   }
 
-  @media (orientation: landscape) and (min-width: 1100px) {
-    .content-land {
-      --dock-gutter: calc(92px + env(safe-area-inset-right, 0px));
-    }
+  .content-land.content-land-bar {
+    --dock-gutter: calc(104px + env(safe-area-inset-right, 0px));
   }
 
   .player-stage {
@@ -618,7 +674,6 @@
     overflow: hidden;
     transform-origin: left top;
     will-change: transform, border-radius, width, height;
-    background: var(--bg, #0a0a0a);
   }
 
   .player-inner {
@@ -658,8 +713,14 @@
     pointer-events: none;
     transform-origin: left top;
     will-change: transform, opacity;
-    overflow: hidden;
-    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+    overflow: visible;
+  }
+
+  .player-fly-shadow {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    will-change: opacity, border-radius;
   }
 
   .player-fly-clip {
@@ -667,7 +728,19 @@
     inset: 0;
     overflow: hidden;
     background: var(--panel-dark, #161616);
-    will-change: border-radius;
+    will-change: border-radius, opacity;
+  }
+
+  .player-fly-slab {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    opacity: 0;
+    border: 1px solid rgba(255, 255, 255, 0.28);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.42),
+      inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+    will-change: opacity, border-radius;
   }
 
   [data-reduced-motion="on"] :global(*) {
@@ -688,5 +761,290 @@
     min-height: 42px !important;
     padding-top: 4px !important;
     padding-bottom: 4px !important;
+  }
+
+  /* --- Flat skin surfaces: Material 3 Expressive / Pop (no glass noise) --- */
+  :global(:root[data-theme="material"] .app *),
+  :global(:root[data-theme="material"] .app *::before),
+  :global(:root[data-theme="material"] .app *::after),
+  :global(:root[data-theme="pop"] .app *),
+  :global(:root[data-theme="pop"] .app *::before),
+  :global(:root[data-theme="pop"] .app *::after) {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+
+  :global(:root[data-theme="material"] .app),
+  :global(:root[data-theme="material"] .content),
+  :global(:root[data-theme="material"] .panel-card),
+  :global(:root[data-theme="pop"] .content){
+    background: transparent;
+  }
+
+  /* Material: flat surfaces, elevation only for floating chrome */
+  :global(:root[data-theme="material"] .app *) {
+    box-shadow: none;
+  }
+
+  :global(:root[data-theme="material"] .tm-menu),
+  :global(:root[data-theme="material"] .ctx-menu),
+  :global(:root[data-theme="material"] .dropdown-panel),
+  :global(:root[data-theme="material"] .overlay-panel),
+  :global(:root[data-theme="material"] .sheet),
+  :global(:root[data-theme="material"] .props-popover){
+    box-shadow: var(--shadow-float) !important;
+  }
+
+  :global(:root[data-theme="material"] .panel-card),
+  :global(:root[data-theme="material"] .entry-chip),
+  :global(:root[data-theme="material"] .track-row),
+  :global(:root[data-theme="material"] .result-row),
+  :global(:root[data-theme="material"] .hero-card),
+  :global(:root[data-theme="material"] .recent-cover),
+  :global(:root[data-theme="material"] .featured-cover),
+  :global(:root[data-theme="material"] .pl-tile),
+  :global(:root[data-theme="material"] .sort-chip),
+  :global(:root[data-theme="material"] .chip),
+  :global(:root[data-theme="material"] .icon-btn),
+  :global(:root[data-theme="material"] .icon-round),
+  :global(:root[data-theme="material"] .action-btn),
+  :global(:root[data-theme="material"] .primary-action),
+  :global(:root[data-theme="material"] .secondary-action),
+  :global(:root[data-theme="material"] .play-all),
+  :global(:root[data-theme="material"] .search-field),
+  :global(:root[data-theme="material"] .state-box),
+  :global(:root[data-theme="material"] .empty-state),
+  :global(:root[data-theme="material"] .segment),
+  :global(:root[data-theme="material"] .back-btn){
+    border: none;
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: none;
+  }
+
+  :global(:root[data-theme="material"] .entry-chip),
+  :global(:root[data-theme="material"] .sort-chip),
+  :global(:root[data-theme="material"] .chip),
+  :global(:root[data-theme="material"] .segment),
+  :global(:root[data-theme="material"] .icon-btn),
+  :global(:root[data-theme="material"] .icon-round),
+  :global(:root[data-theme="material"] .action-btn),
+  :global(:root[data-theme="material"] .primary-action),
+  :global(:root[data-theme="material"] .secondary-action),
+  :global(:root[data-theme="material"] .play-all),
+  :global(:root[data-theme="material"] .back-btn),
+  :global(:root[data-theme="material"] .search-field),
+  :global(:root[data-theme="material"] .state-box),
+  :global(:root[data-theme="material"] .empty-state),
+  :global(:root[data-theme="material"] .panel-card){
+    border-radius: 16px;
+  }
+
+  :global(:root[data-theme="material"] .segment.active),
+  :global(:root[data-theme="material"] .sort-chip.active),
+  :global(:root[data-theme="material"] .chip.active),
+  :global(:root[data-theme="material"] .track-row.active-track),
+  :global(:root[data-theme="material"] .result-row.active-track){
+    background: var(--surface-tonal);
+    color: var(--accent);
+  }
+
+  :global(:root[data-theme="material"] .primary-action),
+  :global(:root[data-theme="material"] .play-all),
+  :global(:root[data-theme="material"] .action-btn.primary),
+  :global(:root[data-theme="material"] .hero-play),
+  :global(:root[data-theme="material"] .recent-play),
+  :global(:root[data-theme="material"] .featured-play),
+  :global(:root[data-theme="material"] .mini-play),
+  :global(:root[data-theme="material"] .land-play){
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+
+  :global(:root[data-theme="material"] .album-card),
+  :global(:root[data-theme="material"] .artist-card),
+  :global(:root[data-theme="material"] .hero-art),
+  :global(:root[data-theme="material"] .recent-cover),
+  :global(:root[data-theme="material"] .featured-cover),
+  :global(:root[data-theme="material"] .pl-cover),
+  :global(:root[data-theme="material"] .pl-art),
+  :global(:root[data-theme="material"] .cover-box),
+  :global(:root[data-theme="material"] .track-art),
+  :global(:root[data-theme="material"] .result-cover),
+  :global(:root[data-theme="material"] .queue-art){
+    box-shadow: none !important;
+  }
+
+  /* Material / Pop / dot flat cover in mini players: no vinyl disc or glossy rim */
+  :global(:root[data-theme="material"] .mini-art),
+  :global(:root[data-theme="pop"] .mini-art),
+  :global(:root[data-theme="material"] .land-mini-art),
+  :global(:root[data-theme="pop"] .land-mini-art){
+    border-radius: 10px;
+    background: var(--pop-fill, var(--surface));
+    box-shadow: none;
+  }
+
+  :global(:root[data-theme="material"] .mini-art .vinyl-stage),
+  :global(:root[data-theme="pop"] .mini-art .vinyl-stage),
+  :global(:root[data-theme="material"] .land-mini-art .vinyl-stage),
+  :global(:root[data-theme="pop"] .land-mini-art .vinyl-stage),
+  :global(:root[data-theme="material"] .mini-art .vinyl-disc),
+  :global(:root[data-theme="pop"] .mini-art .vinyl-disc),
+  :global(:root[data-theme="material"] .land-mini-art .vinyl-disc),
+  :global(:root[data-theme="pop"] .land-mini-art .vinyl-disc){
+    border-radius: 10px;
+    background: transparent;
+    transform: none !important;
+  }
+
+  :global(:root[data-theme="material"] .mini-art .vinyl-disc img),
+  :global(:root[data-theme="pop"] .mini-art .vinyl-disc img),
+  :global(:root[data-theme="material"] .land-mini-art .vinyl-disc img),
+  :global(:root[data-theme="pop"] .land-mini-art .vinyl-disc img){
+    width: 100%;
+    height: 100%;
+    border-radius: 10px;
+    box-shadow: none;
+  }
+
+  /* Pop: ink outline + hard offset shadow + press drop */
+  :global(:root[data-theme="pop"] .panel-card),
+  :global(:root[data-theme="pop"] .entry-chip),
+  :global(:root[data-theme="pop"] .track-row),
+  :global(:root[data-theme="pop"] .result-row),
+  :global(:root[data-theme="pop"] .hero-card),
+  :global(:root[data-theme="pop"] .pl-tile),
+  :global(:root[data-theme="pop"] .recent-card),
+  :global(:root[data-theme="pop"] .featured-card),
+  :global(:root[data-theme="pop"] .album-card),
+  :global(:root[data-theme="pop"] .artist-card),
+  :global(:root[data-theme="pop"] .chip),
+  :global(:root[data-theme="pop"] .sort-chip),
+  :global(:root[data-theme="pop"] .search-field),
+  :global(:root[data-theme="pop"] .state-box),
+  :global(:root[data-theme="pop"] .empty-state),
+  :global(:root[data-theme="pop"] .segment),
+  :global(:root[data-theme="pop"] .sheet),
+  :global(:root[data-theme="pop"] .tm-menu),
+  :global(:root[data-theme="pop"] .ctx-menu),
+  :global(:root[data-theme="pop"] .dropdown-trigger),
+  :global(:root[data-theme="pop"] .dropdown-panel),
+  :global(:root[data-theme="pop"] .props-popover),
+  :global(:root[data-theme="pop"] .overlay-panel),
+  :global(:root[data-theme="pop"] .icon-btn),
+  :global(:root[data-theme="pop"] .icon-round),
+  :global(:root[data-theme="pop"] .action-btn),
+  :global(:root[data-theme="pop"] .primary-action),
+  :global(:root[data-theme="pop"] .secondary-action),
+  :global(:root[data-theme="pop"] .play-all),
+  :global(:root[data-theme="pop"] .back-btn),
+  :global(:root[data-theme="pop"] .corner-pill),
+  :global(:root[data-theme="pop"] .hero-play),
+  :global(:root[data-theme="pop"] .recent-play),
+  :global(:root[data-theme="pop"] .featured-play),
+  :global(:root[data-theme="pop"] .pl-toast),
+  :global(:root[data-theme="pop"] .home-toast),
+  :global(:root[data-theme="pop"] .artist-toast){
+    border: min(var(--pop-line), 2.5px) solid var(--pop-ink) !important;
+    border-radius: 14px;
+    background: var(--pop-fill, var(--surface));
+    box-shadow: calc(var(--pop-offset) * 0.75) calc(var(--pop-offset) * 0.75) 0 var(--pop-shadow) !important;
+    color: var(--text);
+  }
+
+  :global(:root[data-theme="pop"] .panel-card),
+  :global(:root[data-theme="pop"] .hero-card),
+  :global(:root[data-theme="pop"] .sheet),
+  :global(:root[data-theme="pop"] .tm-menu),
+  :global(:root[data-theme="pop"] .ctx-menu),
+  :global(:root[data-theme="pop"] .dropdown-panel),
+  :global(:root[data-theme="pop"] .props-popover),
+  :global(:root[data-theme="pop"] .overlay-panel){
+    border-radius: 20px;
+    box-shadow: var(--pop-offset) var(--pop-offset) 0 var(--pop-shadow) !important;
+  }
+
+  :global(:root[data-theme="pop"] .segment){
+    padding: 0;
+    gap: 0;
+    overflow: hidden;
+    border-radius: 11px;
+  }
+
+  :global(:root[data-theme="pop"] .segment + .segment),
+  :global(:root[data-theme="pop"] .segment:not(:first-child)){
+    border-left: min(var(--pop-line), 2.5px) solid var(--pop-ink) !important;
+  }
+
+  :global(:root[data-theme="pop"] .segment.active),
+  :global(:root[data-theme="pop"] .sort-chip.active),
+  :global(:root[data-theme="pop"] .chip.active),
+  :global(:root[data-theme="pop"] .track-row.active-track),
+  :global(:root[data-theme="pop"] .result-row.active-track){
+    background: var(--accent);
+    color: #111111;
+    box-shadow: none !important;
+  }
+
+  :global(:root[data-theme="pop"] .primary-action),
+  :global(:root[data-theme="pop"] .play-all),
+  :global(:root[data-theme="pop"] .action-btn.primary),
+  :global(:root[data-theme="pop"] .hero-play),
+  :global(:root[data-theme="pop"] .recent-play),
+  :global(:root[data-theme="pop"] .featured-play),
+  :global(:root[data-theme="pop"] .mini-play),
+  :global(:root[data-theme="pop"] .land-play){
+    background: var(--accent);
+    color: #111111;
+    border: min(var(--pop-line), 2.5px) solid var(--pop-ink) !important;
+    box-shadow: calc(var(--pop-offset) * 0.75) calc(var(--pop-offset) * 0.75) 0 var(--pop-shadow) !important;
+  }
+
+  :global(:root[data-theme="pop"] .entry-chip:active),
+  :global(:root[data-theme="pop"] .track-row:active),
+  :global(:root[data-theme="pop"] .result-row:active),
+  :global(:root[data-theme="pop"] .chip:active),
+  :global(:root[data-theme="pop"] .sort-chip:active),
+  :global(:root[data-theme="pop"] .icon-btn:active),
+  :global(:root[data-theme="pop"] .icon-round:active),
+  :global(:root[data-theme="pop"] .action-btn:active),
+  :global(:root[data-theme="pop"] .primary-action:active),
+  :global(:root[data-theme="pop"] .secondary-action:active),
+  :global(:root[data-theme="pop"] .play-all:active),
+  :global(:root[data-theme="pop"] .hero-play:active),
+  :global(:root[data-theme="pop"] .recent-play:active),
+  :global(:root[data-theme="pop"] .featured-play:active),
+  :global(:root[data-theme="pop"] .mini-play:active),
+  :global(:root[data-theme="pop"] .land-play:active),
+  :global(:root[data-theme="pop"] .mini-pill:active),
+  :global(:root[data-theme="pop"] .land-search:active),
+  :global(:root[data-theme="pop"] .land-tab:active),
+  :global(:root[data-theme="pop"] .bar-tab:active){
+    transform: translate(var(--pop-offset), var(--pop-offset)) scale(1);
+    box-shadow: none !important;
+  }
+
+  :global(:root[data-theme="pop"] .album-art),
+  :global(:root[data-theme="pop"] .recent-cover),
+  :global(:root[data-theme="pop"] .featured-cover),
+  :global(:root[data-theme="pop"] .pl-cover),
+  :global(:root[data-theme="pop"] .pl-art),
+  :global(:root[data-theme="pop"] .cover-box),
+  :global(:root[data-theme="pop"] .track-art),
+  :global(:root[data-theme="pop"] .result-cover),
+  :global(:root[data-theme="pop"] .queue-art),
+  :global(:root[data-theme="pop"] .hero-art){
+    border: min(var(--pop-line), 2.5px) solid var(--pop-ink);
+    border-radius: 12px;
+    box-shadow: calc(var(--pop-offset) * 0.75) calc(var(--pop-offset) * 0.75) 0 var(--pop-shadow) !important;
+  }
+
+  :global(:root[data-theme="pop"] .track-label),
+  :global(:root[data-theme="pop"] .row-title),
+  :global(:root[data-theme="pop"] .section-title),
+  :global(:root[data-theme="pop"] h1),
+  :global(:root[data-theme="pop"] h2){
+    font-weight: 800;
   }
 </style>

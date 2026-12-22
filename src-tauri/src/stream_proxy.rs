@@ -21,7 +21,7 @@ const MAX_HEADERS: usize = 64;
 const BUFFER_SIZE: usize = 32 * 1024;
 const STREAM_CHUNK: u64 = 1_000_000;
 const MAX_ENTRIES: usize = 1024;
-const CORS_HEADERS: &str = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, HEAD, OPTIONS\r\nAccess-Control-Allow-Headers: Range, Content-Type\r\nAccess-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges, Content-Type\r\n";
+const CORS_HEADERS: &str = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, HEAD, OPTIONS\r\nAccess-Control-Allow-Headers: Range, Content-Type\r\nAccess-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges, Content-Type, X-Bitrate, X-Source\r\n";
 const FALLBACK_UA: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
 
 #[derive(Clone)]
@@ -310,7 +310,13 @@ fn handle_connection(
         }
         head.push_str(&format!("Content-Length: {length}\r\n"));
     }
-    for name in ["cache-control", "etag", "last-modified"] {
+    for name in [
+        "cache-control",
+        "etag",
+        "last-modified",
+        "x-bitrate",
+        "x-source",
+    ] {
         if let Some(value) = upstream.headers().get(name) {
             if let Ok(text) = value.to_str() {
                 if !text.contains('\r') && !text.contains('\n') {
@@ -503,6 +509,7 @@ fn serve_local_file(
     head.push_str(CORS_HEADERS);
     head.push_str("Connection: close\r\n");
     head.push_str(&format!("Content-Type: {}\r\n", audio_content_type(path)));
+    head.push_str("X-Source: Local\r\n");
     head.push_str("Accept-Ranges: bytes\r\n");
     if has_range {
         head.push_str(&format!("Content-Range: bytes {start}-{end}/{total}\r\n"));
@@ -679,6 +686,39 @@ mod tests {
         let full = raw_request(authority, &format!("/{path_part}"), "");
         assert!(full.starts_with("HTTP/1.1 200 OK"), "{full}");
         assert!(full.ends_with("\r\n\r\n0123456789abcdef"), "{full}");
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn serves_local_flac_with_range_and_cors() {
+        let proxy = StreamProxy::start();
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir().join(format!("divine-proxy-{}-{stamp}.flac", std::process::id()));
+        let mut bytes = Vec::from(*b"fLaC");
+        bytes.extend_from_slice(&[0u8; 12]);
+        fs::write(&path, &bytes).expect("write flac fixture");
+        let url = proxy.register_file(&path);
+        let rest = url.strip_prefix("http://").expect("http url");
+        let (authority, path_part) = rest.split_once('/').expect("path");
+
+        let response = raw_request(authority, &format!("/{path_part}"), "Range: bytes=0-3\r\n");
+        assert!(response.starts_with("HTTP/1.1 206 Partial Content"), "{response}");
+        assert!(response.contains("Content-Type: audio/flac"), "{response}");
+        assert!(response.contains("Accept-Ranges: bytes"), "{response}");
+        assert!(response.contains("Content-Range: bytes 0-3/16"), "{response}");
+        assert!(response.contains("Access-Control-Allow-Origin: *"), "{response}");
+        assert!(response.contains("X-Source: Local"), "{response}");
+        assert!(response.contains("X-Bitrate"), "{response}");
+        assert!(response.ends_with("\r\n\r\nfLaC"), "{response}");
+
+        let full = raw_request(authority, &format!("/{path_part}"), "");
+        assert!(full.starts_with("HTTP/1.1 200 OK"), "{full}");
+        assert!(full.contains("Content-Length: 16"), "{full}");
+        assert!(full.ends_with(&*String::from_utf8_lossy(&bytes)), "{full}");
 
         let _ = fs::remove_file(&path);
     }

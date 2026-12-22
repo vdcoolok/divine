@@ -2,7 +2,9 @@
 
 pub mod spotify;
 pub mod youtube_music;
+pub mod monochrome;
 pub mod lyrics;
+mod lyrics_ttml;
 pub mod local;
 pub mod sync;
 

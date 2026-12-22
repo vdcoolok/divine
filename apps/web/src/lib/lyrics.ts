@@ -54,12 +54,18 @@ const PREFS_KEY = "divine:lyrics-prefs:v1";
 const CACHE_PREFIX = "divine:lyrics-cache:v4:";
 const PROVIDER_IDS = [
   "youtube_music",
+  "betterlyrics",
+  "youlyplus",
   "simpmusic",
   "lrclib",
+  "lrc_red",
+  "bini_lyrics",
+  "unison",
   "zing",
   "netease",
   "qqmusic",
   "kugou",
+  "megalobiz",
   "lyricsovh",
 ] as const;
 

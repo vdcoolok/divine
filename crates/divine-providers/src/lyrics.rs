@@ -1,7 +1,8 @@
 //! Timed lyrics lookup across free public providers.
 //!
-//! Provider order (best-first): YouTube Music native timed lyrics, SimpMusic,
-//! LRCLIB, Zing MP3, NetEase Cloud Music, QQ Music, Kugou, Lyrics.ovh.
+//! Provider order (best-first): YouTube Music native timed lyrics, BetterLyrics,
+//! YouLyPlus, SimpMusic, LRCLIB, lrc.red, Binimum, Unison, Zing MP3,
+//! NetEase Cloud Music, QQ Music, Kugou, Megalobiz, Lyrics.ovh.
 //! Every provider can also be queried individually so the UI can offer a
 //! per-track source picker.
 
@@ -26,6 +27,19 @@ const PROVIDER_DURATION_DIFF: f64 = 5.0;
 const UA: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(7);
+const BETTERLYRICS: &str = "https://lyrics-api.boidu.dev";
+const YOULYPLUS_MIRRORS: &[&str] = &[
+    "https://lyricsplus.binimum.org/",
+    "https://lyricsplus.prjktla.my.id/",
+    "https://lyricsplus.prjktla.workers.dev/",
+    "https://lyricsplus.atomix.one/",
+    "https://lyricsplus-seven.vercel.app/",
+];
+const UNISON: &str = "https://unison.betterlyrics.org";
+const LRCRED: &str = "https://lrc.red";
+const BINIMUM: &str = "https://lyrics-api.binimum.org/";
+const MEGALOBIZ: &str = "https://www.megalobiz.com";
+const MEGALOBIZ_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
 
 type HmacSha512 = Hmac<Sha512>;
 
@@ -60,7 +74,7 @@ pub struct LyricLine {
 }
 
 impl LyricLine {
-    fn new(t: Option<f64>, text: String) -> Self {
+    pub(crate) fn new(t: Option<f64>, text: String) -> Self {
         Self {
             t,
             end: None,
@@ -85,12 +99,18 @@ type ProviderFn =
 
 const PROVIDERS: &[(&str, &str, ProviderFn)] = &[
     ("youtube_music", "YouTube Music", provider_youtube_music),
+    ("betterlyrics", "BetterLyrics", provider_betterlyrics),
+    ("youlyplus", "YouLyPlus", provider_youlyplus),
     ("simpmusic", "SimpMusic", provider_simpmusic),
     ("lrclib", "LRCLIB", provider_lrclib),
+    ("lrc_red", "lrc.red", provider_lrcred),
+    ("bini_lyrics", "Binimum", provider_binimum),
+    ("unison", "Unison", provider_unison),
     ("zing", "Zing MP3", provider_zing),
     ("netease", "NetEase Cloud Music", provider_netease),
     ("qqmusic", "QQ Music", provider_qqmusic),
     ("kugou", "Kugou Music", provider_kugou),
+    ("megalobiz", "Megalobiz", provider_megalobiz),
     ("lyricsovh", "Lyrics.ovh", provider_lyricsovh),
 ];
 
@@ -111,7 +131,17 @@ pub fn provider_catalog() -> Vec<LyricsProviderInfo> {
         .map(|(id, label, _)| LyricsProviderInfo {
             id,
             label,
-            word_sync: matches!(*id, "simpmusic" | "zing" | "netease"),
+            word_sync: matches!(
+                *id,
+                "simpmusic"
+                    | "zing"
+                    | "netease"
+                    | "betterlyrics"
+                    | "youlyplus"
+                    | "lrc_red"
+                    | "bini_lyrics"
+                    | "unison"
+            ),
         })
         .collect()
 }
@@ -2191,6 +2221,759 @@ fn provider_lyricsovh(
     make_result("lyricsovh", "Lyrics.ovh", plain_lines(lyrics), None)
 }
 
+// ---------- new TTML/JSON providers ----------
+
+fn looks_like_ttml(text: &str) -> bool {
+    let trimmed = text.trim_start_matches('\u{feff}').trim_start();
+    if !trimmed.starts_with('<') {
+        return false;
+    }
+    let head = &trimmed[..trimmed.len().min(4096)];
+    head.to_ascii_lowercase().contains("<tt")
+}
+
+fn decode_ttml_value(value: &Value, depth: usize) -> Option<String> {
+    if depth > 4 {
+        return None;
+    }
+    match value {
+        Value::String(text) => {
+            let trimmed = text.trim_start_matches('\u{feff}').trim();
+            if looks_like_ttml(trimmed) {
+                return Some(trimmed.to_string());
+            }
+            if depth < 4 {
+                if let Ok(nested) = serde_json::from_str::<Value>(trimmed) {
+                    return decode_ttml_value(&nested, depth + 1);
+                }
+            }
+            None
+        }
+        Value::Object(map) => {
+            for key in ["ttml", "lyrics", "data", "result", "response"] {
+                if let Some(child) = map.get(key) {
+                    if let Some(found) = decode_ttml_value(child, depth + 1) {
+                        return Some(found);
+                    }
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn decode_ttml_response(text: &str) -> Option<String> {
+    let trimmed = text.trim_start_matches('\u{feff}').trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if looks_like_ttml(trimmed) {
+        return Some(trimmed.to_string());
+    }
+    let value: Value = serde_json::from_str(trimmed).ok()?;
+    decode_ttml_value(&value, 0)
+}
+
+fn ttml_result(provider: &str, label: &str, ttml: &str) -> Option<LyricsResult> {
+    let lines = crate::lyrics_ttml::parse_ttml(ttml);
+    make_result(provider, label, lines, None)
+}
+
+fn provider_betterlyrics(
+    client: &reqwest::blocking::Client,
+    _track_id: &str,
+    title: &str,
+    artist: &str,
+    duration: f64,
+) -> Option<LyricsResult> {
+    let title = clean_title(title);
+    let artist = artist.split(',').next().unwrap_or("").trim().to_string();
+    if title.is_empty() || artist.is_empty() {
+        return None;
+    }
+    let mut query = format!(
+        "s={}&a={}",
+        urlencoding::encode(&title),
+        urlencoding::encode(&artist)
+    );
+    if duration > 0.0 {
+        query.push_str(&format!("&d={}", duration.round() as i64));
+    }
+    for path in ["getLyrics", "kugou/getLyrics"] {
+        let url = format!("{BETTERLYRICS}/{path}?{query}");
+        let Some(text) = get_text(client, &url, &[("Accept", "application/json")]) else {
+            continue;
+        };
+        let Some(ttml) = decode_ttml_response(&text) else {
+            continue;
+        };
+        if let Some(result) = ttml_result("betterlyrics", "BetterLyrics", &ttml) {
+            return Some(result);
+        }
+    }
+    None
+}
+
+fn parse_youlyplus_v2(value: &Value) -> Vec<LyricLine> {
+    let word_mode = value
+        .get("type")
+        .and_then(|v| v.as_str())
+        .map(|value| value.eq_ignore_ascii_case("word"))
+        .unwrap_or(false);
+    let Some(items) = value.get("lyrics").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut out: Vec<LyricLine> = Vec::new();
+    for item in items {
+        let raw_text = item.get("text").and_then(|v| v.as_str()).unwrap_or("");
+        let time_ms = item.get("time").and_then(|v| v.as_f64());
+        let dur_ms = item.get("duration").and_then(|v| v.as_f64());
+        let mut main_words: Vec<LyricWord> = Vec::new();
+        let mut background: Vec<LyricBackground> = Vec::new();
+        let mut bg_run: Vec<LyricWord> = Vec::new();
+        if word_mode {
+            if let Some(syllables) = item.get("syllabus").and_then(|v| v.as_array()) {
+                for syllable in syllables {
+                    let text = syllable
+                        .get("text")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if text.is_empty() {
+                        continue;
+                    }
+                    let Some(t_ms) = syllable
+                        .get("time")
+                        .and_then(|v| v.as_f64())
+                        .or(time_ms)
+                    else {
+                        continue;
+                    };
+                    let d_ms = syllable
+                        .get("duration")
+                        .and_then(|v| v.as_f64())
+                        .or(dur_ms)
+                        .filter(|d| *d > 0.0);
+                    let word = LyricWord {
+                        t: (t_ms / 1000.0).max(0.0),
+                        end: d_ms.map(|d| ((t_ms + d) / 1000.0).max(0.0)),
+                        text: text.to_string(),
+                    };
+                    let is_bg = syllable
+                        .get("isBackground")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    if is_bg {
+                        bg_run.push(word);
+                    } else {
+                        if !bg_run.is_empty() {
+                            push_background_group(&mut bg_run, &mut background);
+                        }
+                        main_words.push(word);
+                    }
+                }
+                if !bg_run.is_empty() {
+                    push_background_group(&mut bg_run, &mut background);
+                }
+            }
+        }
+        let joined_main: String = main_words.iter().map(|w| w.text.as_str()).collect();
+        let text = if !raw_text.trim().is_empty() {
+            normalize_line_text(raw_text)
+        } else {
+            normalize_line_text(&joined_main)
+        };
+        if text.is_empty() && background.is_empty() {
+            continue;
+        }
+        if !text.is_empty() && is_credit_line(&text) {
+            continue;
+        }
+        let start = time_ms
+            .map(|ms| ms / 1000.0)
+            .or_else(|| main_words.first().map(|w| w.t));
+        let end = start.and_then(|start| {
+            dur_ms
+                .map(|ms| start + ms / 1000.0)
+                .or_else(|| {
+                    main_words
+                        .last()
+                        .and_then(|w| w.end)
+                        .filter(|end| *end > start)
+                })
+                .filter(|end| *end > start)
+        });
+        let mut line = LyricLine::new(start, text);
+        line.end = end;
+        line.words = main_words;
+        line.background = background;
+        out.push(line);
+    }
+    out.sort_by(|a, b| {
+        a.t.unwrap_or(f64::MAX)
+            .partial_cmp(&b.t.unwrap_or(f64::MAX))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    out
+}
+
+fn push_background_group(words: &mut Vec<LyricWord>, out: &mut Vec<LyricBackground>) {
+    if words.is_empty() {
+        return;
+    }
+    let raw: String = words.iter().map(|w| w.text.as_str()).collect();
+    let text = normalize_line_text(&raw);
+    let t = words.first().map(|w| w.t).unwrap_or(0.0);
+    let end = words.last().and_then(|w| w.end).filter(|e| *e > t);
+    let mut group = std::mem::take(words);
+    trim_word_edges(&mut group);
+    if !text.is_empty() {
+        out.push(LyricBackground {
+            t,
+            end,
+            text,
+            words: group,
+        });
+    }
+}
+
+fn provider_youlyplus(
+    client: &reqwest::blocking::Client,
+    _track_id: &str,
+    title: &str,
+    artist: &str,
+    duration: f64,
+) -> Option<LyricsResult> {
+    let title = clean_title(title);
+    let artist = artist.split(',').next().unwrap_or("").trim().to_string();
+    if title.is_empty() || artist.is_empty() {
+        return None;
+    }
+    let mut query = format!(
+        "title={}&artist={}",
+        urlencoding::encode(&title),
+        urlencoding::encode(&artist)
+    );
+    if duration > 0.0 {
+        query.push_str(&format!("&duration={}", duration.round() as i64));
+    }
+    let deadline = Instant::now() + Duration::from_secs(12);
+    for base in YOULYPLUS_MIRRORS {
+        if Instant::now() >= deadline {
+            break;
+        }
+        let url = format!("{base}v1/ttml/get?{query}");
+        let Some(text) = get_text(
+            client,
+            &url,
+            &[("Accept", "application/json"), ("User-Agent", "Divine")],
+        ) else {
+            continue;
+        };
+        let trimmed = text.trim_start_matches('\u{feff}').trim();
+        let ttml = if trimmed.starts_with('<') {
+            Some(trimmed.to_string())
+        } else {
+            serde_json::from_str::<Value>(trimmed)
+                .ok()
+                .and_then(|value| {
+                    value
+                        .get("ttml")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim().to_string())
+                })
+                .filter(|s| s.starts_with('<'))
+        };
+        if let Some(ttml) = ttml {
+            if let Some(result) = ttml_result("youlyplus", "YouLyPlus", &ttml) {
+                return Some(result);
+            }
+        }
+    }
+    for base in YOULYPLUS_MIRRORS {
+        if Instant::now() >= deadline {
+            break;
+        }
+        let url = format!("{base}v2/lyrics/get?{query}");
+        let Some(text) = get_text(
+            client,
+            &url,
+            &[("Accept", "application/json"), ("User-Agent", "Divine")],
+        ) else {
+            continue;
+        };
+        let Some(value) = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')).ok()
+        else {
+            continue;
+        };
+        let lines = parse_youlyplus_v2(&value);
+        if let Some(result) = make_result("youlyplus", "YouLyPlus", lines, None) {
+            return Some(result);
+        }
+    }
+    None
+}
+
+fn fetch_unison_entry(client: &reqwest::blocking::Client, url: &str) -> Option<Value> {
+    let value = get_json(client, url, &[("Accept", "application/json")])?;
+    if !value.get("success").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return None;
+    }
+    let data = value.get("data")?;
+    if data.is_object() {
+        Some(data.clone())
+    } else {
+        None
+    }
+}
+
+fn provider_unison(
+    client: &reqwest::blocking::Client,
+    track_id: &str,
+    title: &str,
+    artist: &str,
+    duration: f64,
+) -> Option<LyricsResult> {
+    let mut entry = video_id_of(track_id).and_then(|video_id| {
+        let url = format!("{UNISON}/lyrics?v={}", urlencoding::encode(video_id));
+        fetch_unison_entry(client, &url)
+    });
+    if entry.is_none() {
+        let title = clean_title(title);
+        let artist = artist.split(',').next().unwrap_or("").trim().to_string();
+        if !title.is_empty() && !artist.is_empty() {
+            let mut url = format!(
+                "{UNISON}/lyrics?song={}&artist={}",
+                urlencoding::encode(&title),
+                urlencoding::encode(&artist)
+            );
+            if duration > 0.0 {
+                url.push_str(&format!("&duration={}", duration.round() as i64));
+            }
+            entry = fetch_unison_entry(client, &url);
+        }
+    }
+    let data = entry?;
+    if data
+        .get("hidden")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    let lyrics = data
+        .get("lyrics")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?;
+    let format = data
+        .get("format")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let sync_type = data
+        .get("syncType")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let lines = if lyrics.starts_with('<') && looks_like_ttml(lyrics)
+        || format.contains("ttml")
+    {
+        crate::lyrics_ttml::parse_ttml(lyrics)
+    } else if lyrics.contains('[') && lyrics.contains('<') && sync_type.contains("word") {
+        let rich = parse_rich_lrc(lyrics);
+        if has_text(&rich) {
+            rich
+        } else {
+            parse_lrc(lyrics)
+        }
+    } else if lyrics.contains('[') {
+        let parsed = parse_lrc(lyrics);
+        if has_text(&parsed) {
+            parsed
+        } else {
+            plain_lines(lyrics)
+        }
+    } else {
+        plain_lines(lyrics)
+    };
+    make_result("unison", "Unison", lines, None)
+}
+
+fn lrcred_clean_title(title: &str) -> String {
+    let mut out = String::with_capacity(title.len());
+    let mut depth = 0usize;
+    for ch in title.chars() {
+        match ch {
+            '(' | '[' | '【' => depth += 1,
+            ')' | ']' | '】' => {
+                if depth > 0 {
+                    depth -= 1;
+                }
+            }
+            _ if depth == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    let trimmed = out.trim();
+    let mut result = trimmed.split(" - ").next().unwrap_or(trimmed).trim().to_string();
+    let lower = result.to_ascii_lowercase();
+    for marker in [" feat.", " feat ", " ft.", " ft ", " featuring "] {
+        if let Some(idx) = lower.find(marker) {
+            result = result[..idx].trim().to_string();
+            break;
+        }
+    }
+    if result.is_empty() {
+        title.trim().to_string()
+    } else {
+        result
+    }
+}
+
+fn lrcred_normalize(value: &str) -> String {
+    value
+        .chars()
+        .flat_map(|ch| ch.to_lowercase())
+        .filter(|ch| !('\u{0300}'..='\u{036f}').contains(ch))
+        .filter(|ch| ch.is_alphanumeric())
+        .collect()
+}
+
+fn lrcred_primary_artist(artist: &str) -> String {
+    let first = artist
+        .split([',', '&', '/'])
+        .next()
+        .unwrap_or(artist)
+        .trim();
+    let mut kept: Vec<&str> = Vec::new();
+    for token in first.split_whitespace() {
+        let lower = token.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "feat." | "feat" | "ft." | "ft" | "featuring" | "and" | "x" | "with"
+        ) {
+            break;
+        }
+        kept.push(token);
+    }
+    if kept.is_empty() {
+        first.to_string()
+    } else {
+        kept.join(" ")
+    }
+}
+
+fn lrcred_split_artists(artist: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for chunk in artist.split([',', '&', '/']) {
+        let mut kept: Vec<&str> = Vec::new();
+        for token in chunk.split_whitespace() {
+            let lower = token.to_ascii_lowercase();
+            if matches!(
+                lower.as_str(),
+                "feat." | "feat" | "ft." | "ft" | "featuring" | "and" | "x" | "with"
+            ) {
+                break;
+            }
+            kept.push(token);
+        }
+        let normalized = lrcred_normalize(&kept.join(" "));
+        if !normalized.is_empty() && !out.contains(&normalized) {
+            out.push(normalized);
+        }
+    }
+    out
+}
+
+fn lrcred_artist_matches(wanted: &[String], candidate: &str) -> bool {
+    let joined = lrcred_normalize(candidate);
+    if wanted.iter().any(|artist| joined.contains(artist)) {
+        return true;
+    }
+    let candidates = lrcred_split_artists(candidate);
+    wanted.iter().any(|artist| {
+        candidates
+            .iter()
+            .any(|candidate| candidate.contains(artist) || artist.contains(candidate))
+    })
+}
+
+fn valid_isrc(value: &str) -> bool {
+    value.len() == 12
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+}
+
+fn provider_lrcred(
+    client: &reqwest::blocking::Client,
+    _track_id: &str,
+    title: &str,
+    artist: &str,
+    duration: f64,
+) -> Option<LyricsResult> {
+    let query_title = lrcred_clean_title(title);
+    let query_artist = lrcred_primary_artist(artist);
+    if query_title.is_empty() || query_artist.is_empty() {
+        return None;
+    }
+    let query = format!("{} {}", query_title, query_artist).trim().to_string();
+    let url = format!("{LRCRED}/search.json?q={}", urlencoding::encode(&query));
+    let data = get_json(
+        client,
+        &url,
+        &[("Accept", "application/json"), ("User-Agent", UA)],
+    )?;
+    let hits = data.get("hits").and_then(|v| v.as_array())?;
+    let wanted_title = lrcred_normalize(&query_title);
+    let wanted_artists = lrcred_split_artists(artist);
+    if wanted_title.is_empty() || wanted_artists.is_empty() {
+        return None;
+    }
+    let mut ranked: Vec<(i32, bool, f64, String)> = Vec::new();
+    for hit in hits {
+        let Some(isrc) = hit.get("isrc").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if !valid_isrc(isrc) {
+            continue;
+        }
+        let hit_title = hit.get("title").and_then(|v| v.as_str()).unwrap_or("");
+        let candidate_title = lrcred_normalize(&lrcred_clean_title(hit_title));
+        let title_score = if candidate_title == wanted_title {
+            2
+        } else if !candidate_title.is_empty()
+            && (candidate_title.contains(&wanted_title) || wanted_title.contains(&candidate_title))
+        {
+            1
+        } else {
+            0
+        };
+        if title_score == 0 {
+            continue;
+        }
+        let hit_artist = hit.get("artist").and_then(|v| v.as_str()).unwrap_or("");
+        if !lrcred_artist_matches(&wanted_artists, hit_artist) {
+            continue;
+        }
+        let delta = if duration > 0.0 {
+            match hit.get("duration").and_then(|v| v.as_f64()) {
+                Some(hit_duration) => {
+                    let delta = (hit_duration - duration).abs();
+                    if delta > MAX_DURATION_DIFF {
+                        continue;
+                    }
+                    delta
+                }
+                None => f64::MAX,
+            }
+        } else {
+            f64::MAX
+        };
+        let by_model = hit
+            .get("byModel")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if !ranked.iter().any(|(_, _, _, existing)| existing == isrc) {
+            ranked.push((title_score, by_model, delta, isrc.to_string()));
+        }
+    }
+    ranked.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal))
+    });
+    for (_, _, _, isrc) in ranked.into_iter().take(3) {
+        let url = format!("{LRCRED}/s/{isrc}.ttml");
+        let Some(text) = get_text(
+            client,
+            &url,
+            &[
+                ("Accept", "application/ttml+xml, application/xml, text/xml"),
+                ("User-Agent", UA),
+            ],
+        ) else {
+            continue;
+        };
+        if let Some(result) = ttml_result("lrc_red", "lrc.red", &text) {
+            return Some(result);
+        }
+    }
+    None
+}
+
+fn provider_binimum(
+    client: &reqwest::blocking::Client,
+    _track_id: &str,
+    title: &str,
+    artist: &str,
+    duration: f64,
+) -> Option<LyricsResult> {
+    let title = title.trim();
+    let artist = artist.trim();
+    if title.is_empty() || artist.is_empty() {
+        return None;
+    }
+    let mut url = format!(
+        "{BINIMUM}?track={}&artist={}",
+        urlencoding::encode(title),
+        urlencoding::encode(artist)
+    );
+    if duration > 0.0 {
+        url.push_str(&format!("&duration={}", duration.round() as i64));
+    }
+    let data = get_json(client, &url, &[("Accept", "application/json")])?;
+    let results = data.get("results").and_then(|v| v.as_array())?;
+    let mut ranked: Vec<(bool, f64, String)> = Vec::new();
+    for item in results {
+        let Some(link) = item.get("lyricsUrl").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if !link.starts_with("https://") {
+            continue;
+        }
+        let word = item
+            .get("timing_type")
+            .and_then(|v| v.as_str())
+            .map(|value| value.eq_ignore_ascii_case("word"))
+            .unwrap_or(false);
+        let delta = if duration > 0.0 {
+            item.get("duration")
+                .and_then(|v| v.as_f64())
+                .map(|item_duration| (item_duration - duration).abs())
+                .unwrap_or(f64::MAX)
+        } else {
+            f64::MAX
+        };
+        if !ranked.iter().any(|(_, _, existing)| existing == link) {
+            ranked.push((word, delta, link.to_string()));
+        }
+    }
+    ranked.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+    });
+    for (_, _, link) in ranked.into_iter().take(2) {
+        let Some(text) = get_text(
+            client,
+            &link,
+            &[("Accept", "application/ttml+xml, application/xml, text/xml")],
+        ) else {
+            continue;
+        };
+        if let Some(result) = ttml_result("bini_lyrics", "Binimum", &text) {
+            return Some(result);
+        }
+    }
+    None
+}
+
+fn find_megalobiz_download_path(html: &str) -> Option<String> {
+    for quote in ['"', '\''] {
+        let needle = format!("{quote}/lrc/maker/download/");
+        if let Some(idx) = html.find(&needle) {
+            let rest = &html[idx + 1..];
+            if let Some(end) = rest.find(quote) {
+                return Some(rest[..end].to_string());
+            }
+        }
+    }
+    None
+}
+
+fn extract_megalobiz_lrc(html: &str) -> String {
+    let mut search_from = 0usize;
+    while let Some(rel) = html[search_from..].find("id=") {
+        let idx = search_from + rel;
+        let rest = &html[idx + 3..];
+        let Some(quote) = rest.chars().next() else {
+            break;
+        };
+        if quote != '"' && quote != '\'' {
+            search_from = idx + 3;
+            continue;
+        }
+        let Some(end_quote) = rest[1..].find(quote) else {
+            break;
+        };
+        let id_value = &rest[1..1 + end_quote];
+        if id_value.starts_with("lrc_") && id_value.ends_with("_details") {
+            if let Some(tag_end) = rest.find('>') {
+                let content_start = idx + 3 + tag_end + 1;
+                if let Some(close_rel) = html[content_start..].find("</span>") {
+                    return html[content_start..content_start + close_rel].to_string();
+                }
+            }
+        }
+        search_from = idx + 3;
+    }
+    html.to_string()
+}
+
+fn strip_html_tags(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut in_tag = false;
+    for ch in value.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' if in_tag => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn decode_megalobiz_text(raw: &str) -> String {
+    let mut text = raw
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&nbsp;", " ");
+    for br in ["<br>", "<br/>", "<br />", "<BR>", "<BR/>", "<BR />"] {
+        text = text.replace(br, "\n");
+    }
+    strip_html_tags(&text).trim().to_string()
+}
+
+fn provider_megalobiz(
+    client: &reqwest::blocking::Client,
+    _track_id: &str,
+    title: &str,
+    artist: &str,
+    _duration: f64,
+) -> Option<LyricsResult> {
+    let query = format!("{} {}", artist.trim(), title.trim()).trim().to_string();
+    if query.is_empty() {
+        return None;
+    }
+    let search_url = format!("{MEGALOBIZ}/searchall?qry={}", urlencoding::encode(&query));
+    let search_html = get_text(client, &search_url, &[("User-Agent", MEGALOBIZ_UA)])?;
+    let path = find_megalobiz_download_path(&search_html)?;
+    let detail_url = format!("{MEGALOBIZ}{path}");
+    let detail_html = get_text(client, &detail_url, &[("User-Agent", MEGALOBIZ_UA)])?;
+    let raw = extract_megalobiz_lrc(&detail_html);
+    let text = decode_megalobiz_text(&raw);
+    if text.is_empty() {
+        return None;
+    }
+    let lines = if text.contains('[') && text.contains(':') {
+        let parsed = parse_lrc(&text);
+        if has_text(&parsed) {
+            parsed
+        } else {
+            plain_lines(&text)
+        }
+    } else {
+        plain_lines(&text)
+    };
+    make_result("megalobiz", "Megalobiz", lines, None)
+}
+
 // ---------- public API ----------
 
 fn has_word_sync(result: &LyricsResult) -> bool {
@@ -2771,6 +3554,103 @@ mod tests {
         assert_eq!(result.lines[0].t, Some(0.0));
         assert_eq!(result.lines[0].end, Some(0.0));
         assert_eq!(result.lines[0].words[0].t, 0.0);
+    }
+
+    #[test]
+    fn parse_ttml_builds_words_and_backgrounds() {
+        let ttml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" xmlns:itunes="http://music.apple.com/lyric-ttml-internal" itunes:timing="Word" xml:lang="en">
+  <head><metadata><ttm:agent type="person" xml:id="v1"><ttm:name type="full">Artist</ttm:name></ttm:agent></metadata></head>
+  <body dur="0:03:00.000">
+    <div>
+      <p begin="0:00:10.000" end="0:00:14.000" itunes:key="L1" ttm:agent="v1">
+        <span begin="0:00:10.000" end="0:00:10.500">Hello</span> <span begin="0:00:10.500" end="0:00:11.000">world</span>
+        <span ttm:role="x-bg"><span begin="0:00:11.000" end="0:00:12.000">(ooh</span><span begin="0:00:12.000" end="0:00:13.000"> yeah)</span></span>
+      </p>
+      <p begin="0:00:14.000" end="0:00:17.000" itunes:key="L2"><span begin="0:00:14.000" end="0:00:15.000">Second</span> <span begin="0:00:15.000" end="0:00:17.000">line</span></p>
+    </div>
+  </body>
+</tt>"#;
+        let lines = crate::lyrics_ttml::parse_ttml(ttml);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].text, "Hello world");
+        assert_eq!(lines[0].words.len(), 2);
+        assert!((lines[0].words[0].t - 10.0).abs() < 1e-6);
+        assert!((lines[0].words[1].t - 10.5).abs() < 1e-6);
+        assert_eq!(lines[0].background.len(), 1);
+        assert_eq!(lines[0].background[0].text, "(ooh yeah)");
+        assert_eq!(lines[0].background[0].words.len(), 2);
+        assert_eq!(lines[1].text, "Second line");
+        assert_eq!(lines[1].end, Some(17.0));
+    }
+
+    #[test]
+    fn parse_ttml_handles_relative_span_offsets_and_entities() {
+        let ttml = r#"<tt xmlns="http://www.w3.org/ns/ttml"><body><div>
+            <p begin="0:00:05.000" end="0:00:08.000">
+              <span begin="0.000" end="1.000">Rock &amp; roll</span>
+              <span begin="1.000" end="2.500">tonight</span>
+            </p>
+        </div></body></tt>"#;
+        let lines = crate::lyrics_ttml::parse_ttml(ttml);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].text, "Rock & rolltonight");
+        assert_eq!(lines[0].words.len(), 2);
+        assert!((lines[0].words[0].t - 5.0).abs() < 1e-6);
+        assert!((lines[0].words[1].t - 6.0).abs() < 1e-6);
+        assert_eq!(lines[0].words[1].end, Some(7.5));
+    }
+
+    #[test]
+    fn parse_ttml_rejects_unsafe_declarations() {
+        let ttml = r#"<!DOCTYPE tt [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><tt><body><p begin="1s"><span>hi</span></p></body></tt>"#;
+        assert!(crate::lyrics_ttml::parse_ttml(ttml).is_empty());
+    }
+
+    #[test]
+    fn parse_youlyplus_v2_builds_word_sync_and_backgrounds() {
+        let value = serde_json::json!({
+            "type": "Word",
+            "lyrics": [
+                {
+                    "time": 1000,
+                    "duration": 2000,
+                    "text": "Hello world",
+                    "syllabus": [
+                        {"time": 1000, "duration": 500, "text": "Hello ", "isBackground": false},
+                        {"time": 1500, "duration": 500, "text": "world", "isBackground": false},
+                        {"time": 2000, "duration": 800, "text": "(ooh)", "isBackground": true}
+                    ]
+                },
+                {
+                    "time": 4000,
+                    "duration": 1000,
+                    "text": "Plain line",
+                    "syllabus": []
+                }
+            ]
+        });
+        let lines = parse_youlyplus_v2(&value);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].text, "Hello world");
+        assert_eq!(lines[0].t, Some(1.0));
+        assert_eq!(lines[0].end, Some(3.0));
+        assert_eq!(lines[0].words.len(), 2);
+        assert_eq!(lines[0].words[1].t, 1.5);
+        assert_eq!(lines[0].words[1].end, Some(2.0));
+        assert_eq!(lines[0].background.len(), 1);
+        assert_eq!(lines[0].background[0].text, "(ooh)");
+        assert_eq!(lines[1].text, "Plain line");
+        assert!(lines[1].words.is_empty());
+    }
+
+    #[test]
+    fn decode_ttml_response_unwraps_nested_payloads() {
+        let raw = serde_json::json!({"data": {"ttml": "<tt><body><p begin=\"1s\"><span>Hi</span></p></body></tt>"}});
+        let decoded = decode_ttml_response(&raw.to_string()).unwrap();
+        assert!(decoded.starts_with("<tt>"));
+        let nested_string = serde_json::json!({"lyrics": raw.to_string()});
+        assert!(decode_ttml_response(&nested_string.to_string()).is_some());
     }
 
     #[test]

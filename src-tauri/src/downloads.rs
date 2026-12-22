@@ -1312,11 +1312,13 @@ pub fn queue_downloads(
     downloads: State<'_, DownloadManager>,
     db: State<'_, Database>,
     auth: State<'_, Arc<AuthStore>>,
+    monochrome: State<'_, Arc<divine_providers::monochrome::MonochromeSessionStore>>,
     payload: QueueDownloadsPayload,
 ) -> Result<Vec<String>, String> {
     let manager = downloads.inner().clone();
     let db = db.inner().clone();
     let auth = auth.inner().clone();
+    let monochrome_store = monochrome.inner().clone();
     let quality = payload
         .quality
         .filter(|q| !q.trim().is_empty())
@@ -1344,6 +1346,7 @@ pub fn queue_downloads(
         let resolve_track = track.clone();
         let resolve_db = db.clone();
         let resolve_auth = auth.clone();
+        let resolve_monochrome = monochrome_store.clone();
         let resolve_quality = quality.clone();
         let resolve = Box::new(move || {
             let (url, user_agent, referer) = resolve_track_stream_with_quality(
@@ -1351,6 +1354,7 @@ pub fn queue_downloads(
                 &resolve_track,
                 &resolve_db,
                 &resolve_auth,
+                &resolve_monochrome,
                 Some(&resolve_quality),
             )?;
             Ok(ResolvedDownload {

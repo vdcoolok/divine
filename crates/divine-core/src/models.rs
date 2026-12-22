@@ -25,6 +25,7 @@ pub enum TrackSource {
     Spotify,
     #[serde(rename = "youtube_music", alias = "you_tube_music")]
     YouTubeMusic,
+    Monochrome,
     Local,
 }
 
@@ -33,6 +34,7 @@ impl TrackSource {
         match self {
             TrackSource::Spotify => "spotify",
             TrackSource::YouTubeMusic => "youtube_music",
+            TrackSource::Monochrome => "monochrome",
             TrackSource::Local => "local",
         }
     }
@@ -41,6 +43,7 @@ impl TrackSource {
         match value.trim().to_ascii_lowercase().as_str() {
             "spotify" => TrackSource::Spotify,
             "youtube_music" | "youtubemusic" | "youtube" => TrackSource::YouTubeMusic,
+            "monochrome" | "mono" => TrackSource::Monochrome,
             _ => TrackSource::Local,
         }
     }

@@ -1,7 +1,16 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
   import { goBack } from "../state.ts";
-  import { addTracksToPlaylist, getPlaylists, searchTracks } from "../api.ts";
+  import {
+    addLocalFiles,
+    addTracksToPlaylist,
+    getPlaylists,
+    importM3uIntoPlaylist,
+    pickAudioFolder,
+    pickLocalAudioFiles,
+    pickPlaylistFile,
+    searchTracks,
+  } from "../api.ts";
   import type { DivineTrack, DivinePlaylist } from "../api.ts";
   import {
     clearPlaylistTracks,
@@ -29,6 +38,7 @@
   let manualToken = 0;
   let toast = $state("");
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
+  let localBusy = $state(false);
 
   type ImportRowStatus = "searching" | "matched" | "added" | "duplicate" | "unmatched" | "error";
 
@@ -177,6 +187,58 @@
       writePlaylistTracks(playlistId, next);
     } else {
       clearPlaylistTracks(playlistId);
+    }
+  }
+
+  async function importLocalToPlaylist(folder: boolean) {
+    if (localBusy) return;
+    localBusy = true;
+    try {
+      const paths = folder ? await pickAudioFolder() : await pickLocalAudioFiles();
+      if (paths.length === 0) return;
+      const result = await addLocalFiles(playlistId, paths);
+      if (result.playlist && result.playlist.id === playlistId) {
+        meta = result.playlist;
+        writePlaylistMeta(result.playlist);
+      }
+      clearPlaylistTracks(playlistId);
+      const added = result.added_track_ids.length;
+      const skipped = result.skipped.length;
+      showToast(
+        added === 0
+          ? skipped > 0 ? `${skipped} files were skipped` : "Nothing new to add"
+          : `Added ${added} ${added === 1 ? "file" : "files"}${skipped > 0 ? ` · ${skipped} skipped` : ""}`,
+      );
+    } catch (e) {
+      showToast(errorMessage(e, "Could not import those files."));
+    } finally {
+      localBusy = false;
+    }
+  }
+
+  async function importM3uToPlaylist() {
+    if (localBusy) return;
+    localBusy = true;
+    try {
+      const path = await pickPlaylistFile();
+      if (!path) return;
+      const result = await importM3uIntoPlaylist(playlistId, path);
+      if (result.playlist && result.playlist.id === playlistId) {
+        meta = result.playlist;
+        writePlaylistMeta(result.playlist);
+      }
+      clearPlaylistTracks(playlistId);
+      const added = result.added_track_ids.length;
+      const skipped = result.skipped.length;
+      showToast(
+        added === 0
+          ? skipped > 0 ? `${skipped} files were not found` : "Nothing new to add"
+          : `Added ${added} ${added === 1 ? "song" : "songs"}${skipped > 0 ? ` · ${skipped} not found` : ""}`,
+      );
+    } catch (e) {
+      showToast(errorMessage(e, "Could not import that playlist file."));
+    } finally {
+      localBusy = false;
     }
   }
 
@@ -426,6 +488,31 @@
         </button>
       </footer>
     </section>
+
+    <section class="im-panel im-local" aria-label="Add local music">
+      <div class="im-panel-head">
+        <div>
+          <h2>Local music</h2>
+          <p class="im-hint">
+            Add FLAC, WAV, MP3 and other files from this computer, or pull paths from an .m3u playlist file.
+          </p>
+        </div>
+      </div>
+      <div class="im-local-actions">
+        <button type="button" class="im-btn" onclick={() => void importLocalToPlaylist(false)} disabled={localBusy}>
+          <Icon name="music" size={16} />
+          <span>Choose files</span>
+        </button>
+        <button type="button" class="im-btn" onclick={() => void importLocalToPlaylist(true)} disabled={localBusy}>
+          <Icon name="folder" size={16} />
+          <span>Choose folder</span>
+        </button>
+        <button type="button" class="im-btn" onclick={() => void importM3uToPlaylist()} disabled={localBusy}>
+          <Icon name="list" size={16} />
+          <span>Import .m3u file</span>
+        </button>
+      </div>
+    </section>
   {:else}
     <section class="im-summary" aria-label="Import summary">
       <div class="im-summary-bar"><span style="width:{importProgress}%"></span></div>
@@ -646,6 +733,16 @@
     border-radius: 18px;
     border: 1px solid var(--im-border);
     background: linear-gradient(180deg, var(--chrome-fill), var(--chrome-fill-soft));
+  }
+
+  .im-panel + .im-panel {
+    margin-top: 14px;
+  }
+
+  .im-local-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
   }
 
   .im-panel-head {

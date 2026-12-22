@@ -197,26 +197,26 @@ fn ytmusic_page(
     refresh: bool,
 ) -> Result<PlaylistPage, String> {
     if refresh {
-        let _ = db.clear_playlist_tracks(id);
+        let _ = db.clear_playlist_provider_tracks(id);
         store_token(db, id, None);
     }
     let yt = YouTubeMusic::new(auth.clone());
-    let mut cached = db.playlist_track_count(id).unwrap_or(0);
+    let mut provider_cached = db.playlist_provider_track_count(id).unwrap_or(0);
 
-    if offset == 0 && cached == 0 {
+    if offset == 0 && provider_cached == 0 {
         let (playlist, tracks, next) = yt
             .playlist_first_page(id)
             .map_err(|e| format!("YouTube Music playlist failed: {e}"))?;
         persist_playlist(db, &playlist);
         if refresh {
-            let _ = db.clear_playlist_tracks(id);
+            let _ = db.clear_playlist_provider_tracks(id);
         }
         let _ = db.append_playlist_tracks(id, &tracks);
+        let _ = db.sort_playlist_provider_before_local(id);
         store_token(db, id, next.as_deref());
-        cached = db.playlist_track_count(id).unwrap_or(0);
-    } else if cached < offset + limit {
+    } else if provider_cached < offset + limit {
         let mut guard = 0;
-        while cached < offset + limit && guard < 6 {
+        while provider_cached < offset + limit && guard < 6 {
             guard += 1;
             let Some(token) = load_token(db, id) else {
                 break;
@@ -228,18 +228,19 @@ fn ytmusic_page(
                         break;
                     }
                     let _ = db.append_playlist_tracks(id, &tracks);
+                    let _ = db.sort_playlist_provider_before_local(id);
                     store_token(db, id, next.as_deref());
-                    let new_count = db.playlist_track_count(id).unwrap_or(0);
-                    if new_count == cached && next.is_none() {
-                        cached = new_count;
+                    let new_provider = db.playlist_provider_track_count(id).unwrap_or(0);
+                    if new_provider == provider_cached && next.is_none() {
                         break;
                     }
-                    cached = new_count;
+                    provider_cached = new_provider;
                 }
                 Err(_) => break,
             }
         }
     }
+    let _ = db.sort_playlist_provider_before_local(id);
 
     let tracks = db
         .get_playlist_tracks_range(id, offset, limit)
@@ -248,6 +249,10 @@ fn ytmusic_page(
     let has_more = (offset + tracks.len() as u32) < cached_after || load_token(db, id).is_some();
     let mut playlist = db.get_playlist(id).ok().flatten();
     if let Some(p) = playlist.as_mut() {
+        if cached_after > p.track_count {
+            p.track_count = cached_after;
+            let _ = db.insert_playlist(p);
+        }
         let _ = db.apply_playlist_edit(p);
     }
     if db.is_playlist_deleted(id) {
@@ -282,21 +287,21 @@ fn spotify_page(
         .unwrap_or(false);
 
     if refresh {
-        let _ = db.clear_playlist_tracks(id);
+        let _ = db.clear_playlist_provider_tracks(id);
         raw_offset = 0;
         done = false;
         let _ = db.set_sync_state(&key, "0");
     }
 
-    if done && db.playlist_zero_duration_count(id).unwrap_or(0) > 0 {
-        let _ = db.clear_playlist_tracks(id);
+    if done && db.playlist_provider_zero_duration_count(id).unwrap_or(0) > 0 {
+        let _ = db.clear_playlist_provider_tracks(id);
         raw_offset = 0;
         done = false;
         let _ = db.set_sync_state(&key, "0");
     }
 
     let sp = Spotify::new(auth.clone());
-    let mut cached = db.playlist_track_count(id).unwrap_or(0);
+    let mut provider_cached = db.playlist_provider_track_count(id).unwrap_or(0);
     let mut meta = db.get_playlist(id).ok().flatten();
     let mut total: Option<u32> = meta
         .as_ref()
@@ -312,7 +317,7 @@ fn spotify_page(
                 }
             }
             Err(e) => {
-                if cached == 0 && meta.is_none() {
+                if provider_cached == 0 && meta.is_none() {
                     return Err(e.to_string());
                 }
             }
@@ -322,7 +327,7 @@ fn spotify_page(
     let want_end = offset.saturating_add(limit);
     let mut guard = 0u32;
     let mut fetch_error: Option<String> = None;
-    while (cached == 0 || cached < want_end) && !done && guard < 8 {
+    while (provider_cached == 0 || provider_cached < want_end) && !done && guard < 8 {
         if let Some(t) = total {
             if raw_offset >= t {
                 done = true;
@@ -359,9 +364,10 @@ fn spotify_page(
                 }
                 if !tracks.is_empty() {
                     let _ = db.append_playlist_tracks(id, &tracks);
+                    let _ = db.sort_playlist_provider_before_local(id);
                 }
                 raw_offset = raw_offset.saturating_add(raw_count);
-                cached = db.playlist_track_count(id).unwrap_or(0);
+                provider_cached = db.playlist_provider_track_count(id).unwrap_or(0);
                 if let Some(t) = total {
                     if raw_offset >= t {
                         done = true;
@@ -384,10 +390,11 @@ fn spotify_page(
         let _ = db.set_sync_state(&key, "done");
     }
 
+    let _ = db.sort_playlist_provider_before_local(id);
     let tracks = db
         .get_playlist_tracks_range(id, offset, limit)
         .map_err(|e| e.to_string())?;
-    if tracks.is_empty() && cached == 0 {
+    if tracks.is_empty() && provider_cached == 0 {
         if let Some(e) = fetch_error {
             return Err(e);
         }
@@ -395,6 +402,10 @@ fn spotify_page(
     let cached_after = db.playlist_track_count(id).unwrap_or(0);
     let has_more = !done || (offset + tracks.len() as u32) < cached_after;
     if let Some(p) = meta.as_mut() {
+        if cached_after > p.track_count {
+            p.track_count = cached_after;
+            let _ = db.insert_playlist(p);
+        }
         let _ = db.apply_playlist_edit(p);
     }
     if db.is_playlist_deleted(id) {

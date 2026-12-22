@@ -27,17 +27,23 @@
 
   type FilterId = "all" | "missing" | "offline" | "active";
 
+  const LOSSLESS_QUALITY = "Lossless (FLAC)";
+  const HIGH_QUALITY = "High (320kbps)";
   const QUALITY_OPTIONS = [
+    { value: "Lossless (FLAC)", short: "Lossless", detail: "FLAC" },
     { value: "High (320kbps)", short: "High", detail: "320 kbps" },
     { value: "Medium (160kbps)", short: "Medium", detail: "160 kbps" },
     { value: "Low (96kbps)", short: "Low", detail: "96 kbps" },
   ] as const;
 
-  function normalizeQuality(value: string | null | undefined): string {
-    return QUALITY_OPTIONS.some((option) => option.value === value) ? (value as string) : QUALITY_OPTIONS[0].value;
+  function normalizeQuality(value: string | null | undefined, fallback = HIGH_QUALITY): string {
+    return QUALITY_OPTIONS.some((option) => option.value === value) ? (value as string) : fallback;
   }
 
-  let quality = $state(normalizeQuality(settingsStore.value?.download_quality));
+  const hasMonochrome = $derived(tracks.some((track) => track.source === "monochrome"));
+  let quality = $state(
+    normalizeQuality(settingsStore.value?.download_quality, hasMonochrome ? LOSSLESS_QUALITY : HIGH_QUALITY),
+  );
   let filter = $state<FilterId>("all");
   let selectedIds = $state<string[]>([]);
   let busy = $state(false);
@@ -119,11 +125,13 @@
   );
 
   const estimatedBytes = $derived.by(() => {
-    const bitsPerSecond = quality.startsWith("Low")
-      ? 96_000
-      : quality.startsWith("Medium")
-        ? 160_000
-        : 320_000;
+    const bitsPerSecond = quality.startsWith("Lossless")
+      ? 1_000_000
+      : quality.startsWith("Low")
+        ? 96_000
+        : quality.startsWith("Medium")
+          ? 160_000
+          : 320_000;
     const ms = selectedTracks.reduce((sum, track) => sum + (track.duration_ms || 0), 0);
     return Math.round((ms / 1000) * (bitsPerSecond / 8));
   });
@@ -142,10 +150,15 @@
   });
 
   $effect(() => {
+    if (busy || qualityTouched) return;
     const current = settingsStore.value?.download_quality;
-    if (!busy && current && current !== quality) {
+    if (hasMonochrome) {
+      if (quality !== LOSSLESS_QUALITY) quality = LOSSLESS_QUALITY;
+      return;
+    }
+    if (current) {
       const normalized = normalizeQuality(current);
-      if (normalized !== quality && !qualityTouched) quality = normalized;
+      if (normalized !== quality) quality = normalized;
     }
   });
 

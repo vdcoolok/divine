@@ -7,6 +7,7 @@
   import { playNow } from "../player.ts";
   import { playMiniLanding } from "../miniLanding.ts";
   import {
+    clearPlaylistTracks,
     readPlaylistTracks,
     writePlaylistTracks,
     readPlaylistMeta,
@@ -14,6 +15,7 @@
     recordPlaylistPlayed,
   } from "../cache.ts";
   import Icon from "./Icon.svelte";
+  import PlaylistToolsSheet from "./PlaylistToolsSheet.svelte";
   import { takePlaylistIntro, type PlaylistIntroFlight } from "../playlistIntro.svelte.ts";
   import { downloadState } from "../downloads.svelte.ts";
   import { settingsStore, loadSettings } from "../settings.svelte.ts";
@@ -40,6 +42,7 @@
   let likedIds = $state<string[]>(appState.likedTrackIds.slice());
   let toast = $state("");
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
+  let toolsOpen = $state(false);
   let loadToken = 0;
   let sentinelEl: HTMLElement | undefined = $state();
   const downloadsById = $derived(new Map(downloadState.entries.map((entry) => [entry.track_id, entry])));
@@ -133,7 +136,7 @@
   }
 
   function sourceLabel(source: string) {
-    return source === "youtube_music" ? "YouTube Music" : source === "spotify" ? "Spotify" : "Local";
+    return source === "youtube_music" ? "YouTube Music" : source === "spotify" ? "Spotify" : source === "monochrome" ? "Monochrome" : "Local";
   }
 
   function formatTime(ms: number) {
@@ -261,6 +264,25 @@
     hasMore = false;
     loadingMore = false;
     void load(playlistId, ++loadToken, true);
+  }
+
+  function reloadSavedOrder() {
+    if (!playlistId) return;
+    clearPlaylistTracks(playlistId);
+    hasMore = false;
+    loadingMore = false;
+    void load(playlistId, ++loadToken, false);
+  }
+
+  function handlePlaylistUpdated(updated: DivinePlaylist) {
+    if (updated.id !== playlistId) return;
+    meta = updated;
+    writePlaylistMeta(updated);
+  }
+
+  function openOtherPlaylist(id: string) {
+    toolsOpen = false;
+    setRoute(`/playlist/${encodeURIComponent(id)}`);
   }
 
   function goBack() {
@@ -739,6 +761,14 @@
           </button>
           <button
             class="icon-round"
+            aria-label="Playlist tools"
+            title="Shuffle, sort, color, clone, merge"
+            onclick={() => (toolsOpen = true)}
+          >
+            <Icon name="sliders" size={19} />
+          </button>
+          <button
+            class="icon-round"
             aria-label="Add songs to playlist"
             title="Add songs from a list"
             onclick={openImportPage}
@@ -775,6 +805,14 @@
         </div>
         <button
           class="icon-round"
+          aria-label="Playlist tools"
+          title="Shuffle, sort, color, clone, merge"
+          onclick={() => (toolsOpen = true)}
+        >
+          <Icon name="sliders" size={19} />
+        </button>
+        <button
+          class="icon-round"
           aria-label="Add songs to playlist"
           title="Add songs from a list"
           onclick={openImportPage}
@@ -796,6 +834,17 @@
       </section>
       {@render tracksBlock()}
     </div>
+  {/if}
+
+  {#if toolsOpen && meta}
+    <PlaylistToolsSheet
+      playlist={meta}
+      onClose={() => (toolsOpen = false)}
+      onUpdated={handlePlaylistUpdated}
+      onOpenPlaylist={openOtherPlaylist}
+      onReload={reloadSavedOrder}
+      onToast={(message) => showToast(message)}
+    />
   {/if}
 
   {#if toast}

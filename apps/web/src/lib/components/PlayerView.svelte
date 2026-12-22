@@ -30,6 +30,7 @@
   import type { Lyrics, LyricBackground, LyricLine, LyricWord } from "../lyrics.ts";
   import Icon from "./Icon.svelte";
   import DynamicBackground from "./DynamicBackground.svelte";
+  import QualityBadge from "./QualityBadge.svelte";
   import {
     readPreferences,
     updatePreferences,
@@ -2761,14 +2762,20 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
       <div class="land-top">
         <div class="land-info" aria-hidden={!showLyrics}>
           <button type="button" class="info-artist artist-link-btn" disabled={!currentTrack} onclick={() => { if (currentTrack) openArtist(currentTrack.artist); }}>{currentTrack?.artist ?? "No track playing"}</button>
-          <div class="info-title small">{currentTrack?.title ?? "Select a track"}</div>
+          <div class="info-title-row small">
+            <div class="info-title small">{currentTrack?.title ?? "Select a track"}</div>
+            <QualityBadge />
+          </div>
         </div>
         <div class="icons-row">{@render iconButtons()}</div>
       </div>
       <div class="land-center">
         <div class="land-big" aria-hidden={showLyrics}>
           <button type="button" class="big-artist artist-link-btn" disabled={!currentTrack} tabindex={showLyrics ? -1 : 0} onclick={() => { if (currentTrack) openArtist(currentTrack.artist); }}>{currentTrack?.artist ?? "No track playing"}</button>
-          <div class="big-title">{currentTrack?.title ?? "Select a track"}</div>
+          <div class="big-title-row">
+            <div class="big-title">{currentTrack?.title ?? "Select a track"}</div>
+            <QualityBadge />
+          </div>
         </div>
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
         <div
@@ -2832,7 +2839,10 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
       style="left:{64 + insetLeft}px; right:{64 + insetRight}px; bottom:{geo.ctlBottom + 68 + 12 + PILL + 16}px"
     >
       <button type="button" class="info-artist artist-link-btn" disabled={!currentTrack} onclick={() => { if (currentTrack) openArtist(currentTrack.artist); }}>{currentTrack?.artist ?? "No track playing"}</button>
-      <div class="info-title">{currentTrack?.title ?? "Select a track"}</div>
+      <div class="info-title-row">
+        <div class="info-title">{currentTrack?.title ?? "Select a track"}</div>
+        <QualityBadge />
+      </div>
     </div>
 
     <div class="ctl-wrap" style="bottom:{geo.ctlBottom + 68 + 12}px">
@@ -3796,6 +3806,19 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
     text-overflow: ellipsis;
   }
 
+  .info-title-row {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    margin-top: 2px;
+  }
+
+  .info-title-row .info-title {
+    flex: 0 1 auto;
+    min-width: 0;
+    margin-top: 0;
+  }
+
   .info-title {
     font-size: 24px;
     font-weight: 800;
@@ -4076,6 +4099,19 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  .big-title-row {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    margin-top: 2px;
+  }
+
+  .big-title-row .big-title {
+    flex: 0 1 auto;
+    min-width: 0;
+    margin-top: 0;
   }
 
   .big-title {

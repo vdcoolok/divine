@@ -5,6 +5,8 @@
   import {
     getLibrary, getPlaylists, getArtists, getAlbums, getListeningStats,
     getLikedTracks, importPlaylist, syncProviders, updatePlaylistDetails, deletePlaylist,
+    createPlaylist, pickPlaylistFile, importM3uPlaylist, pickLocalAudioFiles, pickAudioFolder,
+    addLocalFiles,
   } from "../api.ts";
   import type {
     DivineTrack, DivinePlaylist, DivineArtist, DivineAlbum, ListeningStats,
@@ -106,9 +108,13 @@
   let filterOpen = $state(false);
   let accountOpen = $state(false);
   let importOpen = $state(false);
+  let importTab = $state<"link" | "empty" | "m3u" | "local">("link");
   let importValue = $state("");
   let importBusy = $state(false);
   let importError = $state("");
+  let newPlaylistName = $state("");
+  let pickedM3u = $state("");
+  let pickedFiles = $state<string[]>([]);
 
   let menuEntry = $state<LibraryEntry | null>(null);
   let menuPos = $state({ x: 0, y: 0 });
@@ -321,7 +327,7 @@
   }
 
   function sourceLabel(source: string) {
-    return source === "youtube_music" ? "YouTube Music" : source === "spotify" ? "Spotify" : "Local";
+    return source === "youtube_music" ? "YouTube Music" : source === "spotify" ? "Spotify" : source === "monochrome" ? "Monochrome" : "Local";
   }
 
   function formatTime(ms: number) {
@@ -893,6 +899,99 @@
     }
   }
 
+  function openCreatedPlaylist(playlist: DivinePlaylist) {
+    importOpen = false;
+    importTab = "link";
+    importValue = "";
+    newPlaylistName = "";
+    pickedM3u = "";
+    pickedFiles = [];
+    importError = "";
+    playlists = [playlist, ...playlists.filter((p) => p.id !== playlist.id)];
+    writePlaylistMeta(playlist);
+    writeLibraryCache({ tracks, playlists, artists, albums, likedIds });
+    filter = "playlist";
+    lastListFilter = "playlist";
+    selected = null;
+    setRoute(`/playlist/${encodeURIComponent(playlist.id)}`);
+  }
+
+  async function submitNewPlaylist() {
+    const name = newPlaylistName.trim();
+    if (!name) {
+      importError = "Give the playlist a name.";
+      return;
+    }
+    importBusy = true;
+    importError = "";
+    try {
+      const playlist = await createPlaylist(name);
+      openCreatedPlaylist(playlist);
+    } catch (e) {
+      importError = errorMessage(e, "Could not create the playlist.");
+    } finally {
+      importBusy = false;
+    }
+  }
+
+  async function pickM3uFile() {
+    importError = "";
+    try {
+      const path = await pickPlaylistFile();
+      if (path) pickedM3u = path;
+    } catch (e) {
+      importError = errorMessage(e, "Could not open the file picker.");
+    }
+  }
+
+  async function submitM3uImport() {
+    if (!pickedM3u) {
+      importError = "Choose a .m3u or .m3u8 file first.";
+      return;
+    }
+    importBusy = true;
+    importError = "";
+    try {
+      const result = await importM3uPlaylist(pickedM3u, newPlaylistName.trim() || null);
+      if (result.missing.length > 0) {
+        showToast(`${result.imported} imported · ${result.missing.length} files not found`);
+      }
+      openCreatedPlaylist(result.playlist);
+    } catch (e) {
+      importError = errorMessage(e, "Could not import that playlist file.");
+    } finally {
+      importBusy = false;
+    }
+  }
+
+  async function pickLocalFiles(folder: boolean) {
+    importError = "";
+    try {
+      const paths = folder ? await pickAudioFolder() : await pickLocalAudioFiles();
+      if (paths.length > 0) pickedFiles = paths;
+    } catch (e) {
+      importError = errorMessage(e, "Could not open the file picker.");
+    }
+  }
+
+  async function submitLocalImport() {
+    if (pickedFiles.length === 0) {
+      importError = "Choose audio files or a folder first.";
+      return;
+    }
+    importBusy = true;
+    importError = "";
+    try {
+      const playlist = await createPlaylist(newPlaylistName.trim() || "Local playlist");
+      await addLocalFiles(playlist.id, pickedFiles);
+      openCreatedPlaylist(playlist);
+    } catch (e) {
+      importError = errorMessage(e, "Could not import those files.");
+    } finally {
+      importBusy = false;
+    }
+  }
+
   function handleGlobalKey(e: KeyboardEvent) {
     if (e.key !== "Escape") return;
     if (menuEntry) { e.preventDefault(); closeMenu(); }
@@ -1294,7 +1393,7 @@
                   >{track.artist}</span>{track.album ? ` · ${track.album}` : ""}
                 </span>
               </span>
-              <span class="track-source">{track.source === "youtube_music" ? "YT" : track.source === "spotify" ? "SP" : "LOC"}</span>
+              <span class="track-source">{track.source === "youtube_music" ? "YT" : track.source === "spotify" ? "SP" : track.source === "monochrome" ? "MONO" : "LOC"}</span>
               <span class="track-duration">{formatTime(track.duration_ms)}</span>
             </button>
           {/each}
@@ -1479,29 +1578,124 @@
       <div class="sheet" role="dialog" aria-modal="true" aria-label="Add playlist">
         <div class="sheet-handle" aria-hidden="true"></div>
         <div class="sheet-title">Add playlist</div>
-        <p class="sheet-hint">Paste a Spotify or YouTube Music playlist link.</p>
-        <form class="import-form" onsubmit={(e) => { e.preventDefault(); submitImport(); }}>
-          <input
-            type="text"
-            bind:value={importValue}
-            placeholder="https://open.spotify.com/playlist/…"
-            aria-label="Playlist link"
-            autocomplete="off"
-            autocorrect="off"
-            spellcheck="false"
-          />
-          {#if importError}
-            <div class="import-error" role="alert">{importError}</div>
-          {/if}
-          <div class="import-actions">
-            <button type="button" class="secondary-action" onclick={() => { importOpen = false; importError = ""; }}>
-              Cancel
+        <div class="import-tabs" role="tablist" aria-label="Playlist source">
+          <button type="button" role="tab" class:active={importTab === "link"} aria-selected={importTab === "link"} onclick={() => { importTab = "link"; importError = ""; }}>Link</button>
+          <button type="button" role="tab" class:active={importTab === "empty"} aria-selected={importTab === "empty"} onclick={() => { importTab = "empty"; importError = ""; }}>Empty</button>
+          <button type="button" role="tab" class:active={importTab === "m3u"} aria-selected={importTab === "m3u"} onclick={() => { importTab = "m3u"; importError = ""; }}>.m3u file</button>
+          <button type="button" role="tab" class:active={importTab === "local"} aria-selected={importTab === "local"} onclick={() => { importTab = "local"; importError = ""; }}>Local files</button>
+        </div>
+
+        {#if importTab === "link"}
+          <p class="sheet-hint">Paste a Spotify or YouTube Music playlist link.</p>
+          <form class="import-form" onsubmit={(e) => { e.preventDefault(); submitImport(); }}>
+            <input
+              type="text"
+              bind:value={importValue}
+              placeholder="https://open.spotify.com/playlist/…"
+              aria-label="Playlist link"
+              autocomplete="off"
+              autocorrect="off"
+              spellcheck="false"
+            />
+            {#if importError}
+              <div class="import-error" role="alert">{importError}</div>
+            {/if}
+            <div class="import-actions">
+              <button type="button" class="secondary-action" onclick={() => { importOpen = false; importError = ""; }}>
+                Cancel
+              </button>
+              <button type="submit" class="primary-action" disabled={importBusy}>
+                {importBusy ? "Importing…" : "Import"}
+              </button>
+            </div>
+          </form>
+        {:else if importTab === "empty"}
+          <p class="sheet-hint">Start a new playlist and add songs afterward.</p>
+          <form class="import-form" onsubmit={(e) => { e.preventDefault(); submitNewPlaylist(); }}>
+            <input
+              type="text"
+              bind:value={newPlaylistName}
+              placeholder="Playlist name"
+              aria-label="Playlist name"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            {#if importError}
+              <div class="import-error" role="alert">{importError}</div>
+            {/if}
+            <div class="import-actions">
+              <button type="button" class="secondary-action" onclick={() => { importOpen = false; importError = ""; }}>
+                Cancel
+              </button>
+              <button type="submit" class="primary-action" disabled={importBusy}>
+                {importBusy ? "Creating…" : "Create"}
+              </button>
+            </div>
+          </form>
+        {:else if importTab === "m3u"}
+          <p class="sheet-hint">Import an .m3u or .m3u8 file with local audio paths.</p>
+          <form class="import-form" onsubmit={(e) => { e.preventDefault(); submitM3uImport(); }}>
+            <input
+              type="text"
+              bind:value={newPlaylistName}
+              placeholder="Playlist name (optional)"
+              aria-label="Playlist name"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button type="button" class="file-pick-btn" onclick={() => void pickM3uFile()}>
+              <Icon name="list" size={16} />
+              <span>{pickedM3u ? pickedM3u.split(/[\\/]/).pop() : "Choose .m3u file"}</span>
             </button>
-            <button type="submit" class="primary-action" disabled={importBusy}>
-              {importBusy ? "Importing…" : "Import"}
-            </button>
-          </div>
-        </form>
+            {#if importError}
+              <div class="import-error" role="alert">{importError}</div>
+            {/if}
+            <div class="import-actions">
+              <button type="button" class="secondary-action" onclick={() => { importOpen = false; importError = ""; }}>
+                Cancel
+              </button>
+              <button type="submit" class="primary-action" disabled={importBusy || !pickedM3u}>
+                {importBusy ? "Importing…" : "Import"}
+              </button>
+            </div>
+          </form>
+        {:else}
+          <p class="sheet-hint">Add FLAC, WAV, MP3, M4A and other local audio files.</p>
+          <form class="import-form" onsubmit={(e) => { e.preventDefault(); submitLocalImport(); }}>
+            <input
+              type="text"
+              bind:value={newPlaylistName}
+              placeholder="Playlist name (optional)"
+              aria-label="Playlist name"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <div class="file-pick-row">
+              <button type="button" class="file-pick-btn" onclick={() => void pickLocalFiles(false)}>
+                <Icon name="music" size={16} />
+                <span>Choose files</span>
+              </button>
+              <button type="button" class="file-pick-btn" onclick={() => void pickLocalFiles(true)}>
+                <Icon name="folder" size={16} />
+                <span>Choose folder</span>
+              </button>
+            </div>
+            {#if pickedFiles.length > 0}
+              <p class="file-pick-summary">{pickedFiles.length} {pickedFiles.length === 1 ? "file" : "files"} selected</p>
+            {/if}
+            {#if importError}
+              <div class="import-error" role="alert">{importError}</div>
+            {/if}
+            <div class="import-actions">
+              <button type="button" class="secondary-action" onclick={() => { importOpen = false; importError = ""; }}>
+                Cancel
+              </button>
+              <button type="submit" class="primary-action" disabled={importBusy || pickedFiles.length === 0}>
+                {importBusy ? "Importing…" : "Import"}
+              </button>
+            </div>
+          </form>
+        {/if}
       </div>
     </div>
   {/if}
@@ -2963,6 +3157,70 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  .import-tabs {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 4px;
+    padding: 4px;
+    margin: 0 4px 12px;
+    border-radius: 14px;
+    background: var(--recessed, #030303);
+    box-shadow: var(--shadow-dn);
+  }
+
+  .import-tabs button {
+    height: 36px;
+    border: none;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--text-2, #8c8c87);
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 140ms ease, color 140ms ease;
+  }
+
+  .import-tabs button.active {
+    background: var(--chrome-fill-stronger);
+    color: var(--text, #f2f2ee);
+  }
+
+  .file-pick-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    height: 46px;
+    padding: 0 14px;
+    border: 1px dashed var(--chrome-fill-strong);
+    border-radius: 14px;
+    background: transparent;
+    color: var(--text, #f2f2ee);
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    min-width: 0;
+  }
+
+  .file-pick-btn span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .file-pick-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
+  .file-pick-summary {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--text-2, #8c8c87);
+    text-align: center;
   }
 
   .import-form {

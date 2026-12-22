@@ -10,6 +10,7 @@ use divine_core::{
     settings::{Settings, SettingsState},
 };
 use divine_providers::{
+    monochrome::{Monochrome, MonochromeCatalog, MonochromeSessionStatus, MonochromeSessionStore},
     Provider,
     spotify::Spotify,
     sync::{Sync, SyncReport},
@@ -85,6 +86,8 @@ pub struct PlaybackInfo {
     pub track: Option<Track>,
     pub volume: f32,
     pub position_ms: u64,
+    pub native: bool,
+    pub ended: bool,
 }
 
 #[derive(Deserialize)]
@@ -93,7 +96,7 @@ pub struct SettingPayload {
     pub value: serde_json::Value,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub struct PlaylistDto {
     pub id: String,
     pub name: String,
@@ -121,7 +124,7 @@ impl From<Playlist> for PlaylistDto {
     }
 }
 
-fn playlist_dto(db: &Database, mut playlist: Playlist) -> Option<PlaylistDto> {
+pub(crate) fn playlist_dto(db: &Database, mut playlist: Playlist) -> Option<PlaylistDto> {
     let edit = db.get_playlist_edit(&playlist.id).ok().flatten();
     if edit.as_ref().map(|e| e.deleted).unwrap_or(false) {
         return None;
@@ -176,16 +179,23 @@ pub struct StorageInfo {
 }
 
 fn playback_info(p: &divine_audio::player::Player) -> PlaybackInfo {
-    let state = match p.state() {
-        PlaybackState::Playing => "playing",
-        PlaybackState::Paused => "paused",
-        PlaybackState::Stopped => "stopped",
+    let ended = p.native_ended();
+    let state = if ended {
+        "stopped"
+    } else {
+        match p.state() {
+            PlaybackState::Playing => "playing",
+            PlaybackState::Paused => "paused",
+            PlaybackState::Stopped => "stopped",
+        }
     };
     PlaybackInfo {
         state: state.to_string(),
         track: p.current_track().cloned(),
         volume: p.volume(),
         position_ms: p.position(),
+        native: p.has_native_engine(),
+        ended,
     }
 }
 
@@ -369,9 +379,38 @@ fn merge_tracks(lists: Vec<Vec<Track>>, limit: usize) -> Vec<Track> {
     out
 }
 
+fn local_path_from_track(track: &Track) -> Option<std::path::PathBuf> {
+    let raw = track
+        .stream_url
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| value.to_string())
+        .or_else(|| {
+            track
+                .id
+                .strip_prefix("local:")
+                .map(|value| value.to_string())
+        })?;
+    let trimmed = raw.trim();
+    let path = trimmed.strip_prefix("file://").unwrap_or(trimmed);
+    #[cfg(target_os = "windows")]
+    let path = {
+        let stripped = path.strip_prefix('/').unwrap_or(path);
+        if stripped.as_bytes().get(1) == Some(&b':') {
+            stripped.replace('/', "\\")
+        } else {
+            path.to_string()
+        }
+    };
+    let path = std::path::PathBuf::from(path);
+    if path.is_file() { Some(path) } else { None }
+}
+
 fn rank_tracks_for_query(query: &str, candidates: Vec<Track>, limit: usize) -> Vec<Track> {
-    let mut best: HashMap<String, (i64, Track)> = HashMap::new();
-    for track in candidates {
+    // Provider results already arrive in relevance/popularity order. Equal fuzzy scores keep
+    // that order instead of falling back to alphabetical artist/title (which surfaced covers).
+    let mut best: HashMap<String, (i64, usize, Track)> = HashMap::new();
+    for (index, track) in candidates.into_iter().enumerate() {
         if track.id.is_empty() || track.title.trim().is_empty() {
             continue;
         }
@@ -381,23 +420,18 @@ fn rank_tracks_for_query(query: &str, candidates: Vec<Track>, limit: usize) -> V
         }
         let key = search_track_identity(&track);
         match best.get(&key) {
-            Some((existing_score, _)) if *existing_score >= score => {}
+            Some((existing_score, _, _)) if *existing_score >= score => {}
             _ => {
-                best.insert(key, (score, track));
+                best.insert(key, (score, index, track));
             }
         }
     }
-    let mut scored: Vec<(i64, Track)> = best.into_values().collect();
-    scored.sort_by(|(sa, a), (sb, b)| {
-        sb.cmp(sa)
-            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-            .then_with(|| a.artist.to_lowercase().cmp(&b.artist.to_lowercase()))
-            .then_with(|| a.id.cmp(&b.id))
-    });
+    let mut scored: Vec<(i64, usize, Track)> = best.into_values().collect();
+    scored.sort_by(|(sa, ia, _), (sb, ib, _)| sb.cmp(sa).then_with(|| ia.cmp(ib)));
     scored
         .into_iter()
         .take(limit)
-        .map(|(_, track)| track)
+        .map(|(_, _, track)| track)
         .collect()
 }
 
@@ -431,8 +465,9 @@ fn resolve_track_stream(
     track: &Track,
     db: &Database,
     auth: &Arc<AuthStore>,
+    monochrome: &Arc<MonochromeSessionStore>,
 ) -> Result<(String, Option<String>, Option<String>), String> {
-    resolve_track_stream_with_quality(source, track, db, auth, None)
+    resolve_track_stream_with_quality(source, track, db, auth, monochrome, None)
 }
 
 pub(crate) fn resolve_track_stream_with_quality(
@@ -440,9 +475,19 @@ pub(crate) fn resolve_track_stream_with_quality(
     track: &Track,
     db: &Database,
     auth: &Arc<AuthStore>,
+    monochrome: &Arc<MonochromeSessionStore>,
     quality: Option<&str>,
 ) -> Result<(String, Option<String>, Option<String>), String> {
     match source {
+        TrackSource::Monochrome => {
+            let stream = Monochrome::new(monochrome.clone())
+                .get_track_stream_with_quality(&track.id, quality)
+                .map_err(|e| {
+                    derr!("DivineRust", "monochrome stream failed {}: {}", track.id, e);
+                    e.to_string()
+                })?;
+            Ok((stream.url, stream.user_agent, stream.referer))
+        }
         TrackSource::Local => {
             let local = if let Some(url) = track.stream_url.clone().filter(|u| !u.is_empty()) {
                 url
@@ -528,17 +573,21 @@ pub(crate) fn resolve_track_stream_with_quality(
 pub async fn play_track(
     app: AppHandle,
     player: State<'_, AudioPlayerState>,
+    settings: State<'_, SettingsState>,
     db: State<'_, Database>,
     auth: State<'_, Arc<AuthStore>>,
     stream_proxy: State<'_, crate::stream_proxy::StreamProxy>,
     downloads: State<'_, crate::downloads::DownloadManager>,
+    monochrome: State<'_, Arc<MonochromeSessionStore>>,
     payload: PlayTrackPayload,
 ) -> Result<PlaybackInfo, String> {
     let player_arc = player.player.clone();
+    let settings_snapshot = settings.get();
     let db = db.inner().clone();
     let auth = auth.inner().clone();
     let proxy = stream_proxy.inner().clone();
     let download_manager = downloads.inner().clone();
+    let monochrome_store = monochrome.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let source = TrackSource::from_str_loose(&payload.source);
         let mut track = Track {
@@ -569,7 +618,18 @@ pub async fn play_track(
         } else {
             None
         };
-        let playable_url = if let Some(path) = local_download {
+        let local_source_path = if source == TrackSource::Local {
+            local_path_from_track(&track)
+        } else {
+            None
+        };
+        let native_path = local_source_path.clone().or_else(|| local_download.clone());
+        let playable_url = if let Some(path) = local_source_path {
+            let proxied = proxy.register_file(&path);
+            dlog!("DivineRust", "play_track {} local file={}", track.id, proxied);
+            track.stream_url = Some(format!("file://{}", path.to_string_lossy()));
+            proxied
+        } else if let Some(path) = local_download {
             let proxied = proxy.register_file(&path);
             dlog!("DivineRust", "play_track {} offline local={}", track.id, proxied);
             track.stream_url = None;
@@ -578,7 +638,8 @@ pub async fn play_track(
             track.stream_url = None;
             proxied
         } else {
-            let (url, user_agent, referer) = resolve_track_stream(&source, &track, &db, &auth)?;
+            let (url, user_agent, referer) =
+                resolve_track_stream(&source, &track, &db, &auth, &monochrome_store)?;
             dlog!("DivineRust", "play_track {} src={} url={}", track.id, track.source.as_str(), &url.chars().take(90).collect::<String>());
             if url.starts_with("http://") || url.starts_with("https://") {
                 let proxied = proxy.register(&url, user_agent.as_deref(), referer.as_deref());
@@ -596,7 +657,35 @@ pub async fn play_track(
         playable.stream_url = Some(playable_url);
         let info = {
             let mut p = player_arc.lock().map_err(|e| e.to_string())?;
-            p.play(playable);
+            let mut native_started = false;
+            #[cfg(not(target_os = "android"))]
+            if let Some(path) = native_path {
+                let request = divine_audio::player::NativePlayRequest {
+                    path: &path,
+                    pcm_mode: &settings_snapshot.output_pcm_mode,
+                    sample_rate_policy: &settings_snapshot.sample_rate_policy,
+                    bit_perfect_mode: &settings_snapshot.bit_perfect_mode,
+                    convert_for_limited_dac: settings_snapshot.convert_for_limited_dac,
+                    output_device: &settings_snapshot.output_device,
+                    prefer_usb_dac: settings_snapshot.prefer_usb_dac,
+                    volume: p.volume(),
+                    start_ms: 0,
+                };
+                match p.play_file(playable.clone(), request) {
+                    Ok(()) => {
+                        dlog!("DivineRust", "play_track {} native local={}", playable.id, path.display());
+                        native_started = true;
+                    }
+                    Err(e) => {
+                        derr!("DivineRust", "native playback failed for {}: {e}", playable.id);
+                    }
+                }
+            }
+            #[cfg(target_os = "android")]
+            let _ = &native_path;
+            if !native_started {
+                p.play(playable);
+            }
             playback_info(&p)
         };
         emit_playback(&app, &info);
@@ -612,12 +701,14 @@ pub async fn prefetch_track_stream(
     auth: State<'_, Arc<AuthStore>>,
     stream_proxy: State<'_, crate::stream_proxy::StreamProxy>,
     downloads: State<'_, crate::downloads::DownloadManager>,
+    monochrome: State<'_, Arc<MonochromeSessionStore>>,
     payload: PlayTrackPayload,
 ) -> Result<Option<String>, String> {
     let db = db.inner().clone();
     let auth = auth.inner().clone();
     let proxy = stream_proxy.inner().clone();
     let download_manager = downloads.inner().clone();
+    let monochrome_store = monochrome.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let source = TrackSource::from_str_loose(&payload.source);
         let track = Track {
@@ -641,7 +732,8 @@ pub async fn prefetch_track_stream(
             dlog!("DivineRust", "prefetch_track {} offline local", track.id);
             return Ok(Some(proxy.register_file(&path)));
         }
-        let (url, user_agent, referer) = resolve_track_stream(&source, &track, &db, &auth)?;
+        let (url, user_agent, referer) =
+            resolve_track_stream(&source, &track, &db, &auth, &monochrome_store)?;
         let playable = if url.starts_with("http://") || url.starts_with("https://") {
             proxy.register(&url, user_agent.as_deref(), referer.as_deref())
         } else {
@@ -773,17 +865,60 @@ pub async fn fetch_lyrics_options(
     .map_err(|e| format!("lyrics task failed: {e}"))
 }
 
+// --- Monochrome playback session ---
+
+#[tauri::command]
+pub fn get_monochrome_session_status(
+    monochrome: State<'_, Arc<MonochromeSessionStore>>,
+) -> MonochromeSessionStatus {
+    monochrome.snapshot()
+}
+
+#[tauri::command]
+pub async fn exchange_monochrome_token(
+    monochrome: State<'_, Arc<MonochromeSessionStore>>,
+    token: String,
+) -> Result<MonochromeSessionStatus, String> {
+    let store = monochrome.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = store.exchange_token(&token);
+        match &result {
+            Ok(status) => dlog!(
+                "DivineRust",
+                "monochrome session updated expires={} valid={}",
+                status.expires,
+                status.valid
+            ),
+            Err(err) => derr!("DivineRust", "monochrome session exchange failed: {}", err),
+        }
+        result
+    })
+    .await
+    .map_err(|e| format!("monochrome session task failed: {e}"))?
+}
+
+#[tauri::command]
+pub fn clear_monochrome_session(
+    monochrome: State<'_, Arc<MonochromeSessionStore>>,
+) -> MonochromeSessionStatus {
+    let status = monochrome.clear();
+    dlog!("DivineRust", "monochrome session cleared");
+    status
+}
+
 // --- Search & Library ---
 
 #[tauri::command]
 pub async fn search_tracks(
     db: State<'_, Database>,
     auth: State<'_, Arc<AuthStore>>,
+    monochrome: State<'_, Arc<MonochromeSessionStore>>,
     query: String,
     limit: u32,
 ) -> Result<Vec<Track>, String> {
     let db = db.inner().clone();
     let auth = auth.inner().clone();
+    let monochrome_store = monochrome.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let lim = limit.clamp(1, 200) as usize;
         if query.trim().is_empty() {
@@ -805,6 +940,15 @@ pub async fn search_tracks(
             if let Ok(tracks) = Spotify::new(auth.clone()).search(&query, lim as u32) {
                 cache_tracks(&db, &tracks);
                 candidates.extend(tracks);
+            }
+        }
+        match Monochrome::new(monochrome_store).search(&query, lim as u32) {
+            Ok(tracks) => {
+                cache_tracks(&db, &tracks);
+                candidates.extend(tracks);
+            }
+            Err(err) => {
+                derr!("DivineRust", "monochrome search failed: {}", err);
             }
         }
         let local_limit = (lim.saturating_mul(8)).clamp(200, 1000) as u32;
@@ -920,15 +1064,13 @@ pub async fn get_playlists(
         }
 
         let mut playlists = fetched;
-        if youtube_failed || spotify_failed {
-            let cached = db.get_all_playlists().unwrap_or_default();
-            for playlist in cached {
-                let matches_failed = (youtube_failed
-                    && playlist.source == TrackSource::YouTubeMusic)
-                    || (spotify_failed && playlist.source == TrackSource::Spotify);
-                if matches_failed {
-                    playlists.push(playlist);
-                }
+        let cached = db.get_all_playlists().unwrap_or_default();
+        for playlist in cached {
+            let matches_failed = (youtube_failed
+                && playlist.source == TrackSource::YouTubeMusic)
+                || (spotify_failed && playlist.source == TrackSource::Spotify);
+            if matches_failed || playlist.source == TrackSource::Local {
+                playlists.push(playlist);
             }
         }
         if playlists.is_empty() && !errors.is_empty() {
@@ -997,6 +1139,7 @@ pub async fn get_playlist_tracks(
         if id.starts_with("ytmusic:") {
             match YouTubeMusic::new(auth.clone()).playlist_bundle(&id) {
                 Ok((mut playlist, tracks)) => {
+                    let tracks = merge_local_additions(&db, &id, tracks);
                     if !tracks.is_empty() {
                         playlist.track_count = tracks.len() as u32;
                     }
@@ -1019,6 +1162,7 @@ pub async fn get_playlist_tracks(
             match (|| -> Result<Vec<Track>, String> {
                 let mut playlist = sp.playlist_info(&id).map_err(|e| e.to_string())?;
                 let tracks = sp.playlist_tracks(&id).map_err(|e| e.to_string())?;
+                let tracks = merge_local_additions(&db, &id, tracks);
                 if !tracks.is_empty() {
                     playlist.track_count = tracks.len() as u32;
                 }
@@ -1051,6 +1195,21 @@ pub async fn get_playlist_tracks(
     })
     .await
     .map_err(|e| format!("playlist tracks task failed: {e}"))?
+}
+
+fn merge_local_additions(db: &Database, playlist_id: &str, mut tracks: Vec<Track>) -> Vec<Track> {
+    let local: Vec<Track> = db
+        .get_playlist_tracks(playlist_id)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|track| track.source == TrackSource::Local || track.id.starts_with("local:"))
+        .collect();
+    for track in local {
+        if !tracks.iter().any(|existing| existing.id == track.id) {
+            tracks.push(track);
+        }
+    }
+    tracks
 }
 
 fn persist_playlist_tracks(db: &Database, playlist_id: &str, tracks: &[Track]) {
@@ -1385,6 +1544,10 @@ pub struct ArtistDetail {
     pub albums: Vec<Album>,
     pub is_band: bool,
     pub members: Vec<BandMember>,
+    #[serde(default)]
+    pub bio: Option<String>,
+    #[serde(default)]
+    pub genres: Vec<String>,
 }
 
 fn fetch_band_info(name: &str) -> (bool, Vec<BandMember>) {
@@ -1500,17 +1663,53 @@ fn fetch_band_info(name: &str) -> (bool, Vec<BandMember>) {
 pub struct AlbumDetail {
     pub album: Album,
     pub tracks: Vec<Track>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub release_type: Option<String>,
+}
+
+#[tauri::command]
+pub async fn search_monochrome_catalog(
+    monochrome: State<'_, Arc<MonochromeSessionStore>>,
+    query: String,
+    limit: u32,
+) -> Result<MonochromeCatalog, String> {
+    let store = monochrome.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        local_fallback_catalog(&query, limit, |q, lim| Monochrome::new(store).search_catalog(q, lim))
+    })
+    .await
+    .map_err(|e| format!("monochrome catalog task failed: {e}"))?
+}
+
+fn local_fallback_catalog<T, F>(query: &str, limit: u32, fetch: F) -> Result<T, String>
+where
+    T: Default,
+    F: FnOnce(&str, u32) -> anyhow::Result<T>,
+{
+    match fetch(query, limit) {
+        Ok(catalog) => Ok(catalog),
+        Err(err) => {
+            derr!("DivineRust", "monochrome catalog failed: {}", err);
+            Ok(T::default())
+        }
+    }
 }
 
 #[tauri::command]
 pub async fn search_artists(
     db: State<'_, Database>,
     auth: State<'_, Arc<AuthStore>>,
+    monochrome: State<'_, Arc<MonochromeSessionStore>>,
     query: String,
     limit: u32,
 ) -> Result<Vec<Artist>, String> {
     let db = db.inner().clone();
     let auth = auth.inner().clone();
+    let monochrome_store = monochrome.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let q = query.trim().to_string();
         if q.is_empty() {
@@ -1552,6 +1751,12 @@ pub async fn search_artists(
                     let rank = artist_name_relevance(&artist.name, &q);
                     consider(artist, rank);
                 }
+            }
+        }
+        if let Ok(catalog) = Monochrome::new(monochrome_store.clone()).search_catalog(&q, lim as u32) {
+            for artist in catalog.artists {
+                let rank = artist_name_relevance(&artist.name, &q).map(|r| r + 1);
+                consider(artist, rank);
             }
         }
         let mut provider_tracks: Vec<Track> = Vec::new();
@@ -1631,15 +1836,49 @@ pub async fn search_artists(
 pub async fn get_artist_details(
     db: State<'_, Database>,
     auth: State<'_, Arc<AuthStore>>,
+    monochrome: State<'_, Arc<MonochromeSessionStore>>,
     name: String,
     artist_id: Option<String>,
 ) -> Result<ArtistDetail, String> {
     let db = db.inner().clone();
     let auth = auth.inner().clone();
+    let monochrome_store = monochrome.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let display_name = name.trim().to_string();
         if display_name.is_empty() {
             return Err("missing artist name".to_string());
+        }
+        let artist_ref = artist_id.clone().unwrap_or_default().trim().to_string();
+        if artist_ref.starts_with("monochrome:") {
+            match Monochrome::new(monochrome_store.clone()).artist_detail(&artist_ref) {
+                Ok(detail) => {
+                    let mut artist = detail.artist;
+                    let albums = detail.albums;
+                    let tracks = detail.tracks;
+                    cache_tracks(&db, &tracks);
+                    if artist.name.trim().is_empty() {
+                        artist.name = display_name.clone();
+                    }
+                    if artist.thumbnail.is_none() {
+                        artist.thumbnail = tracks
+                            .iter()
+                            .find_map(|t| t.thumbnail.clone())
+                            .or_else(|| albums.iter().find_map(|a| a.thumbnail.clone()));
+                    }
+                    return Ok(ArtistDetail {
+                        artist,
+                        tracks,
+                        albums,
+                        is_band: false,
+                        members: Vec::new(),
+                        bio: detail.bio,
+                        genres: detail.genres,
+                    });
+                }
+                Err(err) => {
+                    derr!("DivineRust", "monochrome artist failed {}: {}", artist_ref, err);
+                }
+            }
         }
         let snapshot = auth.snapshot();
         let mut library_artist: Option<Artist> = None;
@@ -1787,6 +2026,8 @@ pub async fn get_artist_details(
             albums,
             is_band,
             members,
+            bio: None,
+            genres: Vec::new(),
         })
     })
     .await
@@ -1797,12 +2038,14 @@ pub async fn get_artist_details(
 pub async fn get_album_details(
     db: State<'_, Database>,
     auth: State<'_, Arc<AuthStore>>,
+    monochrome: State<'_, Arc<MonochromeSessionStore>>,
     title: String,
     artist: Option<String>,
     album_id: Option<String>,
 ) -> Result<AlbumDetail, String> {
     let db = db.inner().clone();
     let auth = auth.inner().clone();
+    let monochrome_store = monochrome.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let album_title = title.trim().to_string();
         if album_title.is_empty() {
@@ -1812,6 +2055,26 @@ pub async fn get_album_details(
         let title_key = album_title_key(&album_title);
         let snapshot = auth.snapshot();
         let album_ref = album_id.unwrap_or_default().trim().to_string();
+        if album_ref.starts_with("monochrome:") {
+            match Monochrome::new(monochrome_store.clone()).release_detail(&album_ref) {
+                Ok(detail) => {
+                    let mut album = detail.album;
+                    let mut tracks = detail.tracks;
+                    fill_album_thumbs(&mut album, &mut tracks);
+                    cache_tracks(&db, &tracks);
+                    return Ok(AlbumDetail {
+                        album,
+                        tracks,
+                        description: detail.description,
+                        label: detail.label,
+                        release_type: detail.release_type,
+                    });
+                }
+                Err(err) => {
+                    derr!("DivineRust", "monochrome release failed {}: {}", album_ref, err);
+                }
+            }
+        }
         if !album_ref.is_empty() {
             if album_ref.starts_with("MPREb_") || album_ref.starts_with("OLAK5uy_") {
                 if let Ok((mut album, mut tracks)) = YouTubeMusic::new(auth.clone()).album_detail(
@@ -1821,7 +2084,7 @@ pub async fn get_album_details(
                 ) {
                     fill_album_thumbs(&mut album, &mut tracks);
                     cache_tracks(&db, &tracks);
-                    return Ok(AlbumDetail { album, tracks });
+                    return Ok(AlbumDetail { album, tracks, description: None, label: None, release_type: None });
                 }
             }
             if album_ref.starts_with("spotify:") && snapshot.spotify_connected() {
@@ -1830,7 +2093,7 @@ pub async fn get_album_details(
                 {
                     fill_album_thumbs(&mut album, &mut tracks);
                     cache_tracks(&db, &tracks);
-                    return Ok(AlbumDetail { album, tracks });
+                    return Ok(AlbumDetail { album, tracks, description: None, label: None, release_type: None });
                 }
             }
         }
@@ -1886,7 +2149,7 @@ pub async fn get_album_details(
                 .unwrap_or(TrackSource::YouTubeMusic),
         });
         fill_album_thumbs(&mut album, &mut tracks);
-        Ok(AlbumDetail { album, tracks })
+        Ok(AlbumDetail { album, tracks, description: None, label: None, release_type: None })
     })
     .await
     .map_err(|e| format!("album details task failed: {e}"))?

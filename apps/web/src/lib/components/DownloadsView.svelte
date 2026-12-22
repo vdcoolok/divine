@@ -27,14 +27,17 @@
 
   type FilterId = "all" | "missing" | "active" | "paused" | "offline" | "failed";
 
+  const LOSSLESS_QUALITY = "Lossless (FLAC)";
+  const HIGH_QUALITY = "High (320kbps)";
   const QUALITY_OPTIONS = [
+    { value: "Lossless (FLAC)", short: "Lossless", detail: "FLAC" },
     { value: "High (320kbps)", short: "High", detail: "320 kbps" },
     { value: "Medium (160kbps)", short: "Medium", detail: "160 kbps" },
     { value: "Low (96kbps)", short: "Low", detail: "96 kbps" },
   ] as const;
 
-  function normalizeQuality(value: string | null | undefined): string {
-    return QUALITY_OPTIONS.some((option) => option.value === value) ? (value as string) : QUALITY_OPTIONS[0].value;
+  function normalizeQuality(value: string | null | undefined, fallback = HIGH_QUALITY): string {
+    return QUALITY_OPTIONS.some((option) => option.value === value) ? (value as string) : fallback;
   }
 
   let meta = $state<DivinePlaylist | null>(null);
@@ -45,6 +48,7 @@
   let filterChosen = $state(false);
   let quality = $state(normalizeQuality(settingsStore.value?.download_quality));
   let qualityTouched = $state(false);
+  const hasMonochrome = $derived(tracks.some((track) => track.source === "monochrome"));
   let busy = $state("");
   let notice = $state("");
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -203,8 +207,13 @@
   });
 
   $effect(() => {
+    if (qualityTouched) return;
+    if (hasMonochrome) {
+      if (quality !== LOSSLESS_QUALITY) quality = LOSSLESS_QUALITY;
+      return;
+    }
     const current = settingsStore.value?.download_quality;
-    if (current && !qualityTouched) {
+    if (current) {
       const normalized = normalizeQuality(current);
       if (normalized !== quality) quality = normalized;
     }

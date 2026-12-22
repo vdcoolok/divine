@@ -1,0 +1,885 @@
+//! Local playlist creation, M3U import, and local file import.
+
+use crate::commands::{playlist_dto, PlaylistDto};
+use divine_audio::metadata::{probe_audio_file, AudioFileInfo};
+use divine_core::{
+    auth::AuthStore,
+    db::Database,
+    models::{Playlist, Track, TrackSource},
+};
+use divine_providers::{spotify::Spotify, youtube_music::YouTubeMusic};
+use serde::Serialize;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, State};
+use tauri_plugin_dialog::DialogExt;
+
+const AUDIO_EXTENSIONS: &[&str] = &[
+    "flac", "wav", "wave", "aiff", "aif", "alac", "m4a", "mp3", "ogg", "oga", "opus", "aac", "m4b",
+    "caf", "mka",
+];
+
+static PLAYLIST_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Serialize)]
+pub struct M3uImportResult {
+    pub playlist: PlaylistDto,
+    pub imported: u32,
+    pub missing: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocalFileImportResult {
+    pub playlist: PlaylistDto,
+    pub added_track_ids: Vec<String>,
+    pub skipped: Vec<String>,
+}
+
+#[derive(Debug, Default)]
+struct M3uEntry {
+    path: String,
+    title: Option<String>,
+    artist: Option<String>,
+}
+
+fn new_playlist_id() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = PLAYLIST_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("local:playlist:{nanos:x}{seq:x}")
+}
+
+fn is_audio_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| AUDIO_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(hi), Some(lo)) = (hi, lo) {
+                out.push((hi * 16 + lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn normalize_file_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let decoded = percent_decode(trimmed);
+    let path = decoded.strip_prefix("file://").unwrap_or(&decoded);
+    let path = path.strip_prefix("file:").unwrap_or(path);
+    #[cfg(target_os = "windows")]
+    {
+        let stripped = path.strip_prefix('/').unwrap_or(path);
+        if stripped.as_bytes().get(1) == Some(&b':') {
+            return stripped.replace('/', "\\");
+        }
+    }
+    path.to_string()
+}
+
+fn resolve_entry_path(base: &Path, raw: &str) -> Option<PathBuf> {
+    if raw.starts_with("http://") || raw.starts_with("https://") {
+        return None;
+    }
+    let normalized = normalize_file_url(raw);
+    if normalized.trim().is_empty() {
+        return None;
+    }
+    let candidate = PathBuf::from(&normalized);
+    let path = if candidate.is_absolute() {
+        candidate
+    } else {
+        base.join(candidate)
+    };
+    if path.is_file() {
+        path.canonicalize().ok().or(Some(path))
+    } else {
+        None
+    }
+}
+
+fn parse_m3u(text: &str) -> Vec<M3uEntry> {
+    let mut entries: Vec<M3uEntry> = Vec::new();
+    let mut pending_title: Option<String> = None;
+    let mut pending_artist: Option<String> = None;
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(info) = line.strip_prefix("#EXTINF:") {
+            let payload = info.split_once(',').map(|(_, rest)| rest).unwrap_or(info);
+            let payload = payload.trim();
+            if let Some((artist, title)) = payload.split_once(" - ") {
+                if !artist.trim().is_empty() && !title.trim().is_empty() {
+                    pending_artist = Some(artist.trim().to_string());
+                    pending_title = Some(title.trim().to_string());
+                    continue;
+                }
+            }
+            if !payload.is_empty() {
+                pending_title = Some(payload.to_string());
+            }
+            continue;
+        }
+        if line.starts_with('#') {
+            continue;
+        }
+        entries.push(M3uEntry {
+            path: line.to_string(),
+            title: pending_title.take(),
+            artist: pending_artist.take(),
+        });
+    }
+    entries
+}
+
+fn track_from_probe(info: &AudioFileInfo, fallback: &M3uEntry) -> Track {
+    let title = info
+        .title
+        .trim()
+        .to_string();
+    let artist = info.artist.trim().to_string();
+    Track {
+        id: format!("local:{}", info.path),
+        title: if title.is_empty() {
+            fallback
+                .title
+                .clone()
+                .unwrap_or_else(|| "Untitled".to_string())
+        } else {
+            title
+        },
+        artist: if artist.is_empty() {
+            fallback.artist.clone().unwrap_or_default()
+        } else {
+            artist
+        },
+        album: info.album.clone(),
+        duration_ms: info.duration_ms,
+        thumbnail: None,
+        color: None,
+        source: TrackSource::Local,
+        stream_url: Some(format!("file://{}", info.path)),
+    }
+}
+
+fn insert_local_playlist(db: &Database, name: &str) -> Result<Playlist, String> {
+    let playlist = Playlist {
+        id: new_playlist_id(),
+        name: name.trim().to_string(),
+        description: None,
+        thumbnail: None,
+        track_count: 0,
+        source: TrackSource::Local,
+        owner: "You".to_string(),
+    };
+    db.insert_playlist(&playlist).map_err(|e| e.to_string())?;
+    Ok(playlist)
+}
+
+fn refresh_playlist_count(db: &Database, playlist: &mut Playlist) {
+    let count = db.playlist_track_count(&playlist.id).unwrap_or(0);
+    playlist.track_count = count;
+    let _ = db.insert_playlist(playlist);
+}
+
+#[tauri::command]
+pub fn create_playlist(db: State<'_, Database>, name: String) -> Result<PlaylistDto, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("Playlist name cannot be empty".to_string());
+    }
+    let playlist = insert_local_playlist(db.inner(), trimmed)?;
+    Ok(PlaylistDto::from(playlist))
+}
+
+#[tauri::command]
+pub async fn pick_local_audio_files(app: AppHandle) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let picked = app
+            .dialog()
+            .file()
+            .add_filter("Audio", AUDIO_EXTENSIONS)
+            .set_title("Choose audio files")
+            .blocking_pick_files();
+        Ok(picked
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|file| file.into_path().ok())
+            .map(|path| path.to_string_lossy().to_string())
+            .collect())
+    })
+    .await
+    .map_err(|e| format!("file picker failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn pick_audio_folder(app: AppHandle) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let picked = app
+            .dialog()
+            .file()
+            .set_title("Choose a music folder")
+            .blocking_pick_folder();
+        let Some(folder) = picked.and_then(|file| file.into_path().ok()) else {
+            return Ok(Vec::new());
+        };
+        let mut files = Vec::new();
+        let mut stack = vec![folder];
+        while let Some(dir) = stack.pop() {
+            let Ok(read_dir) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in read_dir.flatten() {
+                let path = entry.path();
+                let Ok(file_type) = entry.file_type() else {
+                    continue;
+                };
+                if file_type.is_dir() {
+                    stack.push(path);
+                } else if file_type.is_file() && is_audio_path(&path) {
+                    files.push(path.to_string_lossy().to_string());
+                    if files.len() >= 5000 {
+                        return Ok(files);
+                    }
+                }
+            }
+        }
+        files.sort();
+        Ok(files)
+    })
+    .await
+    .map_err(|e| format!("folder picker failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn pick_playlist_file(app: AppHandle) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let picked = app
+            .dialog()
+            .file()
+            .add_filter("Playlist", &["m3u", "m3u8"])
+            .set_title("Choose a playlist file")
+            .blocking_pick_file();
+        Ok(picked
+            .and_then(|file| file.into_path().ok())
+            .map(|path| path.to_string_lossy().to_string()))
+    })
+    .await
+    .map_err(|e| format!("file picker failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn import_m3u_playlist(
+    db: State<'_, Database>,
+    path: String,
+    name: Option<String>,
+) -> Result<M3uImportResult, String> {
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let m3u_path = PathBuf::from(&path);
+        if !m3u_path.is_file() {
+            return Err("Playlist file not found".to_string());
+        }
+        let text = std::fs::read_to_string(&m3u_path)
+            .or_else(|_| std::fs::read(&m3u_path).map(|bytes| String::from_utf8_lossy(&bytes).to_string()))
+            .map_err(|e| format!("Could not read playlist: {e}"))?;
+        let base = m3u_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let entries = parse_m3u(&text);
+        if entries.is_empty() {
+            return Err("No tracks found in this playlist file".to_string());
+        }
+
+        let playlist_name = name
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .or_else(|| {
+                m3u_path
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .map(|stem| stem.trim().to_string())
+                    .filter(|stem| !stem.is_empty())
+            })
+            .unwrap_or_else(|| "Imported playlist".to_string());
+
+        let mut tracks: Vec<Track> = Vec::new();
+        let mut missing: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for entry in &entries {
+            let Some(resolved) = resolve_entry_path(&base, &entry.path) else {
+                missing.push(entry.path.clone());
+                continue;
+            };
+            let info = probe_audio_file(&resolved);
+            let track = track_from_probe(&info, entry);
+            if !seen.insert(track.id.clone()) {
+                continue;
+            }
+            tracks.push(track);
+        }
+
+        if tracks.is_empty() {
+            return Err("None of the tracks in this playlist could be found".to_string());
+        }
+
+        let mut playlist = insert_local_playlist(&db, &playlist_name)?;
+        db.append_playlist_tracks(&playlist.id, &tracks)
+            .map_err(|e| e.to_string())?;
+        refresh_playlist_count(&db, &mut playlist);
+        let dto = playlist_dto(&db, playlist).ok_or_else(|| "playlist was deleted".to_string())?;
+        Ok(M3uImportResult {
+            playlist: dto,
+            imported: tracks.len() as u32,
+            missing,
+        })
+    })
+    .await
+    .map_err(|e| format!("playlist import failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn add_local_files(
+    db: State<'_, Database>,
+    playlist_id: String,
+    paths: Vec<String>,
+) -> Result<LocalFileImportResult, String> {
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let id = playlist_id.trim().to_string();
+        if id.is_empty() {
+            return Err("missing playlist id".to_string());
+        }
+        let mut playlist = db
+            .get_playlist(&id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "playlist not found".to_string())?;
+        if db.is_playlist_deleted(&id) {
+            return Err("playlist was deleted".to_string());
+        }
+        let mut tracks: Vec<Track> = Vec::new();
+        let mut skipped: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for raw in &paths {
+            let path = PathBuf::from(raw);
+            if !path.is_file() {
+                skipped.push(raw.clone());
+                continue;
+            }
+            let canonical = path.canonicalize().unwrap_or(path);
+            let info = probe_audio_file(&canonical);
+            let track = track_from_probe(
+                &info,
+                &M3uEntry {
+                    path: raw.clone(),
+                    title: None,
+                    artist: None,
+                },
+            );
+            if !seen.insert(track.id.clone()) {
+                continue;
+            }
+            tracks.push(track);
+        }
+        if tracks.is_empty() {
+            return Err("No playable audio files were selected".to_string());
+        }
+        let added_track_ids = db
+            .append_playlist_tracks(&id, &tracks)
+            .map_err(|e| e.to_string())?;
+        refresh_playlist_count(&db, &mut playlist);
+        let dto = playlist_dto(&db, playlist).ok_or_else(|| "playlist was deleted".to_string())?;
+        Ok(LocalFileImportResult {
+            playlist: dto,
+            added_track_ids,
+            skipped,
+        })
+    })
+    .await
+    .map_err(|e| format!("local file import failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn import_m3u_into_playlist(
+    db: State<'_, Database>,
+    playlist_id: String,
+    path: String,
+) -> Result<LocalFileImportResult, String> {
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let id = playlist_id.trim().to_string();
+        if id.is_empty() {
+            return Err("missing playlist id".to_string());
+        }
+        let mut playlist = db
+            .get_playlist(&id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "playlist not found".to_string())?;
+        if db.is_playlist_deleted(&id) {
+            return Err("playlist was deleted".to_string());
+        }
+        let m3u_path = PathBuf::from(&path);
+        let text = std::fs::read_to_string(&m3u_path)
+            .or_else(|_| std::fs::read(&m3u_path).map(|bytes| String::from_utf8_lossy(&bytes).to_string()))
+            .map_err(|e| format!("Could not read playlist: {e}"))?;
+        let base = m3u_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let entries = parse_m3u(&text);
+        let mut tracks: Vec<Track> = Vec::new();
+        let mut skipped: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for entry in &entries {
+            let Some(resolved) = resolve_entry_path(&base, &entry.path) else {
+                skipped.push(entry.path.clone());
+                continue;
+            };
+            let info = probe_audio_file(&resolved);
+            let track = track_from_probe(&info, entry);
+            if !seen.insert(track.id.clone()) {
+                continue;
+            }
+            tracks.push(track);
+        }
+        if tracks.is_empty() {
+            return Err("None of the tracks in this playlist could be found".to_string());
+        }
+        let added_track_ids = db
+            .append_playlist_tracks(&id, &tracks)
+            .map_err(|e| e.to_string())?;
+        refresh_playlist_count(&db, &mut playlist);
+        let dto = playlist_dto(&db, playlist).ok_or_else(|| "playlist was deleted".to_string())?;
+        Ok(LocalFileImportResult {
+            playlist: dto,
+            added_track_ids,
+            skipped,
+        })
+    })
+    .await
+    .map_err(|e| format!("playlist import failed: {e}"))?
+}
+
+struct Rng(u64);
+
+impl Rng {
+    fn new() -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x9E3779B97F4A7C15);
+        let seq = PLAYLIST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let mut seed = nanos ^ (seq.wrapping_mul(0x9E3779B97F4A7C15));
+        seed ^= seed >> 12;
+        seed ^= seed << 25;
+        seed ^= seed >> 27;
+        Rng(seed | 1)
+    }
+
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        if n <= 1 {
+            0
+        } else {
+            (self.next() % n as u64) as usize
+        }
+    }
+}
+
+fn shuffle_slice<T>(items: &mut [T], rng: &mut Rng) {
+    if items.len() < 2 {
+        return;
+    }
+    for i in (1..items.len()).rev() {
+        let j = rng.below(i + 1);
+        items.swap(i, j);
+    }
+}
+
+fn artist_key(track: &Track) -> String {
+    let artist = track.artist.trim().to_lowercase();
+    if artist.is_empty() {
+        "_unknown".to_string()
+    } else {
+        artist
+    }
+}
+
+fn smart_shuffle(tracks: Vec<Track>, rng: &mut Rng) -> Vec<Track> {
+    if tracks.len() < 3 {
+        let mut out = tracks;
+        shuffle_slice(&mut out, rng);
+        return out;
+    }
+    let total = tracks.len();
+    let mut order: Vec<usize> = (0..total).collect();
+    shuffle_slice(&mut order, rng);
+    let mut buckets: Vec<(String, Vec<Track>)> = Vec::new();
+    let mut index: HashMap<String, usize> = HashMap::new();
+    for i in order {
+        let track = tracks[i].clone();
+        let key = artist_key(&track);
+        match index.get(&key) {
+            Some(&bucket) => buckets[bucket].1.push(track),
+            None => {
+                index.insert(key.clone(), buckets.len());
+                buckets.push((key, vec![track]));
+            }
+        }
+    }
+    let mut bucket_order: Vec<usize> = (0..buckets.len()).collect();
+    shuffle_slice(&mut bucket_order, rng);
+    let mut out: Vec<Track> = Vec::with_capacity(total);
+    while out.len() < total {
+        let mut progressed = false;
+        for &bi in &bucket_order {
+            if let Some(track) = buckets[bi].1.pop() {
+                out.push(track);
+                progressed = true;
+                if out.len() >= total {
+                    break;
+                }
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+    // Break up remaining same-artist neighbours where another artist is available later.
+    let mut i = 1;
+    while i < out.len() {
+        if artist_key(&out[i]) == artist_key(&out[i - 1]) {
+            if let Some(j) = (i + 1..out.len()).find(|&j| artist_key(&out[j]) != artist_key(&out[i - 1])) {
+                out.swap(i, j);
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+fn order_tracks(tracks: Vec<Track>, mode: &str, rng: &mut Rng) -> Vec<Track> {
+    match mode.trim().to_lowercase().as_str() {
+        "shuffle" => {
+            let mut out = tracks;
+            shuffle_slice(&mut out, rng);
+            out
+        }
+        "smart" | "smart_shuffle" => smart_shuffle(tracks, rng),
+        "artist" => {
+            let mut out = tracks;
+            out.sort_by(|a, b| {
+                a.artist
+                    .to_lowercase()
+                    .cmp(&b.artist.to_lowercase())
+                    .then_with(|| a.album.to_lowercase().cmp(&b.album.to_lowercase()))
+                    .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+            });
+            out
+        }
+        "title" => {
+            let mut out = tracks;
+            out.sort_by(|a, b| {
+                a.title
+                    .to_lowercase()
+                    .cmp(&b.title.to_lowercase())
+                    .then_with(|| a.artist.to_lowercase().cmp(&b.artist.to_lowercase()))
+            });
+            out
+        }
+        "album" => {
+            let mut out = tracks;
+            out.sort_by(|a, b| {
+                a.album
+                    .to_lowercase()
+                    .cmp(&b.album.to_lowercase())
+                    .then_with(|| a.artist.to_lowercase().cmp(&b.artist.to_lowercase()))
+                    .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+            });
+            out
+        }
+        "duration" => {
+            let mut out = tracks;
+            out.sort_by(|a, b| a.duration_ms.cmp(&b.duration_ms));
+            out
+        }
+        _ => tracks,
+    }
+}
+
+fn dedupe_tracks(tracks: Vec<Track>) -> Vec<Track> {
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    let mut seen_keys: HashSet<String> = HashSet::new();
+    let mut out = Vec::with_capacity(tracks.len());
+    for track in tracks {
+        if track.id.trim().is_empty() || !seen_ids.insert(track.id.clone()) {
+            continue;
+        }
+        let key = format!(
+            "{}|{}",
+            track.title.trim().to_lowercase(),
+            track.artist.trim().to_lowercase()
+        );
+        if !seen_keys.insert(key) {
+            continue;
+        }
+        out.push(track);
+    }
+    out
+}
+
+fn load_all_playlist_tracks(
+    db: &Database,
+    auth: &Arc<AuthStore>,
+    playlist_id: &str,
+) -> Result<Vec<Track>, String> {
+    if playlist_id.starts_with("ytmusic:") {
+        match YouTubeMusic::new(auth.clone()).playlist_bundle(playlist_id) {
+            Ok((mut playlist, tracks)) => {
+                if !tracks.is_empty() {
+                    playlist.track_count = tracks.len() as u32;
+                }
+                let _ = db.insert_playlist(&playlist);
+                // Preserve any local additions that the provider refresh would drop.
+                let local_added = local_additions_for(db, playlist_id);
+                let mut combined = tracks;
+                combined.extend(local_added);
+                Ok(dedupe_tracks(combined))
+            }
+            Err(e) => {
+                let cached = db.get_playlist_tracks(playlist_id).unwrap_or_default();
+                if cached.is_empty() {
+                    Err(format!("YouTube Music playlist failed: {e}"))
+                } else {
+                    Ok(cached)
+                }
+            }
+        }
+    } else if playlist_id.starts_with("spotify:") {
+        let sp = Spotify::new(auth.clone());
+        let info = sp.playlist_info(playlist_id).map_err(|e| e.to_string());
+        let tracks = sp.playlist_tracks(playlist_id).map_err(|e| e.to_string());
+        match (info, tracks) {
+            (Ok(mut playlist), Ok(tracks)) => {
+                if !tracks.is_empty() {
+                    playlist.track_count = tracks.len() as u32;
+                }
+                let _ = db.insert_playlist(&playlist);
+                let local_added = local_additions_for(db, playlist_id);
+                let mut combined = tracks;
+                combined.extend(local_added);
+                Ok(dedupe_tracks(combined))
+            }
+            (_, Err(e)) | (Err(e), _) => {
+                let cached = db.get_playlist_tracks(playlist_id).unwrap_or_default();
+                if cached.is_empty() {
+                    Err(format!("Spotify playlist failed: {e}"))
+                } else {
+                    Ok(cached)
+                }
+            }
+        }
+    } else {
+        db.get_playlist_tracks(playlist_id).map_err(|e| e.to_string())
+    }
+}
+
+fn local_additions_for(db: &Database, playlist_id: &str) -> Vec<Track> {
+    db.get_playlist_tracks(playlist_id)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|track| track.source == TrackSource::Local || track.id.starts_with("local:"))
+        .collect()
+}
+
+fn fresh_playlist(db: &Database, name: &str) -> Result<Playlist, String> {
+    let trimmed = name.trim();
+    let name = if trimmed.is_empty() {
+        "New playlist"
+    } else {
+        trimmed
+    };
+    insert_local_playlist(db, name)
+}
+
+fn finish_playlist(
+    db: &Database,
+    mut playlist: Playlist,
+    tracks: &[Track],
+) -> Result<PlaylistDto, String> {
+    if !tracks.is_empty() {
+        db.append_playlist_tracks(&playlist.id, tracks)
+            .map_err(|e| e.to_string())?;
+    }
+    refresh_playlist_count(db, &mut playlist);
+    playlist_dto(db, playlist).ok_or_else(|| "playlist was deleted".to_string())
+}
+
+#[tauri::command]
+pub async fn clone_playlist(
+    db: State<'_, Database>,
+    auth: State<'_, Arc<AuthStore>>,
+    source_id: String,
+    name: String,
+    track_ids: Option<Vec<String>>,
+    order: Option<String>,
+) -> Result<PlaylistDto, String> {
+    let db = db.inner().clone();
+    let auth = auth.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let source = source_id.trim().to_string();
+        if source.is_empty() {
+            return Err("missing source playlist id".to_string());
+        }
+        let mut tracks = load_all_playlist_tracks(&db, &auth, &source)?;
+        if let Some(ids) = track_ids {
+            if !ids.is_empty() {
+                let mut by_id: HashMap<String, Track> = tracks
+                    .into_iter()
+                    .map(|track| (track.id.clone(), track))
+                    .collect();
+                let mut ordered = Vec::with_capacity(ids.len());
+                for id in ids {
+                    if let Some(track) = by_id.remove(&id) {
+                        ordered.push(track);
+                    }
+                }
+                tracks = ordered;
+            }
+        }
+        let mode = order.unwrap_or_else(|| "keep".to_string());
+        let mut rng = Rng::new();
+        let tracks = order_tracks(dedupe_tracks(tracks), &mode, &mut rng);
+        let playlist = fresh_playlist(&db, &name)?;
+        finish_playlist(&db, playlist, &tracks)
+    })
+    .await
+    .map_err(|e| format!("clone failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn merge_playlists(
+    db: State<'_, Database>,
+    auth: State<'_, Arc<AuthStore>>,
+    playlist_ids: Vec<String>,
+    name: String,
+    order: Option<String>,
+    limit: Option<u32>,
+) -> Result<PlaylistDto, String> {
+    let db = db.inner().clone();
+    let auth = auth.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if playlist_ids.is_empty() {
+            return Err("Select at least one playlist to merge".to_string());
+        }
+        let cap = limit.map(|v| v as usize).filter(|v| *v > 0);
+        let mut combined: Vec<Track> = Vec::new();
+        let mut errors: Vec<String> = Vec::new();
+        for id in &playlist_ids {
+            match load_all_playlist_tracks(&db, &auth, id) {
+                Ok(tracks) => combined.extend(tracks),
+                Err(e) => errors.push(e),
+            }
+        }
+        if combined.is_empty() {
+            if errors.is_empty() {
+                return Err("Those playlists have no tracks".to_string());
+            }
+            return Err(errors.join("; "));
+        }
+        let mode = order.unwrap_or_else(|| "keep".to_string());
+        let mut rng = Rng::new();
+        let mut tracks = order_tracks(dedupe_tracks(combined), &mode, &mut rng);
+        if let Some(cap) = cap {
+            tracks.truncate(cap);
+        }
+        let playlist = fresh_playlist(&db, &name)?;
+        finish_playlist(&db, playlist, &tracks)
+    })
+    .await
+    .map_err(|e| format!("merge failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn set_playlist_track_order(
+    db: State<'_, Database>,
+    playlist_id: String,
+    ordered_ids: Vec<String>,
+) -> Result<PlaylistDto, String> {
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let id = playlist_id.trim().to_string();
+        if id.is_empty() {
+            return Err("missing playlist id".to_string());
+        }
+        let mut playlist = db
+            .get_playlist(&id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "playlist not found".to_string())?;
+        db.set_playlist_track_order(&id, &ordered_ids)
+            .map_err(|e| e.to_string())?;
+        refresh_playlist_count(&db, &mut playlist);
+        playlist_dto(&db, playlist).ok_or_else(|| "playlist was deleted".to_string())
+    })
+    .await
+    .map_err(|e| format!("reorder failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn shuffle_playlist(
+    db: State<'_, Database>,
+    playlist_id: String,
+    mode: Option<String>,
+) -> Result<Vec<String>, String> {
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let id = playlist_id.trim().to_string();
+        if id.is_empty() {
+            return Err("missing playlist id".to_string());
+        }
+        let tracks = db.get_playlist_tracks(&id).map_err(|e| e.to_string())?;
+        let mode = mode.unwrap_or_else(|| "shuffle".to_string());
+        let mut rng = Rng::new();
+        let ordered = order_tracks(tracks, &mode, &mut rng);
+        let ids: Vec<String> = ordered.iter().map(|track| track.id.clone()).collect();
+        db.set_playlist_track_order(&id, &ids)
+            .map_err(|e| e.to_string())?;
+        let Some(mut playlist) = db.get_playlist(&id).ok().flatten() else {
+            return Ok(ids);
+        };
+        refresh_playlist_count(&db, &mut playlist);
+        Ok(ids)
+    })
+    .await
+    .map_err(|e| format!("shuffle failed: {e}"))?
+}

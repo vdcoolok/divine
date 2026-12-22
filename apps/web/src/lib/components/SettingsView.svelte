@@ -34,7 +34,14 @@
   import LogsPanel from "./LogsPanel.svelte";
   import ParitySettings from "./ParitySettings.svelte";
   import { closeDropdown, dropdownState, toggleDropdown } from "../settingDropdown.svelte.ts";
-  import { COLOR_PALETTES } from "../theme.ts";
+  import {
+    COLOR_PALETTES,
+    ACCENTS,
+    MATERIAL_ACCENT_ORDER,
+    POP_THEME_ORDER,
+    POP_THEME_NAMES,
+    POP_THEMES,
+  } from "../theme.ts";
 
   let { reducedMotion = appState.reducedMotion, onReducedMotionChange = (_v: boolean) => {} } = $props();
 
@@ -59,6 +66,7 @@
   const subTabs: Record<TabId, SubTab[]> = {
     appearance: [
       { id: "theme", label: "Theme" },
+      { id: "dock", label: "Dock" },
       { id: "layout", label: "Layout" },
       { id: "blur", label: "Blur" },
     ],
@@ -184,6 +192,17 @@
   let themeMode = $state("system");
   let colorPalette = $state("divine");
   let playerTheme = $state("default");
+  let materialDark = $state(false);
+  let materialAccent = $state("green");
+  let popTheme = $state("paper");
+  let popFollowSystem = $state(false);
+  let popLine = $state("bold");
+  let popShadow = $state("short");
+  let popShadowColor = $state("ink");
+  let popPattern = $state("plain");
+  let dockMode = $state("bar");
+  let dockLabels = $state(true);
+  let dockMerged = $state(false);
   let bgBlur = $state("medium");
   let reducedMotionLocal = $state(false);
   let showLyrics = $state(true);
@@ -410,6 +429,46 @@
   ];
   const themeOptions: SegmentedOption[] = [
     { value: "dot", label: "Divine" },
+    { value: "material", label: "Material 3 Expressive" },
+    { value: "pop", label: "Pop" },
+  ];
+  const materialModeOptions: SegmentedOption[] = [
+    { value: "light", label: "Light" },
+    { value: "dark", label: "Dark" },
+  ];
+  const materialAccentOptions: SegmentedOption[] = MATERIAL_ACCENT_ORDER.map((id) => ({
+    value: id,
+    label: id.charAt(0).toUpperCase() + id.slice(1),
+    swatch: ACCENTS[id].dark.accent,
+  }));
+  const popThemeOptions: SegmentedOption[] = POP_THEME_ORDER.map((id) => ({
+    value: id,
+    label: POP_THEME_NAMES[id],
+    swatch: POP_THEMES[id].bg,
+  }));
+  const popLineOptions: SegmentedOption[] = [
+    { value: "thin", label: "Thin" },
+    { value: "bold", label: "Bold" },
+    { value: "chunky", label: "Chunky" },
+  ];
+  const popShadowOptions: SegmentedOption[] = [
+    { value: "none", label: "None" },
+    { value: "short", label: "Short" },
+    { value: "long", label: "Long" },
+  ];
+  const popShadowColorOptions: SegmentedOption[] = [
+    { value: "ink", label: "Ink" },
+    { value: "accent", label: "Accent" },
+  ];
+  const popPatternOptions: SegmentedOption[] = [
+    { value: "plain", label: "Plain" },
+    { value: "dots", label: "Dots" },
+    { value: "grid", label: "Grid" },
+  ];
+  const dockModeOptions: SegmentedOption[] = [
+    { value: "apple", label: "Apple" },
+    { value: "zyx", label: "ZYX" },
+    { value: "bar", label: "Bar" },
   ];
   const colorPaletteOptions: SegmentedOption[] = COLOR_PALETTES.map((palette) => ({
     value: palette.id,
@@ -425,6 +484,7 @@
     { value: "default", label: "Divine" },
   ];
   const qualityOptions: SegmentedOption[] = [
+    { value: "Lossless (FLAC)", label: "Lossless · FLAC" },
     { value: "High (320kbps)", label: "High · 320kbps" },
     { value: "Medium (160kbps)", label: "Medium · 160kbps" },
     { value: "Low (96kbps)", label: "Low · 96kbps" },
@@ -518,10 +578,21 @@
 
   function applySettings(s: DivineSettings | null | undefined) {
     if (!s) return;
-    theme = "dot";
+    theme = s.theme === "material" || s.theme === "pop" ? s.theme : "dot";
     themeMode = s.theme_mode || "system";
     colorPalette = s.color_palette || "divine";
     playerTheme = "default";
+    materialDark = !!s.material_dark;
+    materialAccent = s.material_accent || "green";
+    popTheme = s.pop_theme || "paper";
+    popFollowSystem = !!s.pop_follow_system;
+    popLine = s.pop_line || "bold";
+    popShadow = s.pop_shadow || "short";
+    popShadowColor = s.pop_shadow_color === "accent" ? "accent" : "ink";
+    popPattern = s.pop_pattern || "plain";
+    dockMode = s.dock_mode === "apple" || s.dock_mode === "zyx" ? s.dock_mode : "bar";
+    dockLabels = s.dock_labels !== false;
+    dockMerged = dockMode === "bar" && !!s.dock_merged;
     bgBlur = s.bg_blur || "medium";
     reducedMotionLocal = !!s.reduced_motion;
     showLyrics = !!s.show_lyrics;
@@ -1170,22 +1241,23 @@
                 <div class="group">
                   <div class="row">
                     <div class="body">
-                      <span class="label">Color palette</span>
-                      <span class="hint">Soft tint applied across the whole interface</span>
-                    </div>
-                    {@render dropdown("color-palette", "Color palette", colorPalette, colorPaletteOptions, (value) => {
-                      colorPalette = value;
-                      void save("color_palette", value);
-                    })}
-                  </div>
-                  <div class="row">
-                    <div class="body">
                       <span class="label">Surface theme</span>
                       <span class="hint">Palette used across the interface</span>
                     </div>
                     {@render dropdown("theme", "Surface theme", theme, themeOptions, (value) => {
                       theme = value;
                       void save("theme", value);
+                    })}
+                  </div>
+                  {#if theme === "dot"}
+                  <div class="row">
+                    <div class="body">
+                      <span class="label">Color palette</span>
+                      <span class="hint">Soft tint applied across the whole interface</span>
+                    </div>
+                    {@render dropdown("color-palette", "Color palette", colorPalette, colorPaletteOptions, (value) => {
+                      colorPalette = value;
+                      void save("color_palette", value);
                     })}
                   </div>
                   <div class="row">
@@ -1198,6 +1270,83 @@
                       void save("theme_mode", value);
                     })}
                   </div>
+                  {:else if theme === "material"}
+                  <div class="row">
+                    <div class="body">
+                      <span class="label">Material appearance</span>
+                      <span class="hint">Light or dark Material surface</span>
+                    </div>
+                    {@render dropdown("material-mode", "Material appearance", materialDark ? "dark" : "light", materialModeOptions, (value) => {
+                      materialDark = value === "dark";
+                      void save("material_dark", materialDark);
+                    })}
+                  </div>
+                  <div class="row">
+                    <div class="body">
+                      <span class="label">Material accent</span>
+                      <span class="hint">Seed colour for the Material 3 tonal palette</span>
+                    </div>
+                    {@render dropdown("material-accent", "Material accent", materialAccent, materialAccentOptions, (value) => {
+                      materialAccent = value;
+                      void save("material_accent", value);
+                    })}
+                  </div>
+                  {:else if theme === "pop"}
+                  <div class="row">
+                    <div class="body">
+                      <span class="label">Pop theme</span>
+                      <span class="hint">Flat neo-brutalist colour scheme</span>
+                    </div>
+                    {@render dropdown("pop-theme", "Pop theme", popTheme, popThemeOptions, (value) => {
+                      popTheme = value;
+                      void save("pop_theme", value);
+                    })}
+                  </div>
+                  {@render switchRow("pop-follow-system", "Follow system", "Use Paper in light mode and Night in dark mode", popFollowSystem, (next) => {
+                    popFollowSystem = next;
+                    void save("pop_follow_system", next);
+                  })}
+                  <div class="row">
+                    <div class="body">
+                      <span class="label">Outline weight</span>
+                      <span class="hint">Ink outline thickness on cards and controls</span>
+                    </div>
+                    {@render dropdown("pop-line", "Outline weight", popLine, popLineOptions, (value) => {
+                      popLine = value;
+                      void save("pop_line", value);
+                    })}
+                  </div>
+                  <div class="row">
+                    <div class="body">
+                      <span class="label">Shadow offset</span>
+                      <span class="hint">Hard offset shadow distance</span>
+                    </div>
+                    {@render dropdown("pop-shadow", "Shadow offset", popShadow, popShadowOptions, (value) => {
+                      popShadow = value;
+                      void save("pop_shadow", value);
+                    })}
+                  </div>
+                  <div class="row">
+                    <div class="body">
+                      <span class="label">Shadow colour</span>
+                      <span class="hint">Ink or theme accent for Pop shadows</span>
+                    </div>
+                    {@render dropdown("pop-shadow-color", "Shadow colour", popShadowColor, popShadowColorOptions, (value) => {
+                      popShadowColor = value;
+                      void save("pop_shadow_color", value);
+                    })}
+                  </div>
+                  <div class="row">
+                    <div class="body">
+                      <span class="label">Background pattern</span>
+                      <span class="hint">Optional dots or grid behind content</span>
+                    </div>
+                    {@render dropdown("pop-pattern", "Background pattern", popPattern, popPatternOptions, (value) => {
+                      popPattern = value;
+                      void save("pop_pattern", value);
+                    })}
+                  </div>
+                  {/if}
                   <div class="row">
                     <div class="body">
                       <span class="label">Player surface</span>
@@ -1208,6 +1357,34 @@
                       void save("player_theme", value);
                     })}
                   </div>
+                </div>
+              </section>
+            {:else if activeSubTab === "dock"}
+              <section class="settings-group">
+                <h3 class="group-title">Dock</h3>
+                <div class="group">
+                  <div class="row">
+                    <div class="body">
+                      <span class="label">Dock style</span>
+                      <span class="hint">Choose the dock layout</span>
+                    </div>
+                    {@render segmented("Dock style", dockMode, dockModeOptions, (value) => {
+                      dockMode = value;
+                      if (value !== "bar") dockMerged = false;
+                      void save("dock_mode", value);
+                      if (value !== "bar") void save("dock_merged", false);
+                    })}
+                  </div>
+                  {@render switchRow("dock-labels", "Dock labels", "Show labels under dock tabs", dockLabels, (next) => {
+                    dockLabels = next;
+                    void save("dock_labels", next);
+                  })}
+                  {#if dockMode === "bar"}
+                    {@render switchRow("dock-merged", "Merge mini player into dock", "Place the player in the bar dock", dockMerged, (next) => {
+                      dockMerged = next;
+                      void save("dock_merged", next);
+                    })}
+                  {/if}
                 </div>
               </section>
             {:else if activeSubTab === "blur"}
@@ -4884,4 +5061,339 @@
     .download-bar > span {
       transition: none;
     }
-  }</style>
+  }
+  /* --- Material 3 Expressive settings --- */
+  :global(:root[data-theme="material"] .group-title){
+    color: var(--text-2, #8c8c87);
+  }
+
+  :global(:root[data-theme="material"] .group-title::before){
+    background: var(--accent);
+    box-shadow: none;
+  }
+
+  :global(:root[data-theme="material"] .group),
+  :global(:root[data-theme="material"] .panel-card),
+  :global(:root[data-theme="material"] .about-card){
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 0;
+    border: none;
+    border-radius: 22px;
+    background: transparent;
+    box-shadow: none;
+    overflow: hidden;
+  }
+
+  :global(:root[data-theme="material"] .group > .row){
+    background: var(--surface, #1a1a1a);
+    border-radius: 6px;
+    box-shadow: none;
+    padding: 12px 14px;
+    min-height: 52px;
+  }
+
+  :global(:root[data-theme="material"] .row + .row),
+  :global(:root[data-theme="material"] .storage-summary + .row){
+    box-shadow: none;
+  }
+
+  :global(:root[data-theme="material"] .switch){
+    background: var(--switch-off, var(--surface-dn));
+    box-shadow: none;
+  }
+
+  :global(:root[data-theme="material"] .switch .knob){
+    background: var(--surface-dn, #1a1a1a);
+    box-shadow: none;
+  }
+
+  :global(:root[data-theme="material"] .switch.on){
+    background: var(--accent);
+    box-shadow: none;
+  }
+
+  :global(:root[data-theme="material"] .switch.on .knob){
+    background: var(--on-accent);
+    box-shadow: none;
+  }
+
+  :global(:root[data-theme="material"] .segmented){
+    border: 1px solid var(--border, #d0d0d0);
+    border-radius: 16px;
+    background: transparent;
+    box-shadow: none;
+    gap: 0;
+    padding: 0;
+  }
+
+  :global(:root[data-theme="material"] .segment){
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  :global(:root[data-theme="material"] .segment + .segment){
+    border-left: 1px solid var(--border, #d0d0d0);
+  }
+
+  :global(:root[data-theme="material"] .segment.active){
+    background: var(--accent);
+    color: var(--on-accent);
+    box-shadow: none;
+    border-radius: 15px;
+  }
+
+  :global(:root[data-theme="material"] .dropdown-trigger),
+  :global(:root[data-theme="material"] .dropdown-panel){
+    border: 1px solid var(--border, #d0d0d0);
+    background: var(--surface, #1a1a1a);
+    box-shadow: none;
+  }
+
+  :global(:root[data-theme="material"] .dropdown-trigger){
+    border-radius: 12px;
+  }
+
+  :global(:root[data-theme="material"] .dropdown-panel){
+    border-radius: 16px;
+  }
+
+  :global(:root[data-theme="material"] .dropdown-option.active){
+    background: var(--surface-tonal, var(--surface));
+  }
+
+  :global(:root[data-theme="material"] .pill-btn),
+  :global(:root[data-theme="material"] .mini-btn){
+    border: none;
+    border-radius: 12px;
+    background: var(--surface-dn, var(--surface));
+    box-shadow: none;
+  }
+
+  :global(:root[data-theme="material"] .pill-btn.accent),
+  :global(:root[data-theme="material"] .pill-btn.danger-solid){
+    background: var(--accent);
+    color: var(--on-accent);
+    box-shadow: none;
+  }
+
+  :global(:root[data-theme="material"] .range-input){
+    box-shadow: none;
+    background: linear-gradient(to right, var(--accent) 0 var(--fill, 0%), var(--surface-dn) var(--fill, 0%) 100%);
+  }
+
+  :global(:root[data-theme="material"] .range-input::-webkit-slider-thumb),
+  :global(:root[data-theme="material"] .range-input::-moz-range-thumb){
+    background: var(--accent);
+    box-shadow: none;
+    border: none;
+  }
+
+  :global(:root[data-theme="material"] .tab-icon){
+    border-radius: 12px;
+    box-shadow: none;
+  }
+
+  :global(:root[data-theme="material"] .settings-tab.active){
+    background: var(--surface-tonal, var(--surface));
+    color: var(--on-accent);
+  }
+
+  /* --- Pop settings --- */
+  :global(:root[data-theme="pop"] .settings-group){
+    position: relative;
+    padding-top: 14px;
+    gap: 0;
+  }
+
+  :global(:root[data-theme="pop"] .group-title){
+    position: absolute;
+    top: 0;
+    left: 12px;
+    z-index: 2;
+    margin: 0;
+    padding: 2px 10px;
+    border: var(--pop-line) solid #111111;
+    border-radius: 9px;
+    background: #D4F25A;
+    color: #111111;
+    font-size: 13px;
+    font-weight: 900;
+    letter-spacing: 0;
+    text-transform: none;
+    line-height: 1.15;
+  }
+
+  :global(:root[data-theme="pop"] .group-title::before){ display: none; }
+  :global(:root[data-theme="pop"] .settings-group:nth-child(4n+2) .group-title){ background: #A98BF5; }
+  :global(:root[data-theme="pop"] .settings-group:nth-child(4n+3) .group-title){ background: #FFD23F; }
+  :global(:root[data-theme="pop"] .settings-group:nth-child(4n+4) .group-title){ background: #FF9BD0; }
+  :global(:root[data-theme="pop"] .settings-group:nth-child(5n+1) .group-title){ background: #7CC8F8; }
+  :global(:root[data-theme="pop"] .settings-group:nth-child(5n+2) .group-title){ background: #6FE3A5; }
+  :global(:root[data-theme="pop"] .settings-group:nth-child(6n+1) .group-title){ background: #FF7A59; }
+
+  :global(:root[data-theme="pop"] .group),
+  :global(:root[data-theme="pop"] .panel-card),
+  :global(:root[data-theme="pop"] .about-card){
+    padding: 8px 14px 2px;
+    border: var(--pop-line) solid var(--pop-ink);
+    border-radius: 20px;
+    background: var(--pop-fill, var(--surface));
+    box-shadow: calc(var(--pop-offset) * 0.75) calc(var(--pop-offset) * 0.75) 0 var(--pop-shadow);
+  }
+
+  :global(:root[data-theme="pop"] .row){
+    border-radius: 0;
+  }
+
+  :global(:root[data-theme="pop"] .row + .row),
+  :global(:root[data-theme="pop"] .storage-summary + .row){
+    box-shadow: none;
+    border-top: 1.5px dashed color-mix(in srgb, var(--pop-ink) 27%, transparent);
+  }
+
+  :global(:root[data-theme="pop"] .label){
+    font-weight: 700;
+  }
+
+  :global(:root[data-theme="pop"] .switch){
+    border: var(--pop-line) solid var(--pop-ink);
+    border-radius: 16px;
+    background: var(--switch-off, #E4E2DA);
+    box-shadow: none;
+  }
+
+  :global(:root[data-theme="pop"] .switch .knob){
+    background: #111111;
+    box-shadow: none;
+  }
+
+  :global(:root[data-theme="pop"] .switch.on){
+    background: #6FE3A5;
+    box-shadow: none;
+  }
+
+  :global(:root[data-theme="pop"] .switch.on .knob){
+    background: #111111;
+    box-shadow: none;
+  }
+
+  :global(:root[data-theme="pop"] .segmented){
+    gap: 0;
+    padding: 0;
+    border: var(--pop-line) solid var(--pop-ink);
+    border-radius: 11px;
+    background: var(--pop-fill, var(--surface));
+    box-shadow: none;
+    overflow: hidden;
+  }
+
+  :global(:root[data-theme="pop"] .segment){
+    border-radius: 0;
+    color: var(--text);
+    background: transparent;
+    box-shadow: none;
+  }
+
+  :global(:root[data-theme="pop"] .segment + .segment){
+    border-left: var(--pop-line) solid var(--pop-ink);
+  }
+
+  :global(:root[data-theme="pop"] .segment.active){
+    background: var(--accent);
+    color: #111111;
+    box-shadow: none;
+  }
+
+  :global(:root[data-theme="pop"] .dropdown-trigger){
+    border: var(--pop-line) solid var(--pop-ink);
+    border-radius: 14px;
+    background: var(--pop-fill, var(--surface));
+    box-shadow: 3px 3px 0 var(--pop-shadow);
+    color: var(--text);
+  }
+
+  :global(:root[data-theme="pop"] .dropdown-panel){
+    border: var(--pop-line) solid var(--pop-ink);
+    border-radius: 14px;
+    background: var(--pop-fill, var(--surface));
+    box-shadow: 4px 4px 0 var(--pop-shadow);
+    backdrop-filter: none;
+  }
+
+  :global(:root[data-theme="pop"] .dropdown-option){
+    border-radius: 10px;
+  }
+
+  :global(:root[data-theme="pop"] .dropdown-option.active){
+    background: var(--accent);
+    color: #111111;
+  }
+
+  :global(:root[data-theme="pop"] .pill-btn),
+  :global(:root[data-theme="pop"] .mini-btn){
+    border: var(--pop-line) solid var(--pop-ink);
+    border-radius: 14px;
+    background: var(--pop-fill, var(--surface));
+    box-shadow: 3px 3px 0 var(--pop-shadow);
+    color: var(--text);
+  }
+
+  :global(:root[data-theme="pop"] .pill-btn.accent),
+  :global(:root[data-theme="pop"] .pill-btn.danger-solid){
+    background: var(--accent);
+    color: #111111;
+    box-shadow: 3px 3px 0 var(--pop-shadow);
+  }
+
+  :global(:root[data-theme="pop"] .pill-btn:active:not(:disabled)),
+  :global(:root[data-theme="pop"] .mini-btn:active:not(:disabled)){
+    transform: translate(3px, 3px);
+    box-shadow: none;
+  }
+
+  :global(:root[data-theme="pop"] .value-chip),
+  :global(:root[data-theme="pop"] .hero-chip){
+    border: min(var(--pop-line), 2.5px) solid var(--pop-ink);
+    border-radius: 14px;
+    background: var(--pop-fill, var(--surface));
+    box-shadow: none;
+    color: var(--text);
+  }
+
+  :global(:root[data-theme="pop"] .range-input){
+    border: var(--pop-line) solid var(--pop-ink);
+    border-radius: 14px;
+    background: linear-gradient(to right, var(--accent) 0 var(--fill, 0%), var(--pop-fill) var(--fill, 0%) 100%);
+    box-shadow: none;
+  }
+
+  :global(:root[data-theme="pop"] .range-input::-webkit-slider-thumb),
+  :global(:root[data-theme="pop"] .range-input::-moz-range-thumb){
+    border: 2px solid var(--pop-ink);
+    background: #111111;
+    box-shadow: none;
+  }
+
+  :global(:root[data-theme="pop"] .settings-tab),
+  :global(:root[data-theme="pop"] .sub-tab){
+    border-radius: 12px;
+  }
+
+  :global(:root[data-theme="pop"] .settings-tab.active),
+  :global(:root[data-theme="pop"] .sub-tab.active){
+    border: min(var(--pop-line), 2.5px) solid var(--pop-ink);
+    background: var(--accent);
+    color: #111111;
+    box-shadow: none;
+  }
+
+  :global(:root[data-theme="pop"] .banner){
+    border: var(--pop-line) solid var(--pop-ink);
+    border-radius: 14px;
+    background: var(--pop-fill);
+    box-shadow: 3px 3px 0 var(--pop-shadow);
+  }
+</style>

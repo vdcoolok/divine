@@ -890,7 +890,7 @@
   }
 
   function sourceShort(source: string) {
-    return source === "youtube_music" ? "YouTube Music" : source === "spotify" ? "Spotify" : "Local";
+    return source === "youtube_music" ? "YouTube Music" : source === "spotify" ? "Spotify" : source === "monochrome" ? "Monochrome" : "Local";
   }
 </script>
 

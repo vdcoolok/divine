@@ -530,6 +530,7 @@ impl Database {
         let source = match source_raw.as_str() {
             "spotify" => TrackSource::Spotify,
             "youtube_music" => TrackSource::YouTubeMusic,
+            "monochrome" => TrackSource::Monochrome,
             _ => serde_json::from_str::<TrackSource>(&source_raw).unwrap_or(TrackSource::Local),
         };
         Ok(Track {
@@ -680,6 +681,7 @@ impl Database {
             let source = match source_raw.as_str() {
                 "spotify" => TrackSource::Spotify,
                 "youtube_music" => TrackSource::YouTubeMusic,
+                "monochrome" => TrackSource::Monochrome,
                 _ => serde_json::from_str::<TrackSource>(&source_raw).unwrap_or(TrackSource::Local),
             };
             Ok(Playlist {
@@ -705,6 +707,7 @@ impl Database {
                 let source = match source_raw.as_str() {
                     "spotify" => TrackSource::Spotify,
                     "youtube_music" => TrackSource::YouTubeMusic,
+                    "monochrome" => TrackSource::Monochrome,
                     _ => serde_json::from_str::<TrackSource>(&source_raw).unwrap_or(TrackSource::Local),
                 };
                 Ok(Playlist {
@@ -812,6 +815,59 @@ impl Database {
             "DELETE FROM playlist_tracks WHERE playlist_id = ?1",
             params![playlist_id],
         )?;
+        Ok(())
+    }
+
+    pub fn clear_playlist_provider_tracks(&self, playlist_id: &str) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM playlist_tracks WHERE playlist_id = ?1 AND track_id NOT LIKE 'local:%'",
+            params![playlist_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn playlist_provider_track_count(&self, playlist_id: &str) -> rusqlite::Result<u32> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT COUNT(*) FROM playlist_tracks WHERE playlist_id = ?1 AND track_id NOT LIKE 'local:%'",
+            params![playlist_id],
+            |r| r.get(0),
+        )
+    }
+
+    pub fn playlist_provider_zero_duration_count(&self, playlist_id: &str) -> rusqlite::Result<u32> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT COUNT(*) FROM playlist_tracks pt JOIN tracks t ON t.id = pt.track_id
+             WHERE pt.playlist_id = ?1 AND pt.track_id NOT LIKE 'local:%'
+               AND (t.duration_ms IS NULL OR t.duration_ms = 0)",
+            params![playlist_id],
+            |r| r.get(0),
+        )
+    }
+
+    /// Keep provider tracks in fetch order ahead of any locally added tracks.
+    pub fn sort_playlist_provider_before_local(&self, playlist_id: &str) -> rusqlite::Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let rows: Vec<String> = {
+            let mut stmt = conn.prepare(
+                "SELECT track_id FROM playlist_tracks WHERE playlist_id = ?1 ORDER BY position ASC",
+            )?;
+            let mapped = stmt.query_map(params![playlist_id], |r| r.get(0))?;
+            mapped.collect::<rusqlite::Result<Vec<String>>>()?
+        };
+        let (providers, locals): (Vec<String>, Vec<String>) = rows
+            .into_iter()
+            .partition(|track_id| !track_id.starts_with("local:"));
+        let tx = conn.transaction()?;
+        for (position, track_id) in providers.into_iter().chain(locals.into_iter()).enumerate() {
+            tx.execute(
+                "UPDATE playlist_tracks SET position = ?1 WHERE playlist_id = ?2 AND track_id = ?3",
+                params![position as u32, playlist_id, track_id],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -1292,6 +1348,23 @@ impl Database {
         }
         tx.commit()?;
         Ok(added)
+    }
+
+    pub fn set_playlist_track_order(
+        &self,
+        playlist_id: &str,
+        ordered_ids: &[String],
+    ) -> rusqlite::Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        for (position, track_id) in ordered_ids.iter().enumerate() {
+            tx.execute(
+                "UPDATE playlist_tracks SET position = ?1 WHERE playlist_id = ?2 AND track_id = ?3",
+                params![position as u32, playlist_id, track_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn playlist_zero_duration_count(&self, playlist_id: &str) -> rusqlite::Result<u32> {

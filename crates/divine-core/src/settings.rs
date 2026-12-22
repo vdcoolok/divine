@@ -26,12 +26,18 @@ pub const SECRET_KEYS: &[&str] = &[
 
 pub const LYRICS_SOURCE_ORDER: &[&str] = &[
     "youtube_music",
+    "betterlyrics",
+    "youlyplus",
     "simpmusic",
     "lrclib",
+    "lrc_red",
+    "bini_lyrics",
+    "unison",
     "zing",
     "netease",
     "qqmusic",
     "kugou",
+    "megalobiz",
     "lyricsovh",
 ];
 
@@ -253,6 +259,17 @@ pub struct Settings {
     pub color_palette: String,
     pub app_font: String,
     pub player_theme: String,
+    pub material_dark: bool,
+    pub material_accent: String,
+    pub pop_theme: String,
+    pub pop_follow_system: bool,
+    pub pop_line: String,
+    pub pop_shadow: String,
+    pub pop_shadow_color: String,
+    pub pop_pattern: String,
+    pub dock_mode: String,
+    pub dock_labels: bool,
+    pub dock_merged: bool,
     pub restore_last_player_screen: bool,
     pub last_player_screen: String,
     pub reduce_dynamic_blur: bool,
@@ -478,6 +495,17 @@ impl Default for Settings {
             color_palette: "divine".to_string(),
             app_font: "default".to_string(),
             player_theme: "default".to_string(),
+            material_dark: false,
+            material_accent: "green".to_string(),
+            pop_theme: "paper".to_string(),
+            pop_follow_system: false,
+            pop_line: "bold".to_string(),
+            pop_shadow: "short".to_string(),
+            pop_shadow_color: "ink".to_string(),
+            pop_pattern: "plain".to_string(),
+            dock_mode: "bar".to_string(),
+            dock_labels: true,
+            dock_merged: false,
             restore_last_player_screen: true,
             last_player_screen: "main".to_string(),
             reduce_dynamic_blur: false,
@@ -665,7 +693,7 @@ impl Settings {
         pick_enum(&mut self.download_sort, &["title_asc", "title_desc", "date_added", "date_modified"], "title_asc");
         pick_enum(&mut self.download_view, &["list", "grid"], "list");
 
-        self.theme = "dot".to_string();
+        pick_enum(&mut self.theme, &["dot", "material", "pop"], "dot");
         pick_enum(&mut self.theme_mode, &["system", "light", "dark"], "system");
         pick_enum(
             &mut self.color_palette,
@@ -674,6 +702,24 @@ impl Settings {
         );
         pick_enum(&mut self.app_font, &["default", "legacy"], "default");
         self.player_theme = "default".to_string();
+        pick_enum(
+            &mut self.material_accent,
+            &["green", "blue", "purple", "pink", "red", "orange", "yellow", "teal", "mono"],
+            "green",
+        );
+        pick_enum(
+            &mut self.pop_theme,
+            &["paper", "lilac", "lemon", "bubblegum", "sky", "mint", "night", "grape"],
+            "paper",
+        );
+        pick_enum(&mut self.pop_line, &["thin", "bold", "chunky"], "bold");
+        pick_enum(&mut self.pop_shadow, &["none", "short", "long"], "short");
+        pick_enum(&mut self.pop_shadow_color, &["ink", "accent"], "ink");
+        pick_enum(&mut self.pop_pattern, &["plain", "dots", "grid"], "plain");
+        pick_enum(&mut self.dock_mode, &["apple", "zyx", "bar"], "bar");
+        if self.dock_mode != "bar" {
+            self.dock_merged = false;
+        }
         pick_enum(&mut self.last_player_screen, &["main", "lyrics", "queue"], "main");
 
         pick_enum(&mut self.local_sort, &["title_asc", "title_desc", "date_added", "date_modified"], "title_asc");
@@ -958,7 +1004,7 @@ mod tests {
         assert_eq!(settings.bit_perfect_mode, "off");
         assert_eq!(settings.eq_gains.len(), 10);
         assert_eq!(settings.lyrics_sources, default_lyrics_sources());
-        assert_eq!(settings.lyrics_sources.len(), 8);
+        assert_eq!(settings.lyrics_sources.len(), LYRICS_SOURCE_ORDER.len());
         assert!(settings.direct_source_stream);
         assert_eq!(settings.stream_quality_wifi, "lossless");
         assert_eq!(settings.audio_cache_limit_bytes, 2 * 1024 * 1024 * 1024);
@@ -970,8 +1016,20 @@ mod tests {
         let expected: Vec<String> = LYRICS_SOURCE_ORDER.iter().map(|id| id.to_string()).collect();
         assert_eq!(settings.lyrics_sources, expected);
         assert_eq!(settings.lyrics_source_order, expected);
-        assert_eq!(settings.lyrics_sources.len(), 8);
-        for id in ["zing", "netease", "qqmusic", "lyricsovh", "simpmusic"] {
+        assert_eq!(settings.lyrics_sources.len(), LYRICS_SOURCE_ORDER.len());
+        for id in [
+            "zing",
+            "netease",
+            "qqmusic",
+            "lyricsovh",
+            "simpmusic",
+            "betterlyrics",
+            "youlyplus",
+            "lrc_red",
+            "bini_lyrics",
+            "unison",
+            "megalobiz",
+        ] {
             assert!(settings.lyrics_sources.iter().any(|s| s == id));
         }
     }
@@ -998,10 +1056,16 @@ mod tests {
                 "zing",
                 "lrclib",
                 "youtube_music",
+                "betterlyrics",
+                "youlyplus",
                 "simpmusic",
+                "lrc_red",
+                "bini_lyrics",
+                "unison",
                 "netease",
                 "qqmusic",
                 "kugou",
+                "megalobiz",
                 "lyricsovh",
             ]
         );
@@ -1032,14 +1096,31 @@ mod tests {
         });
         let mut settings: Settings = serde_json::from_value(legacy).expect("legacy parse");
         settings.sanitize();
-        assert_eq!(settings.lyrics_sources, vec!["youtube_music", "kugou", "lrclib", "simpmusic"]);
         assert_eq!(
-            settings.lyrics_source_order,
+            settings.lyrics_sources,
             vec![
+                "lrc_red",
+                "bini_lyrics",
                 "youtube_music",
                 "kugou",
                 "lrclib",
                 "simpmusic",
+                "megalobiz",
+            ]
+        );
+        assert_eq!(
+            settings.lyrics_source_order,
+            vec![
+                "lrc_red",
+                "youtube_music",
+                "kugou",
+                "lrclib",
+                "simpmusic",
+                "megalobiz",
+                "unison",
+                "betterlyrics",
+                "youlyplus",
+                "bini_lyrics",
                 "zing",
                 "netease",
                 "qqmusic",

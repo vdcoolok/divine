@@ -2,6 +2,8 @@
 
 pub mod backend;
 pub mod decoder;
+pub mod engine;
+pub mod metadata;
 pub mod player;
 pub mod pipeline;
 pub mod dsd;

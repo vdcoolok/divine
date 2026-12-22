@@ -22,8 +22,10 @@
               && window.matchMedia
               && window.matchMedia("(prefers-color-scheme: light)").matches);
           var pink = cached.color_palette === "soft-pink";
-          document.documentElement.style.setProperty("--boot-bg", pink ? "#F8C8DC" : light ? "#F4F3EE" : "#0A0A0A");
-          document.documentElement.style.setProperty("--boot-fg", pink ? "#2B1A22" : light ? "#141412" : "#F2F2EE");
+          var bg = cached.bootBg || (pink ? "#F8C8DC" : light ? "#F4F3EE" : "#0A0A0A");
+          var fg = cached.bootFg || (pink ? "#2B1A22" : light ? "#141412" : "#F2F2EE");
+          document.documentElement.style.setProperty("--boot-bg", bg);
+          document.documentElement.style.setProperty("--boot-fg", fg);
         }
       } catch (e) {}
     </script>

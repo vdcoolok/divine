@@ -21,6 +21,13 @@ import {
   type StorageInfo,
 } from "./api.ts";
 import { loadSettings, settingsStore } from "./settings.svelte.ts";
+import {
+  ensureMonochromeSession,
+  isMonochromeSessionFresh,
+  isMonochromeTrack,
+  lastMonochromeError,
+  monochromeSessionState,
+} from "./monochromeSession.svelte.ts";
 
 export const downloadState = $state<{
   entries: DownloadEntry[];
@@ -172,12 +179,47 @@ export async function queueTracks(tracks: (Partial<DivineTrack> & { id?: string 
     (track) => track && track.id && String(track.id).trim() && track.source !== "local",
   );
   if (eligible.length === 0) return [];
-  const useQuality = quality || settingsStore.value?.download_quality || "High (320kbps)";
-  const queued = await queueDownloads(eligible, useQuality);
+  if (eligible.some((track) => isMonochromeTrack(track))) {
+    await ensureMonochromeSession({ surface: true, reason: "download" });
+    if (!isMonochromeSessionFresh(monochromeSessionState.status)) {
+      throw new Error(lastMonochromeError() || "Monochrome verification is required to download this track.");
+    }
+  }
+  const baseQuality = quality || settingsStore.value?.download_quality || "High (320kbps)";
+  const groups = new Map<string, typeof eligible>();
+  for (const track of eligible) {
+    const effective = effectiveDownloadQuality(track, baseQuality, quality != null);
+    const list = groups.get(effective);
+    if (list) list.push(track);
+    else groups.set(effective, [track]);
+  }
+  const queued: string[] = [];
+  for (const [groupQuality, list] of groups) {
+    const ids = await queueDownloads(list, groupQuality);
+    if (ids.length > 0) queued.push(...ids);
+  }
   if (queued.length > 0) {
     await refreshDownloads().catch(() => {});
   }
   return queued;
+}
+
+const LOSSLESS_QUALITY = "Lossless (FLAC)";
+const HIGH_QUALITY = "High (320kbps)";
+
+function effectiveDownloadQuality(
+  track: Partial<DivineTrack>,
+  baseQuality: string,
+  explicit: boolean,
+): string {
+  if (isMonochromeTrack(track)) {
+    // Monochrome serves FLAC lossless by default; explicit High/Low selects AAC.
+    if (!explicit) return LOSSLESS_QUALITY;
+    if (baseQuality.startsWith("Lossless")) return LOSSLESS_QUALITY;
+    return baseQuality;
+  }
+  if (baseQuality.startsWith("Lossless")) return HIGH_QUALITY;
+  return baseQuality;
 }
 
 export async function cancelTrackDownload(trackId: string): Promise<void> {
@@ -248,6 +290,5 @@ export async function maybeAutoDownload(track: DivineTrack | null | undefined): 
   if (!settings?.auto_download) return;
   const existing = entryFor(track.id);
   if (existing && existing.status !== "cancelled" && existing.status !== "failed") return;
-  const quality = settings.download_quality || "High (320kbps)";
-  await queueTracks([track], quality).catch(() => {});
+  await queueTracks([track]).catch(() => {});
 }

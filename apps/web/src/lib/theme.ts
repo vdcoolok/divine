@@ -1,3 +1,11 @@
+import {
+  argbFromHex,
+  hexFromArgb,
+  Hct,
+  MaterialDynamicColors as M,
+  SchemeTonalSpot,
+} from "@material/material-color-utilities";
+
 const DOT_DARK = {
   bg: "#0A0A0A",
   surface: "#1A1A1A",
@@ -365,6 +373,310 @@ export interface ThemeSettings {
   color_palette?: string;
   bg_blur?: string;
   compact_mode?: boolean;
+  material_dark?: boolean;
+  material_accent?: string;
+  pop_theme?: string;
+  pop_follow_system?: boolean;
+  pop_line?: string;
+  pop_shadow?: string;
+  pop_shadow_color?: string;
+  pop_pattern?: string;
+}
+
+export type SurfaceTheme = "dot" | "material" | "pop";
+
+export interface AccentShade {
+  accent: string;
+  onAccent: string;
+}
+
+export const ACCENTS: Record<string, { dark: AccentShade; light: AccentShade }> = {
+  green: { dark: { accent: "#1DB954", onAccent: "#000000" }, light: { accent: "#12833A", onAccent: "#FFFFFF" } },
+  blue: { dark: { accent: "#4C8DFF", onAccent: "#FFFFFF" }, light: { accent: "#1D63D8", onAccent: "#FFFFFF" } },
+  purple: { dark: { accent: "#A98BFF", onAccent: "#000000" }, light: { accent: "#7339E6", onAccent: "#FFFFFF" } },
+  pink: { dark: { accent: "#F472B6", onAccent: "#000000" }, light: { accent: "#C2337A", onAccent: "#FFFFFF" } },
+  red: { dark: { accent: "#F2545B", onAccent: "#000000" }, light: { accent: "#CF2E36", onAccent: "#FFFFFF" } },
+  orange: { dark: { accent: "#FB923C", onAccent: "#000000" }, light: { accent: "#C2560C", onAccent: "#FFFFFF" } },
+  yellow: { dark: { accent: "#FACC15", onAccent: "#000000" }, light: { accent: "#A16207", onAccent: "#FFFFFF" } },
+  teal: { dark: { accent: "#2DD4BF", onAccent: "#000000" }, light: { accent: "#0F8A7E", onAccent: "#FFFFFF" } },
+  mono: { dark: { accent: "#F2F2F2", onAccent: "#000000" }, light: { accent: "#161616", onAccent: "#FFFFFF" } },
+};
+
+export const MATERIAL_ACCENT_ORDER = ["green", "blue", "purple", "pink", "red", "orange", "yellow", "teal", "mono"] as const;
+export type MaterialAccentId = (typeof MATERIAL_ACCENT_ORDER)[number];
+
+export const POP_ACCENTS = {
+  lime: "#D4F25A",
+  lilac: "#A98BF5",
+  yellow: "#FFD23F",
+  coral: "#FF7A59",
+  pink: "#FF9BD0",
+  sky: "#7CC8F8",
+  mint: "#6FE3A5",
+} as const;
+
+export type PopThemeId = "paper" | "lilac" | "lemon" | "bubblegum" | "sky" | "mint" | "night" | "grape";
+export const POP_THEME_ORDER: PopThemeId[] = ["paper", "lilac", "lemon", "bubblegum", "sky", "mint", "night", "grape"];
+export const POP_THEME_NAMES: Record<PopThemeId, string> = {
+  paper: "Paper",
+  lilac: "Lilac",
+  lemon: "Lemon",
+  bubblegum: "Bubblegum",
+  sky: "Sky",
+  mint: "Mint",
+  night: "Night",
+  grape: "Grape",
+};
+export type PopLine = "thin" | "bold" | "chunky";
+export type PopShadow = "none" | "short" | "long";
+export type PopShadowColor = "ink" | "accent";
+export type PopPattern = "plain" | "dots" | "grid";
+export const POP_LINES: PopLine[] = ["thin", "bold", "chunky"];
+export const POP_SHADOWS: PopShadow[] = ["none", "short", "long"];
+export const POP_SHADOW_COLORS: PopShadowColor[] = ["ink", "accent"];
+export const POP_PATTERNS: PopPattern[] = ["plain", "dots", "grid"];
+export const POP_LINE_WIDTH: Record<PopLine, number> = { thin: 1.5, bold: 2.5, chunky: 3.5 };
+export const POP_SHADOW_OFFSET: Record<PopShadow, number> = { none: 0, short: 4, long: 7 };
+
+interface SkinColors {
+  bg: string;
+  surface: string;
+  card: string;
+  text: string;
+  textSecondary: string;
+  accent: string;
+  accentText: string;
+  onAccent: string;
+  border: string;
+  skeleton: string;
+  glass: string;
+  glassRgb: string;
+  glassTint: string;
+  switchOff: string;
+}
+
+const popLight = (bg: string, textSecondary: string, accent: string, accentText: string): SkinColors => ({
+  bg,
+  surface: "#FFFFFF",
+  card: "#FFFFFF",
+  text: "#111111",
+  textSecondary,
+  accent,
+  accentText,
+  onAccent: "#111111",
+  border: "#111111",
+  skeleton: "rgba(17,17,17,0.10)",
+  glass: "#FFFFFF",
+  glassRgb: "255,255,255",
+  glassTint: "light",
+  switchOff: "#E4E2DA",
+});
+
+const popDark = (bg: string, surface: string, text: string, textSecondary: string, accent: string): SkinColors => ({
+  bg,
+  surface,
+  card: surface,
+  text,
+  textSecondary,
+  accent,
+  accentText: accent,
+  onAccent: "#111111",
+  border: text,
+  skeleton: "rgba(244,244,240,0.08)",
+  glass: surface,
+  glassRgb: "34,34,38",
+  glassTint: "dark",
+  switchOff: "#3A3A40",
+});
+
+export const POP_THEMES: Record<PopThemeId, SkinColors> = {
+  paper: popLight("#FBFAF5", "#5A5A5A", POP_ACCENTS.lime, "#4D6600"),
+  lilac: popLight("#A98BF5", "#33265A", POP_ACCENTS.lime, "#111111"),
+  lemon: popLight("#FFD23F", "#5A4A10", POP_ACCENTS.coral, "#A8320F"),
+  bubblegum: popLight("#FF9BD0", "#5E2445", POP_ACCENTS.yellow, "#111111"),
+  sky: popLight("#7CC8F8", "#173F5C", POP_ACCENTS.yellow, "#111111"),
+  mint: popLight("#6FE3A5", "#174D31", POP_ACCENTS.lilac, "#4B2BA8"),
+  night: popDark("#161618", "#222226", "#F4F4F0", "#A4A4A0", POP_ACCENTS.lime),
+  grape: popDark("#1E1530", "#2C2145", "#F4F0FF", "#B2A6D6", POP_ACCENTS.pink),
+};
+
+export const POP_DARK = POP_THEMES.night;
+
+interface SkinLook {
+  up: string;
+  upShadow?: string;
+  dn: string;
+  dnShadow?: string;
+  float: string;
+  floatShadow: string;
+  onImage: string;
+  well: string;
+  wellShadow?: string;
+  panelDark: string;
+  tint: string;
+  tonal: string;
+  knob: string;
+  knobShadow?: string;
+}
+
+function isLightBg(hex: string) {
+  const n = parseInt(hex.slice(1, 7), 16);
+  return (0.299 * ((n >> 16) & 255) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255 > 0.55;
+}
+
+function materialRgb(hex: string) {
+  const [r, g, b] = parseHex(hex);
+  return `${r},${g},${b}`;
+}
+
+const materialCache = new Map<string, { colors: SkinColors; look: SkinLook }>();
+function materialSkin(seed: string, dark: boolean): { colors: SkinColors; look: SkinLook } {
+  const key = `${seed}${dark ? "d" : "l"}`;
+  const hit = materialCache.get(key);
+  if (hit) return hit;
+  const s = new SchemeTonalSpot(Hct.fromInt(argbFromHex(seed)), dark, 0);
+  const c = (role: { getArgb: (scheme: SchemeTonalSpot) => number }) =>
+    hexFromArgb(role.getArgb(s));
+  const container = c(M.surfaceContainer);
+  const high = c(M.surfaceContainerHigh);
+  const highest = c(M.surfaceContainerHighest);
+  const colors: SkinColors = {
+    bg: c(M.surface),
+    surface: container,
+    card: container,
+    text: c(M.onSurface),
+    textSecondary: c(M.onSurfaceVariant),
+    accent: c(M.primary),
+    accentText: c(M.primary),
+    onAccent: c(M.onPrimary),
+    border: c(M.outlineVariant),
+    skeleton: dark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.08)",
+    glass: high,
+    glassRgb: materialRgb(high),
+    glassTint: dark ? "dark" : "light",
+    switchOff: highest,
+  };
+  const look: SkinLook = {
+    up: container,
+    dn: high,
+    float: highest,
+    floatShadow: dark
+      ? "0px 2px 6px rgba(0,0,0,0.5), 0px 8px 20px rgba(0,0,0,0.4)"
+      : "0px 2px 6px rgba(0,0,0,0.16), 0px 8px 20px rgba(0,0,0,0.12)",
+    onImage: "rgba(0,0,0,0.4)",
+    well: c(M.primary),
+    knob: c(M.secondaryContainer),
+    tint: c(M.primaryContainer),
+    panelDark: dark ? container : hexFromArgb(M.surfaceContainer.getArgb(new SchemeTonalSpot(Hct.fromInt(argbFromHex(seed)), true, 0))),
+    tonal: c(M.secondaryContainer),
+  };
+  const out = { colors, look };
+  materialCache.set(key, out);
+  return out;
+}
+
+function popSystemTheme(scheme: "light" | "dark"): PopThemeId {
+  return scheme === "dark" ? "night" : "paper";
+}
+
+function buildFlatPalette(
+  base: ThemePalette,
+  colors: SkinColors,
+  look: SkinLook,
+  dark: boolean,
+): ThemePalette {
+  const bg = colors.bg;
+  const surface = colors.surface;
+  const text = colors.text;
+  const border = colors.border;
+  const accent = colors.accent;
+  const accentText = colors.accentText;
+  const onAccent = colors.onAccent;
+  return {
+    ...base,
+    bg,
+    surface,
+    card: colors.card,
+    text,
+    textSecondary: colors.textSecondary,
+    accent,
+    accentText,
+    onAccent,
+    onAccentFill: alpha(onAccent, 0.10),
+    onAccentSoft: alpha(onAccent, 0.68),
+    border,
+    switchOff: colors.switchOff,
+    recessed: look.dn,
+    float: look.float,
+    knob: look.knob,
+    panelDark: look.panelDark,
+    shadowUp: look.upShadow ?? "none",
+    shadowDn: look.dnShadow ?? "none",
+    shadowFloat: look.floatShadow,
+    shadowKnob: look.knobShadow ?? "none",
+    shadowWell: look.wellShadow ?? "none",
+    skeleton: colors.skeleton,
+    glassChrome: look.up,
+    glassIdle: look.up,
+    glassPanel: look.up,
+    glassMenu: look.float,
+    glassHover: look.tonal,
+    glassBorder: border,
+    glassBorderSoft: border,
+    glassBorderStrong: border,
+    glassFill: look.tonal,
+    glassFillSoft: look.up,
+    glassFillStrong: look.dn,
+    glassFillStronger: look.dn,
+    glassFillActive: look.well,
+    inkBright: alpha(text, 0.82),
+    inkSoft: alpha(text, 0.58),
+    inkMuted: alpha(text, 0.46),
+    inkFaint: alpha(text, 0.42),
+    scrollThumb: alpha(text, 0.20),
+    chromeHover: look.tonal,
+    accentHover: accent,
+    vinyl1: dark ? alpha(text, 0.12) : lighten(surface, 0.05),
+    vinyl2: dark ? alpha(text, 0.05) : darken(surface, 0.08),
+    vinyl3: dark ? alpha(text, 0.02) : darken(surface, 0.16),
+    vinylBg: dark ? look.dn : look.dn,
+    vinylRing: border,
+    glassShadow: look.floatShadow,
+    menuShadow: look.floatShadow,
+    toastBg: look.float,
+    toastBorder: border,
+    cardGradient: `linear-gradient(160deg, ${look.up} 0%, ${look.up} 100%)`,
+    tileGradient: `linear-gradient(160deg, ${look.up} 0%, ${look.up} 100%)`,
+    popoverGradient: `linear-gradient(165deg, ${look.float}, ${look.float})`,
+    skeletonGradient: dark
+      ? `linear-gradient(100deg, ${look.up} 30%, ${look.dn} 50%, ${look.up} 70%)`
+      : `linear-gradient(100deg, ${look.up} 30%, ${look.dn} 50%, ${look.up} 70%)`,
+    artBg: look.up,
+    headerFade: `linear-gradient(180deg, ${alpha(bg, 0.94)} 0%, ${alpha(bg, 0.78)} 70%, ${alpha(bg, 0)} 100%)`,
+    scrolledHeader: alpha(bg, 0.86),
+    landscapeBg: bg,
+    chipBg: look.tonal,
+    placeholderGradient: `linear-gradient(160deg, ${look.up} 0%, ${look.dn} 100%)`,
+    scrim: "rgba(0,0,0,0.42)",
+  };
+}
+
+function lighten(hex: string, amount: number): string {
+  const [r, g, b] = parseHex(hex);
+  return toHex([r + (255 - r) * amount, g + (255 - g) * amount, b + (255 - b) * amount]);
+}
+
+function darken(hex: string, amount: number): string {
+  const [r, g, b] = parseHex(hex);
+  return toHex([r * (1 - amount), g * (1 - amount), b * (1 - amount)]);
+}
+
+function normalizeSurfaceTheme(value: string | undefined): SurfaceTheme {
+  return value === "material" || value === "pop" ? value : "dot";
+}
+
+function normalizePopTheme(value: string | undefined): PopThemeId {
+  return POP_THEME_ORDER.includes(value as PopThemeId) ? (value as PopThemeId) : "paper";
 }
 
 export function resolveThemeMode(mode: string | undefined, _theme?: string): "dark" | "light" {
@@ -380,13 +692,148 @@ export function applyTheme(settings?: ThemeSettings | null) {
   if (typeof document === "undefined") return;
   const rootEl = document.documentElement;
   const root = rootEl.style;
-  const resolved = resolveThemeMode(settings?.theme_mode, settings?.theme);
-  const basePalette = resolved === "light" ? DOT_LIGHT : DOT_DARK;
+  const surfaceTheme = normalizeSurfaceTheme(settings?.theme);
+
+  let resolved = resolveThemeMode(settings?.theme_mode, settings?.theme);
+  let palette: ThemePalette;
+  let effectiveMode: "dark" | "light";
+  let extras = {
+    surfaceUp: "",
+    surfaceDn: "",
+    surfaceFloat: "",
+    surfaceTonal: "",
+    surfaceWell: "",
+    surfaceTint: "",
+    onImage: "",
+    popInk: "",
+    popLine: "0px",
+    popOffset: "0px",
+    popShadow: "transparent",
+    popFill: "",
+    popOn: "0",
+    popPattern: "plain",
+  };
+
   const selectedPalette = COLOR_PALETTES.find((entry) => entry.id === settings?.color_palette)
     ?? COLOR_PALETTES.find((entry) => entry.id === "divine")
     ?? COLOR_PALETTES[0];
-  const palette = buildPalette(basePalette, selectedPalette, resolved);
-  const effectiveMode = selectedPalette.id === "soft-pink" ? "light" : resolved;
+  let paletteId = selectedPalette.id;
+  let materialAccent = "green";
+  let popTheme: PopThemeId = "paper";
+
+  if (surfaceTheme === "material") {
+    materialAccent = MATERIAL_ACCENT_ORDER.includes(settings?.material_accent as MaterialAccentId)
+      ? (settings!.material_accent as string)
+      : "green";
+    resolved = settings?.material_dark ? "dark" : "light";
+    const dark = resolved === "dark";
+    const seed = ACCENTS[materialAccent]?.dark.accent ?? ACCENTS.green.dark.accent;
+    const skin = materialSkin(seed, dark);
+    palette = buildFlatPalette(dark ? DOT_DARK : DOT_LIGHT, skin.colors, skin.look, dark);
+    effectiveMode = dark ? "dark" : "light";
+    extras = {
+      surfaceUp: skin.look.up,
+      surfaceDn: skin.look.dn,
+      surfaceFloat: skin.look.float,
+      surfaceTonal: skin.look.tonal,
+      surfaceWell: skin.look.well,
+      surfaceTint: skin.look.tint,
+      onImage: skin.look.onImage,
+      popInk: skin.colors.border,
+      popLine: "0px",
+      popOffset: "0px",
+      popShadow: "transparent",
+      popFill: skin.colors.surface,
+      popOn: "0",
+      popPattern: "plain",
+    };
+    paletteId = materialAccent;
+  } else if (surfaceTheme === "pop") {
+    const followSystem = !!settings?.pop_follow_system;
+    const requested = normalizePopTheme(settings?.pop_theme);
+    const systemScheme = resolveThemeMode("system");
+    popTheme = followSystem ? popSystemTheme(systemScheme) : requested;
+    const colors = POP_THEMES[popTheme];
+    const dark = !isLightBg(colors.bg);
+    effectiveMode = dark ? "dark" : "light";
+    resolved = effectiveMode;
+    const line = POP_LINES.includes(settings?.pop_line as PopLine)
+      ? (settings!.pop_line as PopLine)
+      : "bold";
+    const shadow = POP_SHADOWS.includes(settings?.pop_shadow as PopShadow)
+      ? (settings!.pop_shadow as PopShadow)
+      : "short";
+    const shadowColor = settings?.pop_shadow_color === "accent" ? "accent" : "ink";
+    const pattern = POP_PATTERNS.includes(settings?.pop_pattern as PopPattern)
+      ? (settings!.pop_pattern as PopPattern)
+      : "plain";
+    const linePx = POP_LINE_WIDTH[line];
+    const offset = POP_SHADOW_OFFSET[shadow];
+    const shadowCol = shadowColor === "accent" ? colors.accent : colors.border;
+    const raisedOffset = offset ? Math.max(3, Math.round(offset * 0.75)) : 0;
+    const shadowStyle = raisedOffset
+      ? `${raisedOffset}px ${raisedOffset}px 0px ${shadowCol}`
+      : "none";
+    const look: SkinLook = {
+      up: colors.surface,
+      upShadow: shadowStyle,
+      dn: colors.surface,
+      dnShadow: "none",
+      float: colors.surface,
+      floatShadow: offset ? `${offset}px ${offset}px 0px ${shadowCol}` : "none",
+      onImage: "rgba(0,0,0,0.4)",
+      well: colors.accent,
+      wellShadow: "none",
+      panelDark: popTheme === "night" || popTheme === "grape" ? colors.surface : POP_DARK.surface,
+      tint: colors.surface,
+      tonal: colors.surface,
+      knob: colors.surface,
+    };
+    palette = buildFlatPalette(dark ? DOT_DARK : DOT_LIGHT, colors, look, dark);
+    palette.glassShadow = "none";
+    palette.menuShadow = shadowStyle === "none" ? "none" : `${offset}px ${offset}px 0px ${shadowCol}`;
+    palette.cardGradient = `linear-gradient(160deg, ${colors.surface} 0%, ${colors.surface} 100%)`;
+    palette.tileGradient = `linear-gradient(160deg, ${colors.surface} 0%, ${colors.surface} 100%)`;
+    palette.popoverGradient = `linear-gradient(165deg, ${colors.surface}, ${colors.surface})`;
+    palette.headerFade = `linear-gradient(180deg, ${alpha(colors.bg, 0.94)} 0%, ${alpha(colors.bg, 0.78)} 70%, ${alpha(colors.bg, 0)} 100%)`;
+    extras = {
+      surfaceUp: colors.surface,
+      surfaceDn: colors.surface,
+      surfaceFloat: colors.surface,
+      surfaceTonal: colors.surface,
+      surfaceWell: colors.accent,
+      surfaceTint: colors.surface,
+      onImage: "rgba(0,0,0,0.4)",
+      popInk: colors.border,
+      popLine: `${linePx}px`,
+      popOffset: `${offset}px`,
+      popShadow: shadowCol,
+      popFill: colors.surface,
+      popOn: "1",
+      popPattern: pattern,
+    };
+    paletteId = popTheme;
+  } else {
+    const basePalette = resolved === "light" ? DOT_LIGHT : DOT_DARK;
+    palette = buildPalette(basePalette, selectedPalette, resolved);
+    effectiveMode = selectedPalette.id === "soft-pink" ? "light" : resolved;
+    extras = {
+      surfaceUp: palette.surface,
+      surfaceDn: palette.recessed,
+      surfaceFloat: palette.float,
+      surfaceTonal: palette.surface,
+      surfaceWell: palette.recessed,
+      surfaceTint: palette.surface,
+      onImage: effectiveMode === "dark" ? "rgba(0,0,0,0.5)" : "rgba(0,0,0,0.4)",
+      popInk: palette.border,
+      popLine: "0px",
+      popOffset: "0px",
+      popShadow: "transparent",
+      popFill: palette.surface,
+      popOn: "0",
+      popPattern: "plain",
+    };
+  }
   root.setProperty("--bg", palette.bg);
   root.setProperty("--surface", palette.surface);
   root.setProperty("--text", palette.text);
@@ -452,10 +899,30 @@ export function applyTheme(settings?: ThemeSettings | null) {
   root.setProperty("--chip-bg", palette.chipBg);
   root.setProperty("--placeholder-gradient", palette.placeholderGradient);
   root.setProperty("--scrim", palette.scrim);
+  root.setProperty("--surface-up", extras.surfaceUp);
+  root.setProperty("--surface-dn", extras.surfaceDn);
+  root.setProperty("--surface-float", extras.surfaceFloat);
+  root.setProperty("--surface-tonal", extras.surfaceTonal);
+  root.setProperty("--surface-well", extras.surfaceWell);
+  root.setProperty("--surface-tint", extras.surfaceTint);
+  root.setProperty("--on-image", extras.onImage);
+  root.setProperty("--pop-ink", extras.popInk);
+  root.setProperty("--pop-line", extras.popLine);
+  root.setProperty("--pop-offset", extras.popOffset);
+  root.setProperty("--pop-shadow", extras.popShadow);
+  root.setProperty("--pop-fill", extras.popFill);
+  root.setProperty("--pop-pattern", extras.popPattern);
+  root.setProperty("--material-glass-rgb", surfaceTheme === "material" ? materialRgb(palette.surface) : "26,26,26");
   rootEl.dataset.themeMode = effectiveMode;
-  rootEl.dataset.theme = "dot";
+  rootEl.dataset.theme = surfaceTheme;
   rootEl.dataset.playerTheme = "default";
-  rootEl.dataset.colorPalette = selectedPalette.id;
+  rootEl.dataset.colorPalette = paletteId;
+  rootEl.dataset.materialAccent = materialAccent;
+  rootEl.dataset.popTheme = popTheme;
+  rootEl.dataset.popLine = String(settings?.pop_line ?? "bold");
+  rootEl.dataset.popShadow = String(settings?.pop_shadow ?? "short");
+  rootEl.dataset.popShadowColor = settings?.pop_shadow_color === "accent" ? "accent" : "ink";
+  rootEl.dataset.popPattern = extras.popPattern;
   rootEl.dataset.bgBlur = settings?.bg_blur || "medium";
   rootEl.dataset.compact = settings?.compact_mode ? "on" : "off";
   rootEl.style.colorScheme = effectiveMode;
@@ -464,10 +931,21 @@ export function applyTheme(settings?: ThemeSettings | null) {
       localStorage.setItem(
         "divine.theme.cache",
         JSON.stringify({
+          theme: surfaceTheme,
           theme_mode: settings.theme_mode,
-          color_palette: selectedPalette.id,
+          color_palette: paletteId,
+          material_dark: settings.material_dark,
+          material_accent: materialAccent,
+          pop_theme: settings.pop_theme,
+          pop_follow_system: settings.pop_follow_system,
+          pop_line: settings.pop_line,
+          pop_shadow: settings.pop_shadow,
+          pop_shadow_color: settings.pop_shadow_color,
+          pop_pattern: settings.pop_pattern,
           bg_blur: settings.bg_blur,
           compact_mode: settings.compact_mode,
+          bootBg: palette.bg,
+          bootFg: palette.text,
         }),
       );
     } catch {}

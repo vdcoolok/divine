@@ -84,6 +84,15 @@ pub fn source_registry(settings: &Settings) -> Vec<SourceEntry> {
         allow_downloads: true,
         quality: settings.stream_quality_wifi.clone(),
     });
+    entries.push(SourceEntry {
+        id: "monochrome".to_string(),
+        label: "Monochrome".to_string(),
+        kind: "builtin".to_string(),
+        enabled: true,
+        base_url: "https://apiv2.monochrome.st".to_string(),
+        allow_downloads: true,
+        quality: "lossless".to_string(),
+    });
     if !settings.webdav_url.trim().is_empty() {
         entries.push(SourceEntry {
             id: "webdav".to_string(),

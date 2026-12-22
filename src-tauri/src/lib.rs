@@ -14,6 +14,7 @@ mod downloads;
 mod integration_cmds;
 mod lyrics_cmds;
 mod logging;
+mod playlist_tools;
 mod profile;
 mod provider_login;
 mod scrobble_cmds;
@@ -54,6 +55,12 @@ pub fn run() {
             let auth = Arc::new(AuthStore::open(data_dir.join("auth.json")));
             app.manage(auth);
 
+            app.manage(Arc::new(
+                divine_providers::monochrome::MonochromeSessionStore::open(
+                    data_dir.join("monochrome-session.json"),
+                ),
+            ));
+
             app.manage(commands::AudioPlayerState {
                 player: Arc::new(Mutex::new(divine_audio::player::Player::new())),
             });
@@ -89,6 +96,9 @@ pub fn run() {
             commands::fetch_lyrics,
             commands::fetch_lyrics_provider,
             commands::fetch_lyrics_options,
+            commands::get_monochrome_session_status,
+            commands::exchange_monochrome_token,
+            commands::clear_monochrome_session,
             commands::search_tracks,
             commands::get_library,
             commands::get_playlists,
@@ -98,11 +108,23 @@ pub fn run() {
             commands::update_playlist_details,
             commands::delete_playlist,
             commands::get_artists,
+            commands::search_monochrome_catalog,
             commands::search_artists,
             commands::get_artist_details,
             commands::get_album_details,
             commands::remove_track_from_playlist,
             commands::add_tracks_to_playlist,
+            playlist_tools::create_playlist,
+            playlist_tools::pick_local_audio_files,
+            playlist_tools::pick_audio_folder,
+            playlist_tools::pick_playlist_file,
+            playlist_tools::import_m3u_playlist,
+            playlist_tools::add_local_files,
+            playlist_tools::import_m3u_into_playlist,
+            playlist_tools::clone_playlist,
+            playlist_tools::merge_playlists,
+            playlist_tools::set_playlist_track_order,
+            playlist_tools::shuffle_playlist,
             commands::get_albums,
             commands::get_recent_tracks,
             commands::get_liked_tracks,

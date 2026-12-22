@@ -5,6 +5,7 @@
   import { playNow } from "../player.ts";
   import { playMiniLanding } from "../miniLanding.ts";
   import { trackMenuAction } from "../trackMenu.svelte.ts";
+  import { queueTracks } from "../downloads.svelte.ts";
   import Icon from "./Icon.svelte";
 
   let { albumTitle = "" } = $props();
@@ -18,6 +19,7 @@
   let isLandscape = $state(appState.isLandscape);
   let likedIds = $state<string[]>(appState.likedTrackIds.slice());
   let toast = $state("");
+  let downloadBusy = $state(false);
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   let loadToken = 0;
 
@@ -93,7 +95,7 @@
   }
 
   function sourceLabel(source: string) {
-    return source === "youtube_music" ? "YouTube Music" : source === "spotify" ? "Spotify" : "Local";
+    return source === "youtube_music" ? "YouTube Music" : source === "spotify" ? "Spotify" : source === "monochrome" ? "Monochrome" : "Local";
   }
 
   function formatTime(ms: number) {
@@ -110,6 +112,29 @@
     const h = Math.floor(totalMinutes / 60);
     const m = totalMinutes % 60;
     return m > 0 ? `${h} hr ${m} min` : `${h} hr`;
+  }
+
+  async function downloadAlbum() {
+    if (downloadBusy || tracks.length === 0) return;
+    downloadBusy = true;
+    try {
+      const queued = await queueTracks(tracks);
+      showToast(
+        queued.length > 0
+          ? `Queued ${queued.length} ${queued.length === 1 ? "song" : "songs"} for offline listening`
+          : "Those songs are already downloading or offline",
+      );
+    } catch (e) {
+      showToast(errorMessage(e, "Could not queue downloads."));
+    } finally {
+      downloadBusy = false;
+    }
+  }
+
+  function releaseTypeLabel(value: string | null | undefined): string {
+    if (!value) return "";
+    const clean = value.replace(/_/g, " ").toLowerCase();
+    return clean.charAt(0).toUpperCase() + clean.slice(1);
   }
 
   function trackThumb(track: DivineTrack) {
@@ -212,6 +237,12 @@
       {#if album?.year}
         <span class="meta-pill">{album.year}</span>
       {/if}
+      {#if detail?.release_type}
+        <span class="meta-pill">{releaseTypeLabel(detail.release_type)}</span>
+      {/if}
+      {#if detail?.label}
+        <span class="meta-pill">{detail.label}</span>
+      {/if}
       <span class="meta-pill">{tracks.length} {tracks.length === 1 ? "song" : "songs"}</span>
       {#if totalLabel}
         <span class="meta-pill">{totalLabel}</span>
@@ -229,10 +260,17 @@
         <Icon name="shuffle" size={18} />
         <span>Shuffle</span>
       </button>
+      <button class="action-btn" onclick={() => void downloadAlbum()} disabled={tracks.length === 0 || downloadBusy}>
+        <Icon name="cloud-download" size={18} />
+        <span>{downloadBusy ? "Queuing…" : "Download"}</span>
+      </button>
       {#if refreshing}
         <span class="refresh-note" aria-live="polite">Refreshing…</span>
       {/if}
     </div>
+    {#if detail?.description}
+      <p class="pl-desc">{detail.description}</p>
+    {/if}
   </div>
 {/snippet}
 
@@ -1344,5 +1382,12 @@
       background: var(--chrome-fill-stronger);
       color: var(--text);
     }
+  }
+  .pl-desc {
+    margin: 10px 0 0;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--text-2, #b9b9b4);
+    white-space: pre-line;
   }
 </style>

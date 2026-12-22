@@ -4,7 +4,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
-export type TrackSource = "local" | "spotify" | "youtube_music";
+export type TrackSource = "local" | "spotify" | "youtube_music" | "monochrome";
+
+export interface MonochromeSessionStatus {
+  has_session: boolean;
+  expires: number;
+  valid: boolean;
+  needs_refresh: boolean;
+}
 
 export interface DivineTrack {
   id: string;
@@ -50,6 +57,8 @@ export interface PlaybackInfo {
   track: DivineTrack | null;
   volume: number;
   position_ms: number;
+  native?: boolean;
+  ended?: boolean;
 }
 
 export interface AuthStatus {
@@ -214,6 +223,17 @@ export interface DivineSettings {
   color_palette: string;
   app_font: string;
   player_theme: string;
+  material_dark: boolean;
+  material_accent: string;
+  pop_theme: string;
+  pop_follow_system: boolean;
+  pop_line: string;
+  pop_shadow: string;
+  pop_shadow_color: string;
+  pop_pattern: string;
+  dock_mode: string;
+  dock_labels: boolean;
+  dock_merged: boolean;
   restore_last_player_screen: boolean;
   last_player_screen: string;
   reduce_dynamic_blur: boolean;
@@ -415,6 +435,20 @@ export function logout(provider?: "google" | "spotify"): Promise<AuthStatus> {
   return invoke("logout", { provider: provider ?? null });
 }
 
+// --- Monochrome playback session ---
+
+export function getMonochromeSessionStatus(): Promise<MonochromeSessionStatus> {
+  return invoke("get_monochrome_session_status");
+}
+
+export function exchangeMonochromeToken(token: string): Promise<MonochromeSessionStatus> {
+  return invoke("exchange_monochrome_token", { token });
+}
+
+export function clearMonochromeSession(): Promise<MonochromeSessionStatus> {
+  return invoke("clear_monochrome_session");
+}
+
 // --- Playback ---
 
 export interface PlayTrackPayload {
@@ -613,11 +647,26 @@ export interface ArtistDetail {
   albums: DivineAlbum[];
   is_band: boolean;
   members: BandMember[];
+  bio?: string | null;
+  genres?: string[];
 }
 
 export interface AlbumDetail {
   album: DivineAlbum;
   tracks: DivineTrack[];
+  description?: string | null;
+  label?: string | null;
+  release_type?: string | null;
+}
+
+export interface MonochromeCatalog {
+  tracks: DivineTrack[];
+  artists: DivineArtist[];
+  releases: DivineAlbum[];
+}
+
+export function searchMonochromeCatalog(query: string, limit = 24): Promise<MonochromeCatalog> {
+  return invoke("search_monochrome_catalog", { query, limit });
 }
 
 export function searchArtists(query: string, limit = 8): Promise<DivineArtist[]> {
@@ -795,6 +844,81 @@ export function updatePlaylistDetails(
 
 export function deletePlaylist(playlistId: string): Promise<void> {
   return invoke("delete_playlist", { playlistId });
+}
+
+export interface M3uImportResult {
+  playlist: DivinePlaylist;
+  imported: number;
+  missing: string[];
+}
+
+export interface LocalFileImportResult {
+  playlist: DivinePlaylist;
+  added_track_ids: string[];
+  skipped: string[];
+}
+
+export type PlaylistOrderMode =
+  | "keep"
+  | "shuffle"
+  | "smart"
+  | "artist"
+  | "title"
+  | "album"
+  | "duration";
+
+export function createPlaylist(name: string): Promise<DivinePlaylist> {
+  return invoke("create_playlist", { name });
+}
+
+export function pickLocalAudioFiles(): Promise<string[]> {
+  return invoke("pick_local_audio_files");
+}
+
+export function pickAudioFolder(): Promise<string[]> {
+  return invoke("pick_audio_folder");
+}
+
+export function pickPlaylistFile(): Promise<string | null> {
+  return invoke("pick_playlist_file");
+}
+
+export function importM3uPlaylist(path: string, name?: string | null): Promise<M3uImportResult> {
+  return invoke("import_m3u_playlist", { path, name: name ?? null });
+}
+
+export function addLocalFiles(playlistId: string, paths: string[]): Promise<LocalFileImportResult> {
+  return invoke("add_local_files", { playlistId, paths });
+}
+
+export function importM3uIntoPlaylist(playlistId: string, path: string): Promise<LocalFileImportResult> {
+  return invoke("import_m3u_into_playlist", { playlistId, path });
+}
+
+export function clonePlaylist(
+  sourceId: string,
+  name: string,
+  trackIds?: string[] | null,
+  order: PlaylistOrderMode = "keep",
+): Promise<DivinePlaylist> {
+  return invoke("clone_playlist", { sourceId, name, trackIds: trackIds ?? null, order });
+}
+
+export function mergePlaylists(
+  playlistIds: string[],
+  name: string,
+  order: PlaylistOrderMode = "keep",
+  limit?: number | null,
+): Promise<DivinePlaylist> {
+  return invoke("merge_playlists", { playlistIds, name, order, limit: limit ?? null });
+}
+
+export function setPlaylistTrackOrder(playlistId: string, orderedIds: string[]): Promise<DivinePlaylist> {
+  return invoke("set_playlist_track_order", { playlistId, orderedIds });
+}
+
+export function shufflePlaylist(playlistId: string, mode: PlaylistOrderMode = "shuffle"): Promise<string[]> {
+  return invoke("shuffle_playlist", { playlistId, mode });
 }
 
 export function getArtists(): Promise<DivineArtist[]> {

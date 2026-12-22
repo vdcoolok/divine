@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { appState, onStateChange, openArtist } from "../state.ts";
-  import { searchTracks, searchArtists } from "../api.ts";
-  import type { DivineTrack, DivineArtist } from "../api.ts";
+  import { appState, onStateChange, openArtist, openAlbum } from "../state.ts";
+  import { searchTracks, searchArtists, searchMonochromeCatalog } from "../api.ts";
+  import type { DivineTrack, DivineArtist, DivineAlbum, MonochromeCatalog } from "../api.ts";
   import { playNow, createRadioSource } from "../player.ts";
   import { playMiniLanding } from "../miniLanding.ts";
   import { trackMenuAction } from "../trackMenu.svelte.ts";
@@ -30,6 +30,9 @@
   let submitted = $state("");
   let results = $state<DivineTrack[]>([]);
   let artists = $state<DivineArtist[]>([]);
+  let mono = $state<MonochromeCatalog>({ tracks: [], artists: [], releases: [] });
+  type ProviderFilter = "all" | "monochrome" | "youtube_music";
+  let provider = $state<ProviderFilter>("all");
   let loading = $state(false);
   let error = $state("");
   let hasSearched = $state(false);
@@ -49,6 +52,66 @@
     { label: "Chill", q: "chill mix" },
     { label: "Hits", q: "pop hits" },
   ];
+
+  const allArtists = $derived.by(() => {
+    const seen = new Set<string>();
+    const out: DivineArtist[] = [];
+    for (const artist of [...artists, ...(mono.artists ?? [])]) {
+      const key = artist.id || artist.name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(artist);
+    }
+    return out;
+  });
+
+  const allTracks = $derived.by(() => {
+    const seen = new Set<string>();
+    const out: DivineTrack[] = [];
+    for (const track of [...results, ...(mono.tracks ?? [])]) {
+      if (seen.has(track.id)) continue;
+      seen.add(track.id);
+      out.push(track);
+    }
+    return out;
+  });
+
+  const visibleTracks = $derived.by(() => {
+    if (provider === "monochrome") {
+      const catalog = (mono.tracks ?? []).slice();
+      return catalog.length > 0 ? catalog : allTracks.filter((track) => track.source === "monochrome");
+    }
+    if (provider === "youtube_music") {
+      return allTracks.filter((track) => track.source === "youtube_music");
+    }
+    return allTracks;
+  });
+
+  const visibleArtists = $derived.by(() => {
+    if (provider === "monochrome") {
+      const catalog = (mono.artists ?? []).slice();
+      return catalog.length > 0 ? catalog : allArtists.filter((artist) => artist.source === "monochrome");
+    }
+    if (provider === "youtube_music") {
+      return allArtists.filter((artist) => artist.source === "youtube_music");
+    }
+    return allArtists;
+  });
+
+  const visibleAlbums = $derived.by<DivineAlbum[]>(() => {
+    if (provider === "youtube_music") return [];
+    return mono.releases ?? [];
+  });
+
+  const hasVisibleResults = $derived(
+    visibleTracks.length > 0 || visibleArtists.length > 0 || visibleAlbums.length > 0,
+  );
+
+  const providerTabs = $derived([
+    { id: "all" as const, label: "All" },
+    { id: "monochrome" as const, label: "Monochrome" },
+    { id: "youtube_music" as const, label: "YouTube Music" },
+  ]);
 
   $effect(() => {
     const sync = () => {
@@ -92,6 +155,7 @@
       hasSearched = false;
       results = [];
       artists = [];
+      mono = { tracks: [], artists: [], releases: [] };
       return;
     }
     if (rememberTerm) remember(q);
@@ -99,18 +163,28 @@
     loading = true;
     hasSearched = true;
     try {
-      const [trackRes, artistRes] = await Promise.allSettled([
+      const [trackRes, artistRes, monoRes] = await Promise.allSettled([
         searchTracks(q, 50),
-        searchArtists(q, 8),
+        searchArtists(q, 10),
+        searchMonochromeCatalog(q, 24),
       ]);
       if (token !== searchToken) return;
       const foundArtists = artistRes.status === "fulfilled" ? artistRes.value ?? [] : [];
       artists = foundArtists;
+      if (monoRes.status === "fulfilled" && monoRes.value) {
+        mono = {
+          tracks: monoRes.value.tracks ?? [],
+          artists: monoRes.value.artists ?? [],
+          releases: monoRes.value.releases ?? [],
+        };
+      } else {
+        mono = { tracks: [], artists: [], releases: [] };
+      }
       if (trackRes.status === "fulfilled") {
         results = trackRes.value ?? [];
       } else {
         results = [];
-        if (foundArtists.length === 0) {
+        if (foundArtists.length === 0 && mono.tracks.length === 0 && mono.releases.length === 0) {
           error = errorMessage(trackRes.reason, "Search failed. Try again.");
         }
       }
@@ -133,6 +207,7 @@
         submitted = "";
         results = [];
         artists = [];
+        mono = { tracks: [], artists: [], releases: [] };
         hasSearched = false;
         loading = false;
         error = "";
@@ -156,6 +231,8 @@
     submitted = "";
     results = [];
     artists = [];
+    mono = { tracks: [], artists: [], releases: [] };
+    provider = "all";
     error = "";
     hasSearched = false;
     loading = false;
@@ -176,7 +253,7 @@
   }
 
   function playTrack(track: DivineTrack, index: number, originEl?: Element | null) {
-    const queue = results.length > 0 ? results : [track];
+    const queue = visibleTracks.length > 0 ? visibleTracks : [track];
     const safeIndex = Math.max(0, Math.min(index, queue.length - 1));
     playNow(track, queue, safeIndex, createRadioSource(track))
       .catch((e) => {
@@ -186,7 +263,7 @@
   }
 
   function sourceLabel(source: string) {
-    return source === "youtube_music" ? "YouTube Music" : source === "spotify" ? "Spotify" : "Local";
+    return source === "youtube_music" ? "YouTube Music" : source === "spotify" ? "Spotify" : source === "monochrome" ? "Monochrome" : "Local";
   }
 
   function viewTrackArtist(e: Event, track: DivineTrack) {
@@ -195,7 +272,7 @@
   }
 
   function trackMenuOpts(track: DivineTrack, index: number) {
-    return { track, queue: results, index, source: createRadioSource(track) };
+    return { track, queue: visibleTracks, index, source: createRadioSource(track) };
   }
 </script>
 
@@ -205,6 +282,7 @@
     <div class="provider-dots" aria-hidden="true">
       <span class="dot yt" class:on={youtubeConnected} title="YouTube Music"></span>
       <span class="dot sp" class:on={spotifyConnected} title="Spotify"></span>
+      <span class="dot mono on" title="Monochrome"></span>
     </div>
   </header>
 
@@ -230,6 +308,21 @@
       {/if}
     </div>
   </form>
+
+  {#if hasSearched || loading}
+    <div class="provider-tabs" role="tablist" aria-label="Search provider">
+      {#each providerTabs as tab (tab.id)}
+        <button
+          type="button"
+          role="tab"
+          class="provider-tab"
+          class:active={provider === tab.id}
+          aria-selected={provider === tab.id}
+          onclick={() => { provider = tab.id; }}
+        >{tab.label}</button>
+      {/each}
+    </div>
+  {/if}
 
   {#if !hasSearched && !loading}
     <section class="panel" aria-label="Search suggestions">
@@ -273,21 +366,21 @@
       <span>{error}</span>
       <button class="retry-btn" onclick={() => runSearch(submitted || query, false)}>Try again</button>
     </div>
-  {:else if hasSearched && results.length === 0 && artists.length === 0}
+  {:else if hasSearched && !hasVisibleResults}
     <div class="state-box">
       <span>No results for “{submitted}”.</span>
-      <span class="state-sub">Check the spelling or connect a music service in Settings.</span>
+      <span class="state-sub">Check the spelling or switch the provider tab.</span>
     </div>
-  {:else if results.length > 0 || artists.length > 0}
+  {:else if hasVisibleResults}
     <section class="results" aria-label="Search results">
-      {#if artists.length > 0}
+      {#if visibleArtists.length > 0}
         <div class="artist-results">
           <div class="results-head">
             <span class="panel-title">Artists</span>
-            <span class="results-count">{artists.length}</span>
+            <span class="results-count">{visibleArtists.length}</span>
           </div>
           <div class="artist-grid">
-            {#each artists as artist, i (artist.id + ":" + i)}
+            {#each visibleArtists as artist, i (artist.id + ":" + i)}
               <button
                 class="artist-card"
                 aria-label={`Open artist ${artist.name}`}
@@ -308,13 +401,42 @@
           </div>
         </div>
       {/if}
-      {#if results.length > 0}
+      {#if visibleAlbums.length > 0}
+        <div class="album-results">
+          <div class="results-head">
+            <span class="panel-title">Albums</span>
+            <span class="results-count">{visibleAlbums.length}</span>
+          </div>
+          <div class="album-grid">
+            {#each visibleAlbums as album, i (album.id + ":" + i)}
+              <button
+                class="album-card"
+                aria-label={`Open album ${album.title}`}
+                onclick={() => openAlbum(album.title, album.artist || null, album.id)}
+                style="--i:{Math.min(i, 10)}"
+              >
+                <span class="album-art" class:no-art={!album.thumbnail}>
+                  {#if album.thumbnail}
+                    <img src={album.thumbnail} alt="" draggable="false" loading="lazy" />
+                  {:else}
+                    <Icon name="disc" size={28} />
+                  {/if}
+                  <span class="album-play" aria-hidden="true"><Icon name="play" size={14} /></span>
+                </span>
+                <span class="album-title">{album.title}</span>
+                <span class="album-sub">{album.year ? `${album.year} · ` : ""}{album.artist}</span>
+              </button>
+            {/each}
+          </div>
+        </div>
+      {/if}
+      {#if visibleTracks.length > 0}
       <div class="results-head">
         <span class="panel-title">Songs</span>
-        <span class="results-count">{results.length} tracks</span>
+        <span class="results-count">{visibleTracks.length} tracks</span>
       </div>
       <div class="result-list">
-        {#each results as track, i (track.id + ":" + i)}
+        {#each visibleTracks as track, i (track.id + ":" + i)}
           <button
             class="result-row"
             class:active-track={activeTrackId === track.id}
@@ -398,6 +520,11 @@
   .dot.sp.on {
     background: #1ed760;
     box-shadow: 0 0 10px rgba(30, 215, 96, 0.7);
+  }
+
+  .dot.mono.on {
+    background: var(--text, #f2f2ee);
+    box-shadow: 0 0 10px rgba(242, 242, 238, 0.45);
   }
 
   .search-form {
@@ -486,6 +613,136 @@
     border-radius: 20px;
     background: var(--surface, #1a1a1a);
     box-shadow: var(--shadow-up);
+  }
+
+  .provider-tabs {
+    display: flex;
+    gap: 6px;
+    margin-top: 12px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .provider-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .provider-tab {
+    flex: 0 0 auto;
+    height: 34px;
+    padding: 0 14px;
+    border: 1px solid var(--chrome-fill);
+    border-radius: 17px;
+    background: transparent;
+    color: var(--text-2, #8c8c87);
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 650;
+    cursor: pointer;
+    transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+  }
+
+  .provider-tab:hover {
+    color: var(--text);
+    background: var(--chrome-fill-soft);
+  }
+
+  .provider-tab.active {
+    color: var(--text);
+    background: var(--surface, #1a1a1a);
+    border-color: var(--chrome-fill-strong);
+    box-shadow: var(--shadow-up);
+  }
+
+  .album-results {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .album-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+    gap: 10px;
+  }
+
+  .album-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+    border-radius: 16px;
+    border: 1px solid var(--chrome-fill);
+    background: var(--chrome-fill-soft);
+    color: var(--text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background 150ms ease, transform 150ms ease;
+  }
+
+  .album-card:hover {
+    background: var(--chrome-fill-strong);
+  }
+
+  .album-card:active {
+    transform: scale(0.97);
+  }
+
+  .album-art {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 1;
+    border-radius: 12px;
+    overflow: hidden;
+    background: var(--tile-gradient);
+    display: grid;
+    place-items: center;
+    color: var(--ink-muted);
+  }
+
+  .album-art img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .album-play {
+    position: absolute;
+    right: 6px;
+    bottom: 6px;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    background: rgba(0, 0, 0, 0.55);
+    color: #fff;
+    display: grid;
+    place-items: center;
+    opacity: 0;
+    transform: scale(0.85);
+    transition: opacity 140ms ease, transform 140ms ease;
+  }
+
+  .album-card:hover .album-play {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  .album-title {
+    font-size: 13px;
+    font-weight: 650;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .album-sub {
+    font-size: 11px;
+    color: var(--ink-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .panel-title {

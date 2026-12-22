@@ -6,6 +6,7 @@
   import { playNow } from "../player.ts";
   import { playMiniLanding } from "../miniLanding.ts";
   import { trackMenuAction } from "../trackMenu.svelte.ts";
+  import { queueTracks } from "../downloads.svelte.ts";
   import Icon from "./Icon.svelte";
 
   let { artistName = "", artistId = null }: { artistName?: string; artistId?: string | null } = $props();
@@ -17,6 +18,7 @@
   let activeTrackId = $state<string | null>(appState.currentTrack?.id ?? null);
   let isPlaying = $state(appState.isPlaying);
   let toast = $state("");
+  let downloadBusy = $state(false);
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   let loadToken = 0;
 
@@ -156,7 +158,7 @@
   }
 
   function sourceLabel(source: string) {
-    return source === "youtube_music" ? "YouTube Music" : source === "spotify" ? "Spotify" : "Local files";
+    return source === "youtube_music" ? "YouTube Music" : source === "spotify" ? "Spotify" : source === "monochrome" ? "Monochrome" : "Local files";
   }
 
   function initials(name: string) {
@@ -183,6 +185,23 @@
     if (tracks.length === 0) return;
     const index = shuffle ? Math.floor(Math.random() * tracks.length) : 0;
     playTrack(tracks[index], tracks, index, originEl);
+  }
+
+  async function downloadAll() {
+    if (downloadBusy || tracks.length === 0) return;
+    downloadBusy = true;
+    try {
+      const queued = await queueTracks(tracks);
+      showToast(
+        queued.length > 0
+          ? `Queued ${queued.length} ${queued.length === 1 ? "song" : "songs"} for offline listening`
+          : "Those songs are already downloading or offline",
+      );
+    } catch (e) {
+      showToast(errorText(e, "Could not queue downloads."));
+    } finally {
+      downloadBusy = false;
+    }
   }
 
   function toggleLike(track: DivineTrack) {
@@ -260,12 +279,22 @@
             <span class="meta-pill">{formatTotal(totalMs)}</span>
           {/if}
         </div>
+        {#if detail.genres && detail.genres.length > 0}
+          <div class="hero-genres">
+            {#each detail.genres as genre (genre)}
+              <span class="genre-pill">{genre}</span>
+            {/each}
+          </div>
+        {/if}
         <div class="hero-actions">
           <button class="action-btn primary" disabled={tracks.length === 0} onclick={(e) => playAll(false, e.currentTarget)}>
             <Icon name="play" size={18} /><span>Play all</span>
           </button>
           <button class="action-btn" disabled={tracks.length === 0} onclick={(e) => playAll(true, e.currentTarget)}>
             <Icon name="shuffle" size={18} /><span>Shuffle</span>
+          </button>
+          <button class="action-btn" disabled={tracks.length === 0 || downloadBusy} onclick={() => void downloadAll()}>
+            <Icon name="cloud-download" size={18} /><span>{downloadBusy ? "Queuing…" : "Download"}</span>
           </button>
         </div>
       </div>
@@ -379,6 +408,9 @@
         <h2>About</h2>
       </div>
       <div class="about-card">
+        {#if detail.bio}
+          <p class="about-bio">{detail.bio}</p>
+        {/if}
         <div class="about-row">
           <span class="about-label">Artist</span>
           <span class="about-value">{artist.name}</span>
@@ -1245,4 +1277,28 @@
       text-align: left;
     }
 
-  }</style>
+  }  .hero-genres {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 8px;
+  }
+
+  .genre-pill {
+    padding: 3px 9px;
+    border-radius: 999px;
+    border: 1px solid var(--chrome-fill-strong);
+    background: var(--chrome-fill-soft);
+    font-size: 11px;
+    font-weight: 650;
+    color: var(--text-2, #b9b9b4);
+  }
+
+  .about-bio {
+    margin: 0 0 10px;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--text-2, #b9b9b4);
+    white-space: pre-line;
+  }
+</style>
