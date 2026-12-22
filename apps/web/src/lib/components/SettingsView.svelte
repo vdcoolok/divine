@@ -8,7 +8,7 @@
   import type { DivineSettings, OfflineDisplayMode, StorageInfo, SyncState } from "../api.ts";
   import {
     readPreferences, updatePreferences, resetPreferences, subscribePreferences,
-    type DivinePreferences, type PlayerPrefs, type HomePrefs, type LibraryPrefs, type HomeSectionId,
+    type DivinePreferences, type PlayerPrefs, type HomePrefs, type LibraryPrefs, type DockPrefs, type HomeSectionId,
   } from "../preferences.ts";
   import { getVersion } from "@tauri-apps/api/app";
   import {
@@ -533,6 +533,14 @@
     prefs = updatePreferences((p) => ({
       ...p,
       library: { ...p.library, ...patch },
+    }));
+  }
+
+  function patchDock(patch: Partial<DockPrefs>) {
+    customizeNote = "";
+    prefs = updatePreferences((p) => ({
+      ...p,
+      dock: { ...p.dock, ...patch },
     }));
   }
 
@@ -1373,12 +1381,86 @@
                       if (value !== "bar") void save("dock_merged", false);
                     })}
                   </div>
+                  {#if dockMode !== "divine"}
+                    {@render switchRow("dock-labels", "Dock labels", "Show tab labels on the dock", prefs.dock.labels, (next) => patchDock({ labels: next }))}
+                  {/if}
                   {#if dockMode === "bar"}
                     {@render switchRow("dock-merged", "Merge mini player into dock", "Place the player in the bar dock", dockMerged, (next) => {
                       dockMerged = next;
                       void save("dock_merged", next);
                     })}
                   {/if}
+                </div>
+              </section>
+              <section class="settings-group">
+                <h3 class="group-title">Dock Size</h3>
+                <div class="group">
+                  <div class="row slider-row">
+                    <div class="body row">
+                      <div>
+                        <span class="label">Dock size</span>
+                        <span class="hint">Icon and cell scale on desktop</span>
+                      </div>
+                      <div class="slider-meta">
+                        <span class="value-chip">{Math.round(prefs.dock.size * 100)}%</span>
+                      </div>
+                    </div>
+                    <input
+                      type="range"
+                      min="0.8"
+                      max="1.2"
+                      step="0.05"
+                      aria-label="Dock size"
+                      value={prefs.dock.size}
+                      oninput={(e) => patchDock({ size: Number(e.currentTarget.value) })}
+                      class="range-input"
+                      style="--fill:{fillPercent(prefs.dock.size, 0.8, 1.2)}%"
+                    />
+                  </div>
+                  <div class="row slider-row">
+                    <div class="body row">
+                      <div>
+                        <span class="label">Mini player size</span>
+                        <span class="hint">Mini player scale on desktop</span>
+                      </div>
+                      <div class="slider-meta">
+                        <span class="value-chip">{Math.round(prefs.dock.miniSize * 100)}%</span>
+                      </div>
+                    </div>
+                    <input
+                      type="range"
+                      min="0.8"
+                      max="1.3"
+                      step="0.05"
+                      aria-label="Mini player size"
+                      value={prefs.dock.miniSize}
+                      oninput={(e) => patchDock({ miniSize: Number(e.currentTarget.value) })}
+                      class="range-input"
+                      style="--fill:{fillPercent(prefs.dock.miniSize, 0.8, 1.3)}%"
+                    />
+                  </div>
+                  <div class="row slider-row">
+                    <div class="body row">
+                      <div>
+                        <span class="label">Dock width</span>
+                        <span class="hint">Dock and mini player width on desktop</span>
+                      </div>
+                      <div class="slider-meta">
+                        <span class="value-chip">{Math.round(prefs.dock.width * 100)}%</span>
+                      </div>
+                    </div>
+                    <input
+                      type="range"
+                      min="0.75"
+                      max="1.2"
+                      step="0.05"
+                      aria-label="Dock width"
+                      value={prefs.dock.width}
+                      oninput={(e) => patchDock({ width: Number(e.currentTarget.value) })}
+                      class="range-input"
+                      style="--fill:{fillPercent(prefs.dock.width, 0.75, 1.2)}%"
+                    />
+                  </div>
                 </div>
               </section>
             {:else if activeSubTab === "blur"}

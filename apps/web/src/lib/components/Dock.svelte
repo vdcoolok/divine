@@ -3,6 +3,7 @@
   import { togglePlayback, playNow, loadMoreQueue } from "../player.ts";
   import { openPlayerAt, onPlayerProgress, registerPlayerOrigin, type PlayerOrigin } from "../transition.ts";
   import { settingsStore, saveSetting } from "../settings.svelte.ts";
+  import { readPreferences, subscribePreferences, type DockPrefs } from "../preferences.ts";
   import Icon from "./Icon.svelte";
   import QualityBadge from "./QualityBadge.svelte";
 
@@ -74,6 +75,7 @@
   let showMini = $state(appState.showMiniPlayer);
   let isLandscape = $state(appState.isLandscape);
   const desktop = $derived(viewportW >= 900);
+  let dockPrefs = $state<DockPrefs>(readPreferences().dock);
   let reducedMotion = $state(appState.reducedMotion);
   let playerProgress = $state(0);
   let collapsed = $state(false);
@@ -125,6 +127,10 @@
         ? "divine"
         : "bar",
   );
+  const dockLabels = $derived(dockMode === "divine" ? true : dockPrefs.labels);
+  const dockSize = $derived(desktop ? dockPrefs.size : 1);
+  const dockMiniScale = $derived(desktop ? dockPrefs.miniSize : 1);
+  const dockWidthScale = $derived(desktop ? dockPrefs.width : 1);
   const dockMerged = $derived(dockMode === "bar" && !!settingsStore.value?.dock_merged && !!track);
   const effPos = $derived<Pos>(isLandscape && dockMode === "bar" ? "right" : dockPos);
   const dockHidden = $derived(route === "/player" || playerUp);
@@ -148,32 +154,57 @@
   const appleActiveIndex = $derived(appleTabs.findIndex((t) => t.id === activeTabId));
   const divineActiveIndex = $derived(TABS.findIndex((t) => t.id === activeTabId));
 
-  const appleSpanW = $derived(Math.min(viewportW - 40, 350));
+  const appleH = $derived(Math.round(AM.H * dockSize));
+  const appleSearchSize = $derived(Math.round(AM.H * dockSize));
+  const appleMiniH = $derived(Math.round(AM.MH * dockMiniScale));
+  const appleMiniArt = $derived(Math.round(36 * dockMiniScale));
+  const appleIcon = $derived(Math.round((dockLabels ? 26 : 28) * dockSize));
+  const appleSearchIcon = $derived(Math.round(27 * dockSize));
+  const appleSpanW = $derived(Math.min(viewportW - 40, Math.round(350 * dockWidthScale)));
   const appleSide = $derived(Math.max(20, (viewportW - appleSpanW) / 2));
-  const appleFullW = $derived(appleSpanW - (10 + 62));
+  const appleFullW = $derived(appleSpanW - (AM.GAP + appleSearchSize));
   const appleTw = $derived((appleFullW - 8) / Math.max(1, appleTabs.length));
-  const appleSqueeze = $derived(1 - (1 - 62 / Math.max(1, appleFullW)) * 0.45);
-  const appleColW = $derived(appleSpanW - 62 * 2 - 10 * 2);
-  const divineSpanW = $derived(Math.min(viewportW - 28, 362));
+  const appleSqueeze = $derived(1 - (1 - appleH / Math.max(1, appleFullW)) * 0.45);
+  const appleColW = $derived(appleSpanW - 2 * (appleSearchSize + AM.GAP));
+  const appleCollapsedLeft = $derived(appleSearchSize + AM.GAP);
+  const appleShortBottom = $derived(Math.max(0, Math.round((appleH - appleMiniH) / 2)));
+
+  const divineDockH = $derived(Math.round(ZX.H * dockSize));
+  const divinePad = $derived(Math.round(6 * dockSize));
+  const divineWellH = $derived(divineDockH - divinePad * 2);
+  const divineWellR = $derived(Math.round(divineWellH / 2));
+  const divineIcon = $derived(Math.round(25 * dockSize));
+  const divineMiniH = $derived(Math.round(ZX.SH * dockMiniScale));
+  const divineMiniArt = $derived(Math.round(38 * dockMiniScale));
+  const divineSpanW = $derived(Math.min(viewportW - 28, Math.round(362 * dockWidthScale)));
   const divineSide = $derived(Math.max(14, (viewportW - divineSpanW) / 2));
   const divineDockW = $derived(divineSpanW);
-  const divineInner = $derived(divineDockW - 12);
-  const divineWs = $derived(Math.min(58, divineInner / (TABS.length + 1.2)));
+  const divineInner = $derived(divineDockW - divinePad * 2);
+  const divineWs = $derived(Math.min(Math.round(58 * dockSize), divineInner / (TABS.length + 1.2)));
   const divineWa = $derived(divineInner - divineWs * (TABS.length - 1));
 
-  const landColW = $derived(desktop ? 76 : 64);
-  const landMiniSize = $derived(desktop ? 76 : 64);
-  const landMiniArtSize = $derived(desktop ? 64 : 54);
-  const landSearchSize = $derived(desktop ? 76 : 64);
-  const landGap = $derived(desktop ? 12 : 10);
+  const landColW = $derived(Math.round(COL * dockWidthScale));
+  const landMiniSize = $derived(Math.round(COL * dockMiniScale));
+  const landMiniArtSize = $derived(Math.round((landMiniSize * 54) / 64));
+  const landSearchSize = $derived(landColW);
+  const landGap = 10;
+  const landIcon = $derived(Math.round((dockLabels ? 25 : 28) * dockSize));
+  const landSearchIcon = $derived(Math.round(26 * dockSize));
   const landCellH = $derived.by(() => {
-    const room = viewportH - 8 - 14 - (landMiniSize + landGap) - (track ? landMiniSize + landGap : 0) - 8;
-    return Math.max(desktop ? 56 : 48, Math.min(desktop ? 68 : 62, Math.floor(room / Math.max(1, landTabs.length))));
+    const room = viewportH - 8 - 14 - (landSearchSize + landGap) - (track ? landMiniSize + landGap : 0) - 8;
+    const minH = Math.max(40, Math.round(48 * dockSize));
+    const maxH = Math.max(minH, Math.round((dockLabels ? 62 : 56) * dockSize));
+    return Math.max(minH, Math.min(maxH, Math.floor(room / Math.max(1, landTabs.length))));
   });
   const landColH = $derived(landTabs.length * landCellH + 8);
-  const landStackH = $derived((landMiniSize + landGap) + landColH + (track ? landMiniSize + landGap : 0));
+  const landStackH = $derived((landSearchSize + landGap) + landColH + (track ? landMiniSize + landGap : 0));
   const landBase = $derived(Math.max(14, Math.round((viewportH - landStackH) / 2)));
   const landColBottom = $derived(landBase + (track ? landMiniSize + landGap : 0));
+  const landColR = $derived(dockMode === "divine" ? Math.round(ZX.R * dockWidthScale) : landColW / 2);
+  const landMarkerR = $derived(dockMode === "divine" ? Math.max(8, Math.round((ZX.R - 4) * dockWidthScale)) : 999);
+  const landMiniR = $derived(dockMode === "divine" ? Math.round(ZX.R * dockMiniScale) : landMiniSize / 2);
+  const landMiniArtR = $derived(dockMode === "divine" ? landMiniR - 6 : Math.round(landMiniArtSize / 2));
+  const landSearchR = $derived(dockMode === "divine" ? Math.round(ZX.R * dockWidthScale) : landSearchSize / 2);
 
   const barCount = $derived(barItems.length);
   const barCell = $derived(dockCell(effPos, barCount));
@@ -182,10 +213,12 @@
   const barRadius = $derived(Math.round((barCell.cross + 12) * 0.36));
   const barMarkerRadius = $derived(Math.max(8, barRadius - 6));
   const barVertical = $derived(effPos !== "top" && effPos !== "bottom");
+  const barIcon = $derived(Math.round((dockLabels ? 25 : 27) * dockSize));
 
+  const miniBubbleSize = $derived(desktop ? Math.round(MP * dockMiniScale) : MP);
+  const miniRadius = $derived(Math.round(miniBubbleSize * 0.3));
   const miniAnchor = $derived<MiniAnchor>(isLandscape && dockMode === "bar" ? { edge: "bottom", t: 1 } : anchor);
   const miniRect = $derived(resolveMini(miniAnchor, barRect, dockMerged));
-  const miniRadius = 18;
   const barSlideVars = $derived(
     `--out-x:${effPos === "left" ? -BAR_OUT : effPos === "right" ? BAR_OUT : 0}px; --out-y:${effPos === "top" ? -BAR_OUT : effPos === "bottom" ? BAR_OUT : 0}px;`,
   );
@@ -197,10 +230,12 @@
   function dockCell(pos: Pos, count: number) {
     const vertical = pos !== "top" && pos !== "bottom";
     const base = vertical
-      ? (desktop ? { main: 64, cross: 76 } : { main: 56, cross: 68 })
-      : (desktop ? { main: 88, cross: 68 } : { main: 80, cross: 62 });
+      ? (dockLabels ? { main: 56, cross: 68 } : { main: 52, cross: 56 })
+      : (dockLabels ? { main: 80, cross: 62 } : { main: 72, cross: 58 });
+    const mainBase = Math.round(base.main * (desktop ? dockSize : 1));
+    const crossBase = Math.round(base.cross * (desktop ? dockWidthScale : 1));
     const room = (vertical ? viewportH : viewportW) - MARGIN * 2 - DOCK_PADDING * 2 - Math.max(0, count - 1) * DOCK_GAP;
-    return { main: Math.max(40, Math.min(base.main, Math.floor(room / Math.max(1, count)))), cross: base.cross };
+    return { main: Math.max(40, Math.min(mainBase, Math.floor(room / Math.max(1, count)))), cross: crossBase };
   }
 
   function dockSizeFor(count: number, pos: Pos) {
@@ -231,22 +266,22 @@
 
   function resolveMini(anc: MiniAnchor, dock: Rect, merged: boolean): Rect {
     const gap = STACK_GAP;
-    const w = MP;
-    const h = MP;
+    const w = miniBubbleSize;
+    const h = miniBubbleSize;
     const L = MARGIN;
     const R = viewportW - MARGIN;
     const T = MARGIN;
     const B = viewportH - MARGIN;
-    const half = MP / 2;
+    const half = miniBubbleSize / 2;
     const t = clamp(anc.t, 0, 1);
     const horizontal = anc.edge === "top" || anc.edge === "bottom";
     let x: number;
     let y: number;
     if (horizontal) {
-      x = clamp(L + half + t * (R - L - MP) - w / 2, L, Math.max(L, R - w));
+      x = clamp(L + half + t * (R - L - miniBubbleSize) - w / 2, L, Math.max(L, R - w));
       y = anc.edge === "top" ? T : B - h;
     } else {
-      y = clamp(T + half + t * (B - T - MP) - h / 2, T, Math.max(T, B - h));
+      y = clamp(T + half + t * (B - T - miniBubbleSize) - h / 2, T, Math.max(T, B - h));
       x = anc.edge === "left" ? L : R - w;
     }
     const rect: Rect = { x, y, w, h };
@@ -304,7 +339,7 @@
     const d: Record<Edge, number> = { left: px, right: viewportW - px, top: py, bottom: viewportH - py };
     let edge = (Object.keys(d) as Edge[]).reduce((a, b) => (d[a] <= d[b] ? a : b));
     if (prev && prev !== edge && d[prev] <= d[edge] + 40) edge = prev;
-    const half = MP / 2;
+    const half = miniBubbleSize / 2;
     const L = MARGIN;
     const R = viewportW - MARGIN;
     const T = MARGIN;
@@ -358,38 +393,37 @@
       if (dockMode === "bar") {
         if (dockMerged) return null;
         const r = miniRect;
-        return mkOrigin(r.x, r.y, MP, MP, miniRadius, r.x, r.y, MP, MP, miniRadius, false, false, true, false);
+        return mkOrigin(r.x, r.y, miniBubbleSize, miniBubbleSize, miniRadius, r.x, r.y, miniBubbleSize, miniBubbleSize, miniRadius, false, false, true, false);
       }
       const x = viewportW - LAND_RIGHT - landMiniSize;
       const y = viewportH - landBase - landMiniSize;
-      const cr = landMiniSize / 2 + (dockMode === "divine" ? 1 : 0);
       const inset = Math.round((landMiniSize - landMiniArtSize) / 2);
-      return mkOrigin(x, y, landMiniSize, landMiniSize, cr, x + inset, y + inset, landMiniArtSize, landMiniArtSize, landMiniArtSize / 2, false, false, false, true);
+      return mkOrigin(x, y, landMiniSize, landMiniSize, landMiniR, x + inset, y + inset, landMiniArtSize, landMiniArtSize, landMiniArtR, false, false, false, true);
     }
     if (dockMode === "apple") {
+      const artPad = Math.round((appleMiniH - appleMiniArt) / 2);
       if (collapsed) {
-        const w = appleColW;
-        const h = AM.MH;
-        const x = appleSide + 72;
-        const y = viewportH - 14 - 5 - h;
-        return mkOrigin(x, y, w, h, 26, x + 12, y + (h - 36) / 2, 36, 36, 18, w / h > 2.2, true, false, true);
+        const h = appleMiniH;
+        const x = appleSide + appleCollapsedLeft;
+        const y = viewportH - 14 - appleShortBottom - h;
+        return mkOrigin(x, y, appleColW, h, 26, x + 12, y + artPad, appleMiniArt, appleMiniArt, appleMiniArt / 2, appleColW / h > 2.2, true, false, true);
       }
-      const w = appleSpanW;
-      const h = AM.MH;
+      const h = appleMiniH;
       const x = appleSide;
-      const y = viewportH - 14 - 70 - h;
-      return mkOrigin(x, y, w, h, 26, x + 12, y + (h - 36) / 2, 36, 36, 18, true, true, false, true);
+      const y = viewportH - 14 - (appleH + AM.MGAP) - h;
+      return mkOrigin(x, y, appleSpanW, h, 26, x + 12, y + artPad, appleMiniArt, appleMiniArt, appleMiniArt / 2, true, true, false, true);
     }
     if (dockMode === "divine") {
+      const h = divineMiniH;
       const w = divineDockW;
-      const h = ZX.SH;
       const x = divineSide;
-      const y = viewportH - 14 - 74 - h;
-      return mkOrigin(x, y, w, h, 27, x + 7, y + 8, 38, 38, 19, w / h > 2.2, true, false, true);
+      const y = viewportH - 14 - (divineDockH + ZX.SGAP) - h;
+      const artPadY = Math.round((h - divineMiniArt) / 2);
+      return mkOrigin(x, y, w, h, 27, x + 7, y + artPadY, divineMiniArt, divineMiniArt, divineMiniArt / 2, w / h > 2.2, true, false, true);
     }
     if (dockMerged) return null;
     const r = miniRect;
-    return mkOrigin(r.x, r.y, MP, MP, miniRadius, r.x, r.y, MP, MP, miniRadius, false, false, true, false);
+    return mkOrigin(r.x, r.y, miniBubbleSize, miniBubbleSize, miniRadius, r.x, r.y, miniBubbleSize, miniBubbleSize, miniRadius, false, false, true, false);
   }
 
   function openMini() {
@@ -466,6 +500,13 @@
   function setMerged(v: boolean) {
     void saveSetting("dock_merged", v).catch(() => {});
   }
+
+  $effect(() => {
+    dockPrefs = readPreferences().dock;
+    return subscribePreferences((next) => {
+      dockPrefs = next.dock;
+    });
+  });
 
   $effect(() => {
     const sync = () => {
@@ -823,14 +864,14 @@
           class:hidden={miniHidden}
           class:pressed={bubblePress}
           class:emerge={emergeOrigin !== null}
-          style="left:{miniRect.x}px; top:{miniRect.y}px; --emerge-dx:{emergeOrigin ? emergeOrigin.cx - (miniRect.x + 30) : 0}px; --emerge-dy:{emergeOrigin ? emergeOrigin.cy - (miniRect.y + 30) : 0}px; opacity:{miniHidden ? 0 : 1}; pointer-events:{miniHidden ? 'none' : 'auto'}; transform: scale({bubblePress ? 0.9 : 1});"
+          style="left:{miniRect.x}px; top:{miniRect.y}px; width:{miniBubbleSize}px; height:{miniBubbleSize}px; border-radius:{miniRadius}px; --emerge-dx:{emergeOrigin ? emergeOrigin.cx - (miniRect.x + miniBubbleSize / 2) : 0}px; --emerge-dy:{emergeOrigin ? emergeOrigin.cy - (miniRect.y + miniBubbleSize / 2) : 0}px; opacity:{miniHidden ? 0 : 1}; pointer-events:{miniHidden ? 'none' : 'auto'}; transform: scale({bubblePress ? 0.9 : 1});"
           aria-label={`Open player: ${track.title} by ${track.artist}`}
           onpointerdown={() => { bubblePress = !reducedMotion; }}
           onpointerup={() => { bubblePress = false; openMini(); }}
           onpointercancel={() => { bubblePress = false; }}
           onpointerleave={() => { bubblePress = false; }}
         >
-          <span class="mini-bubble-art" style="border-radius: {miniRadius}px">
+          <span class="mini-bubble-art" style="width:{miniBubbleSize}px; height:{miniBubbleSize}px; border-radius:{miniRadius}px">
             {#if track.thumbnail}
               <img src={track.thumbnail} alt="" draggable="false" />
             {:else}
@@ -892,9 +933,11 @@
                 onclick={() => setRouteTab(item.path)}
               >
                 <span class="tab-glyph" style="transform: scale({item.id === activeTabId ? 1.16 : 1})">
-                  <Icon name={item.icon} size={desktop ? 28 : 25} />
+                  <Icon name={item.icon} size={barIcon} />
                 </span>
-                <span class="tab-label">{item.label}</span>
+                {#if dockLabels}
+                  <span class="tab-label">{item.label}</span>
+                {/if}
               </button>
             {/if}
           {/each}
@@ -905,7 +948,7 @@
         {#if track && showMini}
           <button
             class="land-mini chrome"
-            style="right:{LAND_RIGHT}px; bottom:{landBase}px; width:{landMiniSize}px; height:{landMiniSize}px; border-radius:{landMiniSize / 2 + (dockMode === "divine" ? 1 : 0)}px; opacity:{landMiniStyle().opacity}; transform:{landMiniStyle().transform} scale({landMiniPress ? 1.08 : 1})"
+            style="right:{LAND_RIGHT}px; bottom:{landBase}px; width:{landMiniSize}px; height:{landMiniSize}px; border-radius:{landMiniR}px; opacity:{landMiniStyle().opacity}; transform:{landMiniStyle().transform} scale({landMiniPress ? 1.08 : 1})"
             aria-label={`Open player: ${track.title} by ${track.artist}`}
             onpointerdown={() => { landMiniPress = !reducedMotion; }}
             onpointerup={() => { landMiniPress = false; openMini(); }}
@@ -914,7 +957,7 @@
           >
             <span
               class="land-mini-art"
-              style="width:{landMiniArtSize}px; height:{landMiniArtSize}px; border-radius:{Math.round(landMiniArtSize / 2)}px; opacity:{isPlaying ? 1 : 0.6}"
+              style="width:{landMiniArtSize}px; height:{landMiniArtSize}px; border-radius:{landMiniArtR}px; opacity:{isPlaying ? 1 : 0.6}"
             >
               <span class="vinyl-stage">
                 <span class="vinyl-disc" class:spinning={isPlaying && !reducedMotion}>
@@ -933,11 +976,11 @@
           class="land-col chrome"
           class:square={dockMode === "divine"}
           aria-label="Tabs"
-          style="right:{LAND_RIGHT}px; bottom:{landColBottom}px; width:{landColW}px; height:{landColH}px; border-radius:{landColW / 2 + (dockMode === "divine" ? 1 : 0)}px; opacity:{landDockStyle().opacity}; transform:{landDockStyle().transform}"
+          style="right:{LAND_RIGHT}px; bottom:{landColBottom}px; width:{landColW}px; height:{landColH}px; border-radius:{landColR}px; opacity:{landDockStyle().opacity}; transform:{landDockStyle().transform}"
         >
           <span
             class="land-marker"
-            style="width:{landColW - 8}px; height:{landCellH}px; border-radius:{dockMode === "divine" ? (landColW - 8) / 2 + 1 : 999}px; transform: translateY({landIdx * landCellH}px); opacity:{landActiveIndex < 0 ? 0 : 1}"
+            style="width:{landColW - 8}px; height:{landCellH}px; border-radius:{landMarkerR}px; transform: translateY({landIdx * landCellH}px); opacity:{landActiveIndex < 0 ? 0 : 1}"
           ></span>
           {#each landTabs as tab (tab.id)}
             <button
@@ -949,9 +992,11 @@
               onclick={() => setRouteTab(tab.path)}
             >
               <span class="tab-glyph">
-                <Icon name={tab.icon} size={desktop ? 29 : 25} />
+                <Icon name={tab.icon} size={landIcon} />
               </span>
-              <span class="land-label">{tab.label}</span>
+              {#if dockLabels}
+                <span class="land-label">{tab.label}</span>
+              {/if}
             </button>
           {/each}
         </nav>
@@ -959,7 +1004,7 @@
         <button
           class="land-search chrome"
           class:active={route === "/search"}
-          style="right:{LAND_RIGHT}px; bottom:{landColBottom + landColH + landGap}px; width:{landSearchSize}px; height:{landSearchSize}px; border-radius:{landSearchSize / 2 + (dockMode === "divine" ? 1 : 0)}px; opacity:{landDockStyle().opacity}; transform:{landDockStyle().transform} scale({landSearchPress ? 1.12 : 1})"
+          style="right:{LAND_RIGHT}px; bottom:{landColBottom + landColH + landGap}px; width:{landSearchSize}px; height:{landSearchSize}px; border-radius:{landSearchR}px; opacity:{landDockStyle().opacity}; transform:{landDockStyle().transform} scale({landSearchPress ? 1.12 : 1})"
           aria-label="Search"
           aria-current={route === "/search" ? "page" : undefined}
           onpointerdown={() => { landSearchPress = !reducedMotion; }}
@@ -968,7 +1013,7 @@
           onpointerleave={() => { landSearchPress = false; }}
         >
           <span class="search-inner" class:active={route === "/search"} class:square={dockMode === "divine"}>
-            <Icon name="search" size={desktop ? 30 : 26} />
+            <Icon name="search" size={landSearchIcon} />
           </span>
         </button>
       </div>
@@ -978,7 +1023,7 @@
       class="apple-layer"
       class:collapsed
       class:hidden={dockHidden}
-      style="bottom:14px; --pp:{playerProgress}; --mini-fade:{playerProgress > 0 ? 0 : 320}ms"
+      style="bottom:14px; height:{appleH + AM.MGAP + appleMiniH + 28}px; --pp:{playerProgress}; --mini-fade:{playerProgress > 0 ? 0 : 320}ms"
       bind:this={rootEl}
     >
       {#if track && showMini}
@@ -986,7 +1031,7 @@
           class="mini-pill apple-mini full chrome"
           class:shown={!collapsed}
           class:pressed={miniPress}
-          style="left:{appleSide}px; bottom:70px; width:{appleSpanW}px; opacity:{appleMiniOpacity(false)};"
+          style="left:{appleSide}px; bottom:{appleH + AM.MGAP}px; width:{appleSpanW}px; height:{appleMiniH}px; border-radius:{Math.round(appleMiniH / 2)}px; opacity:{appleMiniOpacity(false)};"
           role="button"
           tabindex="0"
           aria-label={`Open player: ${track.title} by ${track.artist}`}
@@ -995,7 +1040,7 @@
           onpointercancel={() => { miniPress = false; }}
           onpointerleave={() => { miniPress = false; }}
         >
-          <span class="mini-art apple-mini-art">
+          <span class="mini-art apple-mini-art" style="width:{appleMiniArt}px; height:{appleMiniArt}px">
             <span class="vinyl-stage">
               <span class="vinyl-disc" class:spinning={isPlaying && !reducedMotion}>
                 {#if track.thumbnail}
@@ -1029,7 +1074,7 @@
           class="mini-pill apple-mini short chrome"
           class:shown={collapsed}
           class:pressed={miniPress}
-          style="left:{appleSide + 72}px; bottom:5px; width:{appleColW}px; opacity:{appleMiniOpacity(true)};"
+          style="left:{appleSide + appleCollapsedLeft}px; bottom:{appleShortBottom}px; width:{appleColW}px; height:{appleMiniH}px; border-radius:{Math.round(appleMiniH / 2)}px; opacity:{appleMiniOpacity(true)};"
           role="button"
           tabindex="0"
           aria-label={`Open player: ${track.title} by ${track.artist}`}
@@ -1038,7 +1083,7 @@
           onpointercancel={() => { miniPress = false; }}
           onpointerleave={() => { miniPress = false; }}
         >
-          <span class="mini-art apple-mini-art">
+          <span class="mini-art apple-mini-art" style="width:{appleMiniArt}px; height:{appleMiniArt}px">
             <span class="vinyl-stage">
               <span class="vinyl-disc" class:spinning={isPlaying && !reducedMotion}>
                 {#if track.thumbnail}
@@ -1072,18 +1117,18 @@
 
       <div
         class="apple-bar-wrap"
-        style="left:{appleSide}px; bottom:0; width:{appleFullW}px; height:62px; opacity:{appleBarsStyle().opacity}; transform:{appleBarsStyle().transform}"
+        style="left:{appleSide}px; bottom:0; width:{appleFullW}px; height:{appleH}px; opacity:{appleBarsStyle().opacity}; transform:{appleBarsStyle().transform}"
         bind:this={appleBarEl}
       >
-        <div class="bar-round chrome" class:shown={collapsed} aria-hidden={!collapsed}>
+        <div class="bar-round chrome" class:shown={collapsed} aria-hidden={!collapsed} style="width:{appleH}px; height:{appleH}px; border-radius:{Math.round(appleH / 2)}px">
           <button class="bar-round-btn" aria-label={appleTabs[shownIdx]?.label ?? "Home"} onclick={() => { collapsed = false; const t = appleTabs[shownIdx]; if (t) pickTab(t.id, t.path); }}>
-            <Icon name={appleTabs[shownIdx]?.icon ?? "home"} size={28} />
+            <Icon name={appleTabs[shownIdx]?.icon ?? "home"} size={appleIcon} />
           </button>
         </div>
         <div
           class="bar-full chrome"
           class:shown={!collapsed}
-          style="transform: scaleX({collapsed ? appleSqueeze : 1}); transform-origin: left center"
+          style="border-radius:{Math.round(appleH / 2)}px; transform: scaleX({collapsed ? appleSqueeze : 1}); transform-origin: left center"
           onpointerdown={(e) => { (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId); appleBegin(e); }}
           onpointermove={appleMove}
           onpointerup={(e) => appleRelease(e, true)}
@@ -1095,13 +1140,15 @@
               <button
                 class="apple-tab"
                 class:active={tab.id === activeTabId}
-                style="width:{appleTw}px; opacity:{lensOn ? 1 - Math.max(0, 1 - Math.abs(i * appleTw - lensX) / (appleTw * 0.8)) : 1}"
+                style="width:{appleTw}px; height:{appleH}px; opacity:{lensOn ? 1 - Math.max(0, 1 - Math.abs(i * appleTw - lensX) / (appleTw * 0.8)) : 1}"
                 aria-label={tab.label}
                 aria-current={tab.id === activeTabId ? "page" : undefined}
                 onclick={(e) => appleClick(e, tab)}
               >
-                <span class="tab-glyph"><Icon name={tab.icon} size={desktop ? 28 : 26} /></span>
-                <span class="apple-label">{tab.label}</span>
+                <span class="tab-glyph"><Icon name={tab.icon} size={appleIcon} /></span>
+                {#if dockLabels}
+                  <span class="apple-label">{tab.label}</span>
+                {/if}
               </button>
             {/each}
           </div>
@@ -1113,16 +1160,18 @@
           {#if lensOn}
             <div
               class="apple-lens"
-              style="left:{4 + lensX}px; top:-5px; width:{appleTw + 10}px; height:72px; transform: scaleX({lensSX}) scaleY({lensSY})"
+              style="left:{4 + lensX}px; top:-5px; width:{appleTw + 10}px; height:{appleH + 10}px; transform: scaleX({lensSX}) scaleY({lensSY})"
             >
               <div
                 class="apple-lens-row"
-                style="width:{appleFullW}px; transform-origin: {4 + lensX + (appleTw + 10) / 2}px 31px; transform: translateX({(appleTw + 10) / 2 - (4 + lensX + (appleTw + 10) / 2)}px) scale({reducedMotion ? 1 : 1.18})"
+                style="width:{appleFullW}px; height:{appleH}px; transform-origin: {4 + lensX + (appleTw + 10) / 2}px {appleH / 2}px; transform: translateX({(appleTw + 10) / 2 - (4 + lensX + (appleTw + 10) / 2)}px) scale({reducedMotion ? 1 : 1.18})"
               >
                 {#each appleTabs as tab, i (tab.id)}
-                  <span class="apple-tab lens-tab" class:active={tab.id === activeTabId} style="width:{appleTw}px">
-                    <span class="tab-glyph"><Icon name={tab.icon} size={desktop ? 28 : 26} /></span>
-                    <span class="apple-label">{tab.label}</span>
+                  <span class="apple-tab lens-tab" class:active={tab.id === activeTabId} style="width:{appleTw}px; height:{appleH}px">
+                    <span class="tab-glyph"><Icon name={tab.icon} size={appleIcon} /></span>
+                    {#if dockLabels}
+                      <span class="apple-label">{tab.label}</span>
+                    {/if}
                   </span>
                 {/each}
               </div>
@@ -1134,7 +1183,7 @@
       <button
         class="apple-search chrome"
         class:active={route === "/search"}
-        style="right:{appleSide}px; bottom:0; width:62px; height:62px; opacity:{appleBarsStyle().opacity}; transform:{appleBarsStyle().transform} scale({searchPress ? 1.12 : 1})"
+        style="right:{appleSide}px; bottom:0; width:{appleSearchSize}px; height:{appleSearchSize}px; border-radius:{Math.round(appleSearchSize / 2)}px; opacity:{appleBarsStyle().opacity}; transform:{appleBarsStyle().transform} scale({searchPress ? 1.12 : 1})"
         aria-label="Search"
         aria-current={route === "/search" ? "page" : undefined}
         onpointerdown={() => { searchPress = !reducedMotion; }}
@@ -1142,17 +1191,17 @@
         onpointercancel={() => { searchPress = false; }}
       >
         <span class="search-inner" class:active={route === "/search"}>
-          <Icon name="search" size={27} />
+          <Icon name="search" size={appleSearchIcon} />
         </span>
       </button>
     </div>
   {:else if dockMode === "divine"}
-    <div class="divine-layer" class:hidden={dockHidden} style="bottom:14px; --pp:{playerProgress}">
+    <div class="divine-layer" class:hidden={dockHidden} style="bottom:14px; height:{divineDockH + ZX.SGAP + divineMiniH + 28}px; --pp:{playerProgress}">
       {#if track && showMini}
         <div
           class="mini-pill divine-mini chrome"
           class:pressed={miniPress}
-          style="left:{divineSide}px; bottom:74px; width:{divineDockW}px; opacity:{divineMiniOpacity()};"
+          style="left:{divineSide}px; bottom:{divineDockH + ZX.SGAP}px; width:{divineDockW}px; height:{divineMiniH}px; border-radius:{Math.round(divineMiniH / 2)}px; padding:0 {Math.round(8 * dockMiniScale)}px 0 {Math.round(7 * dockMiniScale)}px; opacity:{divineMiniOpacity()};"
           role="button"
           tabindex="0"
           aria-label={`Open player: ${track.title} by ${track.artist}`}
@@ -1161,7 +1210,7 @@
           onpointercancel={() => { miniPress = false; }}
           onpointerleave={() => { miniPress = false; }}
         >
-          <span class="mini-art divine-mini-art">
+          <span class="mini-art divine-mini-art" style="width:{divineMiniArt}px; height:{divineMiniArt}px">
             <span class="vinyl-stage">
               <span class="vinyl-disc" class:spinning={isPlaying && !reducedMotion}>
                 {#if track.thumbnail}
@@ -1195,24 +1244,24 @@
 
       <div
         class="divine-dock chrome"
-        style="left:{divineSide}px; bottom:0; width:{divineDockW}px; height:66px; opacity:{divineDockStyle().opacity}; transform:{divineDockStyle().transform}"
+        style="left:{divineSide}px; bottom:0; width:{divineDockW}px; height:{divineDockH}px; border-radius:{divinePad + divineWellR}px; opacity:{divineDockStyle().opacity}; transform:{divineDockStyle().transform}"
       >
         <span
           class="divine-well"
           aria-hidden="true"
-          style="width:{divineWa}px; height:54px; border-radius:27px; transform: translateX({divineSel * divineWs}px)"
+          style="left:{divinePad}px; top:{divinePad}px; width:{divineWa}px; height:{divineWellH}px; border-radius:{divineWellR}px; transform: translateX({divineSel * divineWs}px)"
         ></span>
         {#each TABS as tab, i (tab.id)}
           {@const open = clamp(1 - Math.abs(divineSel - i), 0, 1)}
           <button
             class="divine-tab"
             class:active={tab.id === activeTabId}
-            style="width:{divineWa}px; transform: translateX({i * divineWs + (divineWa - divineWs) * clamp(i - divineSel, 0, 1)}px)"
+            style="left:{divinePad}px; top:{divinePad}px; height:{divineWellH}px; border-radius:{divineWellR}px; width:{divineWa}px; transform: translateX({i * divineWs + (divineWa - divineWs) * clamp(i - divineSel, 0, 1)}px)"
             aria-label={tab.label}
             aria-current={tab.id === activeTabId ? "page" : undefined}
             onclick={() => { divineSel = i; setRouteTab(tab.path); }}
           >
-            <span class="divine-glyph" style="width:{divineWs}px"><Icon name={tab.icon} size={25} /></span>
+            <span class="divine-glyph" style="width:{divineWs}px"><Icon name={tab.icon} size={divineIcon} /></span>
             <span
               class="divine-label"
               style="opacity:{open * open}; transform: translateX({(1 - open) * -14}px)"
@@ -1229,14 +1278,14 @@
           class:hidden={miniHidden}
           class:pressed={bubblePress}
           class:emerge={emergeOrigin !== null}
-          style="left:{miniRect.x}px; top:{miniRect.y}px; --emerge-dx:{emergeOrigin ? emergeOrigin.cx - (miniRect.x + 30) : 0}px; --emerge-dy:{emergeOrigin ? emergeOrigin.cy - (miniRect.y + 30) : 0}px; opacity:{miniHidden ? 0 : 1}; pointer-events:{miniHidden ? 'none' : 'auto'}; transform: scale({bubblePress ? 0.9 : 1});"
+          style="left:{miniRect.x}px; top:{miniRect.y}px; width:{miniBubbleSize}px; height:{miniBubbleSize}px; border-radius:{miniRadius}px; --emerge-dx:{emergeOrigin ? emergeOrigin.cx - (miniRect.x + miniBubbleSize / 2) : 0}px; --emerge-dy:{emergeOrigin ? emergeOrigin.cy - (miniRect.y + miniBubbleSize / 2) : 0}px; opacity:{miniHidden ? 0 : 1}; pointer-events:{miniHidden ? 'none' : 'auto'}; transform: scale({bubblePress ? 0.9 : 1});"
           aria-label={`Open player: ${track.title} by ${track.artist}`}
           onpointerdown={() => { bubblePress = !reducedMotion; }}
           onpointerup={() => { bubblePress = false; openMini(); }}
           onpointercancel={() => { bubblePress = false; }}
           onpointerleave={() => { bubblePress = false; }}
         >
-          <span class="mini-bubble-art" style="border-radius: {miniRadius}px">
+          <span class="mini-bubble-art" style="width:{miniBubbleSize}px; height:{miniBubbleSize}px; border-radius:{miniRadius}px">
             {#if track.thumbnail}
               <img src={track.thumbnail} alt="" draggable="false" />
             {:else}
@@ -1299,9 +1348,11 @@
                 onclick={() => setRouteTab(item.path)}
               >
                 <span class="tab-glyph" style="transform: scale({item.id === activeTabId ? 1.16 : 1})">
-                  <Icon name={item.icon} size={desktop ? 28 : 25} />
+                  <Icon name={item.icon} size={barIcon} />
                 </span>
-                <span class="tab-label">{item.label}</span>
+                {#if dockLabels}
+                  <span class="tab-label">{item.label}</span>
+                {/if}
               </button>
             {/if}
           {/each}
@@ -1988,6 +2039,12 @@
     background: rgba(255, 255, 255, 0.12);
   }
 
+  :global(:root[data-theme="dot"]) .land-marker,
+  :global(:root[data-theme="material"]) .land-marker {
+    background: var(--surface-well);
+    box-shadow: var(--shadow-well);
+  }
+
   .land-tab {
     position: relative;
     z-index: 1;
@@ -2035,6 +2092,10 @@
     color: var(--accent-red);
   }
 
+  :global(:root[data-theme="dot"]) .land-search.active {
+    color: var(--text);
+  }
+
   :global(:root[data-theme="material"]) .land-search {
     background: var(--surface-tonal);
     border: none;
@@ -2043,7 +2104,23 @@
   }
 
   :global(:root[data-theme="material"]) .land-search.active {
-    color: var(--accent-red);
+    color: var(--on-accent);
+  }
+
+  :global(:root[data-theme="dot"]) .land-search .search-inner.active,
+  :global(:root[data-theme="material"]) .land-search .search-inner.active {
+    position: absolute;
+    inset: 6px;
+    background: var(--surface-well);
+    box-shadow: var(--shadow-well);
+  }
+
+  :global(:root[data-theme="dot"]) .land-search .search-inner.active {
+    border-radius: 31px;
+  }
+
+  :global(:root[data-theme="material"]) .land-search .search-inner.active {
+    border-radius: 16px;
   }
 
   /* ---------- Bar dock (floating) ---------- */
@@ -2170,12 +2247,8 @@
     line-height: 1;
   }
 
-  @media (min-width: 900px) {
-    .tab-label,
-    .land-label,
-    .apple-label {
-      font-size: 12px;
-    }
+  .lens-tab .apple-label {
+    font-size: 11px;
   }
 
   .bar-player-ring {

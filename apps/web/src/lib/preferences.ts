@@ -54,11 +54,19 @@ export interface LibraryPrefs {
   showSubtitles: boolean;
 }
 
+export interface DockPrefs {
+  labels: boolean;
+  size: number;
+  miniSize: number;
+  width: number;
+}
+
 export interface DivinePreferences {
   lyricScale: LyricScalePrefs;
   player: PlayerPrefs;
   home: HomePrefs;
   library: LibraryPrefs;
+  dock: DockPrefs;
 }
 
 const PREFS_KEY = "divine.preferences.v1";
@@ -108,6 +116,12 @@ export const DEFAULT_PREFERENCES: DivinePreferences = {
     density: "comfortable",
     showPinnedLabel: true,
     showSubtitles: true,
+  },
+  dock: {
+    labels: true,
+    size: 1,
+    miniSize: 1,
+    width: 1,
   },
 };
 
@@ -238,6 +252,7 @@ function normalizePreferences(raw: unknown): DivinePreferences {
   const player = input.player && typeof input.player === "object" ? input.player : {};
   const home = input.home && typeof input.home === "object" ? input.home : {};
   const library = input.library && typeof input.library === "object" ? input.library : {};
+  const dock = input.dock && typeof input.dock === "object" ? input.dock : {};
 
   const orderRaw = Array.isArray(home.sectionOrder) ? home.sectionOrder : [];
   const order: HomeSectionId[] = [];
@@ -298,6 +313,12 @@ function normalizePreferences(raw: unknown): DivinePreferences {
       density: asEnum(library.density, ["compact", "comfortable"] as const, DEFAULT_PREFERENCES.library.density),
       showPinnedLabel: asBool(library.showPinnedLabel, DEFAULT_PREFERENCES.library.showPinnedLabel),
       showSubtitles: asBool(library.showSubtitles, DEFAULT_PREFERENCES.library.showSubtitles),
+    },
+    dock: {
+      labels: asBool(dock.labels, DEFAULT_PREFERENCES.dock.labels),
+      size: Math.round(clamp(dock.size, 0.8, 1.2, DEFAULT_PREFERENCES.dock.size) * 100) / 100,
+      miniSize: Math.round(clamp(dock.miniSize, 0.8, 1.3, DEFAULT_PREFERENCES.dock.miniSize) * 100) / 100,
+      width: Math.round(clamp(dock.width, 0.75, 1.2, DEFAULT_PREFERENCES.dock.width) * 100) / 100,
     },
   };
 }
