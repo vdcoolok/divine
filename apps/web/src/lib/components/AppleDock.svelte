@@ -1,11 +1,14 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import { appState, onStateChange, setRoute, nextQueueIndex, selectQueueIndex } from "../state.ts";
   import { togglePlayback, playNow, loadMoreQueue } from "../player.ts";
   import { openPlayerAt, onPlayerProgress, registerPlayerOrigin, type PlayerOrigin } from "../transition.ts";
   import { settingsStore } from "../settings.svelte.ts";
   import { readPreferences, subscribePreferences, type DockPrefs } from "../preferences.ts";
   import { GlassPillMotion, rimOf, pullLiftValue, type PillSnapshot } from "../glassPill.ts";
+  import { buildLiquidGlassMaps, supportsSvgBackdropFilter, type LiquidGlassMaps } from "../liquidGlass.ts";
   import Icon from "./Icon.svelte";
+  import BitChordIcon from "./BitChordIcon.svelte";
 
   let { route = "/home", playerUp = false, onReopen }: {
     route?: string;
@@ -13,7 +16,8 @@
     onReopen?: () => void;
   } = $props();
 
-  const TABS = [
+  type TabIcon = "home" | "library" | "settings" | "search";
+  const TABS: { id: string; path: string; icon: TabIcon; label: string }[] = [
     { id: "home", path: "/home", icon: "home", label: "Home" },
     { id: "library", path: "/library", icon: "library", label: "Library" },
     { id: "settings", path: "/settings", icon: "settings", label: "Settings" },
@@ -44,7 +48,10 @@
   let rowH = $state(0);
   let frameEl: HTMLElement | undefined = $state();
   let artEl: HTMLElement | undefined = $state();
+  let dockEl: HTMLElement | undefined = $state();
   let originRev = $state(0);
+  let svgGlass = $state(false);
+  let pillMaps = $state<LiquidGlassMaps | null>(null);
 
   let pressed = $state(false);
   let pull = $state(0);
@@ -102,10 +109,14 @@
 
   const liveW = $derived((restW + (liftedW - restW) * pillSnap.liftX) * (1 + pillSnap.deviation));
   const liveH = $derived((rowH + (liftedH - rowH) * pillSnap.liftY) * (1 - pillSnap.deviation));
-  const pillCenterX = $derived(pillInset + pillSnap.position * restW + restW / 2);
-  const pillCenterY = $derived(pillInset + rowH / 2);
+  const pillTransform = $derived.by(() => {
+    if (restW <= 0 || rowH <= 0) return "none";
+    const sx = Math.max(0.01, liveW / restW);
+    const sy = Math.max(0.01, liveH / rowH);
+    return `translateX(${(pillSnap.position * restW).toFixed(2)}px) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
+  });
   const pillBoxStyle = $derived(
-    `left:${(pillCenterX - liveW / 2).toFixed(2)}px;top:${(pillCenterY - liveH / 2).toFixed(2)}px;width:${liveW.toFixed(2)}px;height:${liveH.toFixed(2)}px;`,
+    `left:${pillInset.toFixed(2)}px;top:${pillInset.toFixed(2)}px;width:${restW.toFixed(2)}px;height:${rowH.toFixed(2)}px;transform:${pillTransform};`,
   );
   const flatStyle = $derived(
     `${pillBoxStyle}opacity:${glassPillEnabled && !glassPerf ? Math.max(0, 1 - pillSnap.material).toFixed(3) : 1};`,
@@ -117,6 +128,7 @@
     const borderA = (0.5 * rim).toFixed(3);
     return `${pillBoxStyle}opacity:${m.toFixed(3)};border-color:rgba(255,255,255,${borderA});box-shadow:0 2px 12px rgba(0,0,0,${shadowA});`;
   });
+  const refractPill = $derived(!!pillMaps && svgGlass && glassPillEnabled && !glassPerf);
 
   function clamp(v: number, lo: number, hi: number): number {
     return Math.max(lo, Math.min(hi, v));
@@ -183,6 +195,172 @@
     scrollRaf = requestAnimationFrame(step);
   }
 
+  // ---- Inline/expanded fold morph ----
+  interface Box {
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  }
+
+  interface DockSnapshot {
+    acc: Box | null;
+    activeIcon: Box | null;
+    searchIcon: Box | null;
+    inlineTabIcon: Box | null;
+    inlineSearchIcon: Box | null;
+  }
+
+  let morphAnims: Animation[] = [];
+
+  function boxOf(el: Element | null | undefined): Box | null {
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return null;
+    return { left: r.left, top: r.top, width: r.width, height: r.height };
+  }
+
+  function captureDock(): DockSnapshot {
+    const root = dockEl;
+    if (!root) return { acc: null, activeIcon: null, searchIcon: null, inlineTabIcon: null, inlineSearchIcon: null };
+    return {
+      acc: boxOf(root.querySelector(".acc-outer")),
+      activeIcon: boxOf(root.querySelector(`.tab-btn[data-tab="${TABS[inlineTabIndex].id}"] .bc-icon`)),
+      searchIcon: boxOf(root.querySelector(`.tab-btn[data-tab="search"] .bc-icon`)),
+      inlineTabIcon: boxOf(root.querySelector(".inline-tab .bc-icon")),
+      inlineSearchIcon: boxOf(root.querySelector(".inline-search .bc-icon")),
+    };
+  }
+
+  function makeGhost(leavingInline: boolean): HTMLElement | null {
+    const root = dockEl;
+    if (!root) return null;
+    const src = root.querySelector<HTMLElement>(leavingInline ? ".inline-row" : ".tab-shell");
+    const box = boxOf(src);
+    if (!src || !box) return null;
+    const ghost = src.cloneNode(true) as HTMLElement;
+    ghost.classList.add("dock-ghost");
+    ghost.setAttribute("aria-hidden", "true");
+    if (leavingInline) ghost.querySelector(".acc-outer")?.remove();
+    ghost.style.left = `${box.left}px`;
+    ghost.style.top = `${box.top}px`;
+    ghost.style.width = `${box.width}px`;
+    ghost.style.height = `${box.height}px`;
+    root.appendChild(ghost);
+    return ghost;
+  }
+
+  function clearMorph() {
+    for (const a of morphAnims) {
+      try {
+        a.cancel();
+      } catch {}
+    }
+    morphAnims = [];
+    dockEl?.querySelectorAll(".dock-ghost").forEach((n) => n.remove());
+  }
+
+  function trackAnim(a: Animation | null) {
+    if (!a) return;
+    morphAnims.push(a);
+  }
+
+  function fadeGhost(ghost: HTMLElement | null) {
+    if (!ghost) return;
+    const a = ghost.animate([{ opacity: 1 }, { opacity: 0 }], {
+      duration: 200,
+      easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+    });
+    a.addEventListener("finish", () => ghost.remove());
+    a.addEventListener("cancel", () => ghost.remove());
+    trackAnim(a);
+  }
+
+  function flipFrom(
+    el: HTMLElement | null | undefined,
+    from: Box | null,
+    duration = 320,
+  ): Animation | null {
+    if (!el || !from) return null;
+    const to = boxOf(el);
+    if (!to) return null;
+    const dx = from.left - to.left;
+    const dy = from.top - to.top;
+    const sx = from.width / to.width;
+    const sy = from.height / to.height;
+    if (
+      Math.abs(dx) < 0.5 &&
+      Math.abs(dy) < 0.5 &&
+      Math.abs(sx - 1) < 0.01 &&
+      Math.abs(sy - 1) < 0.01
+    ) {
+      return null;
+    }
+    const prevOrigin = el.style.transformOrigin;
+    el.style.transformOrigin = "top left";
+    const a = el.animate(
+      [
+        { transform: `translate(${dx.toFixed(2)}px, ${dy.toFixed(2)}px) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})` },
+        { transform: "translate(0px, 0px) scale(1, 1)" },
+      ],
+      { duration, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+    );
+    a.addEventListener("finish", () => {
+      el.style.transformOrigin = prevOrigin;
+    });
+    a.addEventListener("cancel", () => {
+      el.style.transformOrigin = prevOrigin;
+    });
+    trackAnim(a);
+    return a;
+  }
+
+  async function setInline(next: boolean) {
+    if (inline === next) return;
+    if (reducedMotion || !dockEl) {
+      clearMorph();
+      inline = next;
+      return;
+    }
+    clearMorph();
+    const before = captureDock();
+    const ghost = makeGhost(inline);
+    inline = next;
+    await tick();
+    if (!dockEl || inline !== next) {
+      ghost?.remove();
+      return;
+    }
+    const root = dockEl;
+    fadeGhost(ghost);
+    flipFrom(root.querySelector<HTMLElement>(".acc-outer"), before.acc, 340);
+    if (next) {
+      flipFrom(root.querySelector<HTMLElement>(".inline-tab .bc-icon"), before.activeIcon, 320);
+      flipFrom(root.querySelector<HTMLElement>(".inline-search .bc-icon"), before.searchIcon, 320);
+      for (const sel of [".inline-tab", ".inline-search"]) {
+        const el = root.querySelector<HTMLElement>(sel);
+        if (!el) continue;
+        trackAnim(
+          el.animate(
+            [
+              { opacity: 0.35, transform: "scale(0.9)" },
+              { opacity: 1, transform: "scale(1)" },
+            ],
+            { duration: 220, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+          ),
+        );
+      }
+    } else {
+      const tabId = TABS[inlineTabIndex].id;
+      flipFrom(root.querySelector<HTMLElement>(`.tab-btn[data-tab="${tabId}"] .bc-icon`), before.inlineTabIcon, 320);
+      flipFrom(root.querySelector<HTMLElement>(`.tab-btn[data-tab="search"] .bc-icon`), before.inlineSearchIcon, 320);
+      const shell = root.querySelector<HTMLElement>(".tab-shell");
+      if (shell) {
+        trackAnim(shell.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 220, easing: "ease-out" }));
+      }
+    }
+  }
+
   function selectTab(index: number) {
     const tab = TABS[index];
     if (!tab) return;
@@ -192,12 +370,12 @@
     } else {
       haptic();
     }
-    if (tab.id === "search") inline = false;
+    if (tab.id === "search") void setInline(false);
     setRoute(tab.path);
   }
 
   function inlineTabClick() {
-    inline = false;
+    void setInline(false);
     selectTab(inlineTabIndex);
   }
 
@@ -539,11 +717,29 @@
   });
 
   $effect(() => {
-    if (activeTabId === "search") inline = false;
+    if (activeTabId === "search" && !reducedMotion) void setInline(false);
+    else if (activeTabId === "search") inline = false;
   });
 
   $effect(() => {
     if (expandedIndex >= 0 && expandedIndex < SEARCH_INDEX) lastNonSearchIndex = expandedIndex;
+  });
+
+  $effect(() => {
+    svgGlass = supportsSvgBackdropFilter();
+  });
+
+  $effect(() => {
+    const w = restW;
+    const h = rowH;
+    if (!svgGlass || !glassPillEnabled || glassPerf || w <= 0 || h <= 0) {
+      pillMaps = null;
+      return;
+    }
+    pillMaps = buildLiquidGlassMaps(w, h, {
+      bezel: Math.min(h * 0.5, 20),
+      strength: Math.min(16, Math.max(6, h * 0.36)),
+    });
   });
 
   $effect(() => {
@@ -587,10 +783,10 @@
       }
       accum -= delta;
       if (accum <= -SCROLL_FOLD_THRESHOLD && !inline) {
-        inline = true;
+        void setInline(true);
         accum = 0;
       } else if (accum >= SCROLL_FOLD_THRESHOLD && inline) {
-        inline = false;
+        void setInline(false);
         accum = 0;
       }
     };
@@ -630,7 +826,8 @@
       if (settleTimer) window.clearTimeout(settleTimer);
       if (scrollRaf) cancelAnimationFrame(scrollRaf);
       removeTabListeners();
-      if (settingsStore.value?.dock_mode === "apple") registerPlayerOrigin(null);
+      clearMorph();
+      registerPlayerOrigin(null);
     };
   });
 </script>
@@ -683,7 +880,7 @@
           aria-label={isPlaying ? "Pause" : "Play"}
           onclick={onPlayClick}
         >
-          <Icon name={isPlaying ? "pause" : "play"} size={playIconPx} />
+          <BitChordIcon name={isPlaying ? "pause" : "play"} size={playIconPx} />
         </button>
         {#if !inlineMode}
           <span class="acc-next-gap" aria-hidden="true"></span>
@@ -694,16 +891,9 @@
             aria-label="Next track"
             onclick={onNextClick}
           >
-            <svg
-              width={nextIconPx}
-              height={nextIconPx}
-              viewBox="0 0 24 24"
-              aria-hidden="true"
-              style="display:block;transform:scaleY(0.85)"
-            >
-              <path d="M5 4.5v15L15.4 12Z" fill="currentColor" />
-              <rect x="16.4" y="4.5" width="2.2" height="15" rx="0.9" fill="currentColor" />
-            </svg>
+            <span class="next-glyph" style="width:{nextIconPx}px;height:{nextIconPx}px">
+              <BitChordIcon name="next" size={nextIconPx} />
+            </span>
           </button>
         {/if}
       </div>
@@ -718,7 +908,46 @@
   class:glass-perf={glassPerf}
   class:reduced={reducedMotion}
   style="--ag-width:{ws};--ds:{ds};--ms:{ms};"
+  bind:this={dockEl}
 >
+  {#if pillMaps}
+    <svg class="lg-defs" aria-hidden="true" focusable="false">
+      <filter id="lg-pill-filter" color-interpolation-filters="sRGB">
+        <feGaussianBlur in="SourceGraphic" stdDeviation="0.4" result="blurred" />
+        <feImage
+          href={pillMaps.displacement}
+          x="0"
+          y="0"
+          width={pillMaps.width}
+          height={pillMaps.height}
+          preserveAspectRatio="none"
+          result="disp_map"
+        />
+        <feDisplacementMap
+          in="blurred"
+          in2="disp_map"
+          scale={pillMaps.scale}
+          xChannelSelector="R"
+          yChannelSelector="G"
+          result="displaced"
+        />
+        <feColorMatrix in="displaced" type="saturate" values="1.45" result="saturated" />
+        <feImage
+          href={pillMaps.specular}
+          x="0"
+          y="0"
+          width={pillMaps.width}
+          height={pillMaps.height}
+          preserveAspectRatio="none"
+          result="specular"
+        />
+        <feComponentTransfer in="specular" result="spec_faded">
+          <feFuncA type="linear" slope="0.7" />
+        </feComponentTransfer>
+        <feBlend in="spec_faded" in2="saturated" mode="normal" />
+      </filter>
+    </svg>
+  {/if}
   <div
     class="apple-dock-inner"
     style="opacity:{hidden ? 0 : fadeOut(playerProgress, 0.7)};transform:translateY({hidden ? 0 : playerProgress * 60}px);"
@@ -733,7 +962,7 @@
           aria-current={activeTabId === inlineTab.id ? "page" : undefined}
           onclick={inlineTabClick}
         >
-          <Icon name={inlineTab.icon} size={iconPx} />
+          <BitChordIcon name={inlineTab.icon} size={iconPx} />
         </button>
         {#if hasAccessory}
           {@render accessory(true)}
@@ -746,7 +975,7 @@
           aria-current={activeTabId === "search" ? "page" : undefined}
           onclick={() => selectTab(SEARCH_INDEX)}
         >
-          <Icon name="search" size={iconPx} />
+          <BitChordIcon name="search" size={iconPx} />
         </button>
       </div>
     {:else}
@@ -771,13 +1000,14 @@
                 <button
                   type="button"
                   class="tab-btn"
+                  data-tab={tab.id}
                   class:active={expandedIndex === i}
                   aria-label={tab.label}
                   aria-current={expandedIndex === i ? "page" : undefined}
                   onclick={(e) => onTabButtonClick(e, i)}
                 >
                   <span class="tab-icon-wrap">
-                    <Icon name={tab.icon} size={iconPx} />
+                    <BitChordIcon name={tab.icon} size={iconPx} />
                   </span>
                   {#if labels}
                     <span class="tab-label">{tab.label}</span>
@@ -788,7 +1018,7 @@
           </div>
           {#if showPill && !glassPerf}
             <div class="pill-glass-layer" aria-hidden="true">
-              <div class="pill-glass" style={glassStyle}></div>
+              <div class="pill-glass" class:refract={refractPill} style={glassStyle}></div>
             </div>
           {/if}
         </div>
@@ -836,10 +1066,28 @@
   }
 
   .apple-dock-inner {
+    position: relative;
+    z-index: 2;
     width: 100%;
     min-width: 0;
     max-width: calc(440px * var(--ag-width) - 38px);
     pointer-events: none;
+  }
+
+  .lg-defs {
+    position: absolute;
+    width: 0;
+    height: 0;
+    overflow: hidden;
+    pointer-events: none;
+  }
+
+  :global(.dock-ghost) {
+    position: fixed !important;
+    z-index: 1;
+    margin: 0 !important;
+    pointer-events: none !important;
+    animation: none !important;
   }
 
   .apple-dock-inner > * {
@@ -867,18 +1115,6 @@
     gap: calc(14px * var(--ds));
     padding: 0 calc(9px * var(--ds)) calc(7px * var(--ds));
     width: 100%;
-    animation: dock-line-in 220ms cubic-bezier(0.22, 1, 0.36, 1);
-  }
-
-  @keyframes dock-line-in {
-    from {
-      opacity: 0;
-      transform: translateY(5px);
-    }
-    to {
-      opacity: 1;
-      transform: translateY(0);
-    }
   }
 
   .inline-row.no-accessory {
@@ -923,7 +1159,6 @@
     flex-direction: column;
     width: 100%;
     pointer-events: none;
-    animation: dock-line-in 220ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .expanded > * {
@@ -1007,6 +1242,7 @@
     position: absolute;
     border-radius: 999px;
     box-sizing: border-box;
+    transform-origin: center;
     pointer-events: none;
   }
 
@@ -1027,7 +1263,13 @@
     border: 0.5px solid rgba(255, 255, 255, 0);
     -webkit-backdrop-filter: blur(12px) saturate(1.6);
     backdrop-filter: blur(12px) saturate(1.6);
-    will-change: left, top, width, height, opacity;
+    will-change: transform, opacity;
+  }
+
+  .pill-glass.refract {
+    background: transparent;
+    -webkit-backdrop-filter: url(#lg-pill-filter);
+    backdrop-filter: url(#lg-pill-filter);
   }
 
   .reduce-blur .pill-glass-layer {
@@ -1166,6 +1408,17 @@
   .acc-next-gap {
     width: calc(4px * var(--ms));
     flex: none;
+  }
+
+  .next-glyph {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transform: scaleY(0.85);
+  }
+
+  .acc-outer {
+    transform-origin: top left;
   }
 
   .acc-btn:active {

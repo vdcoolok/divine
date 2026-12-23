@@ -34,11 +34,13 @@
   let playerUp = $state(false);
   let contentEl = $state<HTMLElement | null>(null);
   const dockMode = $derived(
-    settingsStore.value?.dock_mode === "apple"
-      ? "apple"
-      : settingsStore.value?.dock_mode === "divine"
-        ? "divine"
-        : "bar",
+    settingsStore.value?.dock_mode === "bitchord"
+      ? "bitchord"
+      : settingsStore.value?.dock_mode === "apple"
+        ? "apple"
+        : settingsStore.value?.dock_mode === "divine"
+          ? "divine"
+          : "bar",
   );
 
   const playlistImportId = $derived.by(() => {
@@ -367,7 +369,7 @@
     class="content"
     class:content-player={route === "/player"}
     class:content-login={route === "/login"}
-    class:content-land={isLandscape && route !== "/login" && route !== "/player" && dockMode !== "apple"}
+    class:content-land={isLandscape && route !== "/login" && route !== "/player" && dockMode !== "bitchord"}
     class:content-land-bar={dockMode === "bar"}
   >
     {#if route === "/login"}

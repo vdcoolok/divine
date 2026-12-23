@@ -466,6 +466,7 @@
   ];
   const dockModeOptions: SegmentedOption[] = [
     { value: "apple", label: "Apple" },
+    { value: "bitchord", label: "BitChord" },
     { value: "divine", label: "Divine" },
     { value: "bar", label: "Bar" },
   ];
@@ -597,7 +598,7 @@
     popShadow = s.pop_shadow || "short";
     popShadowColor = s.pop_shadow_color === "accent" ? "accent" : "ink";
     popPattern = s.pop_pattern || "plain";
-    dockMode = s.dock_mode === "apple" || s.dock_mode === "divine" ? s.dock_mode : "bar";
+    dockMode = s.dock_mode === "apple" || s.dock_mode === "bitchord" || s.dock_mode === "divine" ? s.dock_mode : "bar";
     dockMerged = dockMode === "bar" && !!s.dock_merged;
     bgBlur = s.bg_blur || "medium";
     reducedMotionLocal = !!s.reduced_motion;

@@ -719,7 +719,7 @@ impl Settings {
         if self.dock_mode == "zyx" {
             self.dock_mode = "divine".to_string();
         }
-        pick_enum(&mut self.dock_mode, &["apple", "divine", "bar"], "bar");
+        pick_enum(&mut self.dock_mode, &["apple", "bitchord", "divine", "bar"], "bar");
         if self.dock_mode != "bar" {
             self.dock_merged = false;
         }
@@ -1207,6 +1207,20 @@ mod tests {
         settings.dock_mode = "zyx".to_string();
         settings.sanitize();
         assert_eq!(settings.dock_mode, "divine");
+    }
+
+    #[test]
+    fn dock_mode_accepts_apple_and_bitchord() {
+        for mode in ["apple", "bitchord", "divine", "bar"] {
+            let mut settings = Settings::new();
+            settings.dock_mode = mode.to_string();
+            settings.sanitize();
+            assert_eq!(settings.dock_mode, mode);
+        }
+        let mut settings = Settings::new();
+        settings.dock_mode = "unknown".to_string();
+        settings.sanitize();
+        assert_eq!(settings.dock_mode, "bar");
     }
 
     #[test]
