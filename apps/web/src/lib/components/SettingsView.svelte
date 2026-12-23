@@ -202,6 +202,12 @@
   let popPattern = $state("plain");
   let dockMode = $state("bar");
   let dockMerged = $state(false);
+  let isMobile = $state(
+    typeof window !== "undefined" &&
+      (window.innerWidth < 1000 ||
+        /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "") ||
+        (typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches)),
+  );
   let bgBlur = $state("medium");
   let reducedMotionLocal = $state(false);
   let showLyrics = $state(true);
@@ -536,6 +542,19 @@
       library: { ...p.library, ...patch },
     }));
   }
+
+  $effect(() => {
+    if (typeof window === "undefined") return;
+    const update = () => {
+      isMobile =
+        window.innerWidth < 1000 ||
+        /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "") ||
+        (typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches);
+    };
+    update();
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  });
 
   function patchDock(patch: Partial<DockPrefs>) {
     customizeNote = "";
@@ -1384,6 +1403,8 @@
                   </div>
                   {#if dockMode !== "divine"}
                     {@render switchRow("dock-labels", "Dock labels", "Show tab labels on the dock", prefs.dock.labels, (next) => patchDock({ labels: next }))}
+                  {:else}
+                    {@render switchRow("dock-landscape-labels", "Landscape labels", "Show labels on the vertical dock", prefs.dock.landscapeLabels, (next) => patchDock({ landscapeLabels: next }))}
                   {/if}
                   {#if dockMode === "bar"}
                     {@render switchRow("dock-merged", "Merge mini player into dock", "Place the player in the bar dock", dockMerged, (next) => {
@@ -1393,6 +1414,7 @@
                   {/if}
                 </div>
               </section>
+              {#if !isMobile}
               <section class="settings-group">
                 <h3 class="group-title">Dock Size</h3>
                 <div class="group">
@@ -1464,6 +1486,7 @@
                   </div>
                 </div>
               </section>
+              {/if}
             {:else if activeSubTab === "blur"}
               <section class="settings-group">
                 <h3 class="group-title">Backdrop</h3>

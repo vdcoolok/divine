@@ -130,6 +130,7 @@
           : "bar",
   );
   const dockLabels = $derived(dockMode === "divine" ? true : dockPrefs.labels);
+  const landLabels = $derived(dockMode === "divine" ? dockPrefs.landscapeLabels : dockLabels);
   const dockSize = $derived(dockPrefs.size);
   const dockMiniScale = $derived(dockPrefs.miniSize);
   const dockWidthScale = $derived(dockPrefs.width);
@@ -188,18 +189,21 @@
   // Vertical Divine dock (landscape / fullscreen desktop): the portrait pill
   // rotated onto the right edge. Same sliding well and expanding active tab,
   // with the label revealed under the glyph instead of beside it.
-  const divineLandThick = $derived(Math.round(ZX.H * dockWidthScale));
-  const divineLandPad = $derived(Math.round(6 * dockWidthScale));
+  const divineLandThick = $derived(Math.round(ZX.H * dockSize));
+  const divineLandPad = $derived(Math.round(6 * dockSize));
   const divineLandInner = $derived(divineLandThick - divineLandPad * 2);
   const divineLandMetrics = $derived.by(() => {
     const avail = viewportH - 28 - (track ? landMiniSize + landGap : 0);
-    const targetWs = Math.round(58 * dockSize);
-    const targetExtra = Math.round(26 * dockSize);
-    const maxWs = Math.max(34, Math.floor((avail - divineLandPad * 2 - targetExtra) / TABS.length));
-    const ws = Math.min(targetWs, maxWs);
-    const extra = Math.round(targetExtra * (ws / Math.max(1, targetWs)));
+    const pad = divineLandPad;
+    const labelExtra = landLabels ? 26 : 0;
+    const baseTotal = TABS.length * 58 + labelExtra;
+    const desiredInner = baseTotal * dockSize * dockWidthScale;
+    const maxInner = Math.max(TABS.length * 30, avail - pad * 2);
+    const inner = Math.min(desiredInner, maxInner);
+    const ws = Math.max(30, Math.round((inner * 58) / baseTotal));
+    const extra = Math.max(0, Math.round(inner - ws * TABS.length));
     const wa = ws + extra;
-    const totalH = TABS.length * ws + extra + divineLandPad * 2;
+    const totalH = TABS.length * ws + extra + pad * 2;
     return { ws, wa, totalH };
   });
   const divineLandH = $derived(divineLandMetrics.totalH);
@@ -209,18 +213,18 @@
   const divineLandBase = $derived(Math.max(14, Math.round((viewportH - divineLandStackH) / 2)));
   const divineLandDockBottom = $derived(divineLandBase + (track ? landMiniSize + landGap : 0));
 
-  const landColW = $derived(Math.round(COL * dockWidthScale));
+  const landColW = $derived(Math.round(COL * dockSize));
   const landMiniSize = $derived(Math.round(COL * dockMiniScale));
   const landMiniArtSize = $derived(Math.round((landMiniSize * 54) / 64));
   const landSearchSize = $derived(landColW);
   const landGap = 10;
-  const landIcon = $derived(Math.round((dockLabels ? 25 : 28) * dockSize));
+  const landIcon = $derived(Math.round((landLabels ? 25 : 28) * dockSize));
   const landSearchIcon = $derived(Math.round(26 * dockSize));
   const landCellH = $derived.by(() => {
     const room = viewportH - 8 - 14 - (landSearchSize + landGap) - (track ? landMiniSize + landGap : 0) - 8;
-    const minH = Math.max(40, Math.round(48 * dockSize));
-    const maxH = Math.max(minH, Math.round((dockLabels ? 62 : 56) * dockSize));
-    return Math.max(minH, Math.min(maxH, Math.floor(room / Math.max(1, landTabs.length))));
+    const minH = Math.max(36, Math.round((landLabels ? 48 : 42) * dockSize));
+    const target = Math.round((landLabels ? 62 : 56) * dockSize * dockWidthScale);
+    return Math.max(minH, Math.min(Math.max(minH, target), Math.floor(room / Math.max(1, landTabs.length))));
   });
   const landColH = $derived(landTabs.length * landCellH + 8);
   const landStackH = $derived((landSearchSize + landGap) + landColH + (track ? landMiniSize + landGap : 0));
@@ -258,8 +262,8 @@
     const base = vertical
       ? (dockLabels ? { main: 56, cross: 68 } : { main: 52, cross: 56 })
       : (dockLabels ? { main: 80, cross: 62 } : { main: 72, cross: 58 });
-    const mainBase = Math.round(base.main * dockSize);
-    const crossBase = Math.round(base.cross * dockWidthScale);
+    const mainBase = Math.round(base.main * dockWidthScale);
+    const crossBase = Math.round(base.cross * dockSize);
     const room = (vertical ? viewportH : viewportW) - MARGIN * 2 - DOCK_PADDING * 2 - Math.max(0, count - 1) * DOCK_GAP;
     return { main: Math.max(40, Math.min(mainBase, Math.floor(room / Math.max(1, count)))), cross: crossBase };
   }
@@ -1024,10 +1028,12 @@
               <span class="divine-glyph" style="width:{divineLandInner}px; height:{divineLandWs}px; border-radius:{Math.round(divineLandInner / 2)}px">
                 <Icon name={tab.icon} size={divineIcon} />
               </span>
-              <span
-                class="divine-label"
-                style="opacity:{open * open}; transform: translateY({(1 - open) * -8}px)"
-              >{tab.label}</span>
+              {#if landLabels}
+                <span
+                  class="divine-label"
+                  style="opacity:{open * open}; transform: translateY({(1 - open) * -8}px)"
+                >{tab.label}</span>
+              {/if}
             </button>
           {/each}
         </nav>
@@ -1082,7 +1088,7 @@
               <span class="tab-glyph">
                 <Icon name={tab.icon} size={landIcon} />
               </span>
-              {#if dockLabels}
+              {#if landLabels}
                 <span class="land-label">{tab.label}</span>
               {/if}
             </button>

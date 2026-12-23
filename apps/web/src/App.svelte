@@ -369,7 +369,7 @@
     class="content"
     class:content-player={route === "/player"}
     class:content-login={route === "/login"}
-    class:content-land={isLandscape && route !== "/login" && route !== "/player" && dockMode !== "bitchord"}
+    class:content-land={isLandscape && route !== "/login" && route !== "/player"}
     class:content-land-bar={dockMode === "bar"}
   >
     {#if route === "/login"}

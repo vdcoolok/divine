@@ -56,6 +56,7 @@ export interface LibraryPrefs {
 
 export interface DockPrefs {
   labels: boolean;
+  landscapeLabels: boolean;
   size: number;
   miniSize: number;
   width: number;
@@ -119,6 +120,7 @@ export const DEFAULT_PREFERENCES: DivinePreferences = {
   },
   dock: {
     labels: true,
+    landscapeLabels: true,
     size: 1,
     miniSize: 1,
     width: 1,
@@ -316,6 +318,10 @@ function normalizePreferences(raw: unknown): DivinePreferences {
     },
     dock: {
       labels: asBool(dock.labels, DEFAULT_PREFERENCES.dock.labels),
+      landscapeLabels: asBool(
+        dock.landscapeLabels,
+        DEFAULT_PREFERENCES.dock.landscapeLabels,
+      ),
       size: Math.round(clamp(dock.size, 0.8, 1.2, DEFAULT_PREFERENCES.dock.size) * 100) / 100,
       miniSize: Math.round(clamp(dock.miniSize, 0.8, 1.3, DEFAULT_PREFERENCES.dock.miniSize) * 100) / 100,
       width: Math.round(clamp(dock.width, 0.75, 1.2, DEFAULT_PREFERENCES.dock.width) * 100) / 100,

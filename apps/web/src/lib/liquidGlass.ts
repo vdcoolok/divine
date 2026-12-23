@@ -157,14 +157,26 @@ export function buildLiquidGlassMaps(
   return { displacement, specular, scale: strength, bezel, width: w, height: h };
 }
 
-export function supportsSvgBackdropFilter(): boolean {
-  if (typeof CSS === "undefined" || typeof CSS.supports !== "function") return false;
-  try {
-    return (
-      CSS.supports("backdrop-filter", "url(#lg-probe)") ||
-      CSS.supports("-webkit-backdrop-filter", "url(#lg-probe)")
+// `backdrop-filter: url()` is valid syntax everywhere, so CSS.supports() reports
+// true even in Firefox (non-GPU SVG filters are skipped) and WebKit (SVG
+// backdrop filters are unsupported). Gate refraction on the Chromium engine,
+// which is the only renderer that actually draws feImage + feDisplacementMap
+// through the backdrop path.
+export function isChromiumBrowser(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  // Every iOS browser is WebKit, including CriOS/FxiOS.
+  if (/iPhone|iPad|iPod/i.test(ua)) return false;
+  const uaData = (navigator as any).userAgentData;
+  if (uaData && Array.isArray(uaData.brands) && uaData.brands.length > 0) {
+    return uaData.brands.some((brand: { brand?: string }) =>
+      /Chromium|Google Chrome|Microsoft Edge|Opera|Brave/i.test(brand.brand || ""),
     );
-  } catch {
-    return false;
   }
+  if (/(Firefox|FxiOS)\//i.test(ua)) return false;
+  return /(HeadlessChrome|Chrome|Chromium|Edg|OPR)\//i.test(ua);
+}
+
+export function supportsSvgBackdropFilter(): boolean {
+  return isChromiumBrowser();
 }

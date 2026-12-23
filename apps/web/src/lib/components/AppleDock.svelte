@@ -34,11 +34,19 @@
   const TOUCH_SLOP = 8;
   const SCROLL_FOLD_THRESHOLD = 50;
   const SCROLL_TOP_MS = 550;
+  const LAND_RIGHT = 16;
+  const LAND_COL = 64;
+  const LAND_GAP = 10;
+  const LAND_PAD = 4;
+  const LAND_SINK = LAND_RIGHT + LAND_COL + 24;
 
   let track = $state(appState.currentTrack);
   let isPlaying = $state(appState.isPlaying);
   let showMini = $state(appState.showMiniPlayer);
   let reducedMotion = $state(appState.reducedMotion);
+  let isLandscape = $state(appState.isLandscape);
+  let viewportW = $state(typeof window === "undefined" ? 390 : window.innerWidth);
+  let viewportH = $state(typeof window === "undefined" ? 800 : window.innerHeight);
   let dockPrefs = $state<DockPrefs>(readPreferences().dock);
   let playerProgress = $state(0);
   let inline = $state(false);
@@ -48,6 +56,8 @@
   let rowH = $state(0);
   let frameEl: HTMLElement | undefined = $state();
   let artEl: HTMLElement | undefined = $state();
+  let landMiniEl: HTMLElement | undefined = $state();
+  let landMiniArtEl: HTMLElement | undefined = $state();
   let dockEl: HTMLElement | undefined = $state();
   let originRev = $state(0);
   let svgGlass = $state(false);
@@ -87,11 +97,53 @@
   );
   const inlineTab = $derived(TABS[inlineTabIndex] ?? TABS[0]);
 
-  const restW = $derived(rowW > 0 ? rowW / TABS.length : 0);
+  const landTabs = $derived(TABS.filter((t) => t.id !== "search"));
+  const landActiveIndex = $derived(landTabs.findIndex((t) => t.id === activeTabId));
+  const landThick = $derived(Math.max(48, Math.round(LAND_COL * ds)));
+  const landPad = $derived(Math.round(LAND_PAD * ds));
+  const landMiniSize = $derived(Math.round(LAND_COL * ms));
+  const landMiniArt = $derived(Math.round((landMiniSize * 54) / 64));
+  const landSearchSize = $derived(landThick);
+  const landSearchIcon = $derived(Math.max(12, Math.round(26 * ds)));
+  const landRoom = $derived(
+    viewportH - 28 - (landSearchSize + LAND_GAP) - (hasAccessory ? landMiniSize + LAND_GAP : 0),
+  );
+  const landCellTarget = $derived(Math.round((labels ? 62 : 54) * ds * ws));
+  const landCellMin = $derived(Math.round((labels ? 48 : 42) * ds));
+  const landCellH = $derived(
+    Math.max(
+      landCellMin,
+      Math.min(landCellTarget, Math.floor(landRoom / Math.max(1, landTabs.length))),
+    ),
+  );
+  const landDockH = $derived(landTabs.length * landCellH + landPad * 2);
+  const landStackH = $derived(
+    landSearchSize + LAND_GAP + landDockH + (hasAccessory ? landMiniSize + LAND_GAP : 0),
+  );
+  const landBase = $derived(Math.max(14, Math.round((viewportH - landStackH) / 2)));
+  const landDockBottom = $derived(landBase + (hasAccessory ? landMiniSize + LAND_GAP : 0));
+  const landSearchBottom = $derived(landDockBottom + landDockH + LAND_GAP);
+
+  const vertical = $derived(isLandscape);
+  const baseW = $derived(vertical ? rowW : rowW > 0 ? rowW / TABS.length : 0);
+  const baseH = $derived(vertical ? (rowH > 0 ? rowH / Math.max(1, landTabs.length) : 0) : rowH);
   const pillInset = $derived(4 * ds);
-  const liftedH = $derived(rowH > 0 ? rowH + pillInset * 2 + PILL_GROW_HEIGHT * ds : 0);
-  const liftedW = $derived(rowH > 0 ? (liftedH * restW) / rowH : 0);
-  const showPill = $derived(!inline && expandedIndex >= 0 && rowW > 0 && rowH > 0);
+  const liftedW = $derived.by(() => {
+    if (baseW <= 0 || baseH <= 0) return 0;
+    if (vertical) return baseW + pillInset * 2 + PILL_GROW_HEIGHT * ds;
+    const lh = baseH + pillInset * 2 + PILL_GROW_HEIGHT * ds;
+    return (lh * baseW) / baseH;
+  });
+  const liftedH = $derived.by(() => {
+    if (baseW <= 0 || baseH <= 0) return 0;
+    if (vertical) {
+      const lw = baseW + pillInset * 2 + PILL_GROW_HEIGHT * ds;
+      return (lw * baseH) / baseW;
+    }
+    return baseH + pillInset * 2 + PILL_GROW_HEIGHT * ds;
+  });
+  const pillIndex = $derived(vertical ? landActiveIndex : expandedIndex);
+  const showPill = $derived(!inline && pillIndex >= 0 && rowW > 0 && rowH > 0);
 
   let pillSnap = $state<PillSnapshot>({
     position: 0,
@@ -106,17 +158,26 @@
     pillSnap = snapshot;
   });
   let expandedReady = false;
+  let pillOrient: boolean | null = null;
 
-  const liveW = $derived((restW + (liftedW - restW) * pillSnap.liftX) * (1 + pillSnap.deviation));
-  const liveH = $derived((rowH + (liftedH - rowH) * pillSnap.liftY) * (1 - pillSnap.deviation));
+  const liveW = $derived(
+    (baseW + (liftedW - baseW) * pillSnap.liftX) *
+      (1 + (vertical ? -pillSnap.deviation : pillSnap.deviation)),
+  );
+  const liveH = $derived(
+    (baseH + (liftedH - baseH) * pillSnap.liftY) *
+      (1 + (vertical ? pillSnap.deviation : -pillSnap.deviation)),
+  );
   const pillTransform = $derived.by(() => {
-    if (restW <= 0 || rowH <= 0) return "none";
-    const sx = Math.max(0.01, liveW / restW);
-    const sy = Math.max(0.01, liveH / rowH);
-    return `translateX(${(pillSnap.position * restW).toFixed(2)}px) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
+    if (baseW <= 0 || baseH <= 0) return "none";
+    const sx = Math.max(0.01, liveW / baseW);
+    const sy = Math.max(0.01, liveH / baseH);
+    return vertical
+      ? `translateY(${(pillSnap.position * baseH).toFixed(2)}px) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`
+      : `translateX(${(pillSnap.position * baseW).toFixed(2)}px) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
   });
   const pillBoxStyle = $derived(
-    `left:${pillInset.toFixed(2)}px;top:${pillInset.toFixed(2)}px;width:${restW.toFixed(2)}px;height:${rowH.toFixed(2)}px;transform:${pillTransform};`,
+    `left:${pillInset.toFixed(2)}px;top:${pillInset.toFixed(2)}px;width:${baseW.toFixed(2)}px;height:${baseH.toFixed(2)}px;transform:${pillTransform};`,
   );
   const flatStyle = $derived(
     `${pillBoxStyle}opacity:${glassPillEnabled && !glassPerf ? Math.max(0, 1 - pillSnap.material).toFixed(3) : 1};`,
@@ -343,8 +404,8 @@
         trackAnim(
           el.animate(
             [
-              { opacity: 0.35, transform: "scale(0.9)" },
-              { opacity: 1, transform: "scale(1)" },
+              { transform: "scale(0.9)" },
+              { transform: "scale(1)" },
             ],
             { duration: 220, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
           ),
@@ -354,10 +415,6 @@
       const tabId = TABS[inlineTabIndex].id;
       flipFrom(root.querySelector<HTMLElement>(`.tab-btn[data-tab="${tabId}"] .bc-icon`), before.inlineTabIcon, 320);
       flipFrom(root.querySelector<HTMLElement>(`.tab-btn[data-tab="search"] .bc-icon`), before.inlineSearchIcon, 320);
-      const shell = root.querySelector<HTMLElement>(".tab-shell");
-      if (shell) {
-        trackAnim(shell.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 220, easing: "ease-out" }));
-      }
     }
   }
 
@@ -390,7 +447,32 @@
 
   // ---- Now-playing accessory geometry / transition origin ----
   function originFor(): PlayerOrigin | null {
-    if (!track || !frameEl || !artEl) return null;
+    if (!track) return null;
+    if (isLandscape) {
+      if (!landMiniEl || !landMiniArtEl) return null;
+      const fr = landMiniEl.getBoundingClientRect();
+      const ar = landMiniArtEl.getBoundingClientRect();
+      if (fr.width <= 0 || fr.height <= 0 || ar.width <= 0 || ar.height <= 0) return null;
+      return {
+        x: fr.left,
+        y: fr.top,
+        w: fr.width,
+        h: fr.height,
+        r: fr.width / 2,
+        ax: ar.left,
+        ay: ar.top,
+        aw: ar.width,
+        ah: ar.height,
+        ar: ar.width / 2,
+        sized: false,
+        fade: false,
+        slab: false,
+        vinyl: true,
+        vw: window.innerWidth,
+        vh: window.innerHeight,
+      };
+    }
+    if (!frameEl || !artEl) return null;
     const fr = frameEl.getBoundingClientRect();
     const ar = artEl.getBoundingClientRect();
     if (fr.width <= 0 || fr.height <= 0 || ar.width <= 0 || ar.height <= 0) return null;
@@ -701,6 +783,11 @@
       isPlaying = appState.isPlaying;
       showMini = appState.showMiniPlayer;
       reducedMotion = appState.reducedMotion;
+      isLandscape = appState.isLandscape;
+      if (typeof window !== "undefined") {
+        viewportW = window.innerWidth;
+        viewportH = window.innerHeight;
+      }
     };
     sync();
     return onStateChange(sync);
@@ -730,31 +817,38 @@
   });
 
   $effect(() => {
-    const w = restW;
-    const h = rowH;
+    const w = baseW;
+    const h = baseH;
     if (!svgGlass || !glassPillEnabled || glassPerf || w <= 0 || h <= 0) {
       pillMaps = null;
       return;
     }
+    const short = Math.min(w, h);
     pillMaps = buildLiquidGlassMaps(w, h, {
-      bezel: Math.min(h * 0.5, 20),
-      strength: Math.min(16, Math.max(6, h * 0.36)),
+      bezel: Math.min(short * 0.5, 20),
+      strength: Math.min(16, Math.max(6, short * 0.36)),
     });
   });
 
   $effect(() => {
-    if (rowW > 0) pill.stepDp = rowW / TABS.length;
+    if (baseW > 0) pill.stepDp = vertical ? baseH : baseW;
   });
 
   $effect(() => {
-    const idx = expandedIndex;
-    if (inline) {
+    const idx = pillIndex;
+    const orient = vertical;
+    if (!vertical && inline) {
       expandedReady = false;
       return;
     }
-    if (idx < 0) return;
-    if (!expandedReady) {
+    if (idx < 0) {
+      expandedReady = false;
+      pillOrient = null;
+      return;
+    }
+    if (!expandedReady || pillOrient !== orient) {
       expandedReady = true;
+      pillOrient = orient;
       pillSnap = pill.snapshot();
       pill.snapTo(idx);
       pillSnap = pill.snapshot();
@@ -765,6 +859,13 @@
 
   $effect(() => {
     if (typeof document === "undefined") return;
+    if (isLandscape) {
+      if (inline) {
+        clearMorph();
+        inline = false;
+      }
+      return;
+    }
     const content = document.querySelector<HTMLElement>(".content");
     if (!content) return;
     void route;
@@ -797,6 +898,8 @@
   $effect(() => {
     if (typeof window === "undefined") return;
     const bump = () => {
+      viewportW = window.innerWidth;
+      viewportH = window.innerHeight;
       originRev++;
     };
     window.addEventListener("resize", bump);
@@ -816,6 +919,7 @@
     void ds;
     void ms;
     void ws;
+    void isLandscape;
     void originRev;
     void route;
     registerPlayerOrigin(originFor());
@@ -903,6 +1007,7 @@
 
 <div
   class="apple-dock"
+  class:landscape={isLandscape}
   class:hidden
   class:reduce-blur={reduceBlur}
   class:glass-perf={glassPerf}
@@ -948,6 +1053,93 @@
       </filter>
     </svg>
   {/if}
+  {#if isLandscape}
+    <div class="bitchord-land" class:hidden={hidden}>
+      {#if track && showMini}
+        <button
+          type="button"
+          class="bitchord-land-mini glass"
+          bind:this={landMiniEl}
+          style="right:{LAND_RIGHT}px;bottom:{landBase}px;width:{landMiniSize}px;height:{landMiniSize}px;border-radius:50%;"
+          aria-label={`Open player: ${track.title} by ${track.artist}`}
+          onclick={openAccessory}
+        >
+          <span
+            class="vinyl-land"
+            bind:this={landMiniArtEl}
+            style="width:{landMiniArt}px;height:{landMiniArt}px;opacity:{isPlaying ? 1 : 0.65};"
+          >
+            <span class="vinyl-stage">
+              <span class="vinyl-disc" class:spinning={isPlaying && !reducedMotion}>
+                {#if track.thumbnail}
+                  <img src={track.thumbnail} alt="" draggable="false" />
+                {:else}
+                  <Icon name="music" size={20} />
+                {/if}
+              </span>
+            </span>
+          </span>
+        </button>
+      {/if}
+      <div
+        class="bitchord-land-dock"
+        style="right:{LAND_RIGHT}px;bottom:{landDockBottom}px;width:{landThick}px;height:{landDockH}px;"
+      >
+        <div class="tab-shell vertical">
+          <div
+            class="tab-bar glass vertical"
+            style="padding:{landPad}px;border-radius:{Math.round(landThick / 2)}px;"
+          >
+            {#if showPill}
+              <div class="pill-flat" aria-hidden="true" style={flatStyle}></div>
+            {/if}
+            <div
+              class="tab-row vertical"
+              role="tablist"
+              tabindex="-1"
+              bind:clientWidth={rowW}
+              bind:clientHeight={rowH}
+            >
+              {#each landTabs as tab, i (tab.id)}
+                <button
+                  type="button"
+                  class="tab-btn vertical"
+                  data-tab={tab.id}
+                  class:active={landActiveIndex === i}
+                  aria-label={tab.label}
+                  aria-current={landActiveIndex === i ? "page" : undefined}
+                  onclick={(e) => onTabButtonClick(e, i)}
+                >
+                  <span class="tab-icon-wrap">
+                    <BitChordIcon name={tab.icon} size={iconPx} />
+                  </span>
+                  {#if labels}
+                    <span class="tab-label">{tab.label}</span>
+                  {/if}
+                </button>
+              {/each}
+            </div>
+          </div>
+          {#if showPill && !glassPerf}
+            <div class="pill-glass-layer" aria-hidden="true">
+              <div class="pill-glass" class:refract={refractPill} style={glassStyle}></div>
+            </div>
+          {/if}
+        </div>
+      </div>
+      <button
+        type="button"
+        class="bitchord-land-search glass"
+        class:active={route === "/search"}
+        style="right:{LAND_RIGHT}px;bottom:{landSearchBottom}px;width:{landSearchSize}px;height:{landSearchSize}px;border-radius:50%;"
+        aria-label="Search"
+        aria-current={route === "/search" ? "page" : undefined}
+        onclick={() => selectTab(SEARCH_INDEX)}
+      >
+        <BitChordIcon name="search" size={landSearchIcon} />
+      </button>
+    </div>
+  {:else}
   <div
     class="apple-dock-inner"
     style="opacity:{hidden ? 0 : fadeOut(playerProgress, 0.7)};transform:translateY({hidden ? 0 : playerProgress * 60}px);"
@@ -1025,6 +1217,7 @@
       </div>
     {/if}
   </div>
+  {/if}
 </div>
 
 <style>
@@ -1039,18 +1232,33 @@
     padding: 0 19px calc(6px + env(safe-area-inset-bottom, 0px));
     pointer-events: none;
     --ag-ink-rgb: 0, 0, 0;
-    --ag-glass-bg: rgba(250, 250, 250, 0.4);
-    --ag-indicator: rgba(255, 255, 255, 0.5);
-    --ag-pill-hi: rgba(255, 255, 255, 0.26);
+    --ag-glass-bg: rgba(250, 250, 250, 0.34);
+    --ag-indicator: rgba(255, 255, 255, 0.42);
+    --ag-pill-hi: rgba(255, 255, 255, 0.3);
+    --ag-hi: rgba(255, 255, 255, 0.55);
+    --ag-lo: rgba(255, 255, 255, 0.16);
+    --ag-edge: rgba(255, 255, 255, 0.16);
+    --ag-shadow: rgba(0, 0, 0, 0.13);
     --ag-blur: 8px;
     font-family: inherit;
   }
 
   :global(:root[data-theme-mode="dark"]) .apple-dock {
     --ag-ink-rgb: 255, 255, 255;
-    --ag-glass-bg: rgba(18, 18, 18, 0.4);
+    --ag-glass-bg: rgba(20, 20, 22, 0.42);
     --ag-indicator: rgba(255, 255, 255, 0.14);
-    --ag-pill-hi: rgba(255, 255, 255, 0.12);
+    --ag-pill-hi: rgba(255, 255, 255, 0.14);
+    --ag-hi: rgba(255, 255, 255, 0.3);
+    --ag-lo: rgba(255, 255, 255, 0.08);
+    --ag-edge: rgba(255, 255, 255, 0.09);
+    --ag-shadow: rgba(0, 0, 0, 0.38);
+  }
+
+  .apple-dock.landscape {
+    inset: 0;
+    bottom: auto;
+    padding: 0;
+    display: block;
   }
 
   .apple-dock.glass-perf {
@@ -1090,22 +1298,58 @@
     animation: none !important;
   }
 
+  :global(.dock-ghost),
+  :global(.dock-ghost *) {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+
   .apple-dock-inner > * {
     pointer-events: auto;
   }
 
   .glass {
-    background: var(--ag-glass-bg);
-    -webkit-backdrop-filter: blur(var(--ag-blur)) saturate(1.5);
-    backdrop-filter: blur(var(--ag-blur)) saturate(1.5);
-    box-shadow: 0 4px 24px rgba(0, 0, 0, 0.1), inset 0 0 0 0.5px rgba(255, 255, 255, 0.1);
+    background:
+      linear-gradient(
+        180deg,
+        rgba(255, 255, 255, 0.36) 0%,
+        rgba(255, 255, 255, 0.1) 32%,
+        rgba(255, 255, 255, 0.03) 58%,
+        rgba(255, 255, 255, 0.12) 100%
+      ),
+      var(--ag-glass-bg);
+    -webkit-backdrop-filter: blur(var(--ag-blur)) saturate(1.65) brightness(1.04);
+    backdrop-filter: blur(var(--ag-blur)) saturate(1.65) brightness(1.04);
+    box-shadow:
+      inset 0 0.5px 0 var(--ag-hi),
+      inset 0 -0.5px 0 var(--ag-lo),
+      inset 0 0 0 0.5px var(--ag-edge),
+      0 6px 24px var(--ag-shadow),
+      0 1px 3px rgba(0, 0, 0, 0.06);
     box-sizing: border-box;
   }
 
-  .reduce-blur .glass {
+  :global(:root[data-theme-mode="dark"]) .glass {
+    background:
+      linear-gradient(
+        180deg,
+        rgba(255, 255, 255, 0.16) 0%,
+        rgba(255, 255, 255, 0.05) 32%,
+        rgba(255, 255, 255, 0.015) 58%,
+        rgba(255, 255, 255, 0.07) 100%
+      ),
+      var(--ag-glass-bg);
+  }
+
+  .reduce-blur .glass,
+  :global(:root[data-theme-mode="dark"]) .reduce-blur .glass {
     background: var(--surface, #f4f4f5);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
+    box-shadow:
+      inset 0 0.5px 0 var(--ag-hi),
+      inset 0 -0.5px 0 var(--ag-lo),
+      0 6px 24px var(--ag-shadow);
   }
 
   /* ---------- Inline (collapsed) ---------- */
@@ -1248,7 +1492,17 @@
 
   .pill-flat {
     z-index: 1;
-    background: var(--ag-indicator);
+    background:
+      linear-gradient(
+        180deg,
+        rgba(255, 255, 255, 0.18) 0%,
+        rgba(255, 255, 255, 0.04) 42%,
+        rgba(255, 255, 255, 0.09) 100%
+      ),
+      var(--ag-indicator);
+    box-shadow:
+      inset 0 0.5px 0 rgba(255, 255, 255, 0.28),
+      inset 0 -0.5px 0 rgba(255, 255, 255, 0.08);
   }
 
   .pill-glass-layer {
@@ -1259,17 +1513,171 @@
   }
 
   .pill-glass {
-    background: linear-gradient(180deg, rgba(255, 255, 255, 0.24), rgba(255, 255, 255, 0.06) 60%, rgba(255, 255, 255, 0.1));
-    border: 0.5px solid rgba(255, 255, 255, 0);
-    -webkit-backdrop-filter: blur(12px) saturate(1.6);
-    backdrop-filter: blur(12px) saturate(1.6);
+    background:
+      linear-gradient(
+        180deg,
+        rgba(255, 255, 255, 0.38) 0%,
+        rgba(255, 255, 255, 0.1) 34%,
+        rgba(255, 255, 255, 0.04) 62%,
+        rgba(255, 255, 255, 0.16) 100%
+      ),
+      rgba(255, 255, 255, 0.14);
+    box-shadow:
+      inset 0 0.5px 0 var(--ag-hi),
+      inset 0 -0.5px 0 var(--ag-lo),
+      inset 0 0 0 0.5px var(--ag-edge),
+      0 6px 18px var(--ag-shadow);
+    -webkit-backdrop-filter: blur(12px) saturate(1.7) brightness(1.04);
+    backdrop-filter: blur(12px) saturate(1.7) brightness(1.04);
     will-change: transform, opacity;
   }
 
-  .pill-glass.refract {
-    background: transparent;
+  :global(:root[data-theme-mode="dark"]) .pill-glass {
+    background:
+      linear-gradient(
+        180deg,
+        rgba(255, 255, 255, 0.2) 0%,
+        rgba(255, 255, 255, 0.06) 34%,
+        rgba(255, 255, 255, 0.02) 62%,
+        rgba(255, 255, 255, 0.09) 100%
+      ),
+      rgba(255, 255, 255, 0.05);
+  }
+
+  .pill-glass.refract::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
     -webkit-backdrop-filter: url(#lg-pill-filter);
     backdrop-filter: url(#lg-pill-filter);
+  }
+
+  .reduce-blur .pill-glass,
+  .reduce-blur .pill-glass::before {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  /* ---------- BitChord landscape / vertical ---------- */
+  .bitchord-land {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    pointer-events: none;
+    transition: opacity 220ms ease-out;
+  }
+
+  .bitchord-land.hidden {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .bitchord-land > * {
+    position: absolute;
+    pointer-events: auto;
+  }
+
+  .bitchord-land-mini,
+  .bitchord-land-search {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: none;
+    cursor: pointer;
+    color: rgb(var(--ag-ink-rgb));
+    transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .bitchord-land-mini:active,
+  .bitchord-land-search:active {
+    transform: scale(0.94);
+  }
+
+  .bitchord-land-search {
+    color: rgba(var(--ag-ink-rgb), 0.72);
+  }
+
+  .bitchord-land-search.active {
+    color: rgb(var(--ag-ink-rgb));
+  }
+
+  .vinyl-land {
+    position: relative;
+    display: block;
+    flex: none;
+    border-radius: 50%;
+    overflow: hidden;
+    background: radial-gradient(circle at 50% 45%, var(--vinyl-1, #1b1b1b) 0%, var(--vinyl-2, #0c0c0c) 62%, var(--vinyl-3, #050505) 100%);
+    color: rgba(255, 255, 255, 0.85);
+  }
+
+  .vinyl-land .vinyl-stage {
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    display: block;
+  }
+
+  .vinyl-land .vinyl-disc {
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: radial-gradient(circle at 50% 45%, var(--vinyl-1, #1b1b1b) 0%, var(--vinyl-2, #0c0c0c) 62%, var(--vinyl-3, #050505) 100%);
+  }
+
+  .vinyl-land .vinyl-disc img {
+    width: 78%;
+    height: 78%;
+    border-radius: 50%;
+    object-fit: cover;
+    display: block;
+    box-shadow: 0 0 0 1.5px var(--vinyl-ring, rgba(0, 0, 0, 0.9));
+  }
+
+  .vinyl-land .vinyl-disc.spinning {
+    animation: bc-vinyl-spin 8s linear infinite;
+  }
+
+  @keyframes bc-vinyl-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  .bitchord-land-dock {
+    position: absolute;
+  }
+
+  .tab-shell.vertical {
+    width: 100%;
+    height: 100%;
+  }
+
+  .tab-bar.vertical {
+    width: 100%;
+    height: 100%;
+    box-sizing: border-box;
+  }
+
+  .tab-row.vertical {
+    grid-template-columns: 1fr;
+    grid-template-rows: repeat(3, minmax(0, 1fr));
+    width: 100%;
+    height: 100%;
+    touch-action: manipulation;
+  }
+
+  .tab-btn.vertical {
+    height: 100%;
+    padding: calc(4px * var(--ds)) 0;
+    gap: calc(2px * var(--ds));
+    touch-action: manipulation;
   }
 
   .reduce-blur .pill-glass-layer {
