@@ -672,8 +672,45 @@
     width: 13px;
     height: 13px;
     border-radius: 50%;
-    background: #fff;
+    background: radial-gradient(circle at 35% 30%, #fff 0%, #fff 48%, rgba(255, 255, 255, 0.72) 100%);
+    box-shadow: 0 0 10px rgba(255, 255, 255, 0.28);
     flex: 0 0 auto;
+    animation: gap-dot-dance 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    will-change: transform;
+  }
+
+  .gap-dot:nth-child(2) {
+    animation-delay: 0.16s;
+  }
+
+  .gap-dot:nth-child(3) {
+    animation-delay: 0.32s;
+  }
+
+  @keyframes gap-dot-dance {
+    0%,
+    55%,
+    100% {
+      transform: translateY(0) scale(0.82);
+      filter: brightness(0.9);
+    }
+    22% {
+      transform: translateY(-6px) scale(1.08);
+      filter: brightness(1.25);
+    }
+    38% {
+      transform: translateY(-1px) scale(0.94);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .gap-dot {
+      animation: none;
+    }
+  }
+
+  .gap-inner.reduce-motion .gap-dot {
+    animation: none;
   }
 
   .unsynced-gap {

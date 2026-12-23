@@ -1154,15 +1154,38 @@ pub async fn fetch_lyrics_provider(
     .map_err(|e| format!("lyrics task failed: {e}"))
 }
 
+#[derive(Clone, Serialize)]
+struct LyricsOptionEvent {
+    request_id: String,
+    result: divine_providers::lyrics::LyricsResult,
+}
+
 #[tauri::command]
 pub async fn fetch_lyrics_options(
+    app: AppHandle,
     track_id: String,
     title: String,
     artist: String,
     duration_seconds: f64,
+    request_id: Option<String>,
 ) -> Result<Vec<divine_providers::lyrics::LyricsResult>, String> {
+    let request_id = request_id.unwrap_or_default();
     tauri::async_runtime::spawn_blocking(move || {
-        divine_providers::lyrics::fetch_lyrics_options(&track_id, &title, &artist, duration_seconds)
+        divine_providers::lyrics::fetch_lyrics_options_stream(
+            &track_id,
+            &title,
+            &artist,
+            duration_seconds,
+            |result| {
+                let _ = app.emit(
+                    "lyrics-option",
+                    LyricsOptionEvent {
+                        request_id: request_id.clone(),
+                        result: result.clone(),
+                    },
+                );
+            },
+        )
     })
     .await
     .map_err(|e| format!("lyrics task failed: {e}"))

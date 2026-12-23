@@ -453,6 +453,7 @@
   let discLayerEl: HTMLDivElement | undefined = $state();
   let labelEl: HTMLDivElement | undefined = $state();
   let volTrackEl: HTMLDivElement | undefined = $state();
+  let volLandTrackEl: HTMLDivElement | undefined = $state();
   let volPointer: number | null = null;
   let lastTrackId: string | null = null;
   let lastTrack: any = null;
@@ -812,7 +813,10 @@
     lyricsOptions = [];
     lyricsOptionsLoading = true;
     lyricsOptionsLoaded = false;
-    const result = await fetchLyricsOptions(track, lyricsDurationFor(track));
+    const result = await fetchLyricsOptions(track, lyricsDurationFor(track), (partial) => {
+      if (lyricsOptionsTrackId !== track.id) return;
+      lyricsOptions = partial;
+    });
     if (lyricsOptionsTrackId !== track.id) return;
     lyricsOptions = result;
     lyricsOptionsLoaded = true;
@@ -894,7 +898,7 @@
   function canStartCloseDrag(target: EventTarget | null) {
     if (!(target instanceof Element)) return true;
     if (target.closest(".grabber-btn")) return true;
-    if (target.closest("button, a, input, textarea, select, [role='slider'], svg, .lyrics-inline, .land-lyrics, .queue-panel, .queue-list, .lyrics-options-panel, .overlay-panel, .audio-stack, .land-bottom, .icons-col, .ctl-wrap, .info, .vol-rail, .land-top")) {
+    if (target.closest("button, a, input, textarea, select, [role='slider'], svg, .lyrics-inline, .land-lyrics, .queue-panel, .queue-list, .lyrics-options-panel, .overlay-panel, .audio-stack, .land-bottom, .land-vol, .icons-col, .ctl-wrap, .info, .vol-rail, .land-top")) {
       return false;
     }
     if (geo.land && !target.closest(".disc-layer, .player-view, .land-panel")) return false;
@@ -1206,7 +1210,7 @@
     }
     const rowTop = offsetWithin(el, container);
     const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
-    const centered = geo.land && lyricsSynced;
+    const centered = lyricsSynced;
     const rawTarget = centered
       ? rowTop - container.clientHeight * 0.5 + rowH / 2
       : rowTop - 30;
@@ -1789,6 +1793,13 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
     return 1 - (clientY - rect.top) / rect.height;
   }
 
+  function volFromX(clientX: number): number | null {
+    if (!volLandTrackEl) return null;
+    const rect = volLandTrackEl.getBoundingClientRect();
+    if (rect.width <= 0) return null;
+    return (clientX - rect.left) / rect.width;
+  }
+
   function onVolDown(e: PointerEvent) {
     const v = volFromY(e.clientY);
     if (v === null) return;
@@ -1805,6 +1816,27 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
   }
 
   function onVolUp(e: PointerEvent) {
+    if (e.pointerId !== volPointer) return;
+    volPointer = null;
+    (e.currentTarget as Element).releasePointerCapture?.(e.pointerId);
+  }
+
+  function onLandVolDown(e: PointerEvent) {
+    const v = volFromX(e.clientX);
+    if (v === null) return;
+    volPointer = e.pointerId;
+    (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
+    setVol(v);
+    e.preventDefault();
+  }
+
+  function onLandVolMove(e: PointerEvent) {
+    if (e.pointerId !== volPointer) return;
+    const v = volFromX(e.clientX);
+    if (v !== null) setVol(v);
+  }
+
+  function onLandVolUp(e: PointerEvent) {
     if (e.pointerId !== volPointer) return;
     volPointer = null;
     (e.currentTarget as Element).releasePointerCapture?.(e.pointerId);
@@ -2829,6 +2861,32 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
           {@render lyricRowsView()}
         </div>
       </div>
+      {#if playerPrefs.showVolRail}
+        <div class="land-vol">
+          <button type="button" class="land-vol-sign" aria-label="Volume down" onclick={() => setVol(volume - 0.1)}>−</button>
+          <div
+            class="land-vol-track"
+            bind:this={volLandTrackEl}
+            role="slider"
+            tabindex="0"
+            aria-label="Volume"
+            aria-orientation="horizontal"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(volume * 100)}
+            aria-valuetext={`${Math.round(volume * 100)}%`}
+            onpointerdown={onLandVolDown}
+            onpointermove={onLandVolMove}
+            onpointerup={onLandVolUp}
+            onpointercancel={onLandVolUp}
+            onkeydown={onVolKey}
+          >
+            <span class="land-vol-line"></span>
+            <span class="land-vol-fill" style="width:{volume * 100}%"></span>
+          </div>
+          <button type="button" class="land-vol-sign" aria-label="Volume up" onclick={() => setVol(volume + 0.1)}>+</button>
+        </div>
+      {/if}
       <div class="land-bottom">
         {#if playerPrefs.showTools}
           {@render toolsPill()}
@@ -2897,6 +2955,7 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <div
       class="lyrics-inline"
+      class:synced={lyricsSynced}
       bind:this={lyricsBoxEl}
       role="region"
       aria-label="Lyrics"
@@ -2963,7 +3022,7 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
               Auto
             </button>
           </div>
-          {#if lyricsOptionsLoading}
+          {#if lyricsOptionsLoading && lyricsOptions.length === 0}
             <div class="lo-loading" aria-live="polite">
               <span class="lyrics-loading-dots" aria-hidden="true"><i></i><i></i><i></i></span>
               <span>Searching lyrics providers…</span>
@@ -2990,6 +3049,12 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
                 </button>
               {/each}
             </div>
+            {#if lyricsOptionsLoading}
+              <div class="lo-loading compact" aria-live="polite">
+                <span class="lyrics-loading-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span>Searching more sources…</span>
+              </div>
+            {/if}
           {/if}
         </div>
 
@@ -4215,6 +4280,85 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
     padding-top: 28%;
   }
 
+  .land-vol {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    align-self: center;
+    width: min(100%, 300px);
+    flex-shrink: 0;
+    margin: 2px auto 0;
+  }
+
+  .land-vol-sign {
+    width: 30px;
+    height: 30px;
+    margin: 0;
+    padding: 0;
+    border: none;
+    border-radius: 15px;
+    background: transparent;
+    color: var(--ink-bright);
+    font-size: 15px;
+    font-weight: 700;
+    line-height: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: transform 120ms cubic-bezier(0.2, 0, 0, 1), color 150ms ease;
+  }
+
+  .land-vol-sign:active {
+    transform: scale(0.9);
+    color: var(--text, #f2f2ee);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .land-vol-sign:hover {
+      color: var(--text, #f2f2ee);
+    }
+  }
+
+  .land-vol-track {
+    position: relative;
+    flex: 1;
+    height: 30px;
+    display: flex;
+    align-items: center;
+    cursor: pointer;
+    touch-action: none;
+    border-radius: 15px;
+  }
+
+  .land-vol-line {
+    width: 100%;
+    height: 6px;
+    border-radius: 3px;
+    background: var(--chrome-border-strong);
+    transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .land-vol-fill {
+    position: absolute;
+    left: 0;
+    top: 50%;
+    height: 6px;
+    margin-top: -3px;
+    border-radius: 3px;
+    background: var(--chrome-fill-stronger);
+    pointer-events: none;
+    transition:
+      width 120ms cubic-bezier(0.23, 1, 0.32, 1),
+      transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .land-vol-track:active .land-vol-line,
+  .land-vol-track:active .land-vol-fill {
+    transform: scaleY(1.6);
+  }
+
   .land-bottom {
     display: flex;
     align-items: center;
@@ -4431,6 +4575,10 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
 
   .lyrics-inline .lyrics-spacer {
     height: 30px;
+  }
+
+  .lyrics-inline.synced .lyrics-spacer {
+    height: 50%;
   }
 
   .lyrics-inline .lyrics-spacer.end {
@@ -6435,6 +6583,15 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
     box-shadow: var(--shadow-dn);
     font-size: 13px;
     color: var(--text-2, #8c8c87);
+  }
+
+  .lo-loading.compact {
+    min-height: 0;
+    padding: 6px 14px;
+    border-radius: 14px;
+    background: transparent;
+    box-shadow: none;
+    font-size: 12px;
   }
 
   .lo-options-list {

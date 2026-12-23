@@ -27,6 +27,9 @@ const PROVIDER_DURATION_DIFF: f64 = 5.0;
 const UA: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(7);
+const OPTIONS_REQUEST_TIMEOUT: Duration = Duration::from_secs(4);
+const OPTIONS_SETTLE_GRACE: Duration = Duration::from_millis(2500);
+const OPTIONS_MAX_WAIT: Duration = Duration::from_millis(5000);
 const BETTERLYRICS: &str = "https://lyrics-api.boidu.dev";
 const YOULYPLUS_MIRRORS: &[&str] = &[
     "https://lyricsplus.binimum.org/",
@@ -209,8 +212,12 @@ pub fn offset_lyrics(result: &mut LyricsResult, offset_ms: i64) {
 }
 
 fn client() -> reqwest::blocking::Client {
+    client_with_timeout(REQUEST_TIMEOUT)
+}
+
+fn client_with_timeout(timeout: Duration) -> reqwest::blocking::Client {
     reqwest::blocking::Client::builder()
-        .timeout(REQUEST_TIMEOUT)
+        .timeout(timeout)
         .user_agent(UA)
         .build()
         .unwrap_or_else(|_| reqwest::blocking::Client::new())
@@ -3159,20 +3166,66 @@ pub fn fetch_lyrics_options(
     artist: &str,
     duration_seconds: f64,
 ) -> Vec<LyricsResult> {
-    let client = client();
-    std::thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(PROVIDERS.len());
-        for (_, _, func) in PROVIDERS {
-            let client = client.clone();
-            handles.push(scope.spawn(move || {
-                func(&client, track_id, title, artist, duration_seconds)
-            }));
+    fetch_lyrics_options_stream(track_id, title, artist, duration_seconds, |_| {})
+}
+
+/// Queries every provider with bounded wait and invokes `on_result` as each
+/// provider answers. The returned list preserves provider priority order.
+pub fn fetch_lyrics_options_stream<F>(
+    track_id: &str,
+    title: &str,
+    artist: &str,
+    duration_seconds: f64,
+    mut on_result: F,
+) -> Vec<LyricsResult>
+where
+    F: FnMut(&LyricsResult),
+{
+    let client = client_with_timeout(OPTIONS_REQUEST_TIMEOUT);
+    let total = PROVIDERS.len();
+    let (tx, rx) = mpsc::channel::<(usize, Option<LyricsResult>)>();
+    for (idx, (_, _, func)) in PROVIDERS.iter().enumerate() {
+        let tx = tx.clone();
+        let client = client.clone();
+        let track_id = track_id.to_string();
+        let title = title.to_string();
+        let artist = artist.to_string();
+        std::thread::spawn(move || {
+            let result = func(&client, &track_id, &title, &artist, duration_seconds);
+            let _ = tx.send((idx, result));
+        });
+    }
+    drop(tx);
+
+    let started = Instant::now();
+    let hard_deadline = started + OPTIONS_MAX_WAIT;
+    let mut settle_deadline: Option<Instant> = None;
+    let mut pending = total;
+    let mut results: Vec<Option<LyricsResult>> = (0..total).map(|_| None).collect();
+    while pending > 0 {
+        let deadline = settle_deadline
+            .map(|settle| settle.min(hard_deadline))
+            .unwrap_or(hard_deadline);
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
         }
-        handles
-            .into_iter()
-            .filter_map(|handle| handle.join().ok().flatten())
-            .collect()
-    })
+        let received = match rx.recv_timeout(remaining) {
+            Ok(value) => value,
+            Err(mpsc::RecvTimeoutError::Timeout) => break,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        let (idx, maybe_result) = received;
+        pending -= 1;
+        if let Some(result) = maybe_result {
+            if settle_deadline.is_none() {
+                settle_deadline = Some(Instant::now() + OPTIONS_SETTLE_GRACE);
+            }
+            on_result(&result);
+            results[idx] = Some(result);
+        }
+    }
+    results.into_iter().flatten().collect()
 }
 
 #[cfg(test)]

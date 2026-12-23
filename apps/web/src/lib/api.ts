@@ -620,8 +620,26 @@ export function fetchLyricsOptionsRust(
   title: string,
   artist: string,
   durationSeconds: number,
+  requestId?: string,
 ): Promise<RustLyrics[]> {
-  return invoke("fetch_lyrics_options", { trackId, title, artist, durationSeconds });
+  return invoke("fetch_lyrics_options", {
+    trackId,
+    title,
+    artist,
+    durationSeconds,
+    requestId: requestId ?? null,
+  });
+}
+
+export interface RustLyricsOptionEvent {
+  request_id: string;
+  result: RustLyrics;
+}
+
+export function listenLyricsOption(
+  handler: (event: RustLyricsOptionEvent) => void,
+): Promise<() => void> {
+  return listen<RustLyricsOptionEvent>("lyrics-option", (event) => handler(event.payload));
 }
 
 export function proxyImageUrl(url: string): Promise<string> {

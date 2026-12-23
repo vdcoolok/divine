@@ -7,6 +7,7 @@ import {
   fetchLyricsConfigured,
   fetchLyricsProviderRust,
   fetchLyricsOptionsRust,
+  listenLyricsOption,
   type RustLyrics,
 } from "./api.ts";
 
@@ -402,31 +403,72 @@ export function prefetchLyrics(
   load.catch(() => {});
 }
 
+let optionsRequestSeq = 0;
+
+function providerRank(provider?: string): number {
+  if (!provider) return Number.MAX_SAFE_INTEGER;
+  const index = (PROVIDER_IDS as readonly string[]).indexOf(provider);
+  return index < 0 ? Number.MAX_SAFE_INTEGER : index;
+}
+
+function sortLyricsOptions(items: Lyrics[]): Lyrics[] {
+  return items
+    .slice()
+    .sort((a, b) => providerRank(a.provider) - providerRank(b.provider));
+}
+
 export async function fetchLyricsOptions(
   track: { id: string; title: string; artist: string; duration_ms?: number },
   durationSeconds: number,
+  onUpdate?: (options: Lyrics[]) => void,
 ): Promise<Lyrics[]> {
+  const requestId = `lyrics-options-${++optionsRequestSeq}`;
+  const out: Lyrics[] = [];
+  const seen = new Set<string>();
+  let unlisten: (() => void) | undefined;
+  let disposed = false;
+  const ingest = (mapped: Lyrics | null) => {
+    if (!mapped) return;
+    const key = mapped.provider ?? mapped.label ?? mapped.source ?? `unknown-${out.length}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(mapped);
+    if (mapped.provider) storeLyrics(track.id, mapped, mapped.provider);
+    onUpdate?.(sortLyricsOptions(out));
+  };
   try {
     const seconds = lyricDuration(track, durationSeconds);
+    if (onUpdate) {
+      try {
+        const stop = await listenLyricsOption((event) => {
+          if (disposed || event.request_id !== requestId) return;
+          ingest(toLyrics(event.result));
+        });
+        if (typeof stop === "function") unlisten = stop;
+      } catch {
+        /* event channel unavailable: fall back to the final command result */
+      }
+    }
     const res = await fetchLyricsOptionsRust(
       track.id,
       track.title || "",
       track.artist || "",
       seconds,
+      requestId,
     );
-    const out: Lyrics[] = [];
-    for (const item of res ?? []) {
-      const mapped = toLyrics(item);
-      if (!mapped) continue;
-      if (mapped.provider) {
-        storeLyrics(track.id, mapped, mapped.provider);
-      }
-      out.push(mapped);
-    }
-    const best = out.find((item) => item.synced) ?? out[0];
+    for (const item of res ?? []) ingest(toLyrics(item));
+    const sorted = sortLyricsOptions(out);
+    const best = sorted.find((item) => item.synced) ?? sorted[0];
     if (best) storeLyrics(track.id, best);
-    return out;
+    return sorted;
   } catch {
-    return [];
+    return sortLyricsOptions(out);
+  } finally {
+    disposed = true;
+    try {
+      unlisten?.();
+    } catch {
+      /* listener already gone */
+    }
   }
 }
