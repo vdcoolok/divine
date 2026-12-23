@@ -23,6 +23,12 @@
   import Icon from "./Icon.svelte";
   import ProfileOverlay from "./ProfileOverlay.svelte";
   import { startPlaylistIntro } from "../playlistIntro.svelte.ts";
+  import { downloadState, refreshDownloads, removeTrackDownload } from "../downloads.svelte.ts";
+  import {
+    OFFLINE_PLAYLIST_ID,
+    isOfflinePlaylistId,
+    offlinePlaylistMeta,
+  } from "../offlinePlaylist.ts";
 
   type Filter = "all" | "profile" | "playlist" | "album" | "artist" | "archived";
   type Sort = "recents" | "alpha";
@@ -148,11 +154,20 @@
 
   const likedSet = $derived(new Set(likedIds));
   const likedTracks = $derived(tracks.filter((t) => likedSet.has(t.id)));
+  const completedOffline = $derived(
+    downloadState.entries.filter((entry) => entry.status === "completed"),
+  );
   const pinnedIds = $derived(new Set(libraryPrefs.pinnedPlaylistIds));
   const cardScale = $derived(libraryPrefs.cardScale);
 
+  function isOfflineEntry(entry: LibraryEntry) {
+    return entry.kind === "playlist" && isOfflinePlaylistId(entry.id);
+  }
+
   function isPinnedPlaylist(entry: LibraryEntry) {
-    return entry.kind === "playlist" && pinnedIds.has(entry.id);
+    if (entry.kind !== "playlist") return false;
+    if (isOfflineEntry(entry)) return libraryPrefs.offlinePlaylistPinned !== false;
+    return pinnedIds.has(entry.id);
   }
 
   function scaledPx(base: number) {
@@ -177,7 +192,7 @@
 
   const allEntries = $derived.by(() => {
     const out: LibraryEntry[] = [];
-    if (playlists.length > 0 || tracks.length > 0) {
+    if (playlists.length > 0 || tracks.length > 0 || completedOffline.length > 0) {
       const hasLiked = likedTracks.length > 0 || tracks.length > 0;
       if (hasLiked) {
         out.push({
@@ -191,6 +206,20 @@
           owner: "You",
           source: "local",
           raw: null,
+        });
+      }
+      if (completedOffline.length > 0) {
+        out.push({
+          key: `playlist:${OFFLINE_PLAYLIST_ID}`,
+          id: OFFLINE_PLAYLIST_ID,
+          kind: "playlist",
+          title: "Offline songs",
+          subtitle: `You • ${completedOffline.length} songs`,
+          thumb: null,
+          count: completedOffline.length,
+          owner: "You",
+          source: "local",
+          raw: offlinePlaylistMeta(completedOffline.length),
         });
       }
     }
@@ -309,6 +338,7 @@
     untrack(() => {
       void loadAll(() => alive);
       void loadListeningStats();
+      void refreshDownloads().catch(() => {});
     });
     return () => {
       alive = false;
@@ -521,6 +551,10 @@
 
   async function openEntry(entry: LibraryEntry, force = false, originEl?: Element | null) {
     if (entry.kind === "playlist") {
+      if (isOfflineEntry(entry)) {
+        setRoute(`/playlist/${encodeURIComponent(entry.id)}`);
+        return;
+      }
       if (entry.raw) writePlaylistMeta(entry.raw as DivinePlaylist);
       startPlaylistIntro(entry.raw ?? { id: entry.id }, originEl);
       setRoute(`/playlist/${encodeURIComponent(entry.id)}`);
@@ -632,15 +666,18 @@
   function togglePin(entry: LibraryEntry) {
     if (entry.kind !== "playlist") return;
     const id = entry.id;
-    const willUnpin = pinnedIds.has(id);
+    const willUnpin = isPinnedPlaylist(entry);
+    const offline = isOfflineEntry(entry);
     const next = updatePreferences((current) => ({
       ...current,
-      library: {
-        ...current.library,
-        pinnedPlaylistIds: willUnpin
-          ? current.library.pinnedPlaylistIds.filter((pid) => pid !== id)
-          : [...current.library.pinnedPlaylistIds, id],
-      },
+      library: offline
+        ? { ...current.library, offlinePlaylistPinned: !willUnpin }
+        : {
+            ...current.library,
+            pinnedPlaylistIds: willUnpin
+              ? current.library.pinnedPlaylistIds.filter((pid) => pid !== id)
+              : [...current.library.pinnedPlaylistIds, id],
+          },
     }));
     libraryPrefs = next.library;
     closeMenu();
@@ -825,10 +862,33 @@
 
   async function confirmDelete() {
     if (!deleteEntry || deleteBusy) return;
+    const entry = deleteEntry;
     deleteBusy = true;
     try {
-      await deletePlaylist(deleteEntry.id);
-      const id = deleteEntry.id;
+      if (isOfflineEntry(entry)) {
+        const ids = downloadState.entries
+          .filter((item) => item.status === "completed")
+          .map((item) => item.track_id);
+        let removed = 0;
+        for (const id of ids) {
+          try {
+            await removeTrackDownload(id);
+            removed += 1;
+          } catch {
+            // Keep removing the rest of the offline library.
+          }
+        }
+        await refreshDownloads().catch(() => {});
+        deleteEntry = null;
+        showToast(
+          removed > 0
+            ? `Deleted ${removed} offline ${removed === 1 ? "song" : "songs"}`
+            : "Offline songs deleted",
+        );
+        return;
+      }
+      await deletePlaylist(entry.id);
+      const id = entry.id;
       playlists = playlists.filter((p) => p.id !== id);
       try { window.localStorage.removeItem(`divine.playlist.meta.v1.${id}`); } catch {}
       try { window.localStorage.removeItem(`divine.playlist.tracks.v1.${id}`); } catch {}
@@ -1207,6 +1267,10 @@
   {:else if entry.kind === "liked"}
     <span class="cover-box liked" style="width:{size}px;height:{size}px">
       <Icon name="heart" size={Math.max(18, Math.round(size * 0.38))} filled />
+    </span>
+  {:else if isOfflineEntry(entry)}
+    <span class="cover-box placeholder offline-cover" style="width:{size}px;height:{size}px">
+      <Icon name="cloud-download" size={Math.max(16, Math.round(size * 0.34))} />
     </span>
   {:else}
     <span class="cover-box placeholder" class:round={entry.kind === "artist"} style="width:{size}px;height:{size}px">
@@ -1718,25 +1782,27 @@
       </div>
       <button
         class="ctx-item"
-        class:pin-active={pinnedIds.has(menuEntry.id)}
+        class:pin-active={isPinnedPlaylist(menuEntry)}
         role="menuitem"
-        aria-label={pinnedIds.has(menuEntry.id) ? "Unpin playlist" : "Pin playlist"}
+        aria-label={isPinnedPlaylist(menuEntry) ? "Unpin playlist" : "Pin playlist"}
         onclick={() => togglePin(menuEntry!)}
       >
-        {@render pinGlyph(18, pinnedIds.has(menuEntry.id))}
-        <span>{pinnedIds.has(menuEntry.id) ? "Unpin playlist" : "Pin playlist"}</span>
+        {@render pinGlyph(18, isPinnedPlaylist(menuEntry))}
+        <span>{isPinnedPlaylist(menuEntry) ? "Unpin playlist" : "Pin playlist"}</span>
       </button>
-      <button class="ctx-item" role="menuitem" onclick={() => openEdit(menuEntry!)}>
-        <Icon name="pencil" size={18} /><span>Edit name &amp; details</span>
-      </button>
-      <button class="ctx-item" role="menuitem" onclick={() => quickChangeCover(menuEntry!)}>
-        <Icon name="image" size={18} /><span>Change cover image</span>
-      </button>
-      <button class="ctx-item" role="menuitem" onclick={() => toggleArchive(menuEntry!)}>
-        <Icon name="archive" size={18} /><span>{(menuEntry.raw as DivinePlaylist | null)?.archived ? "Restore playlist" : "Archive playlist"}</span>
-      </button>
+      {#if !isOfflineEntry(menuEntry)}
+        <button class="ctx-item" role="menuitem" onclick={() => openEdit(menuEntry!)}>
+          <Icon name="pencil" size={18} /><span>Edit name &amp; details</span>
+        </button>
+        <button class="ctx-item" role="menuitem" onclick={() => quickChangeCover(menuEntry!)}>
+          <Icon name="image" size={18} /><span>Change cover image</span>
+        </button>
+        <button class="ctx-item" role="menuitem" onclick={() => toggleArchive(menuEntry!)}>
+          <Icon name="archive" size={18} /><span>{(menuEntry.raw as DivinePlaylist | null)?.archived ? "Restore playlist" : "Archive playlist"}</span>
+        </button>
+      {/if}
       <button class="ctx-item danger" role="menuitem" onclick={() => { deleteEntry = menuEntry; menuEntry = null; }}>
-        <Icon name="trash" size={18} /><span>Delete playlist</span>
+        <Icon name="trash" size={18} /><span>{isOfflineEntry(menuEntry) ? "Delete offline songs" : "Delete playlist"}</span>
       </button>
     </div>
   {/if}
@@ -1791,13 +1857,17 @@
 
   {#if deleteEntry}
     <div class="sheet-backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget && !deleteBusy) deleteEntry = null; }}>
-      <div class="sheet confirm-sheet" role="alertdialog" aria-modal="true" aria-label="Delete playlist">
+      <div class="sheet confirm-sheet" role="alertdialog" aria-modal="true" aria-label={isOfflineEntry(deleteEntry) ? "Delete offline songs" : "Delete playlist"}>
         <div class="sheet-handle" aria-hidden="true"></div>
-        <div class="sheet-title">Delete playlist?</div>
-        <p class="sheet-hint">“{deleteEntry.title}” will be removed from Divine. You can archive playlists instead if you want to keep them.</p>
+        <div class="sheet-title">{isOfflineEntry(deleteEntry) ? "Delete offline songs?" : "Delete playlist?"}</div>
+        {#if isOfflineEntry(deleteEntry)}
+          <p class="sheet-hint">All {deleteEntry.count} downloaded {deleteEntry.count === 1 ? "song" : "songs"} will be removed from this device.</p>
+        {:else}
+          <p class="sheet-hint">“{deleteEntry.title}” will be removed from Divine. You can archive playlists instead if you want to keep them.</p>
+        {/if}
         <div class="import-actions">
           <button type="button" class="secondary-action" disabled={deleteBusy} onclick={() => (deleteEntry = null)}>Cancel</button>
-          <button type="button" class="danger-btn" disabled={deleteBusy} onclick={confirmDelete}>{deleteBusy ? "Deleting…" : "Delete"}</button>
+          <button type="button" class="danger-btn" disabled={deleteBusy} onclick={confirmDelete}>{deleteBusy ? "Deleting…" : isOfflineEntry(deleteEntry) ? "Delete offline songs" : "Delete"}</button>
         </div>
       </div>
     </div>

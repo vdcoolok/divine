@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import { appState, onStateChange, setRoute, goBack as historyGoBack, toggleLikedTrackId, openArtist } from "../state.ts";
   import { getPlaylistTracksPage, getPlaylists, setLiked } from "../api.ts";
   import { trackMenuAction } from "../trackMenu.svelte.ts";
@@ -17,8 +17,20 @@
   import Icon from "./Icon.svelte";
   import PlaylistToolsSheet from "./PlaylistToolsSheet.svelte";
   import { takePlaylistIntro, type PlaylistIntroFlight } from "../playlistIntro.svelte.ts";
-  import { downloadState } from "../downloads.svelte.ts";
+  import { downloadState, refreshDownloads, removeTrackDownload } from "../downloads.svelte.ts";
   import { settingsStore, loadSettings } from "../settings.svelte.ts";
+  import { COLOR_BUCKETS, bucketForHue, mapThumbnailHues } from "../colorSort.ts";
+  import {
+    OFFLINE_QUALITY_OPTIONS,
+    OFFLINE_SORT_OPTIONS,
+    downloadEntryToTrack,
+    formatOfflineBytes,
+    isOfflinePlaylistId,
+    offlinePlaylistMeta,
+    offlineQualityLabel,
+    type OfflineSortId,
+  } from "../offlinePlaylist.ts";
+  import OfflinePlaylistToolsSheet from "./OfflinePlaylistToolsSheet.svelte";
 
   let { playlistId = "" } = $props();
 
@@ -45,6 +57,132 @@
   let toolsOpen = $state(false);
   let loadToken = 0;
   let sentinelEl: HTMLElement | undefined = $state();
+
+  const isOfflinePage = $derived(isOfflinePlaylistId(playlistId));
+  let offlineQuery = $state("");
+  let offlineQuality = $state("all");
+  let offlineArtist = $state("all");
+  let offlineColor = $state("all");
+  let offlineSort = $state<OfflineSortId>("recent");
+  let offlineSelectedIds = $state<string[]>([]);
+  let offlineToolsTab = $state<"filters" | "playlist">("filters");
+  let pendingDeleteIds = $state<string[] | null>(null);
+  let offlineDeleteBusy = $state(false);
+  let colorScanBusy = $state(false);
+  let colorScanned = $state(false);
+  let scanProgress = $state({ done: 0, total: 0 });
+  let hueByTrack = $state(new Map<string, number | null>());
+
+  const completedEntries = $derived(
+    downloadState.entries.filter((entry) => entry.status === "completed"),
+  );
+  const offlineRows = $derived(
+    completedEntries.map((entry, index) => ({
+      entry,
+      track: downloadEntryToTrack(entry),
+      index,
+    })),
+  );
+  const offlineArtists = $derived.by(() => {
+    const counts = new Map<string, number>();
+    for (const entry of completedEntries) {
+      const name = entry.artist.trim() || "Unknown artist";
+      counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([name, count]) => ({ name, count }));
+  });
+  const offlineQualityCounts = $derived.by(() => {
+    const counts: Record<string, number> = { all: completedEntries.length };
+    for (const option of OFFLINE_QUALITY_OPTIONS) {
+      if (option.value !== "all") counts[option.value] = 0;
+    }
+    for (const entry of completedEntries) {
+      if (entry.quality in counts) counts[entry.quality] += 1;
+    }
+    return counts;
+  });
+  const offlineColorCounts = $derived.by(() => {
+    const counts: Record<string, number> = {};
+    if (!colorScanned) return counts;
+    for (const row of offlineRows) {
+      const bucket = bucketForHue(hueByTrack.get(row.track.id) ?? null);
+      if (bucket) counts[bucket.id] = (counts[bucket.id] ?? 0) + 1;
+    }
+    return counts;
+  });
+  const offlineFilteredRows = $derived.by(() => {
+    let list = offlineRows.slice();
+    if (offlineQuality !== "all") {
+      list = list.filter((row) => row.entry.quality === offlineQuality);
+    }
+    if (offlineArtist !== "all") {
+      list = list.filter(
+        (row) => (row.entry.artist.trim() || "Unknown artist") === offlineArtist,
+      );
+    }
+    if (offlineColor !== "all" && colorScanned) {
+      list = list.filter(
+        (row) => bucketForHue(hueByTrack.get(row.track.id) ?? null)?.id === offlineColor,
+      );
+    }
+    const needle = offlineQuery.trim().toLowerCase();
+    if (needle) {
+      list = list.filter((row) =>
+        `${row.entry.title} ${row.entry.artist} ${row.entry.album}`.toLowerCase().includes(needle),
+      );
+    }
+    if (offlineSort === "title") {
+      list.sort(
+        (a, b) => a.entry.title.localeCompare(b.entry.title) || a.index - b.index,
+      );
+    } else if (offlineSort === "artist") {
+      list.sort(
+        (a, b) =>
+          a.entry.artist.localeCompare(b.entry.artist) ||
+          a.entry.title.localeCompare(b.entry.title) ||
+          a.index - b.index,
+      );
+    } else if (offlineSort === "album") {
+      list.sort(
+        (a, b) =>
+          a.entry.album.localeCompare(b.entry.album) ||
+          a.entry.title.localeCompare(b.entry.title) ||
+          a.index - b.index,
+      );
+    } else if (offlineSort === "duration") {
+      list.sort(
+        (a, b) =>
+          (a.entry.duration_ms || 0) - (b.entry.duration_ms || 0) || a.index - b.index,
+      );
+    } else {
+      list.sort(
+        (a, b) => (b.entry.created_at || 0) - (a.entry.created_at || 0) || b.index - a.index,
+      );
+    }
+    return list;
+  });
+  const offlineVisibleTracks = $derived(offlineFilteredRows.map((row) => row.track));
+  const offlineVisibleIds = $derived(offlineVisibleTracks.map((track) => track.id));
+  const offlineSelectedRows = $derived(
+    offlineRows.filter((row) => offlineSelectedIds.includes(row.track.id)),
+  );
+  const offlineSelectedTracks = $derived(offlineSelectedRows.map((row) => row.track));
+  const offlineAllVisibleSelected = $derived(
+    offlineVisibleIds.length > 0 &&
+      offlineVisibleIds.every((id) => offlineSelectedIds.includes(id)),
+  );
+  const offlineHasFilters = $derived(
+    offlineQuery.trim() !== "" ||
+      offlineQuality !== "all" ||
+      offlineArtist !== "all" ||
+      offlineColor !== "all",
+  );
+  const offlineTotalBytes = $derived(
+    completedEntries.reduce((sum, entry) => sum + (entry.downloaded || entry.total || 0), 0),
+  );
+  const visibleTracks = $derived(isOfflinePage ? offlineVisibleTracks : tracks);
   const downloadsById = $derived(new Map(downloadState.entries.map((entry) => [entry.track_id, entry])));
   const offlineMode = $derived(
     settingsStore.value?.offline_display === "subtle"
@@ -54,10 +192,10 @@
         : "badges",
   );
   const offlineCount = $derived(
-    tracks.filter((track) => track.source === "local" || downloadsById.get(track.id)?.status === "completed").length,
+    visibleTracks.filter((track) => track.source === "local" || downloadsById.get(track.id)?.status === "completed").length,
   );
   const activeDownloadCount = $derived(
-    tracks.filter((track) => {
+    visibleTracks.filter((track) => {
       const status = downloadsById.get(track.id)?.status;
       return status === "queued" || status === "downloading";
     }).length,
@@ -117,9 +255,48 @@
   $effect(() => {
     const id = playlistId;
     if (!id) return;
+    if (isOfflinePlaylistId(id)) {
+      untrack(() => {
+        loadToken += 1;
+        loading = false;
+        refreshing = false;
+        hasMore = false;
+        loadingMore = false;
+        error = "";
+        meta = offlinePlaylistMeta(completedEntries.length);
+        coverReady = true;
+        introMode = false;
+        introFlight = null;
+        void refreshDownloads().catch(() => {});
+      });
+      return;
+    }
     const token = ++loadToken;
     recordPlaylistPlayed(id);
     void load(id, token);
+  });
+
+  $effect(() => {
+    if (!isOfflinePage) return;
+    meta = offlinePlaylistMeta(completedEntries.length);
+  });
+
+  $effect(() => {
+    if (!isOfflinePage) return;
+    const alive = new Set(completedEntries.map((entry) => entry.track_id));
+    if (offlineSelectedIds.some((id) => !alive.has(id))) {
+      offlineSelectedIds = offlineSelectedIds.filter((id) => alive.has(id));
+    }
+    if (offlineArtist !== "all" && !offlineArtists.some((artist) => artist.name === offlineArtist)) {
+      offlineArtist = "all";
+    }
+    if (offlineColor !== "all" && colorScanned && !(offlineColorCounts[offlineColor] > 0)) {
+      offlineColor = "all";
+    }
+    if (pendingDeleteIds && pendingDeleteIds.some((id) => !alive.has(id))) {
+      const remaining = pendingDeleteIds.filter((id) => alive.has(id));
+      pendingDeleteIds = remaining.length > 0 ? remaining : null;
+    }
   });
 
   function errorMessage(e: unknown, fallback: string): string {
@@ -133,6 +310,140 @@
 
   function openImportPage() {
     setRoute(`/playlist/${encodeURIComponent(playlistId)}/import`);
+  }
+
+  function openOfflineTools(tab: "filters" | "playlist" = "filters") {
+    offlineToolsTab = tab;
+    toolsOpen = true;
+  }
+
+  function openTools() {
+    if (isOfflinePage) openOfflineTools("filters");
+    else toolsOpen = true;
+  }
+
+  function openAddAction() {
+    if (isOfflinePage) openOfflineTools("playlist");
+    else openImportPage();
+  }
+
+  function offlineErrorMessage(e: unknown, fallback: string): string {
+    if (typeof e === "string" && e.trim()) return e;
+    if (e && typeof e === "object" && "message" in e) {
+      const message = (e as { message?: unknown }).message;
+      if (typeof message === "string" && message.trim()) return message;
+    }
+    return fallback;
+  }
+
+  function clearOfflineFilters() {
+    offlineQuery = "";
+    offlineQuality = "all";
+    offlineArtist = "all";
+    offlineColor = "all";
+  }
+
+  function toggleOfflineSelect(id: string) {
+    offlineSelectedIds = offlineSelectedIds.includes(id)
+      ? offlineSelectedIds.filter((value) => value !== id)
+      : [...offlineSelectedIds, id];
+  }
+
+  function selectAllOfflineVisible() {
+    if (offlineAllVisibleSelected) {
+      const visible = new Set(offlineVisibleIds);
+      offlineSelectedIds = offlineSelectedIds.filter((id) => !visible.has(id));
+      return;
+    }
+    offlineSelectedIds = Array.from(new Set([...offlineSelectedIds, ...offlineVisibleIds]));
+  }
+
+  function clearOfflineSelection() {
+    offlineSelectedIds = [];
+  }
+
+  function requestOfflineDelete(ids: string[]) {
+    if (ids.length === 0 || offlineDeleteBusy) return;
+    pendingDeleteIds = ids.slice();
+  }
+
+  async function confirmOfflineDelete() {
+    if (!pendingDeleteIds || offlineDeleteBusy) return;
+    offlineDeleteBusy = true;
+    const ids = pendingDeleteIds.slice();
+    let removed = 0;
+    error = "";
+    try {
+      for (const id of ids) {
+        try {
+          await removeTrackDownload(id);
+          removed += 1;
+        } catch {
+          // Keep removing the rest of the selection.
+        }
+      }
+      await refreshDownloads().catch(() => {});
+      offlineSelectedIds = offlineSelectedIds.filter((id) => !ids.includes(id));
+      pendingDeleteIds = null;
+      showToast(
+        removed > 0
+          ? `Deleted ${removed} offline ${removed === 1 ? "song" : "songs"}`
+          : "Could not delete the selected downloads.",
+      );
+    } finally {
+      offlineDeleteBusy = false;
+    }
+  }
+
+  async function scanOfflineColors() {
+    if (colorScanBusy) return;
+    colorScanBusy = true;
+    error = "";
+    scanProgress = { done: 0, total: 0 };
+    try {
+      const list = offlineRows.map((row) => row.track);
+      const hues = await mapThumbnailHues(list, (done, total) => {
+        scanProgress = { done, total };
+      });
+      hueByTrack = hues;
+      colorScanned = true;
+      if (offlineColor !== "all" && !(offlineColorCounts[offlineColor] > 0)) {
+        offlineColor = "all";
+      }
+    } catch (e) {
+      error = offlineErrorMessage(e, "Could not analyze thumbnail colors.");
+    } finally {
+      colorScanBusy = false;
+    }
+  }
+
+  function playOfflineSelected() {
+    if (offlineSelectedTracks.length === 0) return;
+    const queue = offlineSelectedTracks.slice();
+    const first = queue[0];
+    playNow(first, queue, 0).catch((e) => showToast(offlineErrorMessage(e, "Could not play this song.")));
+    playMiniLanding({ sourceEl: null, thumbnail: first.thumbnail, color: first.color });
+  }
+
+  async function refreshOffline() {
+    if (refreshing) return;
+    refreshing = true;
+    try {
+      await refreshDownloads();
+      showToast("Offline songs refreshed");
+    } catch {
+      showToast("Could not refresh offline songs");
+    } finally {
+      refreshing = false;
+    }
+  }
+
+  function onWindowKeydown(e: KeyboardEvent) {
+    if (e.key !== "Escape" || e.defaultPrevented) return;
+    if (pendingDeleteIds && !offlineDeleteBusy) {
+      e.preventDefault();
+      pendingDeleteIds = null;
+    }
   }
 
   function sourceLabel(source: string) {
@@ -261,6 +572,10 @@
 
   function refresh() {
     if (!playlistId) return;
+    if (isOfflinePage) {
+      void refreshOffline();
+      return;
+    }
     hasMore = false;
     loadingMore = false;
     void load(playlistId, ++loadToken, true);
@@ -291,6 +606,15 @@
 
   function playTrackItem(track: DivineTrack, index: number, originEl?: Element | null) {
     if (!track) return;
+    if (isOfflinePage) {
+      const queue = offlineVisibleTracks.length > 0 ? offlineVisibleTracks : [track];
+      const safeIndex = Math.max(0, Math.min(index, queue.length - 1));
+      playNow(queue[safeIndex] ?? track, queue, safeIndex).catch((e) =>
+        showToast(offlineErrorMessage(e, "Could not play this song.")),
+      );
+      playMiniLanding({ sourceEl: originEl ?? null, thumbnail: track.thumbnail, color: track.color });
+      return;
+    }
     const queue = tracks.length > 0 ? tracks : [track];
     const safeIndex = Math.max(0, Math.min(index, queue.length - 1));
     recordPlaylistPlayed(playlistId);
@@ -353,13 +677,18 @@
   }
 
   function playAll(shuffle = false, originEl?: Element | null) {
-    if (tracks.length === 0) return;
-    const index = shuffle ? Math.floor(Math.random() * tracks.length) : 0;
-    playTrackItem(tracks[index], index, originEl);
+    const queue = visibleTracks;
+    if (queue.length === 0) return;
+    const index = shuffle ? Math.floor(Math.random() * queue.length) : 0;
+    playTrackItem(queue[index], index, originEl);
   }
 
-  const displayCount = $derived(Math.max(meta?.track_count ?? 0, tracks.length));
-  const totalMs = $derived(tracks.reduce((sum, t) => sum + (t.duration_ms || 0), 0));
+  const displayCount = $derived(
+    isOfflinePage
+      ? completedEntries.length
+      : Math.max(meta?.track_count ?? 0, tracks.length),
+  );
+  const totalMs = $derived(visibleTracks.reduce((sum, t) => sum + (t.duration_ms || 0), 0));
   const totalLabel = $derived(formatTotal(totalMs));
   const ambientStyle = $derived(
     coverReady && meta?.thumbnail
@@ -500,32 +829,37 @@
       {#if meta}
         <span class="meta-pill">{sourceLabel(meta.source)}</span>
       {/if}
+      {#if isOfflinePage && offlineTotalBytes > 0}
+        <span class="meta-pill">{formatOfflineBytes(offlineTotalBytes)}</span>
+      {/if}
     </p>
     {#if meta?.description}
       <p class="pl-desc">{meta.description}</p>
     {/if}
     <div class="pl-actions">
-      <button class="action-btn primary" onclick={(e) => playAll(false, e.currentTarget)} disabled={tracks.length === 0}>
+      <button class="action-btn primary" onclick={(e) => playAll(false, e.currentTarget)} disabled={visibleTracks.length === 0}>
         <Icon name="play" size={18} />
         <span>Play</span>
       </button>
-      <button class="action-btn" onclick={(e) => playAll(true, e.currentTarget)} disabled={tracks.length === 0}>
+      <button class="action-btn" onclick={(e) => playAll(true, e.currentTarget)} disabled={visibleTracks.length === 0}>
         <Icon name="shuffle" size={18} />
         <span>Shuffle</span>
       </button>
-      <button
-        class="action-btn download-manager-btn"
-        onclick={() => setRoute(`/downloads/${encodeURIComponent(playlistId)}`)}
-        disabled={tracks.length === 0}
-      >
-        <Icon name="cloud-download" size={18} />
-        <span>Download manager</span>
-        {#if activeDownloadCount > 0}
-          <span class="action-count active" aria-label={`${activeDownloadCount} downloading`}>{activeDownloadCount}</span>
-        {:else if offlineCount > 0}
-          <span class="action-count" aria-label={`${offlineCount} offline`}>{offlineCount}</span>
-        {/if}
-      </button>
+      {#if !isOfflinePage}
+        <button
+          class="action-btn download-manager-btn"
+          onclick={() => setRoute(`/downloads/${encodeURIComponent(playlistId)}`)}
+          disabled={visibleTracks.length === 0}
+        >
+          <Icon name="cloud-download" size={18} />
+          <span>Download manager</span>
+          {#if activeDownloadCount > 0}
+            <span class="action-count active" aria-label={`${activeDownloadCount} downloading`}>{activeDownloadCount}</span>
+          {:else if offlineCount > 0}
+            <span class="action-count" aria-label={`${offlineCount} offline`}>{offlineCount}</span>
+          {/if}
+        </button>
+      {/if}
       {#if refreshing}
         <span class="refresh-note" aria-live="polite">Refreshing…</span>
       {/if}
@@ -533,8 +867,221 @@
   </div>
 {/snippet}
 
+{#snippet offlineSelectionBar()}
+  <div class="offline-bar" aria-label="Offline song selection">
+    <button
+      type="button"
+      class="offline-bar-select"
+      disabled={offlineVisibleIds.length === 0}
+      aria-pressed={offlineAllVisibleSelected}
+      onclick={selectAllOfflineVisible}
+    >
+      <span class="offline-check-box" class:on={offlineAllVisibleSelected} aria-hidden="true">
+        {#if offlineAllVisibleSelected}<Icon name="check" size={12} />{/if}
+      </span>
+      <span>{offlineAllVisibleSelected ? "Clear shown" : `Select all shown (${offlineVisibleIds.length})`}</span>
+    </button>
+    <span class="offline-bar-hint">
+      {#if offlineSelectedIds.length > 0}
+        {offlineSelectedIds.length} selected
+        <button type="button" class="offline-link-btn" onclick={clearOfflineSelection}>Clear</button>
+      {:else}
+        Pick songs to build a playlist or delete downloads
+      {/if}
+    </span>
+    <div class="offline-bar-actions">
+      <button
+        type="button"
+        class="offline-mini-btn"
+        disabled={offlineSelectedIds.length === 0}
+        onclick={playOfflineSelected}
+      >
+        <Icon name="play" size={13} />
+        <span>Play selected</span>
+      </button>
+      <button
+        type="button"
+        class="offline-mini-btn"
+        disabled={offlineSelectedIds.length === 0}
+        onclick={() => openOfflineTools("playlist")}
+      >
+        <Icon name="plus" size={13} />
+        <span>Add to playlist</span>
+      </button>
+      <button
+        type="button"
+        class="offline-mini-btn danger"
+        disabled={offlineSelectedIds.length === 0 || offlineDeleteBusy}
+        onclick={() => requestOfflineDelete(offlineSelectedIds)}
+      >
+        <Icon name="trash" size={13} />
+        <span>Delete selected</span>
+      </button>
+      {#if offlineHasFilters}
+        <button type="button" class="offline-mini-btn" onclick={clearOfflineFilters}>Clear filters</button>
+      {/if}
+    </div>
+  </div>
+{/snippet}
+
+{#snippet offlineEmptyState()}
+  <div class="pl-state offline-empty">
+    {#if downloadState.loading && completedEntries.length === 0}
+      <span class="offline-empty-icon"><Icon name="cloud-download" size={24} /></span>
+      <span>Loading downloads…</span>
+    {:else if error && completedEntries.length === 0}
+      <span>{error}</span>
+      <button class="retry-btn" onclick={() => void refreshOffline()}>Try again</button>
+    {:else if completedEntries.length === 0}
+      <span class="offline-empty-icon"><Icon name="download-done" size={24} /></span>
+      <span>No songs are saved offline yet.</span>
+    {:else}
+      <span class="offline-empty-icon"><Icon name="search" size={24} /></span>
+      <span>No offline songs match these filters.</span>
+      <button class="retry-btn" onclick={clearOfflineFilters}>Clear filters</button>
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet offlineTracksBlock()}
+  {@render offlineSelectionBar()}
+  {#if completedEntries.length === 0 || offlineFilteredRows.length === 0}
+    {@render offlineEmptyState()}
+  {:else}
+    <div class="pl-tracks offline-tracks">
+      {#each offlineFilteredRows as row, i (row.entry.track_id)}
+        {@const track = row.track}
+        <div
+          class="pl-row offline-row"
+          class:active-track={activeTrackId === track.id}
+          style:--i={Math.min(i, 16)}
+        >
+          <button
+            type="button"
+            class="offline-check"
+            class:on={offlineSelectedIds.includes(track.id)}
+            role="checkbox"
+            aria-checked={offlineSelectedIds.includes(track.id)}
+            aria-label={`Select ${track.title}`}
+            onclick={() => toggleOfflineSelect(track.id)}
+          >
+            {#if offlineSelectedIds.includes(track.id)}<Icon name="check" size={13} />{/if}
+          </button>
+          <button
+            type="button"
+            class="offline-row-main"
+            aria-label={`Play ${track.title} by ${track.artist}`}
+            onclick={(e) => playTrackItem(track, i, e.currentTarget.querySelector(".pl-art"))}
+          >
+            <span class="pl-num">
+              {#if activeTrackId === track.id}
+                {#if isPlaying}
+                  <span class="eq-bars" aria-hidden="true"><i></i><i></i><i></i></span>
+                {:else}
+                  <Icon name="play" size={13} />
+                {/if}
+              {:else}
+                {String(i + 1).padStart(2, "0")}
+              {/if}
+            </span>
+            <span class="pl-art" data-mini-origin>
+              {#if track.thumbnail}
+                <img src={track.thumbnail} alt="" draggable="false" loading="lazy" />
+              {:else}
+                <Icon name="music" size={16} />
+              {/if}
+            </span>
+            <span class="pl-track-info">
+              <span class="pl-title-line">
+                <span class="pl-track-title">{track.title}</span>
+                <span class="offline-quality-pill">{offlineQualityLabel(row.entry.quality)}</span>
+              </span>
+              <span class="pl-track-artist">
+                {track.artist}{track.album ? ` · ${track.album}` : ""}
+              </span>
+            </span>
+            <span class="pl-dur">{formatTime(track.duration_ms)}</span>
+          </button>
+          <button
+            type="button"
+            class="offline-delete"
+            aria-label={`Delete ${track.title} from offline songs`}
+            title="Delete download"
+            onclick={() => requestOfflineDelete([track.id])}
+          >
+            <Icon name="trash" size={15} />
+          </button>
+        </div>
+      {/each}
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet offlineLandTracksBlock()}
+  {@render offlineSelectionBar()}
+  {#if completedEntries.length === 0 || offlineFilteredRows.length === 0}
+    {@render offlineEmptyState()}
+  {:else}
+    <div class="land-tracks offline-tracks">
+      {#each offlineFilteredRows as row, i (row.entry.track_id)}
+        {@const track = row.track}
+        <div
+          class="land-row offline-row"
+          class:active-track={activeTrackId === track.id}
+          style:--i={Math.min(i, 16)}
+        >
+          <button
+            type="button"
+            class="offline-check"
+            class:on={offlineSelectedIds.includes(track.id)}
+            role="checkbox"
+            aria-checked={offlineSelectedIds.includes(track.id)}
+            aria-label={`Select ${track.title}`}
+            onclick={() => toggleOfflineSelect(track.id)}
+          >
+            {#if offlineSelectedIds.includes(track.id)}<Icon name="check" size={13} />{/if}
+          </button>
+          <button
+            type="button"
+            class="land-row-main"
+            aria-label={`Play ${track.title} by ${track.artist}`}
+            onclick={(e) => playTrackItem(track, i, e.currentTarget.querySelector(".pl-art"))}
+          >
+            <span class="pl-art land-art" data-mini-origin>
+              {#if track.thumbnail}
+                <img src={track.thumbnail} alt="" draggable="false" loading="lazy" />
+              {:else}
+                <Icon name="music" size={18} />
+              {/if}
+            </span>
+            <span class="pl-track-info">
+              <span class="pl-title-line">
+                <span class="pl-track-title">{track.title}</span>
+                <span class="offline-quality-pill">{offlineQualityLabel(row.entry.quality)}</span>
+              </span>
+              <span class="pl-track-artist">{track.artist}{track.album ? ` · ${track.album}` : ""}</span>
+            </span>
+          </button>
+          <span class="pl-dur offline-land-dur">{formatTime(track.duration_ms)}</span>
+          <button
+            type="button"
+            class="offline-delete"
+            aria-label={`Delete ${track.title} from offline songs`}
+            title="Delete download"
+            onclick={() => requestOfflineDelete([track.id])}
+          >
+            <Icon name="trash" size={15} />
+          </button>
+        </div>
+      {/each}
+    </div>
+  {/if}
+{/snippet}
+
 {#snippet tracksBlock()}
-  {#if loading}
+  {#if isOfflinePage}
+    {@render offlineTracksBlock()}
+  {:else if loading}
     <div class="pl-skeleton" aria-live="polite">
       {#each Array(6) as _, i}
         <div class="sk-row" style="animation-delay:{i * 55}ms">
@@ -642,7 +1189,9 @@
 {/snippet}
 
 {#snippet landTracksBlock()}
-  {#if loading}
+  {#if isOfflinePage}
+    {@render offlineLandTracksBlock()}
+  {:else if loading}
     <div class="pl-skeleton" aria-live="polite">
       {#each Array(7) as _, i}
         <div class="sk-row" style="animation-delay:{i * 55}ms">
@@ -747,6 +1296,8 @@
   {/if}
 {/snippet}
 
+<svelte:window onkeydown={onWindowKeydown} />
+
 <div class="playlist-view" class:landscape={isLandscape} class:pl-intro={introMode}>
   <div class="pl-bg" aria-hidden="true">
     <div class="pl-ambient" class:ambient-ready={coverReady} style={ambientStyle}></div>
@@ -762,16 +1313,16 @@
           <button
             class="icon-round"
             aria-label="Playlist tools"
-            title="Shuffle, sort, color, clone, merge"
-            onclick={() => (toolsOpen = true)}
+            title={isOfflinePage ? "Filter, sort, color" : "Shuffle, sort, color, clone, merge"}
+            onclick={openTools}
           >
             <Icon name="sliders" size={19} />
           </button>
           <button
             class="icon-round"
-            aria-label="Add songs to playlist"
-            title="Add songs from a list"
-            onclick={openImportPage}
+            aria-label={isOfflinePage ? "Add offline songs to playlist" : "Add songs to playlist"}
+            title={isOfflinePage ? "Add offline songs to a playlist" : "Add songs from a list"}
+            onclick={openAddAction}
           >
             <Icon name="plus" size={20} />
           </button>
@@ -806,16 +1357,16 @@
         <button
           class="icon-round"
           aria-label="Playlist tools"
-          title="Shuffle, sort, color, clone, merge"
-          onclick={() => (toolsOpen = true)}
+          title={isOfflinePage ? "Filter, sort, color" : "Shuffle, sort, color, clone, merge"}
+          onclick={openTools}
         >
           <Icon name="sliders" size={19} />
         </button>
         <button
           class="icon-round"
-          aria-label="Add songs to playlist"
-          title="Add songs from a list"
-          onclick={openImportPage}
+          aria-label={isOfflinePage ? "Add offline songs to playlist" : "Add songs to playlist"}
+          title={isOfflinePage ? "Add offline songs to a playlist" : "Add songs from a list"}
+          onclick={openAddAction}
         >
           <Icon name="plus" size={20} />
         </button>
@@ -837,14 +1388,76 @@
   {/if}
 
   {#if toolsOpen && meta}
-    <PlaylistToolsSheet
-      playlist={meta}
-      onClose={() => (toolsOpen = false)}
-      onUpdated={handlePlaylistUpdated}
-      onOpenPlaylist={openOtherPlaylist}
-      onReload={reloadSavedOrder}
-      onToast={(message) => showToast(message)}
-    />
+    {#if isOfflinePage}
+      <OfflinePlaylistToolsSheet
+        rowCount={completedEntries.length}
+        filteredCount={offlineFilteredRows.length}
+        artists={offlineArtists}
+        qualityCounts={offlineQualityCounts}
+        selectedTracks={offlineSelectedTracks}
+        bind:query={offlineQuery}
+        bind:qualityFilter={offlineQuality}
+        bind:artistFilter={offlineArtist}
+        bind:colorFilter={offlineColor}
+        bind:sortMode={offlineSort}
+        {colorScanned}
+        colorCounts={offlineColorCounts}
+        {colorScanBusy}
+        {scanProgress}
+        initialTab={offlineToolsTab}
+        onScanColors={() => void scanOfflineColors()}
+        onSelectVisible={selectAllOfflineVisible}
+        onClearSelection={clearOfflineSelection}
+        onClose={() => (toolsOpen = false)}
+        onToast={(message) => showToast(message)}
+        onOpenPlaylist={openOtherPlaylist}
+      />
+    {:else}
+      <PlaylistToolsSheet
+        playlist={meta}
+        onClose={() => (toolsOpen = false)}
+        onUpdated={handlePlaylistUpdated}
+        onOpenPlaylist={openOtherPlaylist}
+        onReload={reloadSavedOrder}
+        onToast={(message) => showToast(message)}
+      />
+    {/if}
+  {/if}
+
+  {#if pendingDeleteIds}
+    <div
+      class="offline-confirm-backdrop"
+      role="presentation"
+      onclick={(e) => {
+        if (e.target === e.currentTarget && !offlineDeleteBusy) pendingDeleteIds = null;
+      }}
+    >
+      <div class="offline-confirm" role="alertdialog" aria-modal="true" aria-label="Delete offline songs">
+        <span class="offline-confirm-icon" aria-hidden="true"><Icon name="trash" size={20} /></span>
+        <h2 class="offline-confirm-title">
+          Delete {pendingDeleteIds.length} offline {pendingDeleteIds.length === 1 ? "song" : "songs"}?
+        </h2>
+        <p class="offline-confirm-copy">
+          {pendingDeleteIds.length === 1
+            ? "This downloaded file will be removed from this device."
+            : "These downloaded files will be removed from this device."}
+        </p>
+        <div class="offline-confirm-actions">
+          <button
+            type="button"
+            class="offline-confirm-btn"
+            disabled={offlineDeleteBusy}
+            onclick={() => (pendingDeleteIds = null)}
+          >Cancel</button>
+          <button
+            type="button"
+            class="offline-confirm-btn danger"
+            disabled={offlineDeleteBusy}
+            onclick={() => void confirmOfflineDelete()}
+          >{offlineDeleteBusy ? "Deleting…" : "Delete"}</button>
+        </div>
+      </div>
+    </div>
   {/if}
 
   {#if toast}
@@ -2034,4 +2647,353 @@
     .playlist-view.landscape .land-row .pl-track-title {
       font-size: 16px;
     }
-  }</style>
+  }
+  .offline-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    margin: 4px 0 10px;
+    padding: 10px 12px;
+    border-radius: 16px;
+    border: 1px solid var(--chrome-fill-strong, rgba(255, 255, 255, 0.08));
+    background: var(--chrome-fill-soft, rgba(255, 255, 255, 0.04));
+  }
+
+  .offline-bar-select {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: var(--text, #f2f2ee);
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .offline-bar-select:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  .offline-check-box,
+  .offline-check {
+    width: 20px;
+    height: 20px;
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1.5px solid var(--chrome-border-strong, rgba(242, 242, 238, 0.22));
+    border-radius: 7px;
+    background: transparent;
+    color: var(--on-accent, #0a0a0a);
+    cursor: pointer;
+    transition: background-color 140ms ease, border-color 140ms ease, transform 120ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .offline-check-box.on,
+  .offline-check.on {
+    background: var(--accent, #f2f2ee);
+    border-color: transparent;
+  }
+
+  .offline-check:active {
+    transform: scale(0.9);
+  }
+
+  .offline-bar-hint {
+    flex: 1 1 150px;
+    min-width: 0;
+    font-size: 12px;
+    color: var(--text-2, #8c8c87);
+  }
+
+  .offline-link-btn {
+    margin-left: 4px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: var(--text, #f2f2ee);
+    font: inherit;
+    font-weight: 700;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    cursor: pointer;
+  }
+
+  .offline-bar-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .offline-mini-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 32px;
+    padding: 0 11px;
+    border: 1px solid var(--chrome-fill-strong, rgba(255, 255, 255, 0.08));
+    border-radius: 16px;
+    background: var(--chrome-fill, rgba(255, 255, 255, 0.07));
+    color: var(--text, #f2f2ee);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .offline-mini-btn.danger {
+    color: var(--accent-red, #ff453a);
+  }
+
+  .offline-mini-btn:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+
+  .offline-empty {
+    gap: 10px;
+  }
+
+  .offline-empty-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 48px;
+    height: 48px;
+    border-radius: 50%;
+    background: var(--chrome-fill, rgba(255, 255, 255, 0.07));
+    color: var(--ink-soft, rgba(242, 242, 238, 0.56));
+  }
+
+  .offline-tracks {
+    margin-top: 2px;
+  }
+
+  .offline-row {
+    gap: 10px;
+  }
+
+  .pl-row.offline-row {
+    padding: 6px 8px;
+  }
+
+  .offline-row-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: inherit;
+    font-family: inherit;
+    text-align: left;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .offline-delete {
+    width: 36px;
+    height: 36px;
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--ink-soft, rgba(242, 242, 238, 0.56));
+    cursor: pointer;
+    transition: color 140ms ease, background-color 140ms ease, transform 120ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .offline-delete:active {
+    transform: scale(0.9);
+    background: var(--chrome-fill-strong, rgba(255, 255, 255, 0.08));
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .offline-delete:hover {
+      color: var(--accent-red, #ff453a);
+      background: var(--chrome-fill-strong, rgba(255, 255, 255, 0.08));
+    }
+  }
+
+  .offline-quality-pill {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    height: 19px;
+    padding: 0 7px;
+    border-radius: 999px;
+    border: 1px solid var(--chrome-border-soft, rgba(255, 255, 255, 0.07));
+    background: var(--chrome-fill-strong, rgba(255, 255, 255, 0.08));
+    color: var(--ink-soft, rgba(242, 242, 238, 0.62));
+    font-size: 9.5px;
+    font-weight: 800;
+    letter-spacing: 0.03em;
+    line-height: 1;
+    text-transform: uppercase;
+  }
+
+  .offline-land-dur {
+    flex: 0 0 auto;
+  }
+
+  .offline-confirm-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 140;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 18px;
+    background: rgba(0, 0, 0, 0.58);
+    animation: offlineConfirmFade 180ms ease both;
+  }
+
+  .offline-confirm {
+    width: min(360px, 100%);
+    padding: 22px 20px 18px;
+    border-radius: 22px;
+    border: 1px solid var(--chrome-fill-strong, rgba(255, 255, 255, 0.08));
+    background: var(--float, #1c1c1c);
+    box-shadow: var(--shadow-float, 0 24px 60px rgba(0, 0, 0, 0.55));
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    text-align: center;
+  }
+
+  .offline-confirm-icon {
+    width: 44px;
+    height: 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 50%;
+    background: var(--chrome-fill, rgba(255, 255, 255, 0.07));
+    color: var(--accent-red, #ff453a);
+  }
+
+  .offline-confirm-title {
+    margin: 0;
+    font-size: 18px;
+    line-height: 1.2;
+    letter-spacing: -0.01em;
+  }
+
+  .offline-confirm-copy {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--text-2, #8c8c87);
+  }
+
+  .offline-confirm-actions {
+    display: flex;
+    gap: 8px;
+    width: 100%;
+    margin-top: 6px;
+  }
+
+  .offline-confirm-btn {
+    flex: 1;
+    min-height: 42px;
+    border: 1px solid var(--chrome-fill-strong, rgba(255, 255, 255, 0.08));
+    border-radius: 14px;
+    background: var(--chrome-fill, rgba(255, 255, 255, 0.07));
+    color: var(--text, #f2f2ee);
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .offline-confirm-btn.danger {
+    border-color: transparent;
+    background: var(--accent-red, #ff453a);
+    color: #fff;
+  }
+
+  .offline-confirm-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  @media (max-width: 640px) {
+    .offline-bar {
+      padding: 10px;
+      gap: 8px;
+    }
+
+    .offline-bar-hint {
+      flex-basis: 100%;
+      order: 3;
+    }
+
+    .offline-bar-actions {
+      width: 100%;
+    }
+
+    .offline-mini-btn {
+      flex: 1 1 auto;
+      justify-content: center;
+    }
+
+    .pl-row.offline-row {
+      gap: 6px;
+      padding: 6px;
+    }
+
+    .offline-row .pl-num {
+      display: none;
+    }
+
+    .offline-delete {
+      width: 32px;
+      height: 32px;
+    }
+  }
+
+  @media (orientation: landscape) and (max-height: 560px) {
+    .offline-bar {
+      margin: 0 0 6px;
+      padding: 6px 10px;
+      gap: 6px;
+    }
+
+    .offline-bar-hint {
+      display: none;
+    }
+
+    .offline-mini-btn {
+      min-height: 28px;
+      padding: 0 9px;
+      font-size: 11px;
+    }
+
+    .playlist-view.landscape .offline-row {
+      padding: 5px 8px;
+    }
+
+    .offline-empty {
+      padding: 18px 10px;
+    }
+  }
+
+  @keyframes offlineConfirmFade {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+
+</style>

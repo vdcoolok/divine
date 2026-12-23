@@ -48,6 +48,7 @@ export interface HomePrefs {
 
 export interface LibraryPrefs {
   pinnedPlaylistIds: string[];
+  offlinePlaylistPinned: boolean;
   cardScale: number;
   density: "compact" | "comfortable";
   showPinnedLabel: boolean;
@@ -113,6 +114,7 @@ export const DEFAULT_PREFERENCES: DivinePreferences = {
   },
   library: {
     pinnedPlaylistIds: [],
+    offlinePlaylistPinned: true,
     cardScale: 1,
     density: "comfortable",
     showPinnedLabel: true,
@@ -311,6 +313,7 @@ function normalizePreferences(raw: unknown): DivinePreferences {
     },
     library: {
       pinnedPlaylistIds: pinned,
+      offlinePlaylistPinned: asBool(library.offlinePlaylistPinned, DEFAULT_PREFERENCES.library.offlinePlaylistPinned),
       cardScale: Math.round(clamp(library.cardScale, 0.85, 1.25, DEFAULT_PREFERENCES.library.cardScale) * 100) / 100,
       density: asEnum(library.density, ["compact", "comfortable"] as const, DEFAULT_PREFERENCES.library.density),
       showPinnedLabel: asBool(library.showPinnedLabel, DEFAULT_PREFERENCES.library.showPinnedLabel),

@@ -794,7 +794,7 @@ dependencies = [
 
 [[package]]
 name = "divine"
-version = "1.156.2"
+version = "1.156.3"
 dependencies = [
  "anyhow",
  "divine-audio",

@@ -29,7 +29,7 @@
   import ProfileOverlay from "./ProfileOverlay.svelte";
   import { startPlaylistIntro } from "../playlistIntro.svelte.ts";
   import UpdateNotice from "./UpdateNotice.svelte";
-  import OfflineSongsManager from "./OfflineSongsManager.svelte";
+  import { OFFLINE_PLAYLIST_ID } from "../offlinePlaylist.ts";
 
   type PropsState =
     | { kind: "section"; id: HomeSectionId }
@@ -92,7 +92,6 @@
   let playedVersion = $state(0);
   let profileOpen = $state(false);
   let editing = $state(false);
-  let offlineManagerOpen = $state(false);
   let propsState = $state<PropsState | null>(null);
   let propsPos = $state({ x: 16, y: 16 });
   let dragState = $state<DragVisual | null>(null);
@@ -363,12 +362,7 @@
 
   function openOfflineManager() {
     if (editing) return;
-    offlineManagerOpen = true;
-  }
-
-  function openPlaylistById(id: string) {
-    offlineManagerOpen = false;
-    setRoute(`/playlist/${encodeURIComponent(id)}`);
+    setRoute(`/playlist/${encodeURIComponent(OFFLINE_PLAYLIST_ID)}`);
   }
 
   function playOfflineTrack(track: DivineTrack, index: number, originEl?: Element | null) {
@@ -1869,14 +1863,6 @@
         </span>
       {/if}
     </div>
-  {/if}
-
-  {#if offlineManagerOpen}
-    <OfflineSongsManager
-      onclose={() => { offlineManagerOpen = false; }}
-      ontoast={showToast}
-      onOpenPlaylist={openPlaylistById}
-    />
   {/if}
 
   {#if toast}
