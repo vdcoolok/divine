@@ -6,7 +6,13 @@
   import { settingsStore } from "../settings.svelte.ts";
   import { readPreferences, subscribePreferences, type DockPrefs } from "../preferences.ts";
   import { GlassPillMotion, pullLiftValue, type PillSnapshot } from "../glassPill.ts";
-  import { LiquidGlassRenderer, buildDockBackdrop, supportsWebglGlass } from "../liquidGlass.ts";
+  import {
+    LiquidGlassRenderer,
+    buildDockBackdrop,
+    captureDockBackdrop,
+    prepareDockBackdrop,
+    supportsWebglGlass,
+  } from "../liquidGlass.ts";
   import Icon from "./Icon.svelte";
   import BitChordIcon from "./BitChordIcon.svelte";
 
@@ -39,6 +45,7 @@
   const LAND_GAP = 10;
   const LAND_PAD = 4;
   const LAND_SINK = LAND_RIGHT + LAND_COL + 24;
+  const PILL_BLEED = 32;
 
   let track = $state(appState.currentTrack);
   let isPlaying = $state(appState.isPlaying);
@@ -54,6 +61,12 @@
 
   let rowW = $state(0);
   let rowH = $state(0);
+  let barW = $state(0);
+  let barH = $state(0);
+  let backdropCaptureSeq = 0;
+  let lastBackdropAt = 0;
+  let backdropCaptureBusy = false;
+  let backdropCaptureQueued = false;
   let frameEl: HTMLElement | undefined = $state();
   let artEl: HTMLElement | undefined = $state();
   let landMiniEl: HTMLElement | undefined = $state();
@@ -181,13 +194,13 @@
   const pillBoxStyle = $derived(
     `left:${pillInset.toFixed(2)}px;top:${pillInset.toFixed(2)}px;width:${baseW.toFixed(2)}px;height:${baseH.toFixed(2)}px;transform:${pillTransform};`,
   );
+  const useWebglPill = $derived(glassPillEnabled && !glassPerf && webglGlass && glassReady);
   const flatStyle = $derived(
-    `${pillBoxStyle}opacity:${glassPillEnabled && !glassPerf ? Math.max(0, 1 - pillSnap.material).toFixed(3) : 1};`,
+    `${pillBoxStyle}opacity:${useWebglPill ? Math.max(0, 1 - pillSnap.material).toFixed(3) : 1};`,
   );
-  const glassStyle = $derived.by(() => {
-    const m = glassPillEnabled ? pillSnap.material : 0;
-    return `${pillBoxStyle}opacity:${m.toFixed(3)};`;
-  });
+  const glassLayerOpacity = $derived(
+    useWebglPill ? Math.max(0, Math.min(1, pillSnap.material)) : 0,
+  );
 
   function clamp(v: number, lo: number, hi: number): number {
     return Math.max(lo, Math.min(hi, v));
@@ -693,6 +706,7 @@
   function tabRowDown(e: PointerEvent) {
     if (e.pointerType === "mouse" && e.button !== 0) return;
     if (inline || rowW <= 0 || expandedIndex < 0) return;
+    refreshGlassBackdrop();
     removeTabListeners();
     tabDrag = {
       pointerId: e.pointerId,
@@ -832,40 +846,135 @@
     };
   });
 
-  $effect(() => {
-    const canvas = glassCanvas;
-    const renderer = glassRenderer;
-    const ready = glassReady;
-    const w = baseW;
-    const h = baseH;
-    const s = settingsStore.value;
-    const art = track?.thumbnail ?? null;
+  function glassThemeMode(): string {
     const modeAttr = typeof document === "undefined" ? "" : document.documentElement.dataset.themeMode ?? "";
-    void route;
-    void viewportW;
-    void viewportH;
-    if (!canvas || !renderer || !ready || !webglGlass || w <= 0 || h <= 0) return;
-    renderer.resize(w, h);
-    const dpr = Math.min(typeof window === "undefined" ? 1 : window.devicePixelRatio || 1, 2);
-    const rootStyle = getComputedStyle(document.documentElement);
-    const accent = rootStyle.getPropertyValue("--accent").trim();
-    const mode = modeAttr === "light" || modeAttr === "dark"
+    const s = settingsStore.value;
+    return modeAttr === "light" || modeAttr === "dark"
       ? modeAttr
       : s?.theme_mode === "light"
         ? "light"
         : "dark";
-    const backdrop = buildDockBackdrop({
-      width: Math.round(w * dpr),
-      height: Math.round(h * dpr),
-      theme: s?.theme ?? "dot",
-      themeMode: mode,
-      accent,
-      artwork: art,
-      onUpdate: () => {
-        if (glassRenderer && !glassRenderer.isDestroyed) glassRenderer.setBackdrop(backdrop);
-      },
+  }
+
+  function refreshGlassBackdrop(force = false): void {
+    const canvas = glassCanvas;
+    const renderer = glassRenderer;
+    if (!canvas || !renderer || renderer.isDestroyed) return;
+    if (backdropCaptureBusy) {
+      backdropCaptureQueued = true;
+      return;
+    }
+    const now = typeof performance === "undefined" ? Date.now() : performance.now();
+    if (!force && now - lastBackdropAt < 700) return;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width < 2 || rect.height < 2) return;
+    lastBackdropAt = now;
+    backdropCaptureBusy = true;
+    const themeMode = glassThemeMode();
+    const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
+    const background = getComputedStyle(document.body).backgroundColor;
+    const seq = ++backdropCaptureSeq;
+    const fallback = () => {
+      if (seq !== backdropCaptureSeq || renderer.isDestroyed) return;
+      const dpr = typeof window === "undefined" ? 1 : Math.max(1, window.devicePixelRatio || 1);
+      renderer.setBackdrop(
+        buildDockBackdrop(rect.width * dpr, rect.height * dpr, { themeMode, accent }),
+      );
+    };
+    void (async () => {
+      try {
+        const snap = await captureDockBackdrop(
+          { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+          background,
+        );
+        if (seq !== backdropCaptureSeq || renderer.isDestroyed) return;
+        if (!snap) {
+          fallback();
+          return;
+        }
+        const prepared = prepareDockBackdrop(snap, { themeMode, accent, blurCss: 4 });
+        renderer.setBackdrop(prepared);
+      } catch {
+        fallback();
+      } finally {
+        backdropCaptureBusy = false;
+        if (backdropCaptureQueued) {
+          backdropCaptureQueued = false;
+          refreshGlassBackdrop(true);
+        }
+      }
+    })();
+  }
+
+  $effect(() => {
+    const renderer = glassRenderer;
+    const ready = glassReady;
+    const bw = barW;
+    const bh = barH;
+    const w = liveW;
+    const h = liveH;
+    const pos = pillSnap.position;
+    const vert = vertical;
+    const inset = pillInset;
+    if (!renderer || !ready || !webglGlass || bw <= 0 || bh <= 0 || w <= 0 || h <= 0) return;
+    const layerW = bw + PILL_BLEED * 2;
+    const layerH = bh + PILL_BLEED * 2;
+    renderer.resize(layerW, layerH);
+    const cx = PILL_BLEED + inset + baseW * (pos + 0.5);
+    const cy = PILL_BLEED + inset + baseH * ((vert ? pos : 0) + 0.5);
+    renderer.setGeometry({
+      layerWidth: layerW,
+      layerHeight: layerH,
+      pillCenterX: cx,
+      pillCenterY: cy,
+      pillWidth: w,
+      pillHeight: h,
     });
-    renderer.setBackdrop(backdrop);
+  });
+
+  $effect(() => {
+    const renderer = glassRenderer;
+    const ready = glassReady;
+    const bw = barW;
+    const bh = barH;
+    const visible = showPill && glassPillEnabled && !glassPerf && webglGlass;
+    void settingsStore.value;
+    const themeMode = glassThemeMode();
+    const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
+    void route;
+    void viewportW;
+    void viewportH;
+    if (!renderer || !ready || !visible || bw <= 0 || bh <= 0) return;
+    if (!renderer.hasBackdrop) {
+      const dpr = typeof window === "undefined" ? 1 : Math.max(1, window.devicePixelRatio || 1);
+      const scale = Math.max(1, Math.min(2, dpr));
+      renderer.setBackdrop(
+        buildDockBackdrop(
+          (bw + PILL_BLEED * 2) * scale,
+          (bh + PILL_BLEED * 2) * scale,
+          { themeMode, accent },
+        ),
+      );
+    }
+    refreshGlassBackdrop();
+    const timer = window.setTimeout(() => refreshGlassBackdrop(true), 650);
+    return () => window.clearTimeout(timer);
+  });
+
+  $effect(() => {
+    if (typeof document === "undefined") return;
+    const content = document.querySelector<HTMLElement>(".content");
+    if (!content) return;
+    let timer = 0;
+    const onScroll = () => {
+      if (timer) window.clearTimeout(timer);
+      timer = window.setTimeout(() => refreshGlassBackdrop(true), 220);
+    };
+    content.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      content.removeEventListener("scroll", onScroll);
+      if (timer) window.clearTimeout(timer);
+    };
   });
 
   $effect(() => {
@@ -1054,7 +1163,6 @@
   class:reduced={reducedMotion}
   style="--ag-width:{ws};--ds:{ds};--ms:{ms};"
   bind:this={dockEl}
-  onpointermove={(e) => glassRenderer?.setPointerClient(e.clientX, e.clientY)}
 >
   {#if isLandscape}
     <div class="bitchord-land" class:hidden={hidden}>
@@ -1091,6 +1199,8 @@
         <div class="tab-shell vertical">
           <div
             class="tab-bar glass vertical"
+            bind:clientWidth={barW}
+            bind:clientHeight={barH}
             style="padding:{landPad}px;border-radius:{Math.round(landThick / 2)}px;"
           >
             {#if showPill}
@@ -1122,11 +1232,9 @@
                 </button>
               {/each}
             </div>
-            {#if showPill && !glassPerf}
-              <div class="pill-glass-layer" aria-hidden="true">
-                <div class="pill-glass" class:no-gl={!glassReady} style={glassStyle}>
-                  <canvas class="pill-glass-canvas" bind:this={glassCanvas}></canvas>
-                </div>
+            {#if showPill && !glassPerf && !reduceBlur}
+              <div class="pill-glass-layer" aria-hidden="true" style="opacity:{glassLayerOpacity}">
+                <canvas class="pill-glass-canvas" bind:this={glassCanvas}></canvas>
               </div>
             {/if}
           </div>
@@ -1181,7 +1289,7 @@
           {@render accessory(false)}
         {/if}
         <div class="tab-shell">
-          <div class="tab-bar glass">
+          <div class="tab-bar glass" bind:clientWidth={barW} bind:clientHeight={barH}>
             {#if showPill}
               <div class="pill-flat" aria-hidden="true" style={flatStyle}></div>
             {/if}
@@ -1212,11 +1320,9 @@
                 </button>
               {/each}
             </div>
-            {#if showPill && !glassPerf}
-              <div class="pill-glass-layer" aria-hidden="true">
-                <div class="pill-glass" class:no-gl={!glassReady} style={glassStyle}>
-                  <canvas class="pill-glass-canvas" bind:this={glassCanvas}></canvas>
-                </div>
+            {#if showPill && !glassPerf && !reduceBlur}
+              <div class="pill-glass-layer" aria-hidden="true" style="opacity:{glassLayerOpacity}">
+                <canvas class="pill-glass-canvas" bind:this={glassCanvas}></canvas>
               </div>
             {/if}
           </div>
@@ -1480,16 +1586,12 @@
     text-align: center;
   }
 
-  .pill-flat,
-  .pill-glass {
+  .pill-flat {
     position: absolute;
     border-radius: 999px;
     box-sizing: border-box;
     transform-origin: center;
     pointer-events: none;
-  }
-
-  .pill-flat {
     z-index: 1;
     background:
       linear-gradient(
@@ -1506,135 +1608,16 @@
 
   .pill-glass-layer {
     position: absolute;
-    inset: 0;
+    inset: -32px;
     z-index: 1;
     pointer-events: none;
-  }
-
-  .pill-glass {
-    overflow: hidden;
-    background: transparent;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.34);
-    will-change: transform, opacity;
+    will-change: opacity;
   }
 
   .pill-glass-canvas {
     display: block;
     width: 100%;
     height: 100%;
-    border-radius: inherit;
-  }
-
-  /* CSS fallback when WebGL2 is not available. */
-  .pill-glass.no-gl {
-    border: 0.5px solid rgba(255, 255, 255, 0.52);
-    background:
-      radial-gradient(
-        115% 130% at 16% -24%,
-        rgba(255, 255, 255, 0.52) 0%,
-        rgba(255, 255, 255, 0.14) 34%,
-        rgba(255, 255, 255, 0) 58%
-      ),
-      linear-gradient(
-        180deg,
-        rgba(255, 255, 255, 0.24) 0%,
-        rgba(255, 255, 255, 0.055) 30%,
-        rgba(255, 255, 255, 0.018) 60%,
-        rgba(255, 255, 255, 0.13) 100%
-      ),
-      rgba(255, 255, 255, 0.035);
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.9),
-      inset 0 -1px 0 rgba(255, 255, 255, 0.32),
-      inset 0 0 0 1px rgba(255, 255, 255, 0.12),
-      inset 0 8px 16px -10px rgba(255, 255, 255, 0.56),
-      inset 0 -8px 16px -12px rgba(255, 255, 255, 0.3),
-      0 10px 28px rgba(0, 0, 0, 0.36),
-      0 1px 2px rgba(0, 0, 0, 0.22);
-    -webkit-backdrop-filter: blur(16px) saturate(1.85) brightness(1.06);
-    backdrop-filter: blur(16px) saturate(1.85) brightness(1.06);
-  }
-
-  .pill-glass.no-gl::before {
-    content: "";
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    pointer-events: none;
-    background:
-      linear-gradient(
-        90deg,
-        rgba(255, 255, 255, 0.32) 0%,
-        rgba(255, 255, 255, 0.1) 6%,
-        rgba(255, 255, 255, 0) 16%,
-        rgba(255, 255, 255, 0) 84%,
-        rgba(255, 255, 255, 0.1) 94%,
-        rgba(255, 255, 255, 0.32) 100%
-      ),
-      radial-gradient(
-        85% 75% at 50% 112%,
-        rgba(255, 255, 255, 0.28) 0%,
-        rgba(255, 255, 255, 0.05) 34%,
-        rgba(255, 255, 255, 0) 60%
-      );
-    mix-blend-mode: screen;
-  }
-
-  .pill-glass.no-gl::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    pointer-events: none;
-    background:
-      radial-gradient(
-        100% 78% at 22% -12%,
-        rgba(255, 255, 255, 0.52) 0%,
-        rgba(255, 255, 255, 0.12) 32%,
-        rgba(255, 255, 255, 0) 58%
-      ),
-      radial-gradient(
-        50% 38% at 74% 108%,
-        rgba(255, 255, 255, 0.22) 0%,
-        rgba(255, 255, 255, 0) 70%
-      );
-    mix-blend-mode: screen;
-  }
-
-  .pill-glass.no-gl .pill-glass-canvas {
-    display: none;
-  }
-
-  :global(:root[data-theme-mode="dark"]) .pill-glass.no-gl {
-    border-color: rgba(255, 255, 255, 0.34);
-    background:
-      radial-gradient(
-        115% 130% at 16% -24%,
-        rgba(255, 255, 255, 0.3) 0%,
-        rgba(255, 255, 255, 0.07) 34%,
-        rgba(255, 255, 255, 0) 58%
-      ),
-      linear-gradient(
-        180deg,
-        rgba(255, 255, 255, 0.16) 0%,
-        rgba(255, 255, 255, 0.035) 30%,
-        rgba(255, 255, 255, 0.01) 62%,
-        rgba(255, 255, 255, 0.085) 100%
-      ),
-      rgba(255, 255, 255, 0.02);
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.58),
-      inset 0 -1px 0 rgba(255, 255, 255, 0.2),
-      inset 0 0 0 1px rgba(255, 255, 255, 0.08),
-      inset 0 8px 16px -10px rgba(255, 255, 255, 0.3),
-      0 10px 28px rgba(0, 0, 0, 0.48),
-      0 1px 2px rgba(0, 0, 0, 0.28);
-  }
-
-  .reduce-blur .pill-glass,
-  .reduce-blur .pill-glass::before {
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
   }
 
   /* ---------- BitChord landscape / vertical ---------- */
