@@ -2,8 +2,9 @@
   import { untrack, onMount } from "svelte";
   import { appState, onStateChange, setRoute, openArtist } from "../state.ts";
   import { trackMenuAction } from "../trackMenu.svelte.ts";
-  import { browse, getPlaylists, getRecentTracks } from "../api.ts";
+  import { browse, getPlaylists, getRecentTracks, type DivineTrack } from "../api.ts";
   import { playNow, togglePlayback } from "../player.ts";
+  import { downloadState, refreshDownloads } from "../downloads.svelte.ts";
   import {
     readPreferences,
     updatePreferences,
@@ -28,6 +29,7 @@
   import ProfileOverlay from "./ProfileOverlay.svelte";
   import { startPlaylistIntro } from "../playlistIntro.svelte.ts";
   import UpdateNotice from "./UpdateNotice.svelte";
+  import OfflineSongsManager from "./OfflineSongsManager.svelte";
 
   type PropsState =
     | { kind: "section"; id: HomeSectionId }
@@ -90,6 +92,7 @@
   let playedVersion = $state(0);
   let profileOpen = $state(false);
   let editing = $state(false);
+  let offlineManagerOpen = $state(false);
   let propsState = $state<PropsState | null>(null);
   let propsPos = $state({ x: 16, y: 16 });
   let dragState = $state<DragVisual | null>(null);
@@ -119,6 +122,7 @@
     playlists: "Your playlists",
     recent: "Recently played",
     featured: "Featured",
+    offline: "Offline songs",
   };
   const heroSizeOptions: Array<{ value: HomePrefs["heroSize"]; label: string }> = [
     { value: "compact", label: "Compact" },
@@ -152,6 +156,28 @@
   const visiblePlaylists = $derived(sortedPlaylists.slice(0, 8));
   const heroTrack = $derived(currentTrack ?? recent[0] ?? featured[0] ?? null);
   const heroIsCurrent = $derived(!!currentTrack);
+  const completedOffline = $derived(
+    downloadState.entries
+      .filter((entry) => entry.status === "completed")
+      .slice()
+      .sort((a, b) => (b.created_at || 0) - (a.created_at || 0)),
+  );
+  const offlineTracks = $derived<DivineTrack[]>(
+    completedOffline.map((entry) => ({
+      id: entry.track_id,
+      title: entry.title,
+      artist: entry.artist,
+      album: entry.album,
+      duration_ms: entry.duration_ms,
+      thumbnail: entry.thumbnail,
+      color: null,
+      source: entry.source,
+      stream_url: null,
+    })),
+  );
+  const visibleOffline = $derived(offlineTracks.slice(0, 8));
+  const offlineHasMore = $derived(offlineTracks.length > visibleOffline.length);
+  const offlineAvailable = $derived(editing || completedOffline.length > 0);
   const newestPlayedId = $derived.by(() => {
     void playedVersion;
     for (const p of sortedPlaylists) {
@@ -331,9 +357,38 @@
     setRoute(path);
   }
 
+  function sectionAvailable(id: HomeSectionId): boolean {
+    return id === "offline" ? offlineAvailable : true;
+  }
+
+  function openOfflineManager() {
+    if (editing) return;
+    offlineManagerOpen = true;
+  }
+
+  function openPlaylistById(id: string) {
+    offlineManagerOpen = false;
+    setRoute(`/playlist/${encodeURIComponent(id)}`);
+  }
+
+  function playOfflineTrack(track: DivineTrack, index: number, originEl?: Element | null) {
+    if (editing || !track) return;
+    const queue = offlineTracks.length > 0 ? offlineTracks.slice() : [track];
+    const safeIndex = Math.max(0, Math.min(index, queue.length - 1));
+    playNow(queue[safeIndex] ?? track, queue, safeIndex).catch((e) => {
+      showToast(typeof e === "string" && e.trim() ? e : "Could not play this song.");
+    });
+    playMiniLanding({
+      sourceEl: originEl ?? null,
+      thumbnail: track.thumbnail ?? null,
+      color: track.color ?? null,
+    });
+  }
+
   async function loadHome(isAlive: () => boolean) {
     if (featured.length === 0 && playlists.length === 0 && recent.length === 0) loading = true;
     loadError = "";
+    void refreshDownloads().catch(() => {});
     try {
       const results = await Promise.allSettled([
         browse(),
@@ -1129,6 +1184,80 @@
               <span class="section-placeholder-copy">Featured tracks will show up here once loaded.</span>
             </div>
           {/if}
+        {:else if sectionId === "offline"}
+          <section class="section" style="--i: {sectionIndex}" aria-label="Offline songs">
+            <div class="section-header">
+              <div class="section-heading">
+                <h2 class="section-title">Offline songs</h2>
+                {#if completedOffline.length > 0}
+                  <span class="section-count">{completedOffline.length}</span>
+                {/if}
+              </div>
+              {#if completedOffline.length > 0}
+                <button class="link-btn" onclick={openOfflineManager}>
+                  <span>Manage offline</span>
+                  <Icon name="chevron-right" size={15} />
+                </button>
+              {/if}
+            </div>
+            {#if completedOffline.length > 0}
+              <div class="recent-strip offline-strip">
+                {#each visibleOffline as track, i (track.id)}
+                  <div
+                    class="recent-card offline-card"
+                    class:active={activeTrackId === track.id}
+                    role="button"
+                    tabindex="0"
+                    aria-label={`Play ${track.title} by ${track.artist}`}
+                    onclick={(e) => playOfflineTrack(track, i, e.currentTarget.querySelector(".offline-cover"))}
+                    onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); playOfflineTrack(track, i, e.currentTarget.querySelector(".offline-cover")); } }}
+                    style:--i={i}
+                  >
+                    <div class="recent-cover offline-cover" data-mini-origin>
+                      {#if track.thumbnail}
+                        <img src={track.thumbnail} alt="" draggable="false" loading="lazy" />
+                      {:else}
+                        <span class="cover-placeholder"><Icon name="music" size={26} /></span>
+                      {/if}
+                      <span class="offline-tag">
+                        <Icon name="download-done" size={11} />
+                        Offline
+                      </span>
+                      <span class="recent-play" aria-hidden="true">
+                        {#if activeTrackId === track.id && isPlaying}
+                          <span class="eq-bars"><i></i><i></i><i></i></span>
+                        {:else}
+                          <Icon name="play" size={15} />
+                        {/if}
+                      </span>
+                    </div>
+                    <div class="recent-info">
+                      <span class="recent-title">{track.title}</span>
+                      <span class="recent-artist">{track.artist || "Unknown artist"}</span>
+                    </div>
+                  </div>
+                {/each}
+                {#if offlineHasMore}
+                  <button
+                    type="button"
+                    class="offline-more"
+                    onclick={openOfflineManager}
+                    aria-label={`Open all ${completedOffline.length} offline songs`}
+                  >
+                    <span class="offline-more-icon"><Icon name="cloud-download" size={22} /></span>
+                    <span class="offline-more-title">View all</span>
+                    <span class="offline-more-count">{completedOffline.length} offline</span>
+                  </button>
+                {/if}
+              </div>
+            {:else if editing}
+              <div class="section-placeholder">
+                <span class="section-placeholder-icon"><Icon name="cloud-download" size={22} /></span>
+                <span class="section-placeholder-title">Offline songs</span>
+                <span class="section-placeholder-copy">Downloaded songs will show up here, with tools to manage them.</span>
+              </div>
+            {/if}
+          </section>
         {/if}
 {/snippet}
 
@@ -1289,7 +1418,7 @@
   {:else}
     <div class="home-rows" class:is-editing={editing} class:is-dragging={!!dragState}>
       {#each homePrefs.rows as row, rowIndex (row.id)}
-        {@const visibleCount = row.sections.filter((section) => !homePrefs.hiddenSections.includes(section.id)).length}
+        {@const visibleCount = row.sections.filter((section) => !homePrefs.hiddenSections.includes(section.id) && sectionAvailable(section.id)).length}
         <div
           class="home-row"
           class:is-editing={editing}
@@ -1310,7 +1439,8 @@
           <div class="row-grid">
             {#each row.sections as item (item.id)}
               {@const isHidden = homePrefs.hiddenSections.includes(item.id)}
-              {#if editing || !isHidden}
+              {@const isAvailable = sectionAvailable(item.id)}
+              {#if isAvailable && (editing || !isHidden)}
                 <div
                   class="layout-cell"
                   class:is-editing={editing}
@@ -1396,7 +1526,7 @@
       {/each}
     </div>
 
-    {#if !editing && !heroTrack && visiblePlaylists.length === 0 && recent.length === 0 && featured.length === 0 && !loadError}
+    {#if !editing && !heroTrack && visiblePlaylists.length === 0 && recent.length === 0 && featured.length === 0 && completedOffline.length === 0 && !loadError}
       <section class="empty-state">
         <div class="empty-icon"><Icon name="music" size={26} /></div>
         <div class="empty-text">Your music lives here</div>
@@ -1739,6 +1869,14 @@
         </span>
       {/if}
     </div>
+  {/if}
+
+  {#if offlineManagerOpen}
+    <OfflineSongsManager
+      onclose={() => { offlineManagerOpen = false; }}
+      ontoast={showToast}
+      onOpenPlaylist={openPlaylistById}
+    />
   {/if}
 
   {#if toast}
@@ -3138,6 +3276,78 @@
 
   .recent-card.active .recent-cover {
     box-shadow: 0 0 0 1.5px var(--chrome-border-strong), 0 12px 26px rgba(0, 0, 0, 0.55);
+  }
+
+  .offline-tag {
+    position: absolute;
+    top: 7px;
+    left: 7px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 21px;
+    padding: 0 7px;
+    border-radius: 999px;
+    background: rgba(10, 10, 10, 0.68);
+    border: 1px solid var(--chrome-fill-strong);
+    color: var(--on-media);
+    font-size: 9.5px;
+    font-weight: 800;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+    backdrop-filter: blur(calc(8px * var(--bg-blur-scale, 1)));
+    -webkit-backdrop-filter: blur(calc(8px * var(--bg-blur-scale, 1)));
+  }
+
+  .offline-more {
+    flex: 0 0 var(--recent-w, 132px);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    min-height: calc(var(--recent-w, 132px) + 42px);
+    padding: 14px 10px;
+    border-radius: var(--cover-radius, 15px);
+    border: 1px dashed var(--chrome-border-strong);
+    background: var(--chrome-fill-soft);
+    color: var(--ink-soft);
+    font: inherit;
+    cursor: pointer;
+    transition: background-color 150ms ease, border-color 150ms ease, transform 140ms ease;
+  }
+
+  .offline-more:hover {
+    background: var(--chrome-fill);
+    border-color: var(--chrome-fill-stronger);
+    color: var(--text, #f2f2ee);
+  }
+
+  .offline-more:active {
+    transform: scale(0.97);
+  }
+
+  .offline-more-icon {
+    width: 42px;
+    height: 42px;
+    display: grid;
+    place-items: center;
+    border-radius: 14px;
+    background: var(--chrome-fill);
+    border: 1px solid var(--chrome-fill-strong);
+    color: var(--text, #f2f2ee);
+  }
+
+  .offline-more-title {
+    font-size: 13px;
+    font-weight: 750;
+    color: var(--text, #f2f2ee);
+  }
+
+  .offline-more-count {
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
   }
 
   .recent-info,

@@ -1,7 +1,7 @@
 export type PlayerDiscSize = "small" | "medium" | "large";
 export type PlayerLyricAlign = "left" | "center";
 export type PlayerLyricWeight = "regular" | "bold";
-export type HomeSectionId = "hero" | "playlists" | "recent" | "featured";
+export type HomeSectionId = "hero" | "playlists" | "recent" | "featured" | "offline";
 export type HomeCardSize = "compact" | "cozy" | "spacious";
 export type HomePlaylistStyle = "grid" | "list";
 
@@ -74,7 +74,7 @@ const PREFS_KEY = "divine.preferences.v1";
 const LEGACY_LYRIC_SCALE_KEY = "divine.lyrics.scale";
 const EVENT_NAME = "divine:preferences";
 
-const HOME_SECTIONS: HomeSectionId[] = ["hero", "playlists", "recent", "featured"];
+const HOME_SECTIONS: HomeSectionId[] = ["hero", "playlists", "recent", "featured", "offline"];
 const HOME_SPAN_MIN = 1;
 const HOME_SPAN_MAX = 12;
 

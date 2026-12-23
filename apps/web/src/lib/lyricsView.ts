@@ -61,11 +61,19 @@ function normalizeWords(words: LyricWord[] | undefined): LyricWord[] {
   return out;
 }
 
-function toMotionWords(words: LyricWord[]): MotionWord[] {
-  return words.map((word) => {
+function toMotionWords(words: LyricWord[], fallbackEndMs?: number): MotionWord[] {
+  return words.map((word, index) => {
     const startMs = Math.max(0, word.t * 1000);
-    const rawEnd = typeof word.end === "number" && Number.isFinite(word.end) ? word.end * 1000 : startMs + 1;
-    return { startMs, endMs: Math.max(startMs + 1, rawEnd), text: word.text };
+    const rawEnd = typeof word.end === "number" && Number.isFinite(word.end) ? word.end * 1000 : startMs;
+    let endMs = rawEnd;
+    if (!(endMs > startMs)) {
+      const next = words[index + 1];
+      const nextStart = next ? Math.max(0, next.t * 1000) : 0;
+      if (nextStart > startMs) endMs = nextStart;
+      else if (typeof fallbackEndMs === "number" && fallbackEndMs > startMs) endMs = fallbackEndMs;
+      else endMs = startMs + Math.max(180, Math.min(900, word.text.length * 90));
+    }
+    return { startMs, endMs, text: word.text };
   });
 }
 
@@ -143,15 +151,22 @@ export function buildLyricRows(
     const background: LyricRowBackground[] | undefined =
       showBackground && line.background && line.background.length
         ? line.background.map((group) => {
-            const cleanedText = stripParens(group.text) || group.text;
+            const stripped = stripParens(group.text);
+            const cleanedText = stripped || group.text;
             const realGroupWords = !!(group.words && group.words.length);
-            const normGroupWords = normalizeWords(group.words);
+            const normGroupWords = stripped
+              ? normalizeWords(
+                  (group.words ?? []).map((word) => ({ ...word, text: stripParens(word.text) })),
+                )
+              : normalizeWords(group.words);
             const useGroupWords = wordByWord && normGroupWords.length > 0;
+            const groupEndMs =
+              group.end != null ? group.end * 1000 : (fallbackEnd != null ? fallbackEnd * 1000 : null);
             const groupMotion = makeMotionLine(
               group.t * 1000,
               group.end != null ? group.end * 1000 : null,
               cleanedText,
-              useGroupWords ? toMotionWords(normGroupWords) : [],
+              useGroupWords ? toMotionWords(normGroupWords, groupEndMs ?? undefined) : [],
               null,
             );
             const tokens = useGroupWords ? tokenizeWords(normGroupWords, cleanedText) : undefined;
@@ -177,7 +192,7 @@ export function buildLyricRows(
       line.t * 1000,
       line.end != null ? line.end * 1000 : null,
       line.text,
-      useWords ? toMotionWords(normWords) : [],
+      useWords ? toMotionWords(normWords, fallbackEnd != null ? fallbackEnd * 1000 : undefined) : [],
       bgEndMax,
     );
     rows.push({

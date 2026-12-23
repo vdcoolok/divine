@@ -825,8 +825,8 @@
     }
     const short = Math.min(w, h);
     pillMaps = buildLiquidGlassMaps(w, h, {
-      bezel: Math.min(short * 0.5, 20),
-      strength: Math.min(16, Math.max(6, short * 0.36)),
+      bezel: Math.min(short * 0.5, 22),
+      strength: Math.min(30, Math.max(10, short * 0.52)),
     });
   });
 
@@ -1018,7 +1018,6 @@
   {#if pillMaps}
     <svg class="lg-defs" aria-hidden="true" focusable="false">
       <filter id="lg-pill-filter" color-interpolation-filters="sRGB">
-        <feGaussianBlur in="SourceGraphic" stdDeviation="0.4" result="blurred" />
         <feImage
           href={pillMaps.displacement}
           x="0"
@@ -1029,14 +1028,19 @@
           result="disp_map"
         />
         <feDisplacementMap
-          in="blurred"
+          in="SourceGraphic"
           in2="disp_map"
           scale={pillMaps.scale}
           xChannelSelector="R"
           yChannelSelector="G"
           result="displaced"
         />
-        <feColorMatrix in="displaced" type="saturate" values="1.45" result="saturated" />
+        <feColorMatrix in="displaced" type="saturate" values="1.55" result="saturated" />
+        <feComponentTransfer in="saturated" result="bright">
+          <feFuncR type="linear" slope="1.06" />
+          <feFuncG type="linear" slope="1.06" />
+          <feFuncB type="linear" slope="1.06" />
+        </feComponentTransfer>
         <feImage
           href={pillMaps.specular}
           x="0"
@@ -1047,9 +1051,9 @@
           result="specular"
         />
         <feComponentTransfer in="specular" result="spec_faded">
-          <feFuncA type="linear" slope="0.7" />
+          <feFuncA type="linear" slope="0.85" />
         </feComponentTransfer>
-        <feBlend in="spec_faded" in2="saturated" mode="normal" />
+        <feComposite in="spec_faded" in2="bright" operator="over" />
       </filter>
     </svg>
   {/if}
@@ -1513,35 +1517,72 @@
   }
 
   .pill-glass {
+    border: 0.5px solid rgba(255, 255, 255, 0.42);
     background:
       linear-gradient(
         180deg,
-        rgba(255, 255, 255, 0.38) 0%,
-        rgba(255, 255, 255, 0.1) 34%,
-        rgba(255, 255, 255, 0.04) 62%,
-        rgba(255, 255, 255, 0.16) 100%
+        rgba(255, 255, 255, 0.17) 0%,
+        rgba(255, 255, 255, 0.035) 26%,
+        rgba(255, 255, 255, 0.015) 62%,
+        rgba(255, 255, 255, 0.07) 100%
       ),
-      rgba(255, 255, 255, 0.14);
+      rgba(255, 255, 255, 0.02);
     box-shadow:
-      inset 0 0.5px 0 var(--ag-hi),
-      inset 0 -0.5px 0 var(--ag-lo),
-      inset 0 0 0 0.5px var(--ag-edge),
-      0 6px 18px var(--ag-shadow);
-    -webkit-backdrop-filter: blur(12px) saturate(1.7) brightness(1.04);
-    backdrop-filter: blur(12px) saturate(1.7) brightness(1.04);
+      inset 0 1px 0 rgba(255, 255, 255, 0.62),
+      inset 0 -1px 0 rgba(255, 255, 255, 0.2),
+      inset 0 0 0 1px rgba(255, 255, 255, 0.08),
+      0 8px 22px rgba(0, 0, 0, 0.34),
+      0 1px 2px rgba(0, 0, 0, 0.22);
+    -webkit-backdrop-filter: blur(2px) saturate(1.45) brightness(1.03);
+    backdrop-filter: blur(2px) saturate(1.45) brightness(1.03);
     will-change: transform, opacity;
   }
 
+  .pill-glass::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    background:
+      radial-gradient(
+        120% 90% at 18% 0%,
+        rgba(255, 255, 255, 0.32) 0%,
+        rgba(255, 255, 255, 0.08) 32%,
+        rgba(255, 255, 255, 0) 58%
+      ),
+      linear-gradient(
+        90deg,
+        rgba(255, 255, 255, 0.16) 0%,
+        rgba(255, 255, 255, 0) 14%,
+        rgba(255, 255, 255, 0) 86%,
+        rgba(255, 255, 255, 0.14) 100%
+      );
+    mix-blend-mode: screen;
+  }
+
   :global(:root[data-theme-mode="dark"]) .pill-glass {
+    border-color: rgba(255, 255, 255, 0.24);
     background:
       linear-gradient(
         180deg,
-        rgba(255, 255, 255, 0.2) 0%,
-        rgba(255, 255, 255, 0.06) 34%,
-        rgba(255, 255, 255, 0.02) 62%,
-        rgba(255, 255, 255, 0.09) 100%
+        rgba(255, 255, 255, 0.13) 0%,
+        rgba(255, 255, 255, 0.025) 28%,
+        rgba(255, 255, 255, 0.008) 64%,
+        rgba(255, 255, 255, 0.055) 100%
       ),
-      rgba(255, 255, 255, 0.05);
+      rgba(255, 255, 255, 0.015);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.4),
+      inset 0 -1px 0 rgba(255, 255, 255, 0.12),
+      inset 0 0 0 1px rgba(255, 255, 255, 0.05),
+      0 8px 22px rgba(0, 0, 0, 0.42),
+      0 1px 2px rgba(0, 0, 0, 0.28);
+  }
+
+  .pill-glass.refract {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 
   .pill-glass.refract::before {

@@ -74,7 +74,7 @@
     transform: string;
     grow: boolean;
     chars: CharView[] | null;
-    reveal: number;
+    maskStyle: string;
   }
 
   type TokenView =
@@ -88,29 +88,29 @@
     synced && !!row.wordSynced && !!row.motion && row.motion.words.length > 0,
   );
 
-  function litStyle(p: number, isRtl: boolean) {
-    if (p <= 0) return "opacity:0;";
-    if (p >= 1) return "opacity:1;color:#fff;";
+  function litMaskStyle(reveal: number, isRtl: boolean): string {
+    if (reveal <= 0) return "opacity:0;";
+    if (reveal >= 1) return "";
+    const pct = (reveal * 100).toFixed(3);
     const dir = isRtl ? "270deg" : "90deg";
-    const pct = (p * 100).toFixed(2);
-    const gradient = `linear-gradient(${dir}, #fff 0%, #fff ${pct}%, rgba(255,255,255,0) calc(${pct}% + ${WIPE_FEATHER}px))`;
-    return `opacity:1;color:transparent;-webkit-text-fill-color:transparent;background-image:${gradient};-webkit-background-clip:text;background-clip:text;`;
+    const gradient = `linear-gradient(${dir}, #000 0%, #000 ${pct}%, transparent calc(${pct}% + ${WIPE_FEATHER}px))`;
+    return `-webkit-mask-image:${gradient};mask-image:${gradient};`;
   }
 
   function buildWord(
     motion: MotionLine,
+    growing: Map<number, (typeof motion.growingWords)[number]>,
     wi: number,
     text: string,
     positionMs: number,
     isActive: boolean,
-    isSung: boolean,
     glowOn: boolean,
     isRtl: boolean,
+    allowRise: boolean,
   ): WordView {
-    const p = wordReveal(motion, wi, positionMs);
-    const lifted = isLifted(motion, positionMs);
-    const lift = lifted ? wordLift(motion, wi, positionMs) : 0;
-    const gw = motion.growingWords.find((item) => item.index === wi);
+    const reveal = wordReveal(motion, wi, positionMs);
+    const maskStyle = litMaskStyle(reveal, isRtl);
+    const gw = allowRise ? growing.get(wi) : undefined;
     const held = !!gw && positionMs >= gw.startMs && positionMs <= gw.restsAtMs;
     if (gw && held) {
       const fall = wordFall(motion, wi, positionMs);
@@ -118,15 +118,11 @@
       const parts = text.split("");
       for (let ci = 0; ci < parts.length; ci += 1) {
         const growth = sampleGrowingWord(gw, ci, positionMs);
-        const scale = growth.scale;
-        const shift = growth.shift;
-        const rise = growth.rise;
-        const bloom = growth.bloom;
-        const dy = -rise * WORD_RISE * fall;
-        const transform = `transform:translate(${shift.toFixed(3)}em, ${dy.toFixed(3)}px) scale(${scale.toFixed(4)});transform-origin:center center;`;
+        const dy = -growth.rise * WORD_RISE * fall;
+        const transform = `transform:translate(${growth.shift.toFixed(3)}em, ${dy.toFixed(3)}px) scale(${growth.scale.toFixed(4)});`;
         const glow =
-          isActive && glowOn && bloom > 0.01
-            ? `filter:drop-shadow(0 0 6px rgba(255,255,255,${(0.62 * bloom).toFixed(3)}));`
+          isActive && glowOn && growth.bloom > 0.01
+            ? `text-shadow:0 0 6px rgba(255,255,255,${(0.62 * growth.bloom).toFixed(3)});`
             : "";
         chars.push({ ch: parts[ci], transform, glow });
       }
@@ -136,9 +132,10 @@
         transform: "",
         grow: true,
         chars,
-        reveal: p,
+        maskStyle,
       };
     }
+    const lift = allowRise && isLifted(motion, positionMs) ? wordLift(motion, wi, positionMs) : 0;
     const dy = -lift * WORD_RISE;
     return {
       wi,
@@ -146,7 +143,7 @@
       transform: dy !== 0 ? `transform:translateY(${dy.toFixed(3)}px);` : "",
       grow: false,
       chars: null,
-      reveal: p,
+      maskStyle,
     };
   }
 
@@ -155,11 +152,12 @@
     motion: MotionLine | undefined,
     positionMs: number,
     isActive: boolean,
-    isSung: boolean,
     glowOn: boolean,
     isRtl: boolean,
+    allowRise: boolean,
   ): TokenView[] {
     if (!tokens || !tokens.length || !motion || !motion.words.length) return [];
+    const growing = new Map(motion.growingWords.map((item) => [item.index, item]));
     const out: TokenView[] = [];
     let fallbackWi = 0;
     for (const token of tokens) {
@@ -177,7 +175,17 @@
       }
       out.push({
         kind: "word",
-        word: buildWord(motion, wi, text, positionMs, isActive, isSung, glowOn, isRtl),
+        word: buildWord(
+          motion,
+          growing,
+          wi,
+          text,
+          positionMs,
+          isActive,
+          glowOn,
+          isRtl,
+          allowRise,
+        ),
       });
     }
     return out;
@@ -190,9 +198,9 @@
       row.motion,
       nowMs,
       active,
-      sung,
       glowEnabled,
       rtl,
+      true,
     );
   });
 
@@ -225,9 +233,9 @@
             group.motion,
             groupClock(group.motion, nowMs),
             active,
-            sung,
             false,
             groupRtl,
+            false,
           )
         : [];
       return {
@@ -326,8 +334,8 @@
               <span class="lspace">{tok.text}</span>
             {:else}
               {@const w = tok.word}
-              <span class="word" dir="auto">
-                <span class="word-dim" style="{w.transform}">
+              <span class="word" dir="auto" style={w.transform}>
+                <span class="word-dim">
                   {#if w.grow && w.chars}
                     {#each w.chars as ch, ci (ci)}
                       <span class="lchar" style={ch.transform}>{ch.ch}</span>
@@ -336,18 +344,10 @@
                     {w.text}
                   {/if}
                 </span>
-                <span
-                  class="word-lit"
-                  aria-hidden="true"
-                  style="{w.transform}{litStyle(w.reveal, rtl)}"
-                >
+                <span class="word-lit" aria-hidden="true" style={w.maskStyle}>
                   {#if w.grow && w.chars}
                     {#each w.chars as ch, ci (ci)}
-                      {@const cp = Math.max(0, Math.min(1, w.reveal * w.chars.length - ci))}
-                      <span
-                        class="lchar"
-                        style="{ch.transform}{litStyle(cp, rtl)}{ch.glow}"
-                      >{ch.ch}</span>
+                      <span class="lchar" style="{ch.transform}{ch.glow}">{ch.ch}</span>
                     {/each}
                   {:else}
                     {w.text}
@@ -379,8 +379,8 @@
                     <span class="lspace">{tok.text}</span>
                   {:else}
                     {@const w = tok.word}
-                    <span class="word" dir="auto">
-                      <span class="word-dim" style="{w.transform}">
+                    <span class="word" dir="auto" style={w.transform}>
+                      <span class="word-dim">
                         {#if w.grow && w.chars}
                           {#each w.chars as ch, ci (ci)}
                             <span class="lchar" style={ch.transform}>{ch.ch}</span>
@@ -389,15 +389,10 @@
                           {w.text}
                         {/if}
                       </span>
-                      <span
-                        class="word-lit"
-                        aria-hidden="true"
-                        style="{w.transform}{litStyle(w.reveal, bv.rtl)}"
-                      >
+                      <span class="word-lit" aria-hidden="true" style={w.maskStyle}>
                         {#if w.grow && w.chars}
                           {#each w.chars as ch, ci (ci)}
-                            {@const cp = Math.max(0, Math.min(1, w.reveal * w.chars.length - ci))}
-                            <span class="lchar" style="{ch.transform}{litStyle(cp, bv.rtl)}">{ch.ch}</span>
+                            <span class="lchar" style="{ch.transform}{ch.glow}">{ch.ch}</span>
                           {/each}
                         {:else}
                           {w.text}
@@ -538,11 +533,16 @@
     white-space: pre;
     pointer-events: none;
     overflow: visible;
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
+    -webkit-mask-size: 100% 100%;
+    mask-size: 100% 100%;
   }
 
   .lchar {
     display: inline-block;
     white-space: pre;
+    transform-origin: center center;
   }
 
   .backing-wrap {

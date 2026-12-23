@@ -1,13 +1,13 @@
 <script lang="ts">
-  import { appState, onStateChange, goBack as historyGoBack, toggleLikedTrackId, openAlbum } from "../state.ts";
+  import { appState, onStateChange, goBack as historyGoBack, toggleLikedTrackId, openAlbum, setRoute } from "../state.ts";
   import { getArtistDetails, setLiked } from "../api.ts";
   import type { ArtistDetail, DivineTrack } from "../api.ts";
   import { readArtistDetail, writeArtistDetail } from "../cache.ts";
   import { playNow } from "../player.ts";
   import { playMiniLanding } from "../miniLanding.ts";
   import { trackMenuAction } from "../trackMenu.svelte.ts";
-  import { queueTracks } from "../downloads.svelte.ts";
   import Icon from "./Icon.svelte";
+  import ArtistDownloadManager from "./ArtistDownloadManager.svelte";
 
   let { artistName = "", artistId = null }: { artistName?: string; artistId?: string | null } = $props();
 
@@ -18,7 +18,7 @@
   let activeTrackId = $state<string | null>(appState.currentTrack?.id ?? null);
   let isPlaying = $state(appState.isPlaying);
   let toast = $state("");
-  let downloadBusy = $state(false);
+  let downloadManagerOpen = $state(false);
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   let loadToken = 0;
 
@@ -187,21 +187,9 @@
     playTrack(tracks[index], tracks, index, originEl);
   }
 
-  async function downloadAll() {
-    if (downloadBusy || tracks.length === 0) return;
-    downloadBusy = true;
-    try {
-      const queued = await queueTracks(tracks);
-      showToast(
-        queued.length > 0
-          ? `Queued ${queued.length} ${queued.length === 1 ? "song" : "songs"} for offline listening`
-          : "Those songs are already downloading or offline",
-      );
-    } catch (e) {
-      showToast(errorText(e, "Could not queue downloads."));
-    } finally {
-      downloadBusy = false;
-    }
+  function openPlaylistById(id: string) {
+    downloadManagerOpen = false;
+    setRoute(`/playlist/${encodeURIComponent(id)}`);
   }
 
   function toggleLike(track: DivineTrack) {
@@ -293,8 +281,8 @@
           <button class="action-btn" disabled={tracks.length === 0} onclick={(e) => playAll(true, e.currentTarget)}>
             <Icon name="shuffle" size={18} /><span>Shuffle</span>
           </button>
-          <button class="action-btn" disabled={tracks.length === 0 || downloadBusy} onclick={() => void downloadAll()}>
-            <Icon name="cloud-download" size={18} /><span>{downloadBusy ? "Queuing…" : "Download"}</span>
+          <button class="action-btn" disabled={tracks.length === 0} onclick={() => { downloadManagerOpen = true; }}>
+            <Icon name="cloud-download" size={18} /><span>Download manager</span>
           </button>
         </div>
       </div>
@@ -442,6 +430,16 @@
 
   {#if toast}
     <div class="artist-toast" role="status">{toast}</div>
+  {/if}
+
+  {#if downloadManagerOpen}
+    <ArtistDownloadManager
+      artistName={artist?.name ?? decodedName}
+      {tracks}
+      onclose={() => { downloadManagerOpen = false; }}
+      ontoast={showToast}
+      onOpenPlaylist={openPlaylistById}
+    />
   {/if}
 
 </div>

@@ -273,6 +273,20 @@ let nativeAdvanceBusy = false;
 let rustNative = false;
 let rustNativePoll: ReturnType<typeof setInterval> | undefined;
 let rustNativeAdvanceBusy = false;
+let rustNativeClockMs = 0;
+let rustNativeClockAt = 0;
+
+function syncRustNativeClock(positionMs: number): void {
+  rustNativeClockMs = Math.max(0, positionMs);
+  rustNativeClockAt = nowMs();
+}
+
+function extrapolateRustNativeClock(): number {
+  if (rustNativeClockAt <= 0) return appState.positionMs ?? 0;
+  if (!appState.isPlaying) return rustNativeClockMs;
+  const elapsed = Math.max(0, nowMs() - rustNativeClockAt);
+  return rustNativeClockMs + elapsed * effectivePlaybackRate();
+}
 
 function clearNativeStartExpectation(): void {
   nativeExpectingId = "";
@@ -781,6 +795,7 @@ function stopRustNativePoll(): void {
 function stopRustNative(): void {
   stopRustNativePoll();
   rustNative = false;
+  rustNativeClockAt = 0;
 }
 
 function startRustNativePoll(): void {
@@ -800,8 +815,10 @@ function startRustNativePoll(): void {
           return;
         }
         const playing = info.state === "playing";
+        const position = Math.max(0, info.position_ms ?? 0);
         if (appState.isPlaying !== playing) setPlaying(playing);
-        updateProgress(Math.max(0, info.position_ms ?? 0), duration);
+        syncRustNativeClock(position);
+        updateProgress(position, duration);
       })
       .catch(() => {});
   }, 200);
@@ -1794,6 +1811,7 @@ export function initPlayer(): void {
       setPlaying(info.state === "playing");
       if (info.native) {
         rustNative = true;
+        syncRustNativeClock(info.position_ms ?? 0);
         updateProgress(info.position_ms ?? 0, info.track.duration_ms ?? 0);
         startRustNativePoll();
       }
@@ -2005,6 +2023,7 @@ export async function playNow(
       setCurrentTrack(resolved);
       const duration = resolved.duration_ms ?? 0;
       setPlaying(true);
+      syncRustNativeClock(info.position_ms ?? 0);
       updateProgress(info.position_ms ?? 0, duration);
       updateMediaSession(resolved);
       refreshStreamQuality(resolved.id, resolved.stream_url ?? "");
@@ -2065,9 +2084,13 @@ export async function togglePlayback(): Promise<void> {
   }
   if (rustNative) {
     if (appState.isPlaying) {
-      apiPauseTrack().catch(() => {});
+      const position = extrapolateRustNativeClock();
+      syncRustNativeClock(position);
+      updateProgress(position, appState.durationMs);
       setPlaying(false);
+      apiPauseTrack().catch(() => {});
     } else {
+      syncRustNativeClock(appState.positionMs);
       setPlaying(true);
       apiResumeTrack().catch(() => setPlaying(false));
     }
@@ -2119,8 +2142,11 @@ export async function togglePlayback(): Promise<void> {
 
 export function pausePlayback(): void {
   if (rustNative) {
-    apiPauseTrack().catch(() => {});
+    const position = extrapolateRustNativeClock();
+    syncRustNativeClock(position);
+    updateProgress(position, appState.durationMs);
     setPlaying(false);
+    apiPauseTrack().catch(() => {});
     return;
   }
   if (nativeMode) {
@@ -2142,6 +2168,7 @@ export function pausePlayback(): void {
 
 export function resumePlayback(): void {
   if (rustNative) {
+    syncRustNativeClock(appState.positionMs);
     setPlaying(true);
     apiResumeTrack().catch(() => setPlaying(false));
     return;
@@ -2230,7 +2257,12 @@ export function stopPlaybackNow(): void {
 }
 
 export function currentPlaybackMs(): number {
-  if (rustNative) return appState.positionMs ?? 0;
+  if (rustNative) {
+    let pos = extrapolateRustNativeClock();
+    const dur = appState.durationMs || appState.currentTrack?.duration_ms || 0;
+    if (dur > 0) pos = Math.min(pos, dur);
+    return Math.max(0, pos);
+  }
   if (nativeMode) {
     const id = String(nativeSnapshot.id || nativeSnapshot.mediaId || "");
     if (id) {
@@ -2258,6 +2290,7 @@ export function seekToMs(ms: number): void {
   if (rustNative) {
     const duration = appState.durationMs || appState.currentTrack?.duration_ms || 0;
     const clamped = Math.max(0, Math.min(duration > 0 ? duration : ms, ms));
+    syncRustNativeClock(clamped);
     apiSeek(Math.round(clamped)).catch(() => {});
     updateProgress(clamped, duration);
     return;
