@@ -1,0 +1,1200 @@
+<script lang="ts">
+  import { appState, onStateChange, setRoute, nextQueueIndex, selectQueueIndex } from "../state.ts";
+  import { togglePlayback, playNow, loadMoreQueue } from "../player.ts";
+  import { openPlayerAt, onPlayerProgress, registerPlayerOrigin, type PlayerOrigin } from "../transition.ts";
+  import { settingsStore } from "../settings.svelte.ts";
+  import { readPreferences, subscribePreferences, type DockPrefs } from "../preferences.ts";
+  import { GlassPillMotion, rimOf, pullLiftValue, type PillSnapshot } from "../glassPill.ts";
+  import Icon from "./Icon.svelte";
+
+  let { route = "/home", playerUp = false, onReopen }: {
+    route?: string;
+    playerUp?: boolean;
+    onReopen?: () => void;
+  } = $props();
+
+  const TABS = [
+    { id: "home", path: "/home", icon: "home", label: "Home" },
+    { id: "library", path: "/library", icon: "library", label: "Library" },
+    { id: "settings", path: "/settings", icon: "settings", label: "Settings" },
+    { id: "search", path: "/search", icon: "search", label: "Search" },
+  ];
+  const SEARCH_INDEX = TABS.length - 1;
+  const PILL_GROW_HEIGHT = 9;
+  const COMPONENT_SPACING = 8;
+  const TRACK_SWIPE_THRESHOLD = 72;
+  const PULL_BIAS = 1.5;
+  const PULL_LIFT_EASE = 72;
+  const PULL_OPEN_DISTANCE = 64;
+  const PULL_FLING_VELOCITY = 400;
+  const TOUCH_SLOP = 8;
+  const SCROLL_FOLD_THRESHOLD = 50;
+  const SCROLL_TOP_MS = 550;
+
+  let track = $state(appState.currentTrack);
+  let isPlaying = $state(appState.isPlaying);
+  let showMini = $state(appState.showMiniPlayer);
+  let reducedMotion = $state(appState.reducedMotion);
+  let dockPrefs = $state<DockPrefs>(readPreferences().dock);
+  let playerProgress = $state(0);
+  let inline = $state(false);
+  let lastNonSearchIndex = $state(0);
+
+  let rowW = $state(0);
+  let rowH = $state(0);
+  let frameEl: HTMLElement | undefined = $state();
+  let artEl: HTMLElement | undefined = $state();
+  let originRev = $state(0);
+
+  let pressed = $state(false);
+  let pull = $state(0);
+  let pullSettling = $state(false);
+  let settleTimer = 0;
+  let scrollRaf = 0;
+  let suppressTabClick = false;
+
+  const ds = $derived(dockPrefs.size);
+  const ms = $derived(dockPrefs.miniSize);
+  const ws = $derived(dockPrefs.width);
+  const labels = $derived(dockPrefs.labels);
+  const reduceBlur = $derived(settingsStore.value?.reduce_dynamic_blur === true);
+  const glassPerf = $derived(settingsStore.value?.glass_performance === true);
+  const glassPillEnabled = $derived(!reduceBlur);
+  const hidden = $derived(route === "/player" || playerUp);
+  const hasAccessory = $derived(!!(track && showMini));
+  const iconPx = $derived(Math.max(12, Math.round(28 * ds)));
+  const playIconPx = $derived(Math.max(10, Math.round((inline ? 24 : 29) * ms)));
+  const nextIconPx = $derived(Math.max(10, Math.round(25 * ms)));
+  const lift = $derived(pullLiftValue(pull, PULL_LIFT_EASE));
+
+  const activeTabId = $derived.by(() => {
+    if (route === "/home") return "home";
+    if (route === "/library" || route.startsWith("/playlist")) return "library";
+    if (route === "/settings") return "settings";
+    if (route === "/search") return "search";
+    return "";
+  });
+  const expandedIndex = $derived(TABS.findIndex((t) => t.id === activeTabId));
+  const inlineTabIndex = $derived(
+    lastNonSearchIndex >= 0 && lastNonSearchIndex < SEARCH_INDEX ? lastNonSearchIndex : 0,
+  );
+  const inlineTab = $derived(TABS[inlineTabIndex] ?? TABS[0]);
+
+  const restW = $derived(rowW > 0 ? rowW / TABS.length : 0);
+  const pillInset = $derived(4 * ds);
+  const liftedH = $derived(rowH > 0 ? rowH + pillInset * 2 + PILL_GROW_HEIGHT * ds : 0);
+  const liftedW = $derived(rowH > 0 ? (liftedH * restW) / rowH : 0);
+  const showPill = $derived(!inline && expandedIndex >= 0 && rowW > 0 && rowH > 0);
+
+  let pillSnap = $state<PillSnapshot>({
+    position: 0,
+    liftX: 0,
+    liftY: 0,
+    material: 0,
+    deviation: 0,
+    glassPresence: 0,
+    isFlat: true,
+  });
+  const pill = new GlassPillMotion(0, (snapshot) => {
+    pillSnap = snapshot;
+  });
+  let expandedReady = false;
+
+  const liveW = $derived((restW + (liftedW - restW) * pillSnap.liftX) * (1 + pillSnap.deviation));
+  const liveH = $derived((rowH + (liftedH - rowH) * pillSnap.liftY) * (1 - pillSnap.deviation));
+  const pillCenterX = $derived(pillInset + pillSnap.position * restW + restW / 2);
+  const pillCenterY = $derived(pillInset + rowH / 2);
+  const pillBoxStyle = $derived(
+    `left:${(pillCenterX - liveW / 2).toFixed(2)}px;top:${(pillCenterY - liveH / 2).toFixed(2)}px;width:${liveW.toFixed(2)}px;height:${liveH.toFixed(2)}px;`,
+  );
+  const flatStyle = $derived(
+    `${pillBoxStyle}opacity:${glassPillEnabled && !glassPerf ? Math.max(0, 1 - pillSnap.material).toFixed(3) : 1};`,
+  );
+  const glassStyle = $derived.by(() => {
+    const m = glassPillEnabled ? pillSnap.material : 0;
+    const rim = rimOf(pillSnap.glassPresence);
+    const shadowA = (0.3 * rim).toFixed(3);
+    const borderA = (0.5 * rim).toFixed(3);
+    return `${pillBoxStyle}opacity:${m.toFixed(3)};border-color:rgba(255,255,255,${borderA});box-shadow:0 2px 12px rgba(0,0,0,${shadowA});`;
+  });
+
+  function clamp(v: number, lo: number, hi: number): number {
+    return Math.max(lo, Math.min(hi, v));
+  }
+
+  function haptic(): void {
+    try {
+      if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") navigator.vibrate(6);
+    } catch {}
+  }
+
+  function fadeOut(pv: number, end: number): number {
+    return 1 - clamp(pv / end, 0, 1);
+  }
+
+  function togglePlay() {
+    if (!track) return;
+    togglePlayback().catch(() => {});
+  }
+
+  function skipQueue(dir: 1 | -1) {
+    const n = appState.queue.length;
+    if (n === 0) return;
+    let idx: number | null;
+    if (appState.queueIndex < 0) idx = dir === 1 ? 0 : n - 1;
+    else if (dir === 1 && appState.repeat === "one") idx = appState.queueIndex;
+    else idx = nextQueueIndex(dir);
+    if (idx === null) {
+      if (dir === 1 && appState.queueSource?.hasMore) {
+        void loadMoreQueue().then((added) => {
+          if (added > 0) skipQueue(1);
+        });
+      }
+      return;
+    }
+    if (idx < 0 || idx >= n) return;
+    const next = appState.queue[idx];
+    if (!next) return;
+    if (appState.queueIndex !== idx) selectQueueIndex(idx);
+    playNow(next, appState.queue.slice(), idx, appState.queueSource ?? undefined).catch(() => {});
+  }
+
+  function scrollToTop() {
+    const content = document.querySelector<HTMLElement>(".content");
+    if (!content) return;
+    if (scrollRaf) {
+      cancelAnimationFrame(scrollRaf);
+      scrollRaf = 0;
+    }
+    const from = content.scrollTop;
+    if (from <= 0) return;
+    if (reducedMotion) {
+      content.scrollTop = 0;
+      return;
+    }
+    const start = performance.now();
+    const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+    const step = (now: number) => {
+      const p = Math.min(1, (now - start) / SCROLL_TOP_MS);
+      content.scrollTop = from * (1 - ease(p));
+      if (p < 1) scrollRaf = requestAnimationFrame(step);
+      else scrollRaf = 0;
+    };
+    scrollRaf = requestAnimationFrame(step);
+  }
+
+  function selectTab(index: number) {
+    const tab = TABS[index];
+    if (!tab) return;
+    const active = activeTabId === tab.id;
+    if (active) {
+      if (tab.id !== "search") scrollToTop();
+    } else {
+      haptic();
+    }
+    if (tab.id === "search") inline = false;
+    setRoute(tab.path);
+  }
+
+  function inlineTabClick() {
+    inline = false;
+    selectTab(inlineTabIndex);
+  }
+
+  function onTabButtonClick(e: MouseEvent, index: number) {
+    if (suppressTabClick) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    selectTab(index);
+  }
+
+  // ---- Now-playing accessory geometry / transition origin ----
+  function originFor(): PlayerOrigin | null {
+    if (!track || !frameEl || !artEl) return null;
+    const fr = frameEl.getBoundingClientRect();
+    const ar = artEl.getBoundingClientRect();
+    if (fr.width <= 0 || fr.height <= 0 || ar.width <= 0 || ar.height <= 0) return null;
+    const frameStyle = getComputedStyle(frameEl);
+    const artStyle = getComputedStyle(artEl);
+    const frameRadius = parseFloat(frameStyle.borderTopLeftRadius) || fr.height / 2;
+    const artRadius = parseFloat(artStyle.borderTopLeftRadius) || ar.height * 0.1875;
+    return {
+      x: fr.left,
+      y: fr.top,
+      w: fr.width,
+      h: fr.height,
+      r: frameRadius,
+      ax: ar.left,
+      ay: ar.top,
+      aw: ar.width,
+      ah: ar.height,
+      ar: artRadius,
+      sized: fr.width / fr.height > 2.2,
+      fade: false,
+      slab: false,
+      vinyl: true,
+      vw: window.innerWidth,
+      vh: window.innerHeight,
+    };
+  }
+
+  function openAccessory() {
+    if (hidden) {
+      if (playerUp && onReopen) onReopen();
+      return;
+    }
+    const o = originFor();
+    if (pull > 0) settlePull();
+    else {
+      pull = 0;
+      pullSettling = false;
+    }
+    if (o) openPlayerAt(o);
+  }
+
+  function onPlayClick(e: MouseEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    haptic();
+    togglePlay();
+  }
+
+  function onNextClick(e: MouseEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    haptic();
+    skipQueue(1);
+  }
+
+  // ---- Accessory gestures: tap open, swipe skip, pull up ----
+  interface AccGest {
+    pointerId: number;
+    downX: number;
+    downY: number;
+    lastY: number;
+    lastT: number;
+    downT: number;
+    axis: "none" | "h" | "v" | "abort";
+    draggedX: number;
+    pulled: number;
+    velY: number;
+  }
+  let gest: AccGest | null = null;
+
+  function accDown(e: PointerEvent) {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    if ((e.target as Element | null)?.closest("[data-accessory-btn]")) return;
+    if (gest) return;
+    const el = e.currentTarget as HTMLElement;
+    try {
+      el.setPointerCapture(e.pointerId);
+    } catch {}
+    const now = performance.now();
+    gest = {
+      pointerId: e.pointerId,
+      downX: e.clientX,
+      downY: e.clientY,
+      lastY: e.clientY,
+      lastT: now,
+      downT: now,
+      axis: "none",
+      draggedX: 0,
+      pulled: 0,
+      velY: 0,
+    };
+    pressed = true;
+    pullSettling = false;
+  }
+
+  function accMove(e: PointerEvent) {
+    const g = gest;
+    if (!g || e.pointerId !== g.pointerId) return;
+    const x = e.clientX;
+    const y = e.clientY;
+    if (g.axis === "none") {
+      const dx = x - g.downX;
+      const dy = y - g.downY;
+      if (Math.hypot(dx, dy) < TOUCH_SLOP) return;
+      const vertical = dy < 0 && Math.abs(dx) < -dy * PULL_BIAS;
+      if (!vertical && Math.abs(dx) < Math.abs(dy)) {
+        g.axis = "abort";
+        pressed = false;
+        return;
+      }
+      const now = performance.now();
+      g.lastY = y;
+      g.lastT = now;
+      g.velY = 0;
+      if (vertical) {
+        g.axis = "v";
+        g.pulled = 0;
+        pull = 0;
+      } else {
+        g.axis = "h";
+        g.draggedX = dx;
+      }
+      pressed = false;
+      return;
+    }
+    if (g.axis === "h") {
+      g.draggedX = x - g.downX;
+      return;
+    }
+    if (g.axis === "v") {
+      const now = performance.now();
+      const dy = y - g.lastY;
+      const dt = Math.max(0.001, (now - g.lastT) / 1000);
+      g.velY = dy / dt;
+      g.pulled = Math.max(0, g.pulled - dy);
+      g.lastY = y;
+      g.lastT = now;
+      pull = reducedMotion ? 0 : g.pulled;
+      if (e.cancelable) e.preventDefault();
+    }
+  }
+
+  function settlePull() {
+    pull = 0;
+    pullSettling = true;
+    if (settleTimer) window.clearTimeout(settleTimer);
+    settleTimer = window.setTimeout(() => {
+      settleTimer = 0;
+      pullSettling = false;
+    }, 420);
+  }
+
+  function endGest(e: PointerEvent) {
+    try {
+      (e.currentTarget as HTMLElement | null)?.releasePointerCapture(e.pointerId);
+    } catch {}
+  }
+
+  function accUp(e: PointerEvent) {
+    const g = gest;
+    if (!g || e.pointerId !== g.pointerId) return;
+    gest = null;
+    pressed = false;
+    endGest(e);
+    if (g.axis === "none") {
+      openAccessory();
+      return;
+    }
+    if (g.axis === "h") {
+      if (g.draggedX <= -TRACK_SWIPE_THRESHOLD) {
+        haptic();
+        skipQueue(1);
+      } else if (g.draggedX >= TRACK_SWIPE_THRESHOLD) {
+        haptic();
+        skipQueue(-1);
+      }
+      return;
+    }
+    if (g.axis === "v") {
+      const now = performance.now();
+      const avg = g.pulled / Math.max(0.001, (now - g.downT) / 1000);
+      const speedUp = Math.max(avg, -g.velY);
+      const open = g.pulled >= PULL_OPEN_DISTANCE || speedUp >= PULL_FLING_VELOCITY;
+      if (open) {
+        openAccessory();
+      } else {
+        settlePull();
+      }
+    }
+  }
+
+  function accCancel(e: PointerEvent) {
+    const g = gest;
+    if (!g || e.pointerId !== g.pointerId) return;
+    gest = null;
+    pressed = false;
+    endGest(e);
+    if (g.axis === "v") settlePull();
+  }
+
+  // ---- Expanded tab drag ----
+  interface TabDrag {
+    pointerId: number;
+    downX: number;
+    downY: number;
+    startIndex: number;
+    dragging: boolean;
+    abs: number;
+    total: number;
+    lastTick: number;
+  }
+  let tabDrag: TabDrag | null = null;
+
+  function removeTabListeners() {
+    window.removeEventListener("pointermove", tabRowMove);
+    window.removeEventListener("pointerup", tabRowUp);
+    window.removeEventListener("pointercancel", tabRowCancel);
+  }
+
+  function tabRowDown(e: PointerEvent) {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    if (inline || rowW <= 0 || expandedIndex < 0) return;
+    removeTabListeners();
+    tabDrag = {
+      pointerId: e.pointerId,
+      downX: e.clientX,
+      downY: e.clientY,
+      startIndex: expandedIndex,
+      dragging: false,
+      abs: expandedIndex,
+      total: 0,
+      lastTick: expandedIndex,
+    };
+    window.addEventListener("pointermove", tabRowMove);
+    window.addEventListener("pointerup", tabRowUp);
+    window.addEventListener("pointercancel", tabRowCancel);
+  }
+
+  function tabRowMove(e: PointerEvent) {
+    const d = tabDrag;
+    if (!d || e.pointerId !== d.pointerId) return;
+    const dx = e.clientX - d.downX;
+    const dy = e.clientY - d.downY;
+    if (!d.dragging) {
+      if (Math.hypot(dx, dy) < TOUCH_SLOP) return;
+      if (Math.abs(dy) > Math.abs(dx)) {
+        tabDrag = null;
+        removeTabListeners();
+        return;
+      }
+      d.dragging = true;
+      suppressTabClick = true;
+      pill.startDrag();
+    }
+    const step = Math.max(1, rowW / TABS.length);
+    const last = TABS.length - 1;
+    d.total = dx;
+    d.abs = clamp(d.startIndex + d.total / step, 0, last);
+    pill.dragTo(d.abs);
+    const rounded = Math.round(d.abs);
+    if (rounded !== d.lastTick) {
+      d.lastTick = rounded;
+      haptic();
+    }
+  }
+
+  function tabRowUp(e: PointerEvent) {
+    const d = tabDrag;
+    if (!d || e.pointerId !== d.pointerId) return;
+    const wasDrag = d.dragging;
+    const abs = d.abs;
+    tabDrag = null;
+    removeTabListeners();
+    if (!wasDrag) return;
+    const index = clamp(Math.round(abs), 0, TABS.length - 1);
+    pill.release(index);
+    if (index !== expandedIndex) selectTab(index);
+    window.setTimeout(() => {
+      suppressTabClick = false;
+    }, 0);
+  }
+
+  function tabRowCancel(e: PointerEvent) {
+    const d = tabDrag;
+    if (!d || e.pointerId !== d.pointerId) return;
+    const wasDrag = d.dragging;
+    tabDrag = null;
+    removeTabListeners();
+    if (wasDrag) {
+      pill.release(expandedIndex);
+      window.setTimeout(() => {
+        suppressTabClick = false;
+      }, 0);
+    }
+  }
+
+  // ---- State mirrors ----
+  $effect(() => {
+    dockPrefs = readPreferences().dock;
+    return subscribePreferences((next) => {
+      dockPrefs = next.dock;
+    });
+  });
+
+  $effect(() => {
+    const sync = () => {
+      track = appState.currentTrack;
+      isPlaying = appState.isPlaying;
+      showMini = appState.showMiniPlayer;
+      reducedMotion = appState.reducedMotion;
+    };
+    sync();
+    return onStateChange(sync);
+  });
+
+  $effect(() => {
+    return onPlayerProgress((pv) => {
+      playerProgress = pv;
+    });
+  });
+
+  $effect(() => {
+    pill.reduceMotion = reducedMotion;
+  });
+
+  $effect(() => {
+    if (activeTabId === "search") inline = false;
+  });
+
+  $effect(() => {
+    if (expandedIndex >= 0 && expandedIndex < SEARCH_INDEX) lastNonSearchIndex = expandedIndex;
+  });
+
+  $effect(() => {
+    if (rowW > 0) pill.stepDp = rowW / TABS.length;
+  });
+
+  $effect(() => {
+    const idx = expandedIndex;
+    if (inline) {
+      expandedReady = false;
+      return;
+    }
+    if (idx < 0) return;
+    if (!expandedReady) {
+      expandedReady = true;
+      pillSnap = pill.snapshot();
+      pill.snapTo(idx);
+      pillSnap = pill.snapshot();
+    } else if (pill.index !== idx) {
+      pill.animateTo(idx);
+    }
+  });
+
+  $effect(() => {
+    if (typeof document === "undefined") return;
+    const content = document.querySelector<HTMLElement>(".content");
+    if (!content) return;
+    void route;
+    let lastY = content.scrollTop;
+    let accum = 0;
+    let lastSign = 0;
+    const onScroll = () => {
+      const y = content.scrollTop;
+      const delta = y - lastY;
+      lastY = y;
+      if (delta === 0) return;
+      const sign = Math.sign(delta);
+      if (sign !== lastSign) {
+        accum = 0;
+        lastSign = sign;
+      }
+      accum -= delta;
+      if (accum <= -SCROLL_FOLD_THRESHOLD && !inline) {
+        inline = true;
+        accum = 0;
+      } else if (accum >= SCROLL_FOLD_THRESHOLD && inline) {
+        inline = false;
+        accum = 0;
+      }
+    };
+    content.addEventListener("scroll", onScroll, { passive: true });
+    return () => content.removeEventListener("scroll", onScroll);
+  });
+
+  $effect(() => {
+    if (typeof window === "undefined") return;
+    const bump = () => {
+      originRev++;
+    };
+    window.addEventListener("resize", bump);
+    window.visualViewport?.addEventListener("resize", bump);
+    return () => {
+      window.removeEventListener("resize", bump);
+      window.visualViewport?.removeEventListener("resize", bump);
+    };
+  });
+
+  $effect(() => {
+    void track;
+    void showMini;
+    void inline;
+    void expandedIndex;
+    void labels;
+    void ds;
+    void ms;
+    void ws;
+    void originRev;
+    void route;
+    registerPlayerOrigin(originFor());
+  });
+
+  $effect(() => {
+    return () => {
+      if (settleTimer) window.clearTimeout(settleTimer);
+      if (scrollRaf) cancelAnimationFrame(scrollRaf);
+      removeTabListeners();
+      if (settingsStore.value?.dock_mode === "apple") registerPlayerOrigin(null);
+    };
+  });
+</script>
+
+{#snippet accessory(inlineMode: boolean)}
+  {#if track}
+    <div class="acc-outer" class:settling={pullSettling} style="transform:translateY({-lift}px)">
+      <div
+        class="acc-glass glass"
+        class:inline-mode={inlineMode}
+        class:pressed={pressed && !reducedMotion}
+        style="transform:scale({pressed && !reducedMotion ? 1.04 : 1})"
+        bind:this={frameEl}
+        role="button"
+        tabindex="0"
+        aria-label={`Open player: ${track.title} by ${track.artist}`}
+        onpointerdown={accDown}
+        onpointermove={accMove}
+        onpointerup={accUp}
+        onpointercancel={accCancel}
+        onlostpointercapture={accCancel}
+        onkeydown={(e) => {
+          if ((e.target as Element | null)?.closest("[data-accessory-btn]")) return;
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            openAccessory();
+          }
+        }}
+      >
+        <span
+          class="acc-art"
+          bind:this={artEl}
+          data-mini-origin
+          style="width:calc(30.4px * var(--ms));height:calc(30.4px * var(--ms));border-radius:calc(5.7px * var(--ms));"
+        >
+          {#if track.thumbnail}
+            <img src={track.thumbnail} alt="" draggable="false" />
+          {:else}
+            <Icon name="music" size={16} />
+          {/if}
+        </span>
+        <span class="acc-text">
+          <span class="acc-title">{track.title}</span>
+          <span class="acc-artist">{track.artist}</span>
+        </span>
+        <button
+          type="button"
+          class="acc-btn acc-play"
+          data-accessory-btn
+          aria-label={isPlaying ? "Pause" : "Play"}
+          onclick={onPlayClick}
+        >
+          <Icon name={isPlaying ? "pause" : "play"} size={playIconPx} />
+        </button>
+        {#if !inlineMode}
+          <span class="acc-next-gap" aria-hidden="true"></span>
+          <button
+            type="button"
+            class="acc-btn acc-next"
+            data-accessory-btn
+            aria-label="Next track"
+            onclick={onNextClick}
+          >
+            <svg
+              width={nextIconPx}
+              height={nextIconPx}
+              viewBox="0 0 24 24"
+              aria-hidden="true"
+              style="display:block;transform:scaleY(0.85)"
+            >
+              <path d="M5 4.5v15L15.4 12Z" fill="currentColor" />
+              <rect x="16.4" y="4.5" width="2.2" height="15" rx="0.9" fill="currentColor" />
+            </svg>
+          </button>
+        {/if}
+      </div>
+    </div>
+  {/if}
+{/snippet}
+
+<div
+  class="apple-dock"
+  class:hidden
+  class:reduce-blur={reduceBlur}
+  class:glass-perf={glassPerf}
+  class:reduced={reducedMotion}
+  style="--ag-width:{ws};--ds:{ds};--ms:{ms};"
+>
+  <div
+    class="apple-dock-inner"
+    style="opacity:{hidden ? 0 : fadeOut(playerProgress, 0.7)};transform:translateY({hidden ? 0 : playerProgress * 60}px);"
+  >
+    {#if inline}
+      <div class="inline-row" class:no-accessory={!hasAccessory}>
+        <button
+          type="button"
+          class="inline-tab glass"
+          class:active={activeTabId === inlineTab.id}
+          aria-label={inlineTab.label}
+          aria-current={activeTabId === inlineTab.id ? "page" : undefined}
+          onclick={inlineTabClick}
+        >
+          <Icon name={inlineTab.icon} size={iconPx} />
+        </button>
+        {#if hasAccessory}
+          {@render accessory(true)}
+        {/if}
+        <button
+          type="button"
+          class="inline-search glass"
+          class:active={activeTabId === "search"}
+          aria-label="Search"
+          aria-current={activeTabId === "search" ? "page" : undefined}
+          onclick={() => selectTab(SEARCH_INDEX)}
+        >
+          <Icon name="search" size={iconPx} />
+        </button>
+      </div>
+    {:else}
+      <div class="expanded" style="gap:calc({COMPONENT_SPACING}px * var(--ds))">
+        {#if hasAccessory}
+          {@render accessory(false)}
+        {/if}
+        <div class="tab-shell">
+          <div class="tab-bar glass">
+            {#if showPill}
+              <div class="pill-flat" aria-hidden="true" style={flatStyle}></div>
+            {/if}
+            <div
+              class="tab-row"
+              role="tablist"
+              tabindex="-1"
+              bind:clientWidth={rowW}
+              bind:clientHeight={rowH}
+              onpointerdown={tabRowDown}
+            >
+              {#each TABS as tab, i (tab.id)}
+                <button
+                  type="button"
+                  class="tab-btn"
+                  class:active={expandedIndex === i}
+                  aria-label={tab.label}
+                  aria-current={expandedIndex === i ? "page" : undefined}
+                  onclick={(e) => onTabButtonClick(e, i)}
+                >
+                  <span class="tab-icon-wrap">
+                    <Icon name={tab.icon} size={iconPx} />
+                  </span>
+                  {#if labels}
+                    <span class="tab-label">{tab.label}</span>
+                  {/if}
+                </button>
+              {/each}
+            </div>
+          </div>
+          {#if showPill && !glassPerf}
+            <div class="pill-glass-layer" aria-hidden="true">
+              <div class="pill-glass" style={glassStyle}></div>
+            </div>
+          {/if}
+        </div>
+      </div>
+    {/if}
+  </div>
+</div>
+
+<style>
+  .apple-dock {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 100;
+    display: flex;
+    justify-content: center;
+    padding: 0 19px calc(6px + env(safe-area-inset-bottom, 0px));
+    pointer-events: none;
+    --ag-ink-rgb: 0, 0, 0;
+    --ag-glass-bg: rgba(250, 250, 250, 0.4);
+    --ag-indicator: rgba(255, 255, 255, 0.5);
+    --ag-pill-hi: rgba(255, 255, 255, 0.26);
+    --ag-blur: 8px;
+    font-family: inherit;
+  }
+
+  :global(:root[data-theme-mode="dark"]) .apple-dock {
+    --ag-ink-rgb: 255, 255, 255;
+    --ag-glass-bg: rgba(18, 18, 18, 0.4);
+    --ag-indicator: rgba(255, 255, 255, 0.14);
+    --ag-pill-hi: rgba(255, 255, 255, 0.12);
+  }
+
+  .apple-dock.glass-perf {
+    --ag-blur: 16px;
+  }
+
+  .apple-dock.hidden {
+    pointer-events: none;
+  }
+
+  .apple-dock.hidden * {
+    pointer-events: none !important;
+  }
+
+  .apple-dock-inner {
+    width: 100%;
+    min-width: 0;
+    max-width: calc(440px * var(--ag-width) - 38px);
+    pointer-events: none;
+  }
+
+  .apple-dock-inner > * {
+    pointer-events: auto;
+  }
+
+  .glass {
+    background: var(--ag-glass-bg);
+    -webkit-backdrop-filter: blur(var(--ag-blur)) saturate(1.5);
+    backdrop-filter: blur(var(--ag-blur)) saturate(1.5);
+    box-shadow: 0 4px 24px rgba(0, 0, 0, 0.1), inset 0 0 0 0.5px rgba(255, 255, 255, 0.1);
+    box-sizing: border-box;
+  }
+
+  .reduce-blur .glass {
+    background: var(--surface, #f4f4f5);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  /* ---------- Inline (collapsed) ---------- */
+  .inline-row {
+    display: flex;
+    align-items: center;
+    gap: calc(14px * var(--ds));
+    padding: 0 calc(9px * var(--ds)) calc(7px * var(--ds));
+    width: 100%;
+    animation: dock-line-in 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  @keyframes dock-line-in {
+    from {
+      opacity: 0;
+      transform: translateY(5px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  .inline-row.no-accessory {
+    justify-content: center;
+  }
+
+  .inline-tab,
+  .inline-search {
+    width: calc(48px * var(--ds));
+    height: calc(48px * var(--ds));
+    flex: none;
+    padding: 0;
+    border: none;
+    border-radius: 999px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: rgb(var(--ag-ink-rgb));
+    cursor: pointer;
+    pointer-events: auto;
+    transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .inline-tab:active,
+  .inline-search:active {
+    transform: scale(0.96);
+  }
+
+  .inline-tab,
+  .inline-search {
+    color: rgba(var(--ag-ink-rgb), 0.65);
+  }
+
+  .inline-tab.active,
+  .inline-search.active {
+    color: rgb(var(--ag-ink-rgb));
+  }
+
+  /* ---------- Expanded ---------- */
+  .expanded {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    pointer-events: none;
+    animation: dock-line-in 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .expanded > * {
+    pointer-events: auto;
+  }
+
+  .tab-shell {
+    position: relative;
+    width: 100%;
+    touch-action: pan-y;
+  }
+
+  .tab-bar {
+    position: relative;
+    border-radius: 999px;
+    padding: calc(4px * var(--ds));
+    overflow: hidden;
+  }
+
+  .tab-row {
+    position: relative;
+    z-index: 2;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    width: 100%;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: pan-y;
+  }
+
+  .tab-btn {
+    position: relative;
+    border: none;
+    background: transparent;
+    padding: calc(6.5px * var(--ds)) 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: calc(1px * var(--ds));
+    min-width: 0;
+    border-radius: 999px;
+    color: rgba(var(--ag-ink-rgb), 0.65);
+    cursor: pointer;
+    touch-action: pan-y;
+  }
+
+  .tab-btn.active {
+    color: rgb(var(--ag-ink-rgb));
+  }
+
+  .tab-icon-wrap {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: calc(28px * var(--ds));
+    height: calc(28px * var(--ds));
+    flex: none;
+    transition: transform 300ms cubic-bezier(0.34, 1.35, 0.64, 1);
+  }
+
+  .tab-btn.active .tab-icon-wrap {
+    transform: scale(1.08);
+  }
+
+  .tab-label {
+    display: block;
+    max-width: 100%;
+    font-size: calc(10px * var(--ds));
+    font-weight: 600;
+    line-height: 1.3;
+    letter-spacing: calc(0.5px * var(--ds));
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-align: center;
+  }
+
+  .pill-flat,
+  .pill-glass {
+    position: absolute;
+    border-radius: 999px;
+    box-sizing: border-box;
+    pointer-events: none;
+  }
+
+  .pill-flat {
+    z-index: 1;
+    background: var(--ag-indicator);
+  }
+
+  .pill-glass-layer {
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    pointer-events: none;
+  }
+
+  .pill-glass {
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.24), rgba(255, 255, 255, 0.06) 60%, rgba(255, 255, 255, 0.1));
+    border: 0.5px solid rgba(255, 255, 255, 0);
+    -webkit-backdrop-filter: blur(12px) saturate(1.6);
+    backdrop-filter: blur(12px) saturate(1.6);
+    will-change: left, top, width, height, opacity;
+  }
+
+  .reduce-blur .pill-glass-layer {
+    display: none;
+  }
+
+  /* ---------- Now-playing accessory ---------- */
+  .acc-outer {
+    pointer-events: auto;
+    min-width: 0;
+    will-change: transform;
+  }
+
+  .acc-outer.settling {
+    transition: transform 340ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .acc-glass {
+    position: relative;
+    display: flex;
+    align-items: center;
+    width: 100%;
+    min-width: 0;
+    border-radius: 999px;
+    box-sizing: border-box;
+    cursor: pointer;
+    touch-action: none;
+    color: rgb(var(--ag-ink-rgb));
+    transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  .acc-glass.inline-mode {
+    padding: 0 calc(8px * var(--ms)) 0 calc(16px * var(--ms));
+    height: calc(48px * var(--ms));
+  }
+
+  .acc-glass:not(.inline-mode) {
+    padding: 0 calc(12px * var(--ms)) 0 calc(16px * var(--ms));
+    height: calc(48px * var(--ms));
+  }
+
+  .acc-outer:not(:has(.inline-mode)),
+  .acc-glass:not(.inline-mode) {
+    width: 100%;
+  }
+
+  .inline-row .acc-outer {
+    flex: 1 1 0%;
+    min-width: 0;
+  }
+
+  .acc-art {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    overflow: hidden;
+    background: var(--surface-variant, var(--surface, #d9d9de));
+    color: rgba(var(--ag-ink-rgb), 0.7);
+  }
+
+  .acc-art img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .acc-text {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    flex: 1 1 auto;
+    min-width: 0;
+    margin-left: calc(8px * var(--ms));
+  }
+
+  .acc-glass:not(.inline-mode) .acc-text {
+    margin-left: calc(9px * var(--ms));
+  }
+
+  .acc-title,
+  .acc-artist {
+    display: block;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+    -webkit-mask-image: linear-gradient(to right, #000 88%, transparent 100%);
+    mask-image: linear-gradient(to right, #000 88%, transparent 100%);
+  }
+
+  .acc-title {
+    font-size: calc(13px * var(--ms));
+    font-weight: 700;
+    letter-spacing: calc(0.15px * var(--ms));
+    line-height: 1.2;
+    color: rgb(var(--ag-ink-rgb));
+  }
+
+  .acc-artist {
+    font-size: calc(12px * var(--ms));
+    font-weight: 400;
+    letter-spacing: calc(0.35px * var(--ms));
+    line-height: 1.2;
+    margin-top: 1px;
+    color: rgba(var(--ag-ink-rgb), 0.7);
+  }
+
+  .acc-btn {
+    border: none;
+    background: transparent;
+    padding: 0;
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: rgb(var(--ag-ink-rgb));
+    cursor: pointer;
+    pointer-events: auto;
+  }
+
+  .acc-play {
+    width: calc(32px * var(--ms));
+    height: calc(32px * var(--ms));
+  }
+
+  .acc-glass:not(.inline-mode) .acc-play,
+  .acc-glass:not(.inline-mode) .acc-next {
+    width: calc(40px * var(--ms));
+    height: calc(40px * var(--ms));
+  }
+
+  .acc-next-gap {
+    width: calc(4px * var(--ms));
+    flex: none;
+  }
+
+  .acc-btn:active {
+    opacity: 0.65;
+  }
+
+  .reduced .tab-icon-wrap,
+  .reduced .acc-glass,
+  .reduced .inline-tab,
+  .reduced .inline-search {
+    transition: none;
+  }
+
+  .reduced .inline-row,
+  .reduced .expanded {
+    animation: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .tab-icon-wrap,
+    .acc-glass,
+    .inline-tab,
+    .inline-search {
+      transition: none;
+    }
+
+    .inline-row,
+    .expanded {
+      animation: none;
+    }
+  }
+</style>

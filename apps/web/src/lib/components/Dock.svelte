@@ -6,6 +6,7 @@
   import { readPreferences, subscribePreferences, type DockPrefs } from "../preferences.ts";
   import Icon from "./Icon.svelte";
   import QualityBadge from "./QualityBadge.svelte";
+  import AppleDock from "./AppleDock.svelte";
 
   let { route = "/home", visible = true, playerUp = false, onReopen }: {
     route?: string;
@@ -24,11 +25,8 @@
   const DOCK_GAP = 2;
   const MP = 60;
   const STACK_GAP = 10;
-  const AM = { M: 20, H: 62, GAP: 10, MH: 52, MGAP: 8 };
   const ZX = { M: 14, H: 66, R: 33, GAP: 10, SH: 54, SGAP: 8 };
   const COL = 64;
-  const AM_BOTTOM = 14;
-  const APPLE_SINK = AM_BOTTOM + AM.H + 24;
   const ZX_BOTTOM = 14;
   const ZX_SINK = ZX_BOTTOM + ZX.H + ZX.SGAP + ZX.SH + 24;
   const LAND_RIGHT = 16;
@@ -77,33 +75,18 @@
   let dockPrefs = $state<DockPrefs>(readPreferences().dock);
   let reducedMotion = $state(appState.reducedMotion);
   let playerProgress = $state(0);
-  let collapsed = $state(false);
   let dockPos = $state<Pos>(loadPos());
   let anchor = $state<MiniAnchor>(loadAnchor());
 
   let rootEl: HTMLElement | undefined = $state();
-  let appleBarEl: HTMLElement | undefined = $state();
   let barDockEl: HTMLElement | undefined = $state();
 
-  let shownIdx = $state(0);
   let landIdx = $state(0);
   let barIdx = $state(0);
   let divineSel = $state(0);
   let stretch = $state(false);
-  let suppressClick = false;
-
-  let lensOn = $state(false);
-  let lensX = $state(0);
-  let lensSX = $state(1);
-  let lensSY = $state(1);
-  let lensIdx = $state(-1);
-  let downState = 0;
-  let startX = 0;
-  let holdTimer = 0;
-  let pressScale = $state(1);
 
   let miniPress = $state(false);
-  let searchPress = $state(false);
   let landMiniPress = $state(false);
   let landSearchPress = $state(false);
   let bubblePress = $state(false);
@@ -149,24 +132,7 @@
   );
   const landTabs = $derived(TABS.filter((t) => t.id !== "search"));
   const landActiveIndex = $derived(landTabs.findIndex((t) => t.id === activeTabId));
-  const appleTabs = $derived(TABS.filter((t) => t.id !== "search"));
-  const appleActiveIndex = $derived(appleTabs.findIndex((t) => t.id === activeTabId));
   const divineActiveIndex = $derived(TABS.findIndex((t) => t.id === activeTabId));
-
-  const appleH = $derived(Math.round(AM.H * dockSize));
-  const appleSearchSize = $derived(Math.round(AM.H * dockSize));
-  const appleMiniH = $derived(Math.round(AM.MH * dockMiniScale));
-  const appleMiniArt = $derived(Math.round(36 * dockMiniScale));
-  const appleIcon = $derived(Math.round((dockLabels ? 26 : 28) * dockSize));
-  const appleSearchIcon = $derived(Math.round(27 * dockSize));
-  const appleSpanW = $derived(Math.min(viewportW - 40, Math.round(350 * dockWidthScale)));
-  const appleSide = $derived(Math.max(20, (viewportW - appleSpanW) / 2));
-  const appleFullW = $derived(appleSpanW - (AM.GAP + appleSearchSize));
-  const appleTw = $derived((appleFullW - 8) / Math.max(1, appleTabs.length));
-  const appleSqueeze = $derived(1 - (1 - appleH / Math.max(1, appleFullW)) * 0.45);
-  const appleColW = $derived(appleSpanW - 2 * (appleSearchSize + AM.GAP));
-  const appleCollapsedLeft = $derived(appleSearchSize + AM.GAP);
-  const appleShortBottom = $derived(Math.max(0, Math.round((appleH - appleMiniH) / 2)));
 
   const divineDockH = $derived(Math.round(ZX.H * dockSize));
   const divinePad = $derived(Math.round(6 * dockSize));
@@ -423,19 +389,6 @@
       const inset = Math.round((landMiniSize - landMiniArtSize) / 2);
       return mkOrigin(x, y, landMiniSize, landMiniSize, landMiniR, x + inset, y + inset, landMiniArtSize, landMiniArtSize, landMiniArtR, false, false, false, true);
     }
-    if (dockMode === "apple") {
-      const artPad = Math.round((appleMiniH - appleMiniArt) / 2);
-      if (collapsed) {
-        const h = appleMiniH;
-        const x = appleSide + appleCollapsedLeft;
-        const y = viewportH - 14 - appleShortBottom - h;
-        return mkOrigin(x, y, appleColW, h, 26, x + 12, y + artPad, appleMiniArt, appleMiniArt, appleMiniArt / 2, appleColW / h > 2.2, true, false, true);
-      }
-      const h = appleMiniH;
-      const x = appleSide;
-      const y = viewportH - 14 - (appleH + AM.MGAP) - h;
-      return mkOrigin(x, y, appleSpanW, h, 26, x + 12, y + artPad, appleMiniArt, appleMiniArt, appleMiniArt / 2, true, true, false, true);
-    }
     if (dockMode === "divine") {
       const h = divineMiniH;
       const w = divineDockW;
@@ -499,16 +452,6 @@
     playNow(next, appState.queue.slice(), idx, appState.queueSource ?? undefined).catch(() => {});
   }
 
-  function pickTab(id: string, path: string, withStretch = false) {
-    if (withStretch && id !== activeTabId && !reducedMotion) {
-      stretch = true;
-      window.setTimeout(() => { stretch = false; }, 260);
-    }
-    if (id === "search" || id === "home" || id === "library" || id === "settings") {
-      setRoute(path);
-    }
-  }
-
   function openSettings() {
     setRoute("/settings");
   }
@@ -564,9 +507,6 @@
   });
 
   $effect(() => {
-    if (appleActiveIndex >= 0) shownIdx = appleActiveIndex;
-  });
-  $effect(() => {
     if (landActiveIndex >= 0) landIdx = landActiveIndex;
   });
   $effect(() => {
@@ -577,34 +517,7 @@
   });
 
   $effect(() => {
-    if (activeTabId === "search") collapsed = false;
-  });
-
-  $effect(() => {
-    if (typeof document === "undefined") return;
-    const content = document.querySelector<HTMLElement>(".content");
-    if (!content) return;
-    let lastY = content.scrollTop;
-    const onScroll = () => {
-      const y = content.scrollTop;
-      const d = y - lastY;
-      lastY = y;
-      if (dockMode !== "apple" || isLandscape) {
-        collapsed = false;
-        return;
-      }
-      if (y < 30) {
-        collapsed = false;
-        return;
-      }
-      if (d > 4) collapsed = true;
-      else if (d < -6) collapsed = false;
-    };
-    content.addEventListener("scroll", onScroll, { passive: true });
-    return () => content.removeEventListener("scroll", onScroll);
-  });
-
-  $effect(() => {
+    if (dockMode === "apple") return;
     const o = originFor();
     registerPlayerOrigin(o);
   });
@@ -612,7 +525,6 @@
   $effect(() => {
     return () => {
       registerPlayerOrigin(null);
-      if (holdTimer) window.clearTimeout(holdTimer);
       if (dockTimer) window.clearTimeout(dockTimer);
       if (playerHoldTimer) window.clearTimeout(playerHoldTimer);
     };
@@ -620,17 +532,6 @@
 
   function fadeOut(pv: number, end: number): number {
     return 1 - clamp(pv / end, 0, 1);
-  }
-
-  function appleBarsStyle() {
-    const pv = playerProgress;
-    return { opacity: fadeOut(pv, 0.7), transform: `translateY(${pv * APPLE_SINK}px)` };
-  }
-
-  function appleMiniOpacity(short: boolean): number {
-    const c = collapsed ? 1 : 0;
-    const cross = short ? Math.max(0, (c - 0.45) / 0.55) : Math.max(0, 1 - c / 0.55);
-    return cross * fadeOut(playerProgress, 0.22);
   }
 
   function divineDockStyle() {
@@ -650,112 +551,6 @@
   function landMiniStyle() {
     const pv = playerProgress;
     return { opacity: fadeOut(pv, 0.22), transform: `translateX(${pv * LAND_SINK}px)` };
-  }
-
-  // ---- Apple portrait lens / drag ----
-  function appleBegin(e: PointerEvent) {
-    if (collapsed) {
-      collapsed = false;
-      downState = 2;
-      return;
-    }
-    if (downState === 1) return;
-    downState = 1;
-    startX = e.clientX;
-    lensIdx = -1;
-    pressScale = reducedMotion ? 1 : 1.03;
-    if (holdTimer) window.clearTimeout(holdTimer);
-    holdTimer = window.setTimeout(() => {
-      if (downState === 1 && !lensOn) startLens(startX);
-    }, 170);
-  }
-
-  function appleX(e: PointerEvent): number {
-    const r = appleBarEl?.getBoundingClientRect();
-    const left = r ? r.left : 20;
-    return e.clientX - left - 4;
-  }
-
-  function startLens(clientX: number) {
-    if (lensOn) return;
-    const left = appleBarEl?.getBoundingClientRect().left ?? 20;
-    const x = clientX - left - 4;
-    lensOn = true;
-    lensX = shownIdx * appleTw;
-    lensX = clamp(x - appleTw / 2, 0, Math.max(0, (appleTabs.length - 1) * appleTw));
-    lensIdx = clamp(Math.floor(x / appleTw), 0, appleTabs.length - 1);
-    pressScale = 1;
-  }
-
-  function appleMove(e: PointerEvent) {
-    if (downState !== 1) return;
-    const x = appleX(e);
-    if (!lensOn) {
-      if (Math.abs(e.clientX - startX) > 6) startLens(e.clientX);
-      else return;
-    }
-    if (!lensOn) return;
-    lensX = clamp(x - appleTw / 2, 0, Math.max(0, (appleTabs.length - 1) * appleTw));
-    const idx = clamp(Math.floor(x / appleTw), 0, appleTabs.length - 1);
-    lensIdx = idx;
-    if (!reducedMotion) {
-      lensSX = 1.08;
-      lensSY = 0.94;
-    }
-  }
-
-  function appleRelease(e: PointerEvent, tapOk: boolean) {
-    if (downState !== 1) return;
-    downState = 0;
-    if (holdTimer) {
-      window.clearTimeout(holdTimer);
-      holdTimer = 0;
-    }
-    pressScale = 1;
-    lensSX = 1;
-    lensSY = 1;
-    const x = appleX(e);
-    if (lensOn) {
-      const i = clamp(Math.floor(x / appleTw), 0, appleTabs.length - 1);
-      const tab = appleTabs[i];
-      shownIdx = i;
-      lensOn = false;
-      suppressClick = true;
-      window.setTimeout(() => { suppressClick = false; }, 0);
-      if (tab) pickTab(tab.id, tab.path, false);
-      return;
-    }
-    if (tapOk) {
-      const i = clamp(Math.floor(x / appleTw), 0, appleTabs.length - 1);
-      const tab = appleTabs[i];
-      if (tab) pickTab(tab.id, tab.path, true);
-    }
-  }
-
-  function appleCancel() {
-    downState = 0;
-    pressScale = 1;
-    lensOn = false;
-    lensSX = 1;
-    lensSY = 1;
-    if (holdTimer) {
-      window.clearTimeout(holdTimer);
-      holdTimer = 0;
-    }
-  }
-
-  function appleClick(e: MouseEvent, tab: { id: string; path: string }) {
-    if (suppressClick) {
-      e.preventDefault();
-      e.stopPropagation();
-      return;
-    }
-    pickTab(tab.id, tab.path, true);
-  }
-
-  function appleSearchClick() {
-    collapsed = false;
-    setRoute("/search");
   }
 
   // ---- Bar dock drag ----
@@ -879,7 +674,9 @@
 </script>
 
 {#if visible}
-  {#if isLandscape}
+  {#if dockMode === "apple"}
+    <AppleDock {route} {playerUp} {onReopen} />
+  {:else if isLandscape}
     {#if dockMode === "bar"}
       {#if track && showMini && !dockMerged}
         <button
@@ -1026,257 +823,7 @@
           {/each}
         </nav>
       </div>
-    {:else}
-      <div class="land-stack apple-land" class:hidden={dockHidden} style="--land-right:16px">
-        {#if track && showMini}
-          <button
-            class="land-mini chrome"
-            style="right:{LAND_RIGHT}px; bottom:{landBase}px; width:{landMiniSize}px; height:{landMiniSize}px; border-radius:{landMiniR}px; opacity:{landMiniStyle().opacity}; transform:{landMiniStyle().transform} scale({landMiniPress ? 1.08 : 1})"
-            aria-label={`Open player: ${track.title} by ${track.artist}`}
-            onpointerdown={() => { landMiniPress = !reducedMotion; }}
-            onpointerup={() => { landMiniPress = false; openMini(); }}
-            onpointercancel={() => { landMiniPress = false; }}
-            onpointerleave={() => { landMiniPress = false; }}
-          >
-            <span
-              class="land-mini-art"
-              style="width:{landMiniArtSize}px; height:{landMiniArtSize}px; border-radius:{landMiniArtR}px; opacity:{isPlaying ? 1 : 0.6}"
-            >
-              <span class="vinyl-stage">
-                <span class="vinyl-disc" class:spinning={isPlaying && !reducedMotion}>
-                  {#if track.thumbnail}
-                    <img src={track.thumbnail} alt="" draggable="false" />
-                  {:else}
-                    <Icon name="music" size={20} />
-                  {/if}
-                </span>
-              </span>
-            </span>
-          </button>
-        {/if}
-
-        <nav
-          class="land-col chrome"
-          aria-label="Tabs"
-          style="right:{LAND_RIGHT}px; bottom:{landColBottom}px; width:{landColW}px; height:{landColH}px; border-radius:{landColR}px; opacity:{landDockStyle().opacity}; transform:{landDockStyle().transform}"
-        >
-          <span
-            class="land-marker"
-            style="width:{landColW - 8}px; height:{landCellH}px; border-radius:{landMarkerR}px; transform: translateY({landIdx * landCellH}px); opacity:{landActiveIndex < 0 ? 0 : 1}"
-          ></span>
-          {#each landTabs as tab (tab.id)}
-            <button
-              class="land-tab"
-              class:active={tab.id === activeTabId}
-              style="width:{landColW}px; height:{landCellH}px"
-              aria-label={tab.label}
-              aria-current={tab.id === activeTabId ? "page" : undefined}
-              onclick={() => setRouteTab(tab.path)}
-            >
-              <span class="tab-glyph">
-                <Icon name={tab.icon} size={landIcon} />
-              </span>
-              {#if dockLabels}
-                <span class="land-label">{tab.label}</span>
-              {/if}
-            </button>
-          {/each}
-        </nav>
-
-        <button
-          class="land-search chrome"
-          class:active={route === "/search"}
-          style="right:{LAND_RIGHT}px; bottom:{landColBottom + landColH + landGap}px; width:{landSearchSize}px; height:{landSearchSize}px; border-radius:{landSearchR}px; opacity:{landDockStyle().opacity}; transform:{landDockStyle().transform} scale({landSearchPress ? 1.12 : 1})"
-          aria-label="Search"
-          aria-current={route === "/search" ? "page" : undefined}
-          onpointerdown={() => { landSearchPress = !reducedMotion; }}
-          onpointerup={() => { landSearchPress = false; setRouteTab("/search"); }}
-          onpointercancel={() => { landSearchPress = false; }}
-          onpointerleave={() => { landSearchPress = false; }}
-        >
-          <span class="search-inner" class:active={route === "/search"}>
-            <Icon name="search" size={landSearchIcon} />
-          </span>
-        </button>
-      </div>
     {/if}
-  {:else if dockMode === "apple"}
-    <div
-      class="apple-layer"
-      class:collapsed
-      class:hidden={dockHidden}
-      style="bottom:14px; height:{appleH + AM.MGAP + appleMiniH + 28}px; --pp:{playerProgress}; --mini-fade:{playerProgress > 0 ? 0 : 320}ms"
-      bind:this={rootEl}
-    >
-      {#if track && showMini}
-        <div
-          class="mini-pill apple-mini full chrome"
-          class:shown={!collapsed}
-          class:pressed={miniPress}
-          style="left:{appleSide}px; bottom:{appleH + AM.MGAP}px; width:{appleSpanW}px; height:{appleMiniH}px; border-radius:{Math.round(appleMiniH / 2)}px; opacity:{appleMiniOpacity(false)};"
-          role="button"
-          tabindex="0"
-          aria-label={`Open player: ${track.title} by ${track.artist}`}
-          onpointerdown={() => { miniPress = !reducedMotion; }}
-          onpointerup={() => { miniPress = false; openMini(); }}
-          onpointercancel={() => { miniPress = false; }}
-          onpointerleave={() => { miniPress = false; }}
-        >
-          <span class="mini-art apple-mini-art" style="width:{appleMiniArt}px; height:{appleMiniArt}px">
-            <span class="vinyl-stage">
-              <span class="vinyl-disc" class:spinning={isPlaying && !reducedMotion}>
-                {#if track.thumbnail}
-                  <img src={track.thumbnail} alt="" draggable="false" />
-                {:else}
-                  <Icon name="music" size={18} />
-                {/if}
-              </span>
-            </span>
-          </span>
-          <span class="mini-text">
-            <span class="mini-title-row">
-              <span class="mini-title">{track.title}</span>
-              <QualityBadge compact />
-            </span>
-            <span class="mini-artist">{track.artist}</span>
-          </span>
-          <span class="mini-controls" onpointerdown={(e) => { e.stopPropagation(); miniPress = false; }} onpointerup={(e) => e.stopPropagation()} onclick={(e) => e.stopPropagation()}>
-            <button type="button" class="mini-prev" aria-label="Previous track" onpointerdown={(e) => e.stopPropagation()} onpointerup={(e) => e.stopPropagation()} onclick={(e) => { e.stopPropagation(); skipQueue(-1); }}>
-              <Icon name="skip-back" size={24} />
-            </button>
-            <button type="button" class="mini-play" aria-label={isPlaying ? "Pause" : "Play"} onpointerdown={(e) => e.stopPropagation()} onpointerup={(e) => e.stopPropagation()} onclick={(e) => { e.stopPropagation(); togglePlay(); }}>
-              <Icon name={isPlaying ? "pause" : "play"} size={22} />
-            </button>
-            <button type="button" class="mini-next" aria-label="Next track" onpointerdown={(e) => e.stopPropagation()} onpointerup={(e) => e.stopPropagation()} onclick={(e) => { e.stopPropagation(); skipQueue(1); }}>
-              <Icon name="skip-forward" size={24} />
-            </button>
-          </span>
-        </div>
-        <div
-          class="mini-pill apple-mini short chrome"
-          class:shown={collapsed}
-          class:pressed={miniPress}
-          style="left:{appleSide + appleCollapsedLeft}px; bottom:{appleShortBottom}px; width:{appleColW}px; height:{appleMiniH}px; border-radius:{Math.round(appleMiniH / 2)}px; opacity:{appleMiniOpacity(true)};"
-          role="button"
-          tabindex="0"
-          aria-label={`Open player: ${track.title} by ${track.artist}`}
-          onpointerdown={() => { miniPress = !reducedMotion; }}
-          onpointerup={() => { miniPress = false; openMini(); }}
-          onpointercancel={() => { miniPress = false; }}
-          onpointerleave={() => { miniPress = false; }}
-        >
-          <span class="mini-art apple-mini-art" style="width:{appleMiniArt}px; height:{appleMiniArt}px">
-            <span class="vinyl-stage">
-              <span class="vinyl-disc" class:spinning={isPlaying && !reducedMotion}>
-                {#if track.thumbnail}
-                  <img src={track.thumbnail} alt="" draggable="false" />
-                {:else}
-                  <Icon name="music" size={18} />
-                {/if}
-              </span>
-            </span>
-          </span>
-          <span class="mini-text">
-            <span class="mini-title-row">
-              <span class="mini-title">{track.title}</span>
-              <QualityBadge compact />
-            </span>
-            <span class="mini-artist">{track.artist}</span>
-          </span>
-          <span class="mini-controls" onpointerdown={(e) => { e.stopPropagation(); miniPress = false; }} onpointerup={(e) => e.stopPropagation()} onclick={(e) => e.stopPropagation()}>
-            <button type="button" class="mini-prev" aria-label="Previous track" onpointerdown={(e) => e.stopPropagation()} onpointerup={(e) => e.stopPropagation()} onclick={(e) => { e.stopPropagation(); skipQueue(-1); }}>
-              <Icon name="skip-back" size={24} />
-            </button>
-            <button type="button" class="mini-play" aria-label={isPlaying ? "Pause" : "Play"} onpointerdown={(e) => e.stopPropagation()} onpointerup={(e) => e.stopPropagation()} onclick={(e) => { e.stopPropagation(); togglePlay(); }}>
-              <Icon name={isPlaying ? "pause" : "play"} size={22} />
-            </button>
-            <button type="button" class="mini-next" aria-label="Next track" onpointerdown={(e) => e.stopPropagation()} onpointerup={(e) => e.stopPropagation()} onclick={(e) => { e.stopPropagation(); skipQueue(1); }}>
-              <Icon name="skip-forward" size={24} />
-            </button>
-          </span>
-        </div>
-      {/if}
-
-      <div
-        class="apple-bar-wrap"
-        style="left:{appleSide}px; bottom:0; width:{appleFullW}px; height:{appleH}px; opacity:{appleBarsStyle().opacity}; transform:{appleBarsStyle().transform}"
-        bind:this={appleBarEl}
-      >
-        <div class="bar-round chrome" class:shown={collapsed} aria-hidden={!collapsed} style="width:{appleH}px; height:{appleH}px; border-radius:{Math.round(appleH / 2)}px">
-          <button class="bar-round-btn" aria-label={appleTabs[shownIdx]?.label ?? "Home"} onclick={() => { collapsed = false; const t = appleTabs[shownIdx]; if (t) pickTab(t.id, t.path); }}>
-            <Icon name={appleTabs[shownIdx]?.icon ?? "home"} size={appleIcon} />
-          </button>
-        </div>
-        <div
-          class="bar-full chrome"
-          class:shown={!collapsed}
-          style="border-radius:{Math.round(appleH / 2)}px; transform: scaleX({collapsed ? appleSqueeze : 1}); transform-origin: left center"
-          onpointerdown={(e) => { (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId); appleBegin(e); }}
-          onpointermove={appleMove}
-          onpointerup={(e) => appleRelease(e, true)}
-          onpointercancel={appleCancel}
-          onpointerleave={(e) => { if (downState === 1) appleRelease(e, false); }}
-        >
-          <div class="apple-row" class:faded={collapsed} style="transform: scale({pressScale})">
-            {#each appleTabs as tab, i (tab.id)}
-              <button
-                class="apple-tab"
-                class:active={tab.id === activeTabId}
-                style="width:{appleTw}px; height:{appleH}px; opacity:{lensOn ? 1 - Math.max(0, 1 - Math.abs(i * appleTw - lensX) / (appleTw * 0.8)) : 1}"
-                aria-label={tab.label}
-                aria-current={tab.id === activeTabId ? "page" : undefined}
-                onclick={(e) => appleClick(e, tab)}
-              >
-                <span class="tab-glyph"><Icon name={tab.icon} size={appleIcon} /></span>
-                {#if dockLabels}
-                  <span class="apple-label">{tab.label}</span>
-                {/if}
-              </button>
-            {/each}
-          </div>
-          <span
-            class="apple-pill"
-            aria-hidden="true"
-            style="left:4px; top:4px; bottom:4px; width:{appleTw}px; transform: translateX({shownIdx * appleTw}px) scaleX({stretch ? 1.22 : 1}); opacity:{appleActiveIndex < 0 ? 0 : 1}"
-          ></span>
-          {#if lensOn}
-            <div
-              class="apple-lens"
-              style="left:{4 + lensX}px; top:-5px; width:{appleTw + 10}px; height:{appleH + 10}px; transform: scaleX({lensSX}) scaleY({lensSY})"
-            >
-              <div
-                class="apple-lens-row"
-                style="width:{appleFullW}px; height:{appleH}px; transform-origin: {4 + lensX + (appleTw + 10) / 2}px {appleH / 2}px; transform: translateX({(appleTw + 10) / 2 - (4 + lensX + (appleTw + 10) / 2)}px) scale({reducedMotion ? 1 : 1.18})"
-              >
-                {#each appleTabs as tab, i (tab.id)}
-                  <span class="apple-tab lens-tab" class:active={tab.id === activeTabId} style="width:{appleTw}px; height:{appleH}px">
-                    <span class="tab-glyph"><Icon name={tab.icon} size={appleIcon} /></span>
-                    {#if dockLabels}
-                      <span class="apple-label">{tab.label}</span>
-                    {/if}
-                  </span>
-                {/each}
-              </div>
-            </div>
-          {/if}
-        </div>
-      </div>
-
-      <button
-        class="apple-search chrome"
-        class:active={route === "/search"}
-        style="right:{appleSide}px; bottom:0; width:{appleSearchSize}px; height:{appleSearchSize}px; border-radius:{Math.round(appleSearchSize / 2)}px; opacity:{appleBarsStyle().opacity}; transform:{appleBarsStyle().transform} scale({searchPress ? 1.12 : 1})"
-        aria-label="Search"
-        aria-current={route === "/search" ? "page" : undefined}
-        onpointerdown={() => { searchPress = !reducedMotion; }}
-        onpointerup={() => { searchPress = false; appleSearchClick(); }}
-        onpointercancel={() => { searchPress = false; }}
-      >
-        <span class="search-inner" class:active={route === "/search"}>
-          <Icon name="search" size={appleSearchIcon} />
-        </span>
-      </button>
-    </div>
   {:else if dockMode === "divine"}
     <div class="divine-layer" class:hidden={dockHidden} style="bottom:14px; height:{divineDockH + ZX.SGAP + divineMiniH + 28}px; --pp:{playerProgress}">
       {#if track && showMini}
@@ -1513,10 +1060,6 @@
     will-change: transform, opacity;
   }
 
-  .apple-mini.pressed {
-    transform: scale(1.03);
-  }
-
   .divine-mini.pressed {
     transform: scale(0.93);
   }
@@ -1542,7 +1085,6 @@
     display: block;
   }
 
-  .apple-mini-art,
   .divine-mini-art {
     border-radius: 50%;
     background: var(--vinyl-bg, #101010);
@@ -1683,283 +1225,9 @@
     transform: scale(0.92);
   }
 
-  /* ---------- Apple portrait ---------- */
-  .apple-layer {
-    position: fixed;
-    left: 0;
-    right: 0;
-    height: 142px;
-    z-index: 100;
-    pointer-events: none;
-  }
-
-  .apple-layer > * {
-    pointer-events: auto;
-  }
-
-  .apple-layer.hidden > *,
   .divine-layer.hidden > *,
   .land-stack.hidden > * {
     pointer-events: none !important;
-  }
-
-  .apple-mini {
-    position: absolute;
-    opacity: 0;
-    pointer-events: none;
-    transition:
-      transform 380ms cubic-bezier(0.22, 1, 0.36, 1),
-      left 380ms cubic-bezier(0.22, 1, 0.36, 1),
-      bottom 380ms cubic-bezier(0.22, 1, 0.36, 1),
-      width 380ms cubic-bezier(0.22, 1, 0.36, 1);
-  }
-
-  .apple-mini.full {
-    transform: translate(0, 0);
-  }
-  .apple-mini.full:not(.shown) {
-    transform: translate(36px, 65px);
-  }
-  .apple-mini.short {
-    transform: translate(0, 0);
-  }
-  .apple-mini.short:not(.shown) {
-    transform: translateY(-65px);
-  }
-  .apple-mini.shown {
-    opacity: 1;
-    pointer-events: auto;
-  }
-
-  .apple-bar-wrap {
-    position: absolute;
-    height: 62px;
-  }
-
-  .bar-full {
-    position: absolute;
-    inset: 0;
-    border-radius: 31px;
-    overflow: hidden;
-    transition:
-      transform 420ms cubic-bezier(0.22, 1, 0.36, 1),
-      opacity 300ms linear;
-  }
-
-  .bar-full:not(.shown) {
-    opacity: 0;
-    pointer-events: none;
-  }
-
-  .apple-row {
-    position: absolute;
-    left: 4px;
-    top: 0;
-    bottom: 0;
-    z-index: 2;
-    display: flex;
-    align-items: stretch;
-    transition: opacity 300ms linear, transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
-  }
-
-  .apple-row.faded {
-    opacity: 0;
-    pointer-events: none;
-  }
-
-  .apple-tab {
-    height: 62px;
-    border: none;
-    background: transparent;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    padding: 0;
-    cursor: pointer;
-    color: var(--text);
-    transition: color 180ms linear, opacity 120ms linear;
-    position: relative;
-    z-index: 2;
-  }
-
-  .apple-tab.active {
-    color: var(--accent-red);
-  }
-
-  :global(:root[data-theme="dot"]) .apple-tab.active {
-    color: var(--text);
-  }
-
-  :global(:root[data-theme="material"]) .apple-tab.active {
-    color: var(--on-accent);
-  }
-
-  .apple-label {
-    font-size: 10px;
-    font-weight: 600;
-    margin-top: 2px;
-    line-height: 1;
-  }
-
-  .apple-pill {
-    position: absolute;
-    border-radius: 999px;
-    background: rgba(0, 0, 0, 0.065);
-    transition:
-      transform 420ms cubic-bezier(0.34, 1.28, 0.64, 1),
-      opacity 160ms linear;
-    pointer-events: none;
-    z-index: 1;
-  }
-
-  :global(:root[data-theme-mode="dark"]) .apple-pill {
-    background: rgba(255, 255, 255, 0.12);
-  }
-
-  :global(:root[data-theme="dot"]) .apple-pill,
-  :global(:root[data-theme="material"]) .apple-pill {
-    background: var(--surface-well);
-    box-shadow: var(--shadow-well);
-  }
-
-  .apple-lens {
-    position: absolute;
-    border-radius: 999px;
-    overflow: hidden;
-    border: 1px solid rgba(255, 255, 255, 0.9);
-    box-shadow: 0 5px 10px rgba(0, 0, 0, 0.14);
-    z-index: 5;
-    transition:
-      left 120ms cubic-bezier(0.22, 1, 0.36, 1),
-      transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
-    background: var(--glass-chrome, rgba(28, 28, 28, 0.82));
-    backdrop-filter: blur(24px) saturate(150%);
-    -webkit-backdrop-filter: blur(24px) saturate(150%);
-  }
-
-  :global(:root[data-theme-mode="dark"]) .apple-lens {
-    border-color: rgba(255, 255, 255, 0.3);
-  }
-
-  :global(:root[data-theme="material"]) .apple-lens {
-    background: var(--surface-float);
-    border: none;
-    box-shadow: var(--shadow-float);
-    backdrop-filter: none;
-  }
-
-  :global(:root[data-theme="pop"]) .apple-lens {
-    background: var(--pop-fill, var(--surface));
-    border: min(var(--pop-line), 2.5px) solid var(--pop-ink);
-    box-shadow: var(--pop-offset) var(--pop-offset) 0 var(--pop-shadow);
-    backdrop-filter: none;
-  }
-
-  .apple-lens-row {
-    position: absolute;
-    left: 0;
-    top: 0;
-    height: 62px;
-    display: flex;
-    align-items: stretch;
-  }
-
-  .lens-tab {
-    cursor: default;
-  }
-
-  .bar-round {
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 62px;
-    height: 62px;
-    border-radius: 31px;
-    opacity: 0;
-    transform: scale(1.18);
-    pointer-events: none;
-    transition: opacity 320ms linear, transform 380ms cubic-bezier(0.22, 1, 0.36, 1);
-  }
-
-  .bar-round.shown {
-    opacity: 1;
-    transform: scale(1);
-    pointer-events: auto;
-  }
-
-  .bar-round-btn {
-    width: 100%;
-    height: 100%;
-    border: none;
-    background: transparent;
-    border-radius: 31px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: var(--accent-red);
-    cursor: pointer;
-  }
-
-  :global(:root[data-theme="material"]) .bar-round-btn {
-    color: var(--on-accent);
-  }
-
-  .apple-search {
-    position: absolute;
-    border-radius: 31px;
-    padding: 0;
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: var(--text);
-    transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
-  }
-
-  .apple-search.active {
-    color: var(--accent-red);
-  }
-
-  :global(:root[data-theme="dot"]) .apple-search.active {
-    color: var(--text);
-  }
-
-  :global(:root[data-theme="material"]) .apple-search {
-    background: var(--surface-tint);
-    border: none;
-    border-radius: 22px;
-    box-shadow: var(--shadow-float);
-    backdrop-filter: none;
-  }
-
-  :global(:root[data-theme="material"]) .apple-search.active {
-    color: var(--on-accent);
-  }
-
-  .search-inner {
-    width: 100%;
-    height: 100%;
-    border-radius: inherit;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-
-  :global(:root[data-theme="dot"]) .apple-search .search-inner.active,
-  :global(:root[data-theme="material"]) .apple-search .search-inner.active {
-    position: absolute;
-    inset: 6px;
-    background: var(--surface-well);
-    box-shadow: var(--shadow-well);
-  }
-
-  :global(:root[data-theme="dot"]) .apple-search .search-inner.active {
-    border-radius: 31px;
-  }
-
-  :global(:root[data-theme="material"]) .apple-search .search-inner.active {
-    border-radius: 16px;
   }
 
   /* ---------- Divine portrait ---------- */
@@ -2132,110 +1400,6 @@
     display: block;
   }
 
-  .land-col {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    padding: 4px 0;
-  }
-
-  .land-marker {
-    position: absolute;
-    left: 4px;
-    top: 4px;
-    background: rgba(0, 0, 0, 0.065);
-    transition: transform 420ms cubic-bezier(0.34, 1.28, 0.64, 1), opacity 160ms linear;
-    pointer-events: none;
-  }
-
-  :global(:root[data-theme-mode="dark"]) .land-marker {
-    background: rgba(255, 255, 255, 0.12);
-  }
-
-  :global(:root[data-theme="dot"]) .land-marker,
-  :global(:root[data-theme="material"]) .land-marker {
-    background: var(--surface-well);
-    box-shadow: var(--shadow-well);
-  }
-
-  .land-tab {
-    position: relative;
-    z-index: 1;
-    border: none;
-    background: transparent;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    color: var(--text);
-    cursor: pointer;
-    transition: color 180ms linear;
-  }
-
-  .land-tab.active {
-    color: var(--accent-red);
-  }
-
-  :global(:root[data-theme="dot"]) .land-tab.active {
-    color: var(--text);
-  }
-
-  :global(:root[data-theme="material"]) .land-tab.active {
-    color: var(--on-accent);
-  }
-
-  .land-label {
-    font-size: 11px;
-    font-weight: 600;
-    margin-top: 2px;
-    line-height: 1;
-  }
-
-  .land-search {
-    padding: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    cursor: pointer;
-    color: var(--text);
-  }
-
-  .land-search.active {
-    color: var(--accent-red);
-  }
-
-  :global(:root[data-theme="dot"]) .land-search.active {
-    color: var(--text);
-  }
-
-  :global(:root[data-theme="material"]) .land-search {
-    background: var(--surface-tonal);
-    border: none;
-    box-shadow: var(--shadow-float);
-    backdrop-filter: none;
-  }
-
-  :global(:root[data-theme="material"]) .land-search.active {
-    color: var(--on-accent);
-  }
-
-  :global(:root[data-theme="dot"]) .land-search .search-inner.active,
-  :global(:root[data-theme="material"]) .land-search .search-inner.active {
-    position: absolute;
-    inset: 6px;
-    background: var(--surface-well);
-    box-shadow: var(--shadow-well);
-  }
-
-  :global(:root[data-theme="dot"]) .land-search .search-inner.active {
-    border-radius: 31px;
-  }
-
-  :global(:root[data-theme="material"]) .land-search .search-inner.active {
-    border-radius: 16px;
-  }
-
   /* ---------- Bar dock (floating) ---------- */
   .bar-layer,
   .bar-layer-inner {
@@ -2358,10 +1522,6 @@
     font-weight: 600;
     margin-top: 3px;
     line-height: 1;
-  }
-
-  .lens-tab .apple-label {
-    font-size: 11px;
   }
 
   .bar-player-ring {
@@ -2489,13 +1649,11 @@
     background: var(--surface-float);
   }
 
-  :global(:root[data-theme="material"]) .bar-tab.active .tab-glyph,
-  :global(:root[data-theme="material"]) .land-tab.active .tab-glyph {
+  :global(:root[data-theme="material"]) .bar-tab.active .tab-glyph {
     color: inherit;
   }
 
-  :global(:root[data-theme="pop"]) .bar-tab:active,
-  :global(:root[data-theme="pop"]) .land-tab:active {
+  :global(:root[data-theme="pop"]) .bar-tab:active {
     transform: translate(var(--pop-offset), var(--pop-offset));
   }
 

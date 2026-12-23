@@ -31,6 +31,22 @@
   import Icon from "./Icon.svelte";
   import DynamicBackground from "./DynamicBackground.svelte";
   import QualityBadge from "./QualityBadge.svelte";
+  import LyricRowView from "./LyricRowView.svelte";
+  import {
+    activeRowIndices,
+    falloffAlpha,
+    falloffBlur,
+    gapUntil,
+    lyricEase,
+    scrollLeadMs,
+    SCROLL_LEAD_MIN_MS,
+    LYRIC_SETTLE_MS,
+    UNSUNG_ALPHA,
+    BROWSING_ALPHA,
+    SKELETON_BLOCKS,
+    type ActiveRowShape,
+  } from "../lyricsMotion.ts";
+  import { buildLyricRows, type LyricRow } from "../lyricsView.ts";
   import {
     readPreferences,
     updatePreferences,
@@ -135,7 +151,7 @@
   let isPlaying = $state(appState.isPlaying);
   let foreground = $state(typeof document === "undefined" ? true : !document.hidden);
   let playerSettled = $state(isPlayerSettled());
-  let currentTrack: any = $state(appState.currentTrack);
+  let currentTrack: any = $state.raw(appState.currentTrack);
   let volume = $state(appState.volume ?? 1.0);
   let positionMs = $state(appState.positionMs ?? 0);
   let durationMs = $state(appState.durationMs ?? 0);
@@ -186,11 +202,11 @@
   let showEffects = $state(false);
   let showEqualizer = $state(false);
 
-  let queue: any[] = $state(appState.queue.slice());
+  let queue: any[] = $state.raw(appState.queue.slice());
   let queueListEl: HTMLDivElement | undefined = $state();
   let queueScrollRaf: number | undefined;
   let queueScrollOpened = false;
-  let recentTracks = $state<any[]>(appState.recentTracks.slice());
+  let recentTracks = $state.raw<any[]>(appState.recentTracks.slice());
   let queueIndex = $state(appState.queueIndex);
   let queueSource = $state(appState.queueSource);
   let shuffleOn = $state(appState.shuffle);
@@ -670,119 +686,17 @@
   let lyricScrollSuppress = false;
   let lyricBrowseTimer: ReturnType<typeof setTimeout> | undefined;
   let lyricProgrammaticTimer: ReturnType<typeof setTimeout> | undefined;
-  let lyricLastActive = -1;
+  let lyricScrollRaf = 0;
+  let lyricLastFocus = -1;
   let lyricLastKey = "";
-
-  const LYRIC_INTRO_MIN = 4;
-  const LYRIC_GAP_MIN = 10;
-  const LYRIC_LEAD = 0.2;
-
-  interface LyricRow {
-    t: number | null;
-    end?: number | null;
-    text: string;
-    words?: LyricWord[];
-    background?: LyricBackground[];
-    music?: boolean;
-  }
-
-  function singFor(text: string) {
-    return Math.min(6, Math.max(3, text.length * 0.18));
-  }
-
-  function wordTokens(text: string): string[] {
-    const trimmed = text.trim();
-    if (!trimmed) return [];
-    const pieces = trimmed.split(/\s+/);
-    if (pieces.length === 1) {
-      const chars = Array.from(trimmed);
-      if (chars.length > 1 && chars.some((ch) => /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uac00-\ud7af]/.test(ch))) {
-        return chars;
-      }
-    }
-    return pieces;
-  }
-
-  function synthesizeWords(
-    text: string,
-    start: number,
-    end: number | null | undefined,
-  ): LyricWord[] | undefined {
-    const tokens = wordTokens(text);
-    if (!tokens.length) return undefined;
-    const tight = tokens.length > 1 && tokens.join("") === text.trim();
-    const natural = Math.max(
-      1.3,
-      Math.min(6.5, tokens.reduce((sum, token) => sum + token.length + 1, 0) * 0.17),
-    );
-    const available = end != null && end > start ? end - start : natural;
-    const span = Math.max(0.45, Math.min(available, natural));
-    const weights = tokens.map((token) => Math.max(1, token.replace(/\s+/g, "").length));
-    const total = weights.reduce((sum, weight) => sum + weight, 0) || 1;
-    let cursor = 0;
-    return tokens.map((token, index) => {
-      const weight = weights[index];
-      const t = start + (cursor / total) * span;
-      cursor += weight;
-      const wordEnd = start + (cursor / total) * span;
-      const suffix = !tight && index < tokens.length - 1 ? " " : "";
-      return { t, end: wordEnd, text: `${token}${suffix}` };
-    });
-  }
-
-  function buildLyricRows(source: Lyrics | null, durationSec: number): LyricRow[] {
-    if (!source) return [];
-    if (!source.synced) {
-      return source.lines
-        .filter((line) => line.text.trim().length > 0)
-        .map((line) => ({ t: null as number | null, text: line.text }));
-    }
-    const showBackground = settingsStore.value?.background_vocals !== false;
-    const src = source.lines.filter(
-      (line): line is LyricLine & { t: number } => line.t != null,
-    );
-    const rows: LyricRow[] = [];
-    if (src.length && src[0].t >= LYRIC_INTRO_MIN) {
-      rows.push({ t: 0, text: "", music: true });
-    }
-    for (let i = 0; i < src.length; i++) {
-      const line = src[i];
-      if (!line.text.trim()) {
-        if (!rows.length || !rows[rows.length - 1].music) {
-          rows.push({ t: line.t, text: "", music: true });
-        }
-        continue;
-      }
-      const nextT = i + 1 < src.length ? src[i + 1].t : durationSec > 0 ? durationSec : null;
-      const fallbackEnd = line.end ?? nextT;
-      const words =
-        line.words && line.words.length
-          ? line.words
-          : synthesizeWords(line.text, line.t, fallbackEnd);
-      const background =
-        showBackground && line.background && line.background.length
-          ? line.background.map((group) => {
-              if (group.words && group.words.length) return group;
-              const groupWords = synthesizeWords(group.text, group.t, group.end ?? fallbackEnd);
-              return groupWords ? { ...group, words: groupWords } : group;
-            })
-          : undefined;
-      rows.push({
-        t: line.t,
-        end: fallbackEnd,
-        text: line.text,
-        ...(words ? { words } : {}),
-        ...(background ? { background } : {}),
-      });
-      if (nextT != null && nextT - line.t >= LYRIC_GAP_MIN) {
-        const at = line.t + singFor(line.text);
-        if (nextT - at >= LYRIC_GAP_MIN / 2) {
-          rows.push({ t: at, text: "", music: true });
-        }
-      }
-    }
-    return rows;
-  }
+  let lyricScrollAnimId = 0;
+  let lyricRun = $state({
+    active: false,
+    delta: 0,
+    durationMs: LYRIC_SETTLE_MS,
+    sinceMs: 0,
+    focusLine: -1,
+  });
 
   const lyricsActiveId = $derived(currentTrack?.id ?? "");
   let lyricsOffsetWrite: Promise<void> = Promise.resolve();
@@ -918,7 +832,7 @@
       lyrics = result;
       lyricProvider = result?.provider;
       lyricsLoading = false;
-      lyricLastActive = -1;
+      lyricLastFocus = -1;
       if (result) requestAnimationFrame(() => scrollToActiveLyric(false));
       return;
     }
@@ -933,7 +847,7 @@
       storeLyrics(track.id, result, provider);
       lyrics = result;
       lyricProvider = provider;
-      lyricLastActive = -1;
+      lyricLastFocus = -1;
       requestAnimationFrame(() => scrollToActiveLyric(false));
     }
   }
@@ -945,7 +859,7 @@
     const localOffset = Math.max(-10000, Math.min(10000, lyricOffsetMs - globalOffset));
     setLyricsOffset(currentTrack.id, localOffset);
     persistTrackLyricOffset(currentTrack.id, localOffset);
-    lyricLastActive = -1;
+    lyricLastFocus = -1;
     if (showLyrics || geo.land) {
       requestAnimationFrame(() => scrollToActiveLyric(true));
     }
@@ -957,7 +871,7 @@
     lyricOffsetMs = Math.max(-10000, Math.min(10000, DEFAULT_LYRIC_OFFSET_MS + globalOffset));
     setLyricsOffset(currentTrack.id, DEFAULT_LYRIC_OFFSET_MS);
     persistTrackLyricOffset(currentTrack.id, DEFAULT_LYRIC_OFFSET_MS);
-    lyricLastActive = -1;
+    lyricLastFocus = -1;
     if (showLyrics || geo.land) {
       requestAnimationFrame(() => scrollToActiveLyric(true));
     }
@@ -1097,7 +1011,6 @@
     toggleOverlay("lyrics");
   }
 
-  const lyricRows = $derived.by<LyricRow[]>(() => buildLyricRows(lyrics, durMs / 1000));
   const wordByWord = $derived(
     typeof settingsStore.value?.lyrics_word_by_word === "boolean"
       ? settingsStore.value.lyrics_word_by_word
@@ -1107,6 +1020,17 @@
     !!lyrics?.synced && settingsStore.value?.synced_lyrics !== false,
   );
   const lyricWaiting = $derived(lyricsLoading && !lyrics);
+  const lyricsBlurOn = $derived(settingsStore.value?.lyrics_blur !== false);
+  const reduceDynamicBlur = $derived(settingsStore.value?.reduce_dynamic_blur === true);
+  const lyricGlowOn = $derived(!reducedMotion && !reduceDynamicBlur && lyricsBlurOn);
+  const lyricRows = $derived.by<LyricRow[]>(() =>
+    buildLyricRows(
+      lyrics,
+      durMs / 1000,
+      settingsStore.value?.background_vocals !== false,
+      wordByWord,
+    ),
+  );
 
   $effect(() => {
     const enabled = (showLyrics || geo.land) && !!currentTrack;
@@ -1124,99 +1048,254 @@
     return () => cancelAnimationFrame(raf);
   });
 
-  const lyricNowSec = $derived(Math.max(0, lyricNowMs / 1000 - lyricOffsetMs / 1000));
-
-  const activeLyricIndex = $derived.by(() => {
-    if (!lyricsSynced || lyricRows.length === 0) return -1;
-    let idx = -1;
-    for (let i = 0; i < lyricRows.length; i++) {
-      const stamp = lyricRows[i].t;
-      if (stamp == null) continue;
-      if (stamp <= lyricNowSec + LYRIC_LEAD) idx = i;
-      else break;
-    }
-    return idx;
+  const lyricPosMs = $derived(Math.max(0, lyricNowMs - lyricOffsetMs));
+  const lyricRowShapes = $derived.by<ActiveRowShape[]>(() =>
+    lyricRows.map((row) => ({
+      t: row.t,
+      motionEndMs: row.motion?.endMs ?? (row.t != null ? row.t * 1000 : 0),
+      isGap: !row.text,
+      hasKnownEnd: row.knownEnd === true,
+      backgroundKnownEnd: row.background?.some((group) => group.hasKnownEnd) ?? false,
+    })),
+  );
+  const lyricActiveRows = $derived.by(() =>
+    lyricsSynced ? activeRowIndices(lyricRowShapes, lyricPosMs) : [],
+  );
+  const lyricActiveSet = $derived(new Set(lyricActiveRows));
+  const scrollLine = $derived(lyricActiveRows.length ? lyricActiveRows[0] : -1);
+  const lyricLeadLine = $derived.by(() => {
+    if (!lyricsSynced || lyricRowShapes.length === 0) return -1;
+    const lead = scrollLeadMs(lyricRowShapes, lyricPosMs);
+    const rows = activeRowIndices(lyricRowShapes, lyricPosMs + lead);
+    return rows.length ? rows[0] : -1;
   });
+  const focusLine = $derived(lyricLeadLine >= 0 ? lyricLeadLine : scrollLine);
 
-  function wordLit(word: LyricWord) {
-    return lyricNowSec + 0.02 >= word.t;
+  function lyricRowAlpha(index: number, active: boolean) {
+    if (!lyricsSynced) return 0.95;
+    if (active) return 1;
+    if (lyricBrowse) return BROWSING_ALPHA;
+    const offset = scrollLine < 0 ? 0 : index - scrollLine;
+    return falloffAlpha(Math.abs(offset), !geo.land);
   }
 
-  function wordSinging(word: LyricWord) {
-    return lyricNowSec + 0.02 >= word.t && lyricNowSec < word.end;
+  function lyricRowBlur(index: number, active: boolean) {
+    if (!lyricsSynced || reduceDynamicBlur || !lyricsBlurOn || lyricBrowse || active) return 0;
+    const offset = scrollLine < 0 ? 0 : index - scrollLine;
+    return falloffBlur(Math.abs(offset));
   }
 
-  function wordProgress(word: LyricWord, next?: LyricWord) {
-    if (reducedMotion) return lyricNowSec + 0.02 >= word.t ? 1 : 0;
-    let end = word.end;
-    if (!(end > word.t)) {
-      if (next && next.t > word.t) end = next.t;
-      else end = word.t + Math.max(0.18, word.text.trim().length * 0.05);
+  function lyricRowClock(index: number, row: LyricRow, active: boolean) {
+    if (!lyricsSynced) return 0;
+    const pos = lyricPosMs;
+    if (!row.text) {
+      if (active) return pos;
+      const until = gapUntil(lyricRows, index, durMs);
+      return pos >= until ? until : (row.t ?? 0) * 1000;
     }
-    const span = Math.max(0.05, end - word.t);
-    const p = (lyricNowSec - word.t) / span;
-    return p <= 0 ? 0 : p >= 1 ? 1 : p;
+    if (active) return pos;
+    let start = Infinity;
+    let end = -Infinity;
+    if (row.motion) {
+      start = Math.min(start, row.motion.animatesFromMs);
+      end = Math.max(end, row.motion.animatesUntilMs);
+    }
+    if (row.background) {
+      for (const group of row.background) {
+        if (!group.motion) continue;
+        start = Math.min(start, group.t * 1000 - 250);
+        end = Math.max(end, group.motion.endMs);
+      }
+    }
+    if (!Number.isFinite(start)) return 0;
+    if (pos < start) return start - 1;
+    if (pos > end) return end + 1;
+    return pos;
   }
 
-  function wordFillPct(active: boolean, word: LyricWord, next?: LyricWord) {
-    if (!active) return "0.00";
-    if (reducedMotion) return lyricNowSec + 0.02 >= word.t ? "100.00" : "0.00";
-    return (wordProgress(word, next) * 100).toFixed(2);
+  function lyricStaggerFor(index: number) {
+    if (!lyricRun.active || lyricRun.durationMs <= 0) return 0;
+    const behind = lyricRun.delta >= 0 ? index - lyricRun.focusLine : lyricRun.focusLine - index;
+    const delay = Math.max(0, Math.min(3, behind)) * 0.06 * lyricRun.durationMs;
+    if (delay <= 0) return 0;
+    const elapsed = lyricRun.sinceMs;
+    const dur = lyricRun.durationMs;
+    const e1 = lyricEase(Math.max(0, Math.min(1, elapsed / dur)));
+    const e2 = lyricEase(Math.max(0, Math.min(1, (elapsed - delay) / dur)));
+    return lyricRun.delta * (e1 - e2);
   }
 
   function lyricContainer() {
     return geo.land ? landLyricsEl : lyricsBoxEl;
   }
 
-  function scrollToActiveLyric(smooth = true) {
-    const idx = activeLyricIndex;
+  function offsetWithin(el: HTMLElement, ancestor: HTMLElement) {
+    let top = 0;
+    let node: HTMLElement | null = el;
+    while (node && node !== ancestor) {
+      top += node.offsetTop;
+      node = node.offsetParent as HTMLElement | null;
+    }
+    return node === ancestor ? top : el.getBoundingClientRect().top - ancestor.getBoundingClientRect().top + ancestor.scrollTop;
+  }
+
+  function cancelLyricScrollAnimation() {
+    lyricScrollAnimId += 1;
+    cancelAnimationFrame(lyricScrollRaf);
+    lyricScrollRaf = 0;
+    lyricRun.active = false;
+    lyricRun.sinceMs = 0;
+  }
+
+  function animateLyricScroll(container: HTMLElement, target: number, durationMs: number) {
+    cancelLyricScrollAnimation();
+    if (lyricProgrammaticTimer) clearTimeout(lyricProgrammaticTimer);
+    const from = container.scrollTop;
+    const delta = target - from;
+    if (Math.abs(delta) < 1) return;
+    const id = lyricScrollAnimId;
+    const startedAt = performance.now();
+    lyricScrollSuppress = true;
+    lyricRun.active = true;
+    lyricRun.delta = delta;
+    lyricRun.durationMs = durationMs;
+    lyricRun.sinceMs = 0;
+    lyricRun.focusLine = focusLine;
+    const step = (ts: number) => {
+      if (id !== lyricScrollAnimId) return;
+      const elapsed = ts - startedAt;
+      const t = Math.max(0, Math.min(1, elapsed / durationMs));
+      container.scrollTop = from + delta * lyricEase(t);
+      lyricRun.sinceMs = elapsed;
+      if (t < 1) {
+        lyricScrollRaf = requestAnimationFrame(step);
+        return;
+      }
+      lyricRun.active = false;
+      lyricRun.sinceMs = 0;
+      lyricScrollRaf = 0;
+      lyricProgrammaticTimer = setTimeout(() => {
+        lyricScrollSuppress = false;
+      }, 80);
+    };
+    lyricScrollRaf = requestAnimationFrame(step);
+  }
+
+  function scrollToActiveLyric(smooth = true, attempt = 0) {
+    if (!visible) return;
+    const idx = focusLine;
     const container = lyricContainer();
     if (idx < 0 || !container) return;
+    const box = container.getBoundingClientRect();
+    if (box.width <= 0 || box.height <= 0 || container.clientHeight <= 0) {
+      if (attempt < 20) {
+        cancelAnimationFrame(lyricScrollRaf);
+        lyricScrollRaf = requestAnimationFrame(() => scrollToActiveLyric(smooth, attempt + 1));
+      }
+      return;
+    }
     const el = container.querySelector(`[data-lyric-row="${idx}"]`) as HTMLElement | null;
     if (!el) return;
+    const rowH = el.offsetHeight;
+    if (rowH <= 0) {
+      if (attempt < 20) {
+        cancelAnimationFrame(lyricScrollRaf);
+        lyricScrollRaf = requestAnimationFrame(() => scrollToActiveLyric(smooth, attempt + 1));
+      }
+      return;
+    }
+    const rowTop = offsetWithin(el, container);
+    const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+    const centered = geo.land && lyricsSynced;
+    const rawTarget = centered
+      ? rowTop - container.clientHeight * 0.5 + rowH / 2
+      : rowTop - 30;
+    const target = Math.max(0, Math.min(maxScroll, rawTarget));
+    if (!smooth || reducedMotion) {
+      cancelLyricScrollAnimation();
+      if (lyricProgrammaticTimer) clearTimeout(lyricProgrammaticTimer);
+      lyricScrollSuppress = true;
+      container.scrollTop = target;
+      lyricProgrammaticTimer = setTimeout(() => {
+        lyricScrollSuppress = false;
+      }, 80);
+      return;
+    }
+    const duration = lyricsSynced
+      ? Math.max(SCROLL_LEAD_MIN_MS, scrollLeadMs(lyricRowShapes, lyricPosMs))
+      : LYRIC_SETTLE_MS;
+    animateLyricScroll(container, target, duration);
+  }
+
+  function lyricFocusVisible() {
+    const container = lyricContainer();
+    const idx = focusLine;
+    if (!container || idx < 0) return false;
+    const el = container.querySelector(`[data-lyric-row="${idx}"]`) as HTMLElement | null;
+    if (!el) return false;
     const box = container.getBoundingClientRect();
     const row = el.getBoundingClientRect();
-    const target = container.scrollTop + (row.top - box.top) - box.height * 0.5 + row.height / 2;
-    if (lyricProgrammaticTimer) clearTimeout(lyricProgrammaticTimer);
-    lyricScrollSuppress = true;
-    container.scrollTo({
-      top: Math.max(0, target),
-      behavior: smooth && !reducedMotion ? "smooth" : "auto",
-    });
-    lyricProgrammaticTimer = setTimeout(() => {
-      lyricScrollSuppress = false;
-    }, 1100);
+    return row.bottom > box.top && row.top < box.bottom;
+  }
+
+  function clearLyricBrowse() {
+    lyricBrowse = false;
+    if (lyricBrowseTimer) {
+      clearTimeout(lyricBrowseTimer);
+      lyricBrowseTimer = undefined;
+    }
+  }
+
+  function scheduleLyricBrowseResume() {
+    if (lyricBrowseTimer) clearTimeout(lyricBrowseTimer);
+    lyricBrowseTimer = undefined;
+    if (!lyricBrowse || !isPlaying) return;
+    const delay = lyricFocusVisible() ? 600 : 5000;
+    lyricBrowseTimer = setTimeout(() => {
+      lyricBrowseTimer = undefined;
+      if (!lyricBrowse) return;
+      lyricBrowse = false;
+      scrollToActiveLyric(true);
+    }, delay);
   }
 
   function markLyricBrowse() {
     if (lyricScrollSuppress || !lyricsSynced) return;
     lyricBrowse = true;
-    if (lyricBrowseTimer) clearTimeout(lyricBrowseTimer);
-    lyricBrowseTimer = setTimeout(() => {
-      lyricBrowse = false;
-      scrollToActiveLyric(true);
-    }, 1500);
+    scheduleLyricBrowseResume();
   }
 
   function seekLyric(seconds: number | null) {
     if (seconds == null) return;
-    lyricBrowse = false;
-    if (lyricBrowseTimer) clearTimeout(lyricBrowseTimer);
+    clearLyricBrowse();
     seekToMs(Math.max(0, seconds * 1000));
     lyricNowMs = seconds * 1000;
-    lyricLastActive = -1;
+    lyricLastFocus = -1;
     requestAnimationFrame(() => scrollToActiveLyric(true));
   }
 
   $effect(() => {
-    const idx = activeLyricIndex;
+    if (lyricBrowse && isPlaying) scheduleLyricBrowseResume();
+  });
+
+  $effect(() => {
+    const shown = visible;
+    if (!shown) return;
+    clearLyricBrowse();
+    lyricLastKey = "";
+    requestAnimationFrame(() => scrollToActiveLyric(false));
+  });
+
+  $effect(() => {
+    const idx = focusLine;
+    if (!visible) return;
     if (!(showLyrics || geo.land)) return;
     if (idx < 0) return;
-    const key = `${lyricsActiveId}:${geo.land ? "l" : "p"}:${showLyrics ? "open" : "closed"}:${lyricRows.length}`;
+    const key = `${lyricsActiveId}:${geo.land ? "l" : "p"}:${showLyrics ? "open" : "closed"}:${lyricRows.length}:${visible ? "v" : "h"}`;
     const first = key !== lyricLastKey;
-    if (idx === lyricLastActive && !first) return;
+    if (idx === lyricLastFocus && !first) return;
     lyricLastKey = key;
-    lyricLastActive = idx;
+    lyricLastFocus = idx;
     if (lyricBrowse) return;
     if (first) requestAnimationFrame(() => scrollToActiveLyric(false));
     else scrollToActiveLyric(true);
@@ -1226,6 +1305,7 @@
     return () => {
       if (lyricBrowseTimer) clearTimeout(lyricBrowseTimer);
       if (lyricProgrammaticTimer) clearTimeout(lyricProgrammaticTimer);
+      cancelLyricScrollAnimation();
       if (lyricsMenuHoldTimer) clearTimeout(lyricsMenuHoldTimer);
     };
   });
@@ -2534,9 +2614,14 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
 
 {#snippet lyricRowsView()}
   {#if lyricWaiting}
-    <div class="lyrics-loading compact" aria-live="polite">
-      <span class="lyrics-loading-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-      <span>Loading lyrics…</span>
+    <div class="lyrics-skeleton" aria-live="polite" aria-label="Loading lyrics">
+      {#each SKELETON_BLOCKS as block, bi (bi)}
+        <div class="lyrics-skeleton-block">
+          {#each block as fraction, ri (ri)}
+            <span class="lyrics-skeleton-bar" style="width:{fraction * 100}%"></span>
+          {/each}
+        </div>
+      {/each}
     </div>
   {:else if lyricRows.length === 0}
     <div class="lyrics-empty compact">
@@ -2545,75 +2630,29 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
   {:else}
     <div class="lyrics-spacer" aria-hidden="true"></div>
     {#each lyricRows as row, i (i)}
-      {#if row.music}
-        <button
-          class="lyric-row music-row"
-          class:active-music={i === activeLyricIndex && !lyricBrowse}
-          data-lyric-row={i}
-          onclick={() => seekLyric(row.t)}
-          aria-label="Instrumental section"
-        >
-          <span class="music-notes" aria-hidden="true"><span>♪</span><span>♪</span><span>♪</span></span>
-        </button>
-      {:else if row.text}
-        <button
-          class="lyric-row"
-          class:has-words={wordByWord && !!row.words}
-          class:active={i === activeLyricIndex}
-          class:near={lyricsSynced && activeLyricIndex >= 0 && Math.abs(i - activeLyricIndex) === 1}
-          class:browse={lyricBrowse && i !== activeLyricIndex}
-          class:unsynced={!lyricsSynced}
-          class:rtl={isRtlText(row.text)}
-          dir="auto"
-          disabled={row.t == null}
-          data-lyric-row={i}
-          onclick={() => seekLyric(row.t)}
-        >
-          {#if wordByWord && row.words}
-            <span class="lyric-base lyric-words" dir="auto">
-              {#each row.words as word, wi (wi)}
-                <span
-                  class="lyric-word"
-                  class:on={i === activeLyricIndex && wordLit(word)}
-                  class:singing={i === activeLyricIndex && wordSinging(word)}
-                  dir="auto"
-                  style="--lyric-fill:{wordFillPct(i === activeLyricIndex, word, row.words[wi + 1])}%; --lyric-angle:{isRtlText(word.text) ? '270deg' : '90deg'}"
-                >{word.text}</span>
-              {/each}
-            </span>
-          {:else}
-            <span class="lyric-base" dir="auto">{row.text}</span>
-            <span class="lyric-lit" aria-hidden="true" dir="auto">{row.text}</span>
-          {/if}
-          {#if row.background}
-            <span class="lyric-background" aria-hidden="true" dir="auto">
-              {#each row.background as group, gi (gi)}
-                <span
-                  class="lyric-bg-group"
-                  class:on={i === activeLyricIndex && lyricNowSec + 0.05 >= group.t}
-                  dir="auto"
-                >
-                  {#if wordByWord && group.words}
-                    {#each group.words as word, wi (wi)}
-                      <span
-                        class="lyric-bg-word"
-                        class:on={i === activeLyricIndex && lyricNowSec + 0.05 >= word.t}
-                        class:singing={i === activeLyricIndex && lyricNowSec + 0.05 >= word.t && lyricNowSec < word.end}
-                        dir="auto"
-                        style="--lyric-fill:{wordFillPct(i === activeLyricIndex, word, group.words[wi + 1])}%; --lyric-angle:{isRtlText(word.text) ? '270deg' : '90deg'}"
-                      >{word.text}</span>
-                    {/each}
-                  {:else}
-                    {group.text}
-                  {/if}
-                </span>
-              {/each}
-            </span>
-          {/if}
-        </button>
-      {:else}
-        <div class="lyric-gap" data-lyric-row={i}></div>
-      {/if}
+      {@const active = lyricsSynced && lyricActiveSet.has(i)}
+      <LyricRowView
+        {row}
+        index={i}
+        {active}
+        sung={lyricsSynced && scrollLine >= 0 && i < scrollLine}
+        browsing={lyricBrowse}
+        synced={lyricsSynced}
+        alphaTarget={lyricRowAlpha(i, active)}
+        blurTarget={lyricRowBlur(i, active)}
+        staggerPx={lyricStaggerFor(i)}
+        nowMs={lyricRowClock(i, row, active)}
+        closeDelayMs={lyricRun.durationMs}
+        glowEnabled={lyricGlowOn}
+        {reducedMotion}
+        landscape={geo.land}
+        focusLine={focusLine}
+        wordByWord={wordByWord}
+        gapUntilMs={!row.text && lyricsSynced ? gapUntil(lyricRows, i, durMs) : 0}
+        centerAlign={playerPrefs.lyricAlign === "center"}
+        weightBold={playerPrefs.lyricWeight === "bold"}
+        onSeek={seekLyric}
+      />
     {/each}
     <div class="lyrics-spacer end" aria-hidden="true"></div>
   {/if}
@@ -4137,7 +4176,7 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
     inset: 0;
     overflow-y: auto;
     overflow-x: hidden;
-    padding: 0 clamp(20px, 4%, 44px);
+    padding: 0 20px;
     opacity: 0;
     transform: translateY(18px);
     pointer-events: none;
@@ -4145,24 +4184,16 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
     overscroll-behavior: contain;
     mask-image: linear-gradient(
       to bottom,
-      transparent 0%,
-      rgba(0, 0, 0, 0.25) 12%,
-      rgba(0, 0, 0, 0.75) 22.5%,
-      #000 30%,
-      #000 60%,
-      rgba(0, 0, 0, 0.6) 74%,
-      rgba(0, 0, 0, 0.18) 88%,
+      transparent 0,
+      #000 28px,
+      #000 calc(100% - 28px),
       transparent 100%
     );
     -webkit-mask-image: linear-gradient(
       to bottom,
-      transparent 0%,
-      rgba(0, 0, 0, 0.25) 12%,
-      rgba(0, 0, 0, 0.75) 22.5%,
-      #000 30%,
-      #000 60%,
-      rgba(0, 0, 0, 0.6) 74%,
-      rgba(0, 0, 0, 0.18) 88%,
+      transparent 0,
+      #000 28px,
+      #000 calc(100% - 28px),
       transparent 100%
     );
     transition:
@@ -4180,21 +4211,6 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
     pointer-events: auto;
   }
 
-  .land-lyrics .lyric-row {
-    font-size: calc(21px * var(--lyric-scale, 1));
-    line-height: 1.25;
-    padding: calc(6px * var(--lyric-gap, 1)) 0;
-  }
-
-  .land-lyrics .lyric-lit {
-    padding: calc(6px * var(--lyric-gap, 1)) 0;
-  }
-
-  .land-lyrics .lyric-gap {
-    height: calc(12px * var(--lyric-gap, 1));
-  }
-
-  .land-lyrics .lyrics-loading,
   .land-lyrics .lyrics-empty {
     padding-top: 28%;
   }
@@ -4221,31 +4237,6 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
   .land-bottom .play-glyph-wrap {
     width: 26px;
     height: 26px;
-  }
-
-  .player-view.wide .land-lyrics .lyric-row {
-    font-size: calc(clamp(28px, 1.85vw, 38px) * var(--lyric-scale, 1));
-    line-height: 1.25;
-    padding: calc(8px * var(--lyric-gap, 1)) 0;
-  }
-
-  .player-view.wide .land-lyrics .lyric-lit {
-    padding: calc(8px * var(--lyric-gap, 1)) 0;
-  }
-
-  .player-view.wide .land-lyrics .lyric-gap {
-    height: calc(16px * var(--lyric-gap, 1));
-  }
-
-  .player-view.wide .land-lyrics .music-row {
-    padding: calc(10px * var(--lyric-gap, 1)) 0;
-  }
-
-  .player-view.wide .land-lyrics .music-notes {
-    height: auto;
-    gap: 14px;
-    font-size: calc(clamp(28px, 1.85vw, 38px) * var(--lyric-scale, 1));
-    line-height: 1.25;
   }
 
   .player-view.wide .land-bottom {
@@ -4401,35 +4392,27 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
   /* Inline lyrics (vinyl) */
   .lyrics-inline {
     position: absolute;
-    left: 20px;
-    right: 20px;
+    left: 0;
+    right: 0;
     z-index: 4;
     overflow-y: auto;
     overflow-x: hidden;
-    padding: 0 clamp(20px, 4%, 44px);
+    padding: 0 20px;
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
     overscroll-behavior: contain;
     mask-image: linear-gradient(
       to bottom,
-      transparent 0%,
-      rgba(0, 0, 0, 0.25) 12%,
-      rgba(0, 0, 0, 0.75) 22.5%,
-      #000 30%,
-      #000 60%,
-      rgba(0, 0, 0, 0.6) 74%,
-      rgba(0, 0, 0, 0.18) 88%,
+      transparent 0,
+      #000 28px,
+      #000 calc(100% - 28px),
       transparent 100%
     );
     -webkit-mask-image: linear-gradient(
       to bottom,
-      transparent 0%,
-      rgba(0, 0, 0, 0.25) 12%,
-      rgba(0, 0, 0, 0.75) 22.5%,
-      #000 30%,
-      #000 60%,
-      rgba(0, 0, 0, 0.6) 74%,
-      rgba(0, 0, 0, 0.18) 88%,
+      transparent 0,
+      #000 28px,
+      #000 calc(100% - 28px),
       transparent 100%
     );
   }
@@ -4443,342 +4426,61 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
   }
 
   .lyrics-spacer.end {
-    height: 50%;
+    height: 80%;
   }
 
-  .lyric-row {
+  .lyrics-inline .lyrics-spacer {
+    height: 30px;
+  }
+
+  .lyrics-inline .lyrics-spacer.end {
+    height: 80%;
+  }
+
+  .lyrics-skeleton {
+    display: flex;
+    flex-direction: column;
+    gap: 35px;
+    padding-top: 40px;
+  }
+
+  .lyrics-skeleton-block {
+    display: flex;
+    flex-direction: column;
+    gap: 15px;
+  }
+
+  .lyrics-skeleton-bar {
     position: relative;
     display: block;
-    width: 100%;
-    margin: 0;
-    padding: calc(6px * var(--lyric-gap, 1)) 0;
-    border: none;
-    background: transparent;
-    color: inherit;
-    font-family: inherit;
-    font-size: calc(30px * var(--lyric-scale, 1));
-    line-height: 1.267;
-    font-weight: 800;
-    text-align: left;
-    cursor: pointer;
-    -webkit-tap-highlight-color: transparent;
-    transform: scale(1);
-    transform-origin: left center;
-    opacity: 0.86;
-    will-change: transform;
-    transition:
-      transform 480ms cubic-bezier(0.22, 1, 0.36, 1),
-      opacity 420ms ease;
+    height: 26px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.1);
+    overflow: hidden;
   }
 
-  .player-view.lyric-align-left .lyric-row {
-    text-align: left;
-    transform-origin: left center;
-  }
-
-  .player-view.lyric-align-center .lyric-row {
-    text-align: center;
-    transform-origin: center center;
-  }
-
-  .lyric-row.near {
-    transform: scale(0.97);
-    opacity: 0.94;
-  }
-
-  .lyric-row.active {
-    transform: scale(1.05);
-    opacity: 1;
-  }
-
-  .lyric-row.unsynced {
-    transform: scale(1);
-    opacity: 1;
-  }
-
-  .lyric-row.music-row {
-    transform-origin: left center;
-  }
-
-  .player-view.lyric-align-center .lyric-row.music-row {
-    transform-origin: center center;
-  }
-
-  .player-view.reduce-motion .lyric-row {
-    transition: none;
-    transform: none;
-    opacity: 1;
-    will-change: auto;
-  }
-
-  .player-view.reduce-motion .queue-panel,
-  .player-view.reduce-motion .lyrics-options-panel {
-    animation: none;
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .lyric-row {
-      transition: none;
-      transform: none;
-      opacity: 1;
-      will-change: auto;
-    }
-
-    .player-view .queue-panel,
-    .player-view .lyrics-options-panel {
-      animation: none;
-    }
-  }
-
-  .player-view.lyric-align-center .lyric-background {
-    justify-content: center;
-  }
-
-  .player-view.lyric-align-left .lyric-background {
-    justify-content: flex-start;
-  }
-
-  .player-view.lyric-weight-regular .lyric-row {
-    font-weight: 400;
-  }
-
-  .player-view.lyric-weight-bold .lyric-row {
-    font-weight: 800;
-  }
-
-  .player-view.lyric-weight-regular .lyric-background {
-    font-weight: 400;
-  }
-
-  .player-view.lyric-weight-bold .lyric-background {
-    font-weight: 700;
-  }
-
-  .player-view.lyric-weight-regular .music-notes {
-    font-weight: 400;
-  }
-
-  .player-view.lyric-weight-bold .music-notes {
-    font-weight: 800;
-  }
-
-  .lyric-row:disabled {
-    cursor: default;
-  }
-
-  .lyric-base,
-  .lyric-lit {
-    display: block;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-  }
-
-  .lyric-base {
-    color: var(--ink-faint);
-    text-shadow: 0 0 9px var(--chrome-border-strong);
-    transition: color 300ms ease, opacity 300ms ease, text-shadow 300ms ease;
-  }
-
-  .lyric-row.near .lyric-base {
-    color: var(--ink-faint);
-    text-shadow: 0 0 4px var(--chrome-border-strong);
-  }
-
-  .lyric-row.browse .lyric-base {
-    color: var(--ink-muted);
-    text-shadow: none;
-  }
-
-  .lyric-row.unsynced .lyric-base {
-    color: var(--ink-bright);
-    text-shadow: none;
-  }
-
-  .lyric-lit {
+  .lyrics-skeleton-bar::after {
+    content: "";
     position: absolute;
-    inset: 0;
-    padding: calc(6px * var(--lyric-gap, 1)) 0;
-    color: var(--text);
-    text-shadow: 0 0 12px var(--chrome-border-strong);
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 300ms ease;
-  }
-
-  .lyric-row.active .lyric-lit {
-    opacity: 1;
-  }
-
-  .lyric-row.active .lyric-base {
-    opacity: 0;
-  }
-
-  .lyric-row.has-words .lyric-words {
-    color: var(--ink-faint);
-    text-shadow: none;
-    transition: none;
-  }
-
-  .lyric-row.active.has-words .lyric-base {
-    opacity: 1;
-    color: var(--ink-faint);
-    text-shadow: 0 0 9px var(--chrome-border-strong);
-  }
-
-  .lyric-row.browse.has-words .lyric-base {
-    color: var(--ink-muted);
-    text-shadow: none;
-  }
-
-  .lyric-word {
-    --lyric-fill: 0%;
-    --lyric-angle: 90deg;
-    --lyric-ink: var(--ink-faint);
-    --lyric-hot: var(--accent);
-    color: transparent;
-    background-image: linear-gradient(
-      var(--lyric-angle, 90deg),
-      var(--lyric-hot) 0%,
-      var(--lyric-hot) var(--lyric-fill),
-      var(--lyric-ink) var(--lyric-fill),
-      var(--lyric-ink) 100%
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: 45%;
+    background: linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.1) 0%,
+      rgba(255, 255, 255, 0.26) 50%,
+      rgba(255, 255, 255, 0.1) 100%
     );
-    -webkit-background-clip: text;
-    background-clip: text;
-    -webkit-text-fill-color: transparent;
-    text-shadow: none;
-    transition: none;
+    animation: lyricSkeleton 1400ms linear infinite;
   }
 
-  .lyric-row.rtl .lyric-word,
-  .lyric-row.rtl .lyric-bg-word {
-    --lyric-angle: 270deg;
-  }
-
-  .lyric-row.browse .lyric-word {
-    --lyric-ink: var(--ink-muted);
-  }
-
-  .lyric-row:active .lyric-word {
-    --lyric-ink: var(--ink-soft);
-  }
-
-  .lyric-row.active.has-words .lyric-word.on {
-    filter: drop-shadow(0 0 9px var(--chrome-border-strong));
-  }
-
-  .lyric-row.active.has-words .lyric-word.singing {
-    filter: drop-shadow(0 0 14px var(--chrome-border-strong));
-  }
-
-  .lyric-row:active .lyric-base {
-    color: var(--ink-soft);
-  }
-
-  .lyric-background {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 0.12em 0.85em;
-    margin-top: 0.16em;
-    padding-inline-start: 0.08em;
-    font-size: 0.56em;
-    line-height: 1.28;
-    font-weight: 700;
-    letter-spacing: 0.005em;
-    color: var(--ink-faint);
-    text-shadow: 0 0 8px rgba(0, 0, 0, 0.3);
-    transition: color 260ms ease, opacity 260ms ease;
-  }
-
-  .lyric-bg-group {
-    display: inline-block;
-    color: var(--ink-faint);
-    transition: color 260ms ease, text-shadow 260ms ease;
-  }
-
-  .lyric-bg-group.on {
-    color: var(--ink-soft);
-    text-shadow: 0 0 10px var(--chrome-border-strong);
-  }
-
-  .lyric-bg-word {
-    --lyric-fill: 0%;
-    --lyric-angle: 90deg;
-    --lyric-ink: var(--ink-faint);
-    --lyric-hot: var(--ink-bright);
-    color: transparent;
-    background-image: linear-gradient(
-      var(--lyric-angle, 90deg),
-      var(--lyric-hot) 0%,
-      var(--lyric-hot) var(--lyric-fill),
-      var(--lyric-ink) var(--lyric-fill),
-      var(--lyric-ink) 100%
-    );
-    -webkit-background-clip: text;
-    background-clip: text;
-    -webkit-text-fill-color: transparent;
-    text-shadow: none;
-    transition: none;
-  }
-
-  .lyric-row.active .lyric-bg-word.on {
-    filter: drop-shadow(0 0 8px var(--chrome-border-strong));
-  }
-
-  .lyric-bg-word.singing {
-    filter: drop-shadow(0 0 12px var(--chrome-border-strong));
-  }
-
-  .lyric-gap {
-    height: calc(18px * var(--lyric-gap, 1));
-  }
-
-  .music-row {
-    padding: calc(8px * var(--lyric-gap, 1)) 0;
-  }
-
-  .music-notes {
-    display: inline-flex;
-    align-items: center;
-    gap: 10px;
-    height: 38px;
-    font-size: 28px;
-    line-height: 38px;
-    font-weight: 800;
-    color: var(--text);
-  }
-
-  .music-notes span {
-    display: inline-block;
-    opacity: 0.32;
-  }
-
-  .active-music .music-notes span {
-    animation: lyricNote 1.5s linear infinite;
-  }
-
-  .active-music .music-notes span:nth-child(2) {
-    animation-delay: 0.2s;
-  }
-
-  .active-music .music-notes span:nth-child(3) {
-    animation-delay: 0.4s;
-  }
-
-  @keyframes lyricNote {
-    0%,
+  @keyframes lyricSkeleton {
+    0% {
+      transform: translateX(-100%);
+    }
     100% {
-      opacity: 0.34;
-      transform: translateY(0);
-    }
-    16% {
-      opacity: 1;
-      transform: translateY(-5px);
-    }
-    34% {
-      opacity: 0.34;
-      transform: translateY(0);
+      transform: translateX(calc(100% / 0.45 + 100%));
     }
   }
 
@@ -7098,11 +6800,6 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
       padding-left: 14px;
       padding-right: 14px;
     }
-  }
-
-  .lyrics-blur .lyric-row:not(.active):not(.near):not(.browse):not(.unsynced) {
-    filter: blur(2.2px);
-    opacity: 0.64;
   }
 
   .queue-history {
