@@ -876,21 +876,21 @@
       if (seq !== backdropCaptureSeq || renderer.isDestroyed) return;
       const dpr = typeof window === "undefined" ? 1 : Math.max(1, window.devicePixelRatio || 1);
       renderer.setBackdrop(
-        buildDockBackdrop(rect.width * dpr, rect.height * dpr, { themeMode, accent }),
+        buildDockBackdrop(rect.width * dpr, rect.height * dpr, { themeMode, accent, background }),
       );
     };
     void (async () => {
       try {
         const snap = await captureDockBackdrop(
           { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
-          background,
+          themeMode,
         );
         if (seq !== backdropCaptureSeq || renderer.isDestroyed) return;
         if (!snap) {
           fallback();
           return;
         }
-        const prepared = prepareDockBackdrop(snap, { themeMode, accent, blurCss: 1.6 });
+        const prepared = prepareDockBackdrop(snap, { themeMode, accent, background, blurCss: 1.6 });
         renderer.setBackdrop(prepared);
       } catch {
         fallback();

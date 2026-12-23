@@ -58,6 +58,7 @@ export interface GlassGeometry {
 export interface GlassBackdropOptions {
   themeMode: string;
   accent?: string;
+  background?: string | null;
   blurCss?: number;
 }
 
@@ -95,6 +96,7 @@ uniform float uHighlightOffsetX;
 uniform float uHighlightOffsetY;
 
 const float PI = 3.14159265359;
+const float LENS_SCALE = 1.0 / 0.692;
 
 mat2 rot(float a) {
   float c = cos(a), s = sin(a);
@@ -147,9 +149,10 @@ void main() {
   vec2 nOut = sdGradient(st, halfSt, refR);
   vec2 nIn = -rot(-uRotSpeed * 2.0 * PI) * nOut;
 
-  // Reference displacement magnitude |st|/|sd| generalised to the capsule.
+  // Reference displacement field: strong inward pull near the rim, zero at
+  // the center, with per-channel chromatic offsets 1.2 / 1.0 / 0.8.
   float depthSafe = max(depth, 0.004);
-  float ratio = clamp((refR - depth) / depthSafe, 0.0, 10.0);
+  float ratio = clamp((refR - depth) / depthSafe, 0.0, 24.0);
   float distortScale = 0.55 + 0.45 * clamp(uDistort / 2.3, 0.0, 2.0);
   float disp = uDispersion * 0.01;
   vec2 shiftCss = nIn * ratio * disp * distortScale * (minHalf * 7.0);
@@ -160,48 +163,38 @@ void main() {
     sampleCss(localCss + shiftCss * 0.8).b
   );
 
-  // Subtle edge-biased interior shadow (reference getShadow, toned for a
-  // clear dock pill so the glass stays transparent over flat backgrounds).
-  float interior = smoothstep(0.0, refR * 0.55, depth);
-  float shadowTint = clamp(uShadowIntensity * mix(0.16, 0.02, interior), 0.0, 0.2);
-  vec3 col = mix(refr, vec3(0.0), shadowTint);
-  // Faint glass veil keeps the pill reading as raised glass over flat page
-  // backgrounds without washing out refracted content.
-  col = mix(col, vec3(1.0), 0.03);
+  // Reference light falloff: distance from the lens center to the rim,
+  // generalized to the capsule so it stays uniform along the pill.
+  float centerMetric = clamp(refR + sd, 0.0, refR);
+  float lightAtten = 1.0 - smoothstep(0.0, 1.0, centerMetric / LENS_SCALE);
 
-  // Reference highlight lobe, applied as a light-reflection blend: lifts dark
-  // areas toward the highlight and leaves bright areas nearly untouched.
-  vec2 hlSt = st + vec2(uHighlightOffsetX, uHighlightOffsetY) * 5.0;
-  float hlR = refR * max(uHighlightSize, 0.05);
-  float centerDist = length(hlSt * vec2(1.0, 1.15));
-  float hlMask = 1.0 - smoothstep(hlR * 0.12, hlR * 0.85, centerDist);
-  hlMask *= hlMask;
-  float hl = hlMask * uHighlightIntensity;
-  col = mix(col, vec3(1.0), clamp(hl * 0.5, 0.0, 0.45));
-  col *= mix(vec3(1.0), vec3(1.02, 1.01, 0.98), hl * 0.4);
+  // Reference shadow field (offset, blur and intensity) against the capsule
+  // SDF, exactly as the reference circle shadow.
+  vec2 shSt = st + vec2(uShadowOffsetX, uShadowOffsetY) * LENS_SCALE;
+  float sdSh = sdRoundBox(shSt, halfSt, refR);
+  float shadow = 1.0 - smoothstep(-uShadowBlur, uShadowBlur, sdSh);
+  float shadowFactor = clamp(shadow * uShadowIntensity * lightAtten, 0.0, 1.0);
+  vec3 col = mix(refr, vec3(0.0), shadowFactor);
 
-  // Thin specular edge only; the reference's thick 0.8 out-of-bounds ring is
-  // omitted because the captured page texture already covers the bleed.
-  float rim = 1.0 - smoothstep(0.0, 0.018, depth);
-  float topness = clamp(0.5 - 0.5 * nOut.y, 0.0, 1.0);
-  vec3 edgeLight = vec3(0.92, 0.96, 1.0);
-  col = mix(col, max(col, edgeLight * 0.95), rim * 0.42 * topness);
-  col = mix(col, col * 0.88, rim * 0.24 * (1.0 - topness));
+  // Reference highlight: expanded copy of the lens shape with center falloff.
+  // For a circle this is sdCircle(st, refR * highlightSize).
+  vec2 hlSt = st + vec2(uHighlightOffsetX, uHighlightOffsetY) * LENS_SCALE;
+  float hlSize = max(uHighlightSize, 0.05);
+  float hlR = refR * hlSize;
+  float hlDist = sdRoundBox(hlSt, halfSt, refR) + refR * (hlSize - 1.0);
+  float hl = 1.0 - smoothstep(-0.02, 0.02, hlDist);
+  hl *= 1.0 - smoothstep(0.0, hlR * 0.8, centerMetric);
+  float highlight = hl * uHighlightIntensity * lightAtten;
+
+  // Reference highlight transfer: exposure/brightness blend with warm tint.
+  float exposure = 1.0 + highlight * 2.5;
+  vec3 exposed = 1.0 - exp(-col * exposure);
+  vec3 brightened = col * (1.0 + highlight * 1.8);
+  col = mix(exposed, brightened, 0.3);
+  col *= mix(vec3(1.0), vec3(1.02, 1.01, 0.98), highlight * 0.3);
   col = clamp(col, 0.0, 1.0);
 
-  // Soft outer drop shadow, confined within the capture bleed.
-  vec2 shRel = rel - vec2(uShadowOffsetX * 2.5, uShadowOffsetY * 2.5) * minHalf;
-  float sdSh = sdRoundBox(shRel / stScale, halfSt, refR) * stScale;
-  float blurCss = clamp(uShadowBlur * minHalf * 0.9, 4.0, 22.0);
-  float sh = 1.0 - smoothstep(-blurCss * 0.25, blurCss, sdSh);
-  float edgeFade = min(
-    min(localCss.x, uLayerSize.x - localCss.x),
-    min(localCss.y, uLayerSize.y - localCss.y)
-  );
-  float fade = smoothstep(0.0, 14.0, edgeFade);
-  float outerA = sh * uShadowIntensity * 0.55 * (1.0 - cov) * fade;
-
-  float alpha = clamp(cov + outerA, 0.0, 1.0);
+  float alpha = cov;
   vec3 outColor = col * cov;
   fragColor = vec4(outColor, alpha);
 }
@@ -571,9 +564,60 @@ function downsample(src: HTMLCanvasElement, width: number, height: number): HTML
   return out;
 }
 
+function paintDockSurface(
+  canvas: HTMLCanvasElement,
+  rect: GlassRect,
+  scale: number,
+  themeMode: string,
+): void {
+  const bar = document.querySelector<HTMLElement>(".tab-bar");
+  if (!bar) return;
+  const br = bar.getBoundingClientRect();
+  if (br.width < 2 || br.height < 2) return;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const x = (br.left - rect.x) * scale;
+  const y = (br.top - rect.y) * scale;
+  const w = br.width * scale;
+  const h = br.height * scale;
+  const radius = Math.min(w, h) / 2;
+  const dark = themeMode !== "light";
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalCompositeOperation = "source-over";
+  ctx.globalAlpha = 1;
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, radius);
+  ctx.clip();
+  // Match the dock's backdrop-filter brightness(1.04): adding 4% of the
+  // captured backdrop is a per-pixel multiply by 1.04 without ctx.filter.
+  ctx.globalCompositeOperation = "lighter";
+  ctx.globalAlpha = 0.04;
+  ctx.drawImage(canvas, 0, 0);
+  ctx.globalCompositeOperation = "source-over";
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = dark ? "rgba(20, 20, 22, 0.42)" : "rgba(250, 250, 250, 0.34)";
+  ctx.fillRect(x, y, w, h);
+  const sheen = ctx.createLinearGradient(0, y, 0, y + h);
+  if (dark) {
+    sheen.addColorStop(0, "rgba(255, 255, 255, 0.16)");
+    sheen.addColorStop(0.32, "rgba(255, 255, 255, 0.05)");
+    sheen.addColorStop(0.58, "rgba(255, 255, 255, 0.015)");
+    sheen.addColorStop(1, "rgba(255, 255, 255, 0.07)");
+  } else {
+    sheen.addColorStop(0, "rgba(255, 255, 255, 0.36)");
+    sheen.addColorStop(0.32, "rgba(255, 255, 255, 0.1)");
+    sheen.addColorStop(0.58, "rgba(255, 255, 255, 0.03)");
+    sheen.addColorStop(1, "rgba(255, 255, 255, 0.12)");
+  }
+  ctx.fillStyle = sheen;
+  ctx.fillRect(x, y, w, h);
+  ctx.restore();
+}
+
 export async function captureDockBackdrop(
   rect: GlassRect,
-  background: string | null,
+  themeMode = "dark",
 ): Promise<HTMLCanvasElement | null> {
   if (typeof document === "undefined") return null;
   const app = document.querySelector<HTMLElement>(".app") ?? document.body;
@@ -582,9 +626,8 @@ export async function captureDockBackdrop(
   const html2canvas = await loadHtml2Canvas();
   const dpr = typeof window !== "undefined" ? Math.max(1, window.devicePixelRatio || 1) : 1;
   const scale = Math.max(1, Math.min(2, dpr));
-  const bg = background && parseColor(background) ? background : null;
   const canvas = await html2canvas(app, {
-    backgroundColor: bg,
+    backgroundColor: null,
     scale,
     x: rect.x,
     y: rect.y,
@@ -604,7 +647,9 @@ export async function captureDockBackdrop(
       el.classList?.contains("dock-ghost") ||
       el.classList?.contains("pill-glass-layer"),
   });
-  return canvas || null;
+  if (!canvas) return null;
+  paintDockSurface(canvas, rect, scale, themeMode);
+  return canvas;
 }
 
 export function prepareDockBackdrop(
@@ -620,7 +665,8 @@ export function prepareDockBackdrop(
   if (!ctx) return out;
 
   const dark = opts.themeMode !== "light";
-  ctx.fillStyle = dark ? "#0b0c0f" : "#f3f2ef";
+  const base = parseColor(opts.background ?? "") ?? (dark ? [10, 10, 10] : [244, 243, 238]);
+  ctx.fillStyle = `rgb(${base[0]}, ${base[1]}, ${base[2]})`;
   ctx.fillRect(0, 0, w, h);
 
   // Two-step downsample/upsample blur works in every WebView, including ones
@@ -634,10 +680,6 @@ export function prepareDockBackdrop(
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";
   ctx.drawImage(small, 0, 0, w, h);
-
-  // Subtle lift only; refraction and highlight live in the shader.
-  ctx.fillStyle = dark ? "rgba(255,255,255,0.025)" : "rgba(255,255,255,0.04)";
-  ctx.fillRect(0, 0, w, h);
   return out;
 }
 
