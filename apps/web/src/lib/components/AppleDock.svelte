@@ -5,8 +5,8 @@
   import { openPlayerAt, onPlayerProgress, registerPlayerOrigin, type PlayerOrigin } from "../transition.ts";
   import { settingsStore } from "../settings.svelte.ts";
   import { readPreferences, subscribePreferences, type DockPrefs } from "../preferences.ts";
-  import { GlassPillMotion, rimOf, pullLiftValue, type PillSnapshot } from "../glassPill.ts";
-  import { buildLiquidGlassMaps, supportsSvgBackdropFilter, type LiquidGlassMaps } from "../liquidGlass.ts";
+  import { GlassPillMotion, pullLiftValue, type PillSnapshot } from "../glassPill.ts";
+  import { LiquidGlassRenderer, buildDockBackdrop, supportsWebglGlass } from "../liquidGlass.ts";
   import Icon from "./Icon.svelte";
   import BitChordIcon from "./BitChordIcon.svelte";
 
@@ -60,8 +60,10 @@
   let landMiniArtEl: HTMLElement | undefined = $state();
   let dockEl: HTMLElement | undefined = $state();
   let originRev = $state(0);
-  let svgGlass = $state(false);
-  let pillMaps = $state<LiquidGlassMaps | null>(null);
+  let glassCanvas = $state<HTMLCanvasElement | null>(null);
+  let glassRenderer: LiquidGlassRenderer | null = null;
+  let glassReady = $state(false);
+  const webglGlass = supportsWebglGlass();
 
   let pressed = $state(false);
   let pull = $state(0);
@@ -184,12 +186,8 @@
   );
   const glassStyle = $derived.by(() => {
     const m = glassPillEnabled ? pillSnap.material : 0;
-    const rim = rimOf(pillSnap.glassPresence);
-    const shadowA = (0.3 * rim).toFixed(3);
-    const borderA = (0.5 * rim).toFixed(3);
-    return `${pillBoxStyle}opacity:${m.toFixed(3)};border-color:rgba(255,255,255,${borderA});box-shadow:0 2px 12px rgba(0,0,0,${shadowA});`;
+    return `${pillBoxStyle}opacity:${m.toFixed(3)};`;
   });
-  const refractPill = $derived(!!pillMaps && svgGlass && glassPillEnabled && !glassPerf);
 
   function clamp(v: number, lo: number, hi: number): number {
     return Math.max(lo, Math.min(hi, v));
@@ -813,21 +811,61 @@
   });
 
   $effect(() => {
-    svgGlass = supportsSvgBackdropFilter();
+    const canvas = glassCanvas;
+    if (!canvas || !webglGlass) {
+      glassReady = false;
+      return;
+    }
+    let renderer: LiquidGlassRenderer | null = null;
+    try {
+      renderer = new LiquidGlassRenderer(canvas);
+      glassRenderer = renderer;
+      glassReady = true;
+    } catch {
+      glassRenderer = null;
+      glassReady = false;
+    }
+    return () => {
+      glassReady = false;
+      if (glassRenderer === renderer) glassRenderer = null;
+      renderer?.destroy();
+    };
   });
 
   $effect(() => {
+    const canvas = glassCanvas;
+    const renderer = glassRenderer;
+    const ready = glassReady;
     const w = baseW;
     const h = baseH;
-    if (!svgGlass || !glassPillEnabled || glassPerf || w <= 0 || h <= 0) {
-      pillMaps = null;
-      return;
-    }
-    const short = Math.min(w, h);
-    pillMaps = buildLiquidGlassMaps(w, h, {
-      bezel: Math.min(short * 0.5, 22),
-      strength: Math.min(30, Math.max(10, short * 0.52)),
+    const s = settingsStore.value;
+    const art = track?.thumbnail ?? null;
+    const modeAttr = typeof document === "undefined" ? "" : document.documentElement.dataset.themeMode ?? "";
+    void route;
+    void viewportW;
+    void viewportH;
+    if (!canvas || !renderer || !ready || !webglGlass || w <= 0 || h <= 0) return;
+    renderer.resize(w, h);
+    const dpr = Math.min(typeof window === "undefined" ? 1 : window.devicePixelRatio || 1, 2);
+    const rootStyle = getComputedStyle(document.documentElement);
+    const accent = rootStyle.getPropertyValue("--accent").trim();
+    const mode = modeAttr === "light" || modeAttr === "dark"
+      ? modeAttr
+      : s?.theme_mode === "light"
+        ? "light"
+        : "dark";
+    const backdrop = buildDockBackdrop({
+      width: Math.round(w * dpr),
+      height: Math.round(h * dpr),
+      theme: s?.theme ?? "dot",
+      themeMode: mode,
+      accent,
+      artwork: art,
+      onUpdate: () => {
+        if (glassRenderer && !glassRenderer.isDestroyed) glassRenderer.setBackdrop(backdrop);
+      },
     });
+    renderer.setBackdrop(backdrop);
   });
 
   $effect(() => {
@@ -1007,6 +1045,8 @@
 
 <div
   class="apple-dock"
+  role="navigation"
+  aria-label="Dock"
   class:landscape={isLandscape}
   class:hidden
   class:reduce-blur={reduceBlur}
@@ -1014,49 +1054,8 @@
   class:reduced={reducedMotion}
   style="--ag-width:{ws};--ds:{ds};--ms:{ms};"
   bind:this={dockEl}
+  onpointermove={(e) => glassRenderer?.setPointerClient(e.clientX, e.clientY)}
 >
-  {#if pillMaps}
-    <svg class="lg-defs" aria-hidden="true" focusable="false">
-      <filter id="lg-pill-filter" color-interpolation-filters="sRGB">
-        <feImage
-          href={pillMaps.displacement}
-          x="0"
-          y="0"
-          width={pillMaps.width}
-          height={pillMaps.height}
-          preserveAspectRatio="none"
-          result="disp_map"
-        />
-        <feDisplacementMap
-          in="SourceGraphic"
-          in2="disp_map"
-          scale={pillMaps.scale}
-          xChannelSelector="R"
-          yChannelSelector="G"
-          result="displaced"
-        />
-        <feColorMatrix in="displaced" type="saturate" values="1.55" result="saturated" />
-        <feComponentTransfer in="saturated" result="bright">
-          <feFuncR type="linear" slope="1.06" />
-          <feFuncG type="linear" slope="1.06" />
-          <feFuncB type="linear" slope="1.06" />
-        </feComponentTransfer>
-        <feImage
-          href={pillMaps.specular}
-          x="0"
-          y="0"
-          width={pillMaps.width}
-          height={pillMaps.height}
-          preserveAspectRatio="none"
-          result="specular"
-        />
-        <feComponentTransfer in="specular" result="spec_faded">
-          <feFuncA type="linear" slope="0.85" />
-        </feComponentTransfer>
-        <feComposite in="spec_faded" in2="bright" operator="over" />
-      </filter>
-    </svg>
-  {/if}
   {#if isLandscape}
     <div class="bitchord-land" class:hidden={hidden}>
       {#if track && showMini}
@@ -1123,12 +1122,14 @@
                 </button>
               {/each}
             </div>
+            {#if showPill && !glassPerf}
+              <div class="pill-glass-layer" aria-hidden="true">
+                <div class="pill-glass" class:no-gl={!glassReady} style={glassStyle}>
+                  <canvas class="pill-glass-canvas" bind:this={glassCanvas}></canvas>
+                </div>
+              </div>
+            {/if}
           </div>
-          {#if showPill && !glassPerf}
-            <div class="pill-glass-layer" aria-hidden="true">
-              <div class="pill-glass" class:refract={refractPill} style={glassStyle}></div>
-            </div>
-          {/if}
         </div>
       </div>
       <button
@@ -1211,12 +1212,14 @@
                 </button>
               {/each}
             </div>
+            {#if showPill && !glassPerf}
+              <div class="pill-glass-layer" aria-hidden="true">
+                <div class="pill-glass" class:no-gl={!glassReady} style={glassStyle}>
+                  <canvas class="pill-glass-canvas" bind:this={glassCanvas}></canvas>
+                </div>
+              </div>
+            {/if}
           </div>
-          {#if showPill && !glassPerf}
-            <div class="pill-glass-layer" aria-hidden="true">
-              <div class="pill-glass" class:refract={refractPill} style={glassStyle}></div>
-            </div>
-          {/if}
         </div>
       </div>
     {/if}
@@ -1283,14 +1286,6 @@
     width: 100%;
     min-width: 0;
     max-width: calc(440px * var(--ag-width) - 38px);
-    pointer-events: none;
-  }
-
-  .lg-defs {
-    position: absolute;
-    width: 0;
-    height: 0;
-    overflow: hidden;
     pointer-events: none;
   }
 
@@ -1423,7 +1418,7 @@
     position: relative;
     border-radius: 999px;
     padding: calc(4px * var(--ds));
-    overflow: hidden;
+    overflow: visible;
   }
 
   .tab-row {
@@ -1512,33 +1507,80 @@
   .pill-glass-layer {
     position: absolute;
     inset: 0;
-    z-index: 3;
+    z-index: 1;
     pointer-events: none;
   }
 
   .pill-glass {
-    border: 0.5px solid rgba(255, 255, 255, 0.42);
-    background:
-      linear-gradient(
-        180deg,
-        rgba(255, 255, 255, 0.17) 0%,
-        rgba(255, 255, 255, 0.035) 26%,
-        rgba(255, 255, 255, 0.015) 62%,
-        rgba(255, 255, 255, 0.07) 100%
-      ),
-      rgba(255, 255, 255, 0.02);
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.62),
-      inset 0 -1px 0 rgba(255, 255, 255, 0.2),
-      inset 0 0 0 1px rgba(255, 255, 255, 0.08),
-      0 8px 22px rgba(0, 0, 0, 0.34),
-      0 1px 2px rgba(0, 0, 0, 0.22);
-    -webkit-backdrop-filter: blur(2px) saturate(1.45) brightness(1.03);
-    backdrop-filter: blur(2px) saturate(1.45) brightness(1.03);
+    overflow: hidden;
+    background: transparent;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.34);
     will-change: transform, opacity;
   }
 
-  .pill-glass::after {
+  .pill-glass-canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    border-radius: inherit;
+  }
+
+  /* CSS fallback when WebGL2 is not available. */
+  .pill-glass.no-gl {
+    border: 0.5px solid rgba(255, 255, 255, 0.52);
+    background:
+      radial-gradient(
+        115% 130% at 16% -24%,
+        rgba(255, 255, 255, 0.52) 0%,
+        rgba(255, 255, 255, 0.14) 34%,
+        rgba(255, 255, 255, 0) 58%
+      ),
+      linear-gradient(
+        180deg,
+        rgba(255, 255, 255, 0.24) 0%,
+        rgba(255, 255, 255, 0.055) 30%,
+        rgba(255, 255, 255, 0.018) 60%,
+        rgba(255, 255, 255, 0.13) 100%
+      ),
+      rgba(255, 255, 255, 0.035);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.9),
+      inset 0 -1px 0 rgba(255, 255, 255, 0.32),
+      inset 0 0 0 1px rgba(255, 255, 255, 0.12),
+      inset 0 8px 16px -10px rgba(255, 255, 255, 0.56),
+      inset 0 -8px 16px -12px rgba(255, 255, 255, 0.3),
+      0 10px 28px rgba(0, 0, 0, 0.36),
+      0 1px 2px rgba(0, 0, 0, 0.22);
+    -webkit-backdrop-filter: blur(16px) saturate(1.85) brightness(1.06);
+    backdrop-filter: blur(16px) saturate(1.85) brightness(1.06);
+  }
+
+  .pill-glass.no-gl::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    background:
+      linear-gradient(
+        90deg,
+        rgba(255, 255, 255, 0.32) 0%,
+        rgba(255, 255, 255, 0.1) 6%,
+        rgba(255, 255, 255, 0) 16%,
+        rgba(255, 255, 255, 0) 84%,
+        rgba(255, 255, 255, 0.1) 94%,
+        rgba(255, 255, 255, 0.32) 100%
+      ),
+      radial-gradient(
+        85% 75% at 50% 112%,
+        rgba(255, 255, 255, 0.28) 0%,
+        rgba(255, 255, 255, 0.05) 34%,
+        rgba(255, 255, 255, 0) 60%
+      );
+    mix-blend-mode: screen;
+  }
+
+  .pill-glass.no-gl::after {
     content: "";
     position: absolute;
     inset: 0;
@@ -1546,53 +1588,47 @@
     pointer-events: none;
     background:
       radial-gradient(
-        120% 90% at 18% 0%,
-        rgba(255, 255, 255, 0.32) 0%,
-        rgba(255, 255, 255, 0.08) 32%,
+        100% 78% at 22% -12%,
+        rgba(255, 255, 255, 0.52) 0%,
+        rgba(255, 255, 255, 0.12) 32%,
         rgba(255, 255, 255, 0) 58%
       ),
-      linear-gradient(
-        90deg,
-        rgba(255, 255, 255, 0.16) 0%,
-        rgba(255, 255, 255, 0) 14%,
-        rgba(255, 255, 255, 0) 86%,
-        rgba(255, 255, 255, 0.14) 100%
+      radial-gradient(
+        50% 38% at 74% 108%,
+        rgba(255, 255, 255, 0.22) 0%,
+        rgba(255, 255, 255, 0) 70%
       );
     mix-blend-mode: screen;
   }
 
-  :global(:root[data-theme-mode="dark"]) .pill-glass {
-    border-color: rgba(255, 255, 255, 0.24);
+  .pill-glass.no-gl .pill-glass-canvas {
+    display: none;
+  }
+
+  :global(:root[data-theme-mode="dark"]) .pill-glass.no-gl {
+    border-color: rgba(255, 255, 255, 0.34);
     background:
+      radial-gradient(
+        115% 130% at 16% -24%,
+        rgba(255, 255, 255, 0.3) 0%,
+        rgba(255, 255, 255, 0.07) 34%,
+        rgba(255, 255, 255, 0) 58%
+      ),
       linear-gradient(
         180deg,
-        rgba(255, 255, 255, 0.13) 0%,
-        rgba(255, 255, 255, 0.025) 28%,
-        rgba(255, 255, 255, 0.008) 64%,
-        rgba(255, 255, 255, 0.055) 100%
+        rgba(255, 255, 255, 0.16) 0%,
+        rgba(255, 255, 255, 0.035) 30%,
+        rgba(255, 255, 255, 0.01) 62%,
+        rgba(255, 255, 255, 0.085) 100%
       ),
-      rgba(255, 255, 255, 0.015);
+      rgba(255, 255, 255, 0.02);
     box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.4),
-      inset 0 -1px 0 rgba(255, 255, 255, 0.12),
-      inset 0 0 0 1px rgba(255, 255, 255, 0.05),
-      0 8px 22px rgba(0, 0, 0, 0.42),
+      inset 0 1px 0 rgba(255, 255, 255, 0.58),
+      inset 0 -1px 0 rgba(255, 255, 255, 0.2),
+      inset 0 0 0 1px rgba(255, 255, 255, 0.08),
+      inset 0 8px 16px -10px rgba(255, 255, 255, 0.3),
+      0 10px 28px rgba(0, 0, 0, 0.48),
       0 1px 2px rgba(0, 0, 0, 0.28);
-  }
-
-  .pill-glass.refract {
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
-
-  .pill-glass.refract::before {
-    content: "";
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    pointer-events: none;
-    -webkit-backdrop-filter: url(#lg-pill-filter);
-    backdrop-filter: url(#lg-pill-filter);
   }
 
   .reduce-blur .pill-glass,
