@@ -95,7 +95,6 @@ uniform float uHighlightOffsetX;
 uniform float uHighlightOffsetY;
 
 const float PI = 3.14159265359;
-const float LENS = 1.0 / (0.4920 + 0.2);
 
 mat2 rot(float a) {
   float c = cos(a), s = sin(a);
@@ -107,122 +106,22 @@ float sdRoundBox(vec2 p, vec2 b, float r) {
   return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
 }
 
-// Reduces to sdCircle when halfExt == vec2(radius); capsule for a pill.
-float sdPill(vec2 p, vec2 halfExt, float radius) {
-  return sdRoundBox(p, halfExt, radius);
-}
-
-// Reference getDist(): pushes the refraction boundary inward by the distortion
-// tweak. Returned distance is positive in the rim band, negative inside.
-float getDistAt(vec2 p, vec2 halfExt, float radius, float fall) {
-  float sd = sdPill(p, halfExt, radius);
-  float f = max(fall, 1e-4);
-  float tweak = mix(0.02 / f, 0.1 / f, uDistort * sd);
-  return sd + max(tweak, 0.0);
-}
-
-float sampleChannel(vec2 cssPos, int channel) {
-  if (
-    cssPos.x < 0.0 || cssPos.x > uLayerSize.x ||
-    cssPos.y < 0.0 || cssPos.y > uLayerSize.y
-  ) {
-    return 0.8;
+vec2 sdGradient(vec2 p, vec2 b, float r) {
+  vec2 q = abs(p) - b + r;
+  vec2 n;
+  if (q.x > 0.0 && q.y > 0.0) {
+    n = normalize(q) * sign(p);
+  } else if (q.x > q.y) {
+    n = vec2(sign(p.x), 0.0);
+  } else {
+    n = vec2(0.0, sign(p.y));
   }
-  vec4 c = texture(uTexture, cssPos / uLayerSize);
-  if (channel == 0) return c.r;
-  if (channel == 1) return c.g;
-  return c.b;
+  return n;
 }
 
-vec4 sampleBackdrop(vec2 cssPos) {
+vec3 sampleCss(vec2 cssPos) {
   vec2 uv = clamp(cssPos / uLayerSize, vec2(0.0), vec2(1.0));
-  return texture(uTexture, uv);
-}
-
-float shadowAt(vec2 q, vec2 halfExt, float radius, float fall, mat2 rm) {
-  vec2 shadowOffset = rm * (vec2(uShadowOffsetX, uShadowOffsetY) * LENS);
-  vec2 shadowP = q + shadowOffset;
-  float shadowDist = getDistAt(shadowP, halfExt, radius, fall);
-  float shadow = 1.0 - smoothstep(-uShadowBlur, uShadowBlur, shadowDist);
-  float attenuation = 1.0 - smoothstep(0.0, 1.0, length(q) / LENS);
-  return clamp(shadow * uShadowIntensity * attenuation, 0.0, 1.0);
-}
-
-vec4 refrakt(
-  float sdDist,
-  vec2 q,
-  vec4 bg,
-  vec2 localCss,
-  vec2 halfExt,
-  float radius,
-  float fall,
-  float stPx,
-  mat2 rm,
-  float opWidth
-) {
-  float safeSd = abs(sdDist) < 1e-4 ? (sdDist < 0.0 ? -1e-4 : 1e-4) : sdDist;
-  vec2 offset = q / safeSd;
-  // Clamp the extreme blow-up at the zero crossing so the shader stays finite.
-  float offLen = length(offset);
-  if (offLen > 120.0) offset *= 120.0 / offLen;
-
-  float disp = uDispersion * 0.01;
-  vec2 offsetCss = transpose(rm) * offset;
-  vec2 shiftCss = vec2(offsetCss.x, -offsetCss.y) * disp * LENS * stPx;
-
-  float r = sampleChannel(localCss + shiftCss * 1.2, 0);
-  float g = sampleChannel(localCss + shiftCss * 1.0, 1);
-  float b = sampleChannel(localCss + shiftCss * 0.8, 2);
-
-  vec2 avgP = q + offset * disp * LENS;
-  float shadow = shadowAt(avgP, halfExt, radius, fall, rm);
-
-  vec3 refr = vec3(r, g, b);
-  refr = mix(refr, vec3(0.0), shadow);
-
-  float op = smoothstep(0.0, opWidth, -sdDist);
-  return vec4(mix(bg.rgb, refr, op), 1.0);
-}
-
-vec4 getEffect(
-  vec2 p,
-  vec4 bg,
-  vec2 localCss,
-  vec2 halfExt,
-  float radius,
-  float fall,
-  float stPx,
-  mat2 rm,
-  float eps,
-  float opWidth
-) {
-  vec2 sx = vec2(eps, 0.0);
-  vec2 sy = vec2(0.0, eps);
-  vec4 sum = vec4(0.0);
-  sum += refrakt(getDistAt(p, halfExt, radius, fall), p, bg, localCss, halfExt, radius, fall, stPx, rm, opWidth);
-  sum += refrakt(getDistAt(p + sx, halfExt, radius, fall), p + sx, bg, localCss, halfExt, radius, fall, stPx, rm, opWidth);
-  sum += refrakt(getDistAt(p - sx, halfExt, radius, fall), p - sx, bg, localCss, halfExt, radius, fall, stPx, rm, opWidth);
-  sum += refrakt(getDistAt(p + sy, halfExt, radius, fall), p + sy, bg, localCss, halfExt, radius, fall, stPx, rm, opWidth);
-  sum += refrakt(getDistAt(p - sy, halfExt, radius, fall), p - sy, bg, localCss, halfExt, radius, fall, stPx, rm, opWidth);
-  return sum * 0.2;
-}
-
-float highlightAt(vec2 p, vec2 halfExt, float radius, mat2 rm) {
-  vec2 hp = p + rm * (vec2(uHighlightOffsetX, uHighlightOffsetY) * LENS);
-  float sdBase = sdPill(hp, halfExt, radius);
-  float inflate = radius * (uHighlightSize - 1.0);
-  float highlightDist = sdBase - inflate;
-  float highlight = 1.0 - smoothstep(-0.02, 0.02, highlightDist);
-
-  // Reference center falloff (radial from the light center), stretched to the
-  // pill's aspect so the glow fades at the capsule boundary in every direction.
-  vec2 normalized = hp / halfExt;
-  float centerDist = length(normalized) * radius;
-  float centerFalloff = 1.0 - smoothstep(0.0, radius * uHighlightSize * 0.8, centerDist);
-  highlight *= centerFalloff;
-
-  float attenuation = 1.0 - smoothstep(0.0, 1.0, length(p) / LENS);
-  return highlight * uHighlightIntensity * attenuation;
+  return texture(uTexture, uv).rgb;
 }
 
 void main() {
@@ -231,56 +130,82 @@ void main() {
     (1.0 - vTextureCoord.y) * uLayerSize.y
   );
   vec2 rel = localCss - uPillCenter;
-  // Reference st space is y-up; localCss is y-down.
-  vec2 relUp = vec2(rel.x, -rel.y);
-
-  vec2 halfCss = vec2(max(uPillSize.x * 0.5, 1.0), max(uPillSize.y * 0.5, 1.0));
-  float radius = max(uRadius, 0.05);
+  vec2 halfCss = max(uPillSize * 0.5, vec2(1.0));
   float minHalf = min(halfCss.x, halfCss.y);
-  float stPx = max(minHalf / radius, 1.0);
-  float cssPerNorm = 1.0 / stPx;
-  mat2 rm = rot(-uRotSpeed * 2.0 * PI);
 
-  vec2 p = rm * (relUp / stPx);
-  vec2 halfExt = halfCss / stPx;
-  float sdBase = sdPill(p, halfExt, radius);
-  float fall = smoothstep(0.0, 0.8, max(radius + sdBase, 0.0) / LENS);
+  float refR = max(uRadius, 0.05);
+  float stScale = minHalf / refR;
 
-  vec4 bg = sampleBackdrop(localCss);
-  float mainShadow = shadowAt(p, halfExt, radius, fall, rm);
-  bg.rgb = mix(bg.rgb, vec3(0.0), mainShadow);
+  vec2 st = rel / stScale;
+  vec2 halfSt = halfCss / stScale;
+  float sd = sdRoundBox(st, halfSt, refR);
+  float depth = clamp(-sd, 0.0, refR);
 
-  // Scale the five-tap radius and opacity ramp to CSS pixels so the shader has
-  // the same relative smoothness as the full-viewport reference at pill size.
-  float eps = max(0.0005, 0.25 * cssPerNorm);
-  float opWidth = max(0.0025, 1.0 * cssPerNorm);
+  float aa = max(fwidth(sd) * 0.5, 1e-4);
+  float cov = 1.0 - smoothstep(-aa, aa, sd);
 
-  vec4 color = getEffect(p, bg, localCss, halfExt, radius, fall, stPx, rm, eps, opWidth);
-  float highlight = highlightAt(p, halfExt, radius, rm);
+  vec2 nOut = sdGradient(st, halfSt, refR);
+  vec2 nIn = -rot(-uRotSpeed * 2.0 * PI) * nOut;
 
-  float exposure = 1.0 + highlight * 2.5;
-  vec3 exposedColor = 1.0 - exp(-color.rgb * exposure);
-  vec3 brightenedColor = color.rgb * (1.0 + highlight * 1.8);
-  color.rgb = mix(exposedColor, brightenedColor, 0.3);
+  // Reference displacement magnitude |st|/|sd| generalised to the capsule.
+  float depthSafe = max(depth, 0.004);
+  float ratio = clamp((refR - depth) / depthSafe, 0.0, 10.0);
+  float distortScale = 0.55 + 0.45 * clamp(uDistort / 2.3, 0.0, 2.0);
+  float disp = uDispersion * 0.01;
+  vec2 shiftCss = nIn * ratio * disp * distortScale * (minHalf * 7.0);
 
-  vec3 warmTint = vec3(1.02, 1.01, 0.98);
-  color.rgb *= mix(vec3(1.0), warmTint, highlight * 0.3);
-  color.rgb = clamp(color.rgb, 0.0, 1.0);
+  vec3 refr = vec3(
+    sampleCss(localCss + shiftCss * 1.2).r,
+    sampleCss(localCss + shiftCss * 1.0).g,
+    sampleCss(localCss + shiftCss * 0.8).b
+  );
 
-  float aa = max(fwidth(sdBase), 1e-5);
-  float lensCov = 1.0 - smoothstep(-aa, aa, sdBase);
+  // Subtle edge-biased interior shadow (reference getShadow, toned for a
+  // clear dock pill so the glass stays transparent over flat backgrounds).
+  float interior = smoothstep(0.0, refR * 0.55, depth);
+  float shadowTint = clamp(uShadowIntensity * mix(0.16, 0.02, interior), 0.0, 0.2);
+  vec3 col = mix(refr, vec3(0.0), shadowTint);
+  // Faint glass veil keeps the pill reading as raised glass over flat page
+  // backgrounds without washing out refracted content.
+  col = mix(col, vec3(1.0), 0.03);
 
-  float outerShadow = shadowAt(p, halfExt, radius, fall, rm);
-  float edgeDist = min(
+  // Reference highlight lobe, applied as a light-reflection blend: lifts dark
+  // areas toward the highlight and leaves bright areas nearly untouched.
+  vec2 hlSt = st + vec2(uHighlightOffsetX, uHighlightOffsetY) * 5.0;
+  float hlR = refR * max(uHighlightSize, 0.05);
+  float centerDist = length(hlSt * vec2(1.0, 1.15));
+  float hlMask = 1.0 - smoothstep(hlR * 0.12, hlR * 0.85, centerDist);
+  hlMask *= hlMask;
+  float hl = hlMask * uHighlightIntensity;
+  col = mix(col, vec3(1.0), clamp(hl * 0.5, 0.0, 0.45));
+  col *= mix(vec3(1.0), vec3(1.02, 1.01, 0.98), hl * 0.4);
+
+  // Thin specular edge only; the reference's thick 0.8 out-of-bounds ring is
+  // omitted because the captured page texture already covers the bleed.
+  float rim = 1.0 - smoothstep(0.0, 0.018, depth);
+  float topness = clamp(0.5 - 0.5 * nOut.y, 0.0, 1.0);
+  vec3 edgeLight = vec3(0.92, 0.96, 1.0);
+  col = mix(col, max(col, edgeLight * 0.95), rim * 0.42 * topness);
+  col = mix(col, col * 0.88, rim * 0.24 * (1.0 - topness));
+  col = clamp(col, 0.0, 1.0);
+
+  // Soft outer drop shadow, confined within the capture bleed.
+  vec2 shRel = rel - vec2(uShadowOffsetX * 2.5, uShadowOffsetY * 2.5) * minHalf;
+  float sdSh = sdRoundBox(shRel / stScale, halfSt, refR) * stScale;
+  float blurCss = clamp(uShadowBlur * minHalf * 0.9, 4.0, 22.0);
+  float sh = 1.0 - smoothstep(-blurCss * 0.25, blurCss, sdSh);
+  float edgeFade = min(
     min(localCss.x, uLayerSize.x - localCss.x),
     min(localCss.y, uLayerSize.y - localCss.y)
   );
-  float borderFade = smoothstep(0.0, 12.0, edgeDist);
-  float shadowAlpha = clamp(outerShadow, 0.0, 1.0) * borderFade;
+  float fade = smoothstep(0.0, 14.0, edgeFade);
+  float outerA = sh * uShadowIntensity * 0.55 * (1.0 - cov) * fade;
 
-  float alpha = clamp(lensCov + shadowAlpha * (1.0 - lensCov), 0.0, 1.0);
-  fragColor = vec4(color.rgb * lensCov, alpha);
-}`;
+  float alpha = clamp(cov + outerA, 0.0, 1.0);
+  vec3 outColor = col * cov;
+  fragColor = vec4(outColor, alpha);
+}
+`;
 
 const UNIFORM_NAMES = [
   "uTexture",
@@ -710,11 +635,9 @@ export function prepareDockBackdrop(
   ctx.imageSmoothingQuality = "high";
   ctx.drawImage(small, 0, 0, w, h);
 
-  // Saturation/brightness lift on the frosted layer.
-  ctx.fillStyle = dark ? "rgba(255,255,255,0.03)" : "rgba(255,255,255,0.05)";
+  // Subtle lift only; refraction and highlight live in the shader.
+  ctx.fillStyle = dark ? "rgba(255,255,255,0.025)" : "rgba(255,255,255,0.04)";
   ctx.fillRect(0, 0, w, h);
-
-  paintGlassTint(ctx, w, h, opts);
   return out;
 }
 

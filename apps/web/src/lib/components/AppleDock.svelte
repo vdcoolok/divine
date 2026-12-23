@@ -196,11 +196,9 @@
   );
   const useWebglPill = $derived(glassPillEnabled && !glassPerf && webglGlass && glassReady);
   const flatStyle = $derived(
-    `${pillBoxStyle}opacity:${useWebglPill ? Math.max(0, 1 - pillSnap.material).toFixed(3) : 1};`,
+    `${pillBoxStyle}opacity:${useWebglPill ? 0 : 1};`,
   );
-  const glassLayerOpacity = $derived(
-    useWebglPill ? Math.max(0, Math.min(1, pillSnap.material)) : 0,
-  );
+  const glassLayerOpacity = $derived(useWebglPill ? 1 : 0);
 
   function clamp(v: number, lo: number, hi: number): number {
     return Math.max(lo, Math.min(hi, v));
@@ -892,7 +890,7 @@
           fallback();
           return;
         }
-        const prepared = prepareDockBackdrop(snap, { themeMode, accent, blurCss: 4 });
+        const prepared = prepareDockBackdrop(snap, { themeMode, accent, blurCss: 1.6 });
         renderer.setBackdrop(prepared);
       } catch {
         fallback();
