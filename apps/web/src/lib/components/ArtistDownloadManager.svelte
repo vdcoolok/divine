@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import Icon from "./Icon.svelte";
+  import { rememberPlaylist } from "../cache.ts";
   import {
     addTracksToPlaylist,
     createPlaylist,
@@ -529,7 +530,8 @@
     error = "";
     try {
       const created = await createPlaylist(name);
-      await addTracksToPlaylist(created.id, selectedTracks);
+      const added = await addTracksToPlaylist(created.id, selectedTracks);
+      const finalPlaylist = added.playlist ?? created;
       if (newOrder !== "keep") {
         try {
           await shufflePlaylist(created.id, newOrder);
@@ -537,8 +539,9 @@
           // The playlist still exists with the added song order.
         }
       }
+      rememberPlaylist(finalPlaylist);
       ontoast(`Created "${name}" with ${selectedTracks.length} ${selectedTracks.length === 1 ? "song" : "songs"}`);
-      onOpenPlaylist(created.id);
+      onOpenPlaylist(finalPlaylist.id ?? created.id);
     } catch (e) {
       error = errorMessage(e, "Could not create the playlist.");
     } finally {
@@ -561,6 +564,12 @@
     error = "";
     try {
       const result = await addTracksToPlaylist(existingPlaylistId, selectedTracks);
+      if (result.playlist) {
+        playlists = playlists.map((playlist) =>
+          playlist.id === result.playlist.id ? result.playlist : playlist,
+        );
+        rememberPlaylist(result.playlist);
+      }
       const added = result.added_track_ids.length;
       ontoast(
         added > 0
@@ -568,7 +577,6 @@
           : `Those songs are already in ${target?.name ?? "that playlist"}`,
       );
       if (added > 0) selectedIds = [];
-      void loadPlaylists();
     } catch (e) {
       error = errorMessage(e, "Could not add songs to that playlist.");
     } finally {

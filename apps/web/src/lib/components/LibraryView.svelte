@@ -13,7 +13,7 @@
   } from "../api.ts";
   import { playNow } from "../player.ts";
   import { playMiniLanding } from "../miniLanding.ts";
-  import { readLibraryCache, writeLibraryCache, writePlaylistMeta } from "../cache.ts";
+  import { readLibraryCache, writeLibraryCache, writePlaylistMeta, readPlaylistMeta, rememberPlaylist, forgetPlaylist } from "../cache.ts";
   import {
     readPreferences,
     subscribePreferences,
@@ -555,8 +555,12 @@
         setRoute(`/playlist/${encodeURIComponent(entry.id)}`);
         return;
       }
-      if (entry.raw) writePlaylistMeta(entry.raw as DivinePlaylist);
-      startPlaylistIntro(entry.raw ?? { id: entry.id }, originEl);
+      const latest = readPlaylistMeta(entry.id) ?? (entry.raw as DivinePlaylist | null);
+      if (latest) {
+        writePlaylistMeta(latest);
+        playlists = playlists.map((p) => (p.id === latest.id ? latest : p));
+      }
+      startPlaylistIntro(latest ?? entry.raw ?? { id: entry.id }, originEl);
       setRoute(`/playlist/${encodeURIComponent(entry.id)}`);
       return;
     }
@@ -890,8 +894,7 @@
       await deletePlaylist(entry.id);
       const id = entry.id;
       playlists = playlists.filter((p) => p.id !== id);
-      try { window.localStorage.removeItem(`divine.playlist.meta.v1.${id}`); } catch {}
-      try { window.localStorage.removeItem(`divine.playlist.tracks.v1.${id}`); } catch {}
+      forgetPlaylist(id);
       writeLibraryCache({ tracks, playlists, artists, albums, likedIds });
       deleteEntry = null;
       showToast("Playlist deleted");
@@ -945,7 +948,7 @@
       importValue = "";
       if (playlist) {
         playlists = [playlist, ...playlists.filter((p) => p.id !== playlist.id)];
-        writePlaylistMeta(playlist);
+        rememberPlaylist(playlist);
         writeLibraryCache({ tracks, playlists, artists, albums, likedIds });
         filter = "playlist";
         lastListFilter = "playlist";
@@ -968,7 +971,7 @@
     pickedFiles = [];
     importError = "";
     playlists = [playlist, ...playlists.filter((p) => p.id !== playlist.id)];
-    writePlaylistMeta(playlist);
+    rememberPlaylist(playlist);
     writeLibraryCache({ tracks, playlists, artists, albums, likedIds });
     filter = "playlist";
     lastListFilter = "playlist";
@@ -1042,9 +1045,9 @@
     importBusy = true;
     importError = "";
     try {
-      const playlist = await createPlaylist(newPlaylistName.trim() || "Local playlist");
-      await addLocalFiles(playlist.id, pickedFiles);
-      openCreatedPlaylist(playlist);
+      const created = await createPlaylist(newPlaylistName.trim() || "Local playlist");
+      const imported = await addLocalFiles(created.id, pickedFiles);
+      openCreatedPlaylist(imported.playlist ?? created);
     } catch (e) {
       importError = errorMessage(e, "Could not import those files.");
     } finally {

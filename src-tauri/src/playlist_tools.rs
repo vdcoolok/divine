@@ -207,7 +207,7 @@ pub(crate) fn ensure_local_thumbnails(db: &Database, tracks: &mut [Track]) {
     }
 }
 
-fn apply_local_playlist_cover(playlist: &mut Playlist, tracks: &[Track]) {
+pub(crate) fn apply_local_playlist_cover(playlist: &mut Playlist, tracks: &[Track]) {
     if playlist
         .thumbnail
         .as_deref()
@@ -235,7 +235,7 @@ fn insert_local_playlist(db: &Database, name: &str) -> Result<Playlist, String> 
     Ok(playlist)
 }
 
-fn refresh_playlist_count(db: &Database, playlist: &mut Playlist) {
+pub(crate) fn refresh_playlist_count(db: &Database, playlist: &mut Playlist) {
     let count = db.playlist_track_count(&playlist.id).unwrap_or(0);
     playlist.track_count = count;
     let _ = db.insert_playlist(playlist);
@@ -790,6 +790,7 @@ fn finish_playlist(
         db.append_playlist_tracks(&playlist.id, tracks)
             .map_err(|e| e.to_string())?;
     }
+    apply_local_playlist_cover(&mut playlist, tracks);
     refresh_playlist_count(db, &mut playlist);
     playlist_dto(db, playlist).ok_or_else(|| "playlist was deleted".to_string())
 }

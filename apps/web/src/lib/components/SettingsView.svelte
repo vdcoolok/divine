@@ -6,6 +6,7 @@
     startProviderSignIn, getPlaylists, importPlaylist,
   } from "../api.ts";
   import type { DivineSettings, OfflineDisplayMode, StorageInfo, SyncState } from "../api.ts";
+  import { rememberPlaylist } from "../cache.ts";
   import {
     readPreferences, updatePreferences, resetPreferences, subscribePreferences,
     type DivinePreferences, type PlayerPrefs, type HomePrefs, type LibraryPrefs, type DockPrefs, type HomeSectionId,
@@ -890,7 +891,8 @@
           item.id === id ? { ...item, status: "importing" as SpotifyImportStatus, error: "" } : item,
         );
         try {
-          await importPlaylist(id);
+          const imported = await importPlaylist(id);
+          if (imported) rememberPlaylist(imported);
           spotifyImportItems = spotifyImportItems.map((item) =>
             item.id === id ? { ...item, status: "done" as SpotifyImportStatus } : item,
           );

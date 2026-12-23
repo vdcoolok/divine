@@ -699,7 +699,7 @@ export function getAlbumDetails(title: string, artist?: string | null, albumId?:
   return invoke("get_album_details", { title, artist: artist || null, albumId: albumId || null });
 }
 
-export function removeTrackFromPlaylist(playlistId: string, trackId: string): Promise<void> {
+export function removeTrackFromPlaylist(playlistId: string, trackId: string): Promise<DivinePlaylist> {
   return invoke("remove_track_from_playlist", { playlistId, trackId });
 }
 

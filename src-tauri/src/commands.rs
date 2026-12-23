@@ -1355,32 +1355,69 @@ pub async fn get_playlists(
         let mut errors: Vec<String> = Vec::new();
         let mut youtube_failed = false;
         let mut spotify_failed = false;
+        let youtube_connected = snapshot.youtube_connected();
+        let spotify_connected = snapshot.spotify_connected();
 
-        let yt = YouTubeMusic::new(auth.clone());
-        if snapshot.youtube_connected() {
-            match yt.get_playlists() {
-                Ok(pls) => {
-                    fetched.extend(pls);
-                }
-                Err(e) => {
+        let (yt_tx, yt_rx) = std::sync::mpsc::channel::<Result<Vec<Playlist>, String>>();
+        let yt_auth = auth.clone();
+        std::thread::spawn(move || {
+            let result = if youtube_connected {
+                YouTubeMusic::new(yt_auth)
+                    .get_playlists()
+                    .map_err(|e| e.to_string())
+            } else {
+                YouTubeMusic::new(yt_auth)
+                    .home_playlists()
+                    .map_err(|e| e.to_string())
+            };
+            let _ = yt_tx.send(result);
+        });
+
+        let (sp_tx, sp_rx) = std::sync::mpsc::channel::<Result<Vec<Playlist>, String>>();
+        if spotify_connected {
+            let sp_auth = auth.clone();
+            std::thread::spawn(move || {
+                let result = Spotify::new(sp_auth)
+                    .get_playlists()
+                    .map_err(|e| e.to_string());
+                let _ = sp_tx.send(result);
+            });
+        }
+
+        // Provider calls run concurrently with a short deadline so cached/local
+        // playlists never wait on slow or unreachable provider endpoints.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+        match yt_rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+            Ok(Ok(pls)) => fetched.extend(pls),
+            Ok(Err(e)) => {
+                if youtube_connected {
                     youtube_failed = true;
                     errors.push(format!("YouTube Music playlists: {e}"));
                 }
             }
-        } else if let Ok(pls) = yt.home_playlists() {
-            fetched.extend(pls);
+            Err(_) => {
+                if youtube_connected {
+                    youtube_failed = true;
+                    errors.push("YouTube Music playlists: timed out".to_string());
+                }
+            }
         }
 
-        if snapshot.spotify_connected() {
-            match Spotify::new(auth.clone()).get_playlists() {
-                Ok(pls) => {
+        if spotify_connected {
+            match sp_rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+                Ok(Ok(pls)) => {
                     dlog!("DivineRust", "get_playlists spotify ok: {}", pls.iter().map(|p| format!("{}[{}]", p.name, p.track_count)).collect::<Vec<_>>().join(", "));
                     fetched.extend(pls);
                 }
-                Err(e) => {
+                Ok(Err(e)) => {
                     derr!("DivineRust", "get_playlists spotify err: {}", e);
                     spotify_failed = true;
                     errors.push(format!("Spotify playlists: {e}"));
+                }
+                Err(_) => {
+                    derr!("DivineRust", "get_playlists spotify err: timed out");
+                    spotify_failed = true;
+                    errors.push("Spotify playlists: timed out".to_string());
                 }
             }
         }
@@ -2488,7 +2525,7 @@ pub fn remove_track_from_playlist(
     db: State<'_, Database>,
     playlist_id: String,
     track_id: String,
-) -> Result<(), String> {
+) -> Result<PlaylistDto, String> {
     let id = playlist_id.trim().to_string();
     let tid = track_id.trim().to_string();
     if id.is_empty() {
@@ -2497,16 +2534,33 @@ pub fn remove_track_from_playlist(
     if tid.is_empty() {
         return Err("missing track id".to_string());
     }
+    let was_first = db
+        .get_playlist_tracks_range(&id, 0, 1)
+        .ok()
+        .and_then(|tracks| tracks.first().map(|track| track.id.clone()))
+        .as_deref()
+        == Some(tid.as_str());
     let removed = db.remove_playlist_track(&id, &tid).map_err(|e| e.to_string())?;
     if !removed {
         return Err("Track is not in this playlist".to_string());
     }
     let count = db.playlist_track_count(&id).map_err(|e| e.to_string())?;
-    if let Some(mut playlist) = db.get_playlist(&id).map_err(|e| e.to_string())? {
-        playlist.track_count = playlist.track_count.saturating_sub(1).max(count);
-        let _ = db.insert_playlist(&playlist);
+    let mut updated = db
+        .get_playlist(&id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "playlist not found".to_string())?;
+    if was_first {
+        updated.thumbnail = None;
     }
-    Ok(())
+    let remaining = db.get_playlist_tracks_range(&id, 0, 50).unwrap_or_default();
+    crate::playlist_tools::apply_local_playlist_cover(&mut updated, &remaining);
+    updated.track_count = count;
+    let _ = db.insert_playlist(&updated);
+    let stored = db
+        .get_playlist(&id)
+        .map_err(|e| e.to_string())?
+        .unwrap_or(updated);
+    playlist_dto(&db, stored).ok_or_else(|| "playlist was deleted".to_string())
 }
 
 #[derive(Serialize)]
@@ -2546,6 +2600,9 @@ pub fn add_tracks_to_playlist(
     let count = db.playlist_track_count(&id).map_err(|e| e.to_string())?;
     let mut updated = playlist;
     updated.track_count = count;
+    let mut cover_candidates = db.get_playlist_tracks_range(&id, 0, 50).unwrap_or_default();
+    cover_candidates.extend(tracks.iter().cloned());
+    crate::playlist_tools::apply_local_playlist_cover(&mut updated, &cover_candidates);
     let _ = db.insert_playlist(&updated);
     let stored = db
         .get_playlist(&id)

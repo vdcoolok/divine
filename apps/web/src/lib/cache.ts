@@ -88,6 +88,39 @@ export function readPlaylistMeta(playlistId: string): DivinePlaylist | null {
 
 export function writePlaylistMeta(playlist: DivinePlaylist) {
   writeJson(PLAYLIST_META_PREFIX + playlist.id, playlist);
+  const library = readLibraryCache();
+  if (!library) return;
+  const index = library.playlists.findIndex((p) => p.id === playlist.id);
+  if (index < 0) return;
+  const playlists = library.playlists.map((p) => (p.id === playlist.id ? playlist : p));
+  writeLibraryCache({ ...library, playlists });
+}
+
+// Persist playlist metadata and keep the LibraryCache copy aligned in the same
+// write. Newly created playlists are prepended without disturbing existing
+// entries; existing entries keep their current library order.
+export function rememberPlaylist(playlist: DivinePlaylist) {
+  writeJson(PLAYLIST_META_PREFIX + playlist.id, playlist);
+  const library = readLibraryCache();
+  if (!library) return;
+  const index = library.playlists.findIndex((p) => p.id === playlist.id);
+  const playlists = index >= 0
+    ? library.playlists.map((p) => (p.id === playlist.id ? playlist : p))
+    : [playlist, ...library.playlists];
+  writeLibraryCache({ ...library, playlists });
+}
+
+export function forgetPlaylist(playlistId: string) {
+  try {
+    window.localStorage.removeItem(PLAYLIST_META_PREFIX + playlistId);
+    window.localStorage.removeItem(PLAYLIST_TRACKS_PREFIX + playlistId);
+  } catch {}
+  const library = readLibraryCache();
+  if (!library) return;
+  writeLibraryCache({
+    ...library,
+    playlists: library.playlists.filter((p) => p.id !== playlistId),
+  });
 }
 
 export function readArtistDetail(name: string): ArtistDetail | null {

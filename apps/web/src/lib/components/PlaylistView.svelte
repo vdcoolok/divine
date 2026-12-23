@@ -550,7 +550,7 @@
     try {
       const page = await getPlaylistTracksPage(playlistId, tracks.length, PAGE_SIZE, false);
       if (token !== loadToken) return;
-      if (page.playlist && !meta) {
+      if (page.playlist) {
         meta = page.playlist;
         writePlaylistMeta(page.playlist);
       }
@@ -638,10 +638,13 @@
     openArtist(track.artist);
   }
 
-  function handleRemoved(removed: DivineTrack) {
+  function handleRemoved(removed: DivineTrack, updated?: DivinePlaylist | null) {
     tracks = tracks.filter((t) => t.id !== removed.id);
     cacheTracks(playlistId, tracks);
-    if (meta) {
+    if (updated && updated.id === playlistId) {
+      meta = updated;
+      writePlaylistMeta(updated);
+    } else if (meta) {
       meta = { ...meta, track_count: Math.max(0, (meta.track_count || 1) - 1) };
       writePlaylistMeta(meta);
     }

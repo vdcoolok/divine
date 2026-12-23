@@ -171,6 +171,13 @@ pub async fn get_playlist_tracks_page(
             let has_more = (offset + tracks.len() as u32) < loaded;
             let mut playlist = db.get_playlist(&id).ok().flatten();
             if let Some(p) = playlist.as_mut() {
+                let before_thumb = p.thumbnail.clone();
+                let before_count = p.track_count;
+                p.track_count = loaded;
+                crate::playlist_tools::apply_local_playlist_cover(p, &tracks);
+                if p.track_count != before_count || p.thumbnail != before_thumb {
+                    let _ = db.insert_playlist(p);
+                }
                 let _ = db.apply_playlist_edit(p);
             }
             if db.is_playlist_deleted(&id) {

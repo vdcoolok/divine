@@ -12,6 +12,7 @@
   import type { DivinePlaylist, DivineTrack, PlaylistOrderMode } from "../api.ts";
   import { bucketForHue, COLOR_BUCKETS, hueDistance, mapThumbnailHues } from "../colorSort.ts";
   import Icon from "./Icon.svelte";
+  import { rememberPlaylist } from "../cache.ts";
 
   let {
     playlist,
@@ -354,6 +355,7 @@
         selectedColorTracks.map((track) => track.id),
         "keep",
       );
+      rememberPlaylist(created);
       onToast(`Created ${selectedBucket.label} playlist`);
       dismiss(() => onOpenPlaylist(created.id));
     } catch (e) {
@@ -376,7 +378,8 @@
         if (hb === null) return -1;
         return hueDistance(ha, selectedBucket.hue) - hueDistance(hb, selectedBucket.hue);
       });
-      await setPlaylistTrackOrder(playlist.id, ordered.map((track) => track.id));
+      const updated = await setPlaylistTrackOrder(playlist.id, ordered.map((track) => track.id));
+      if (updated) onUpdated(updated);
       onReload();
       onToast(`Sorted by closeness to ${selectedBucket.label.toLowerCase()}`);
       dismiss();
@@ -405,12 +408,15 @@
         .map((track) => track.id)
         .filter((id) => cloneSelected.includes(id));
       const created = await clonePlaylist(playlist.id, trimmed, orderedIds, cloneMode);
+      let finalPlaylist = created;
       if (cloneThumb.trim() && cloneThumb.trim() !== (playlist.thumbnail ?? "")) {
         try {
           const updated = await updatePlaylistDetails(created.id, { thumbnail: cloneThumb.trim() });
+          finalPlaylist = updated;
           onUpdated(updated);
         } catch {}
       }
+      rememberPlaylist(finalPlaylist);
       onToast("Playlist cloned");
       dismiss(() => onOpenPlaylist(created.id));
     } catch (e) {
@@ -435,6 +441,7 @@
     error = "";
     try {
       const created = await mergePlaylists([playlist.id, ...mergeIds], trimmed, mergeMode, null);
+      rememberPlaylist(created);
       onToast("Merged playlist created");
       dismiss(() => onOpenPlaylist(created.id));
     } catch (e) {

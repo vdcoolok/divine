@@ -1,5 +1,5 @@
 // Shared state and long-press/right-click wiring for the track context menu.
-import type { DivineTrack } from "./api.ts";
+import type { DivinePlaylist, DivineTrack } from "./api.ts";
 
 export interface TrackMenuTarget {
   track: DivineTrack;
@@ -7,7 +7,7 @@ export interface TrackMenuTarget {
   queue?: DivineTrack[];
   index?: number;
   source?: any;
-  onRemoved?: (track: DivineTrack) => void;
+  onRemoved?: (track: DivineTrack, playlist?: DivinePlaylist) => void;
 }
 
 export const trackMenu = $state<{

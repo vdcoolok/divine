@@ -9,6 +9,7 @@
   import type { DivinePlaylist, DivineTrack, PlaylistOrderMode } from "../api.ts";
   import { COLOR_BUCKETS } from "../colorSort.ts";
   import Icon from "./Icon.svelte";
+  import { rememberPlaylist } from "../cache.ts";
   import {
     OFFLINE_ORDER_OPTIONS,
     OFFLINE_QUALITY_OPTIONS,
@@ -231,7 +232,8 @@
     error = "";
     try {
       const created = await createPlaylist(name);
-      await addTracksToPlaylist(created.id, selectedTracks);
+      const added = await addTracksToPlaylist(created.id, selectedTracks);
+      const finalPlaylist = added.playlist ?? created;
       if (newOrder !== "keep") {
         try {
           await shufflePlaylist(created.id, newOrder);
@@ -239,10 +241,11 @@
           // The playlist still exists with the selected songs in the added order.
         }
       }
+      rememberPlaylist(finalPlaylist);
       onToast(`Created "${name}" with ${selectedTracks.length} ${selectedTracks.length === 1 ? "song" : "songs"}`);
       onClearSelection();
       onClose();
-      onOpenPlaylist(created.id);
+      onOpenPlaylist(finalPlaylist.id ?? created.id);
     } catch (e) {
       error = errorMessage(e, "Could not create the playlist.");
     } finally {
@@ -265,6 +268,12 @@
     error = "";
     try {
       const result = await addTracksToPlaylist(existingPlaylistId, selectedTracks);
+      if (result.playlist) {
+        playlists = playlists.map((playlist) =>
+          playlist.id === result.playlist.id ? result.playlist : playlist,
+        );
+        rememberPlaylist(result.playlist);
+      }
       const added = result.added_track_ids.length;
       onToast(
         added > 0
@@ -272,7 +281,6 @@
           : `Those songs are already in ${target?.name ?? "that playlist"}`,
       );
       if (added > 0) onClearSelection();
-      void loadPlaylists();
     } catch (e) {
       error = errorMessage(e, "Could not add the songs to that playlist.");
     } finally {

@@ -79,8 +79,8 @@
     if (!t?.playlistId || removing) return;
     removing = true;
     try {
-      await removeTrackFromPlaylist(t.playlistId, t.track.id);
-      t.onRemoved?.(t.track);
+      const updated = await removeTrackFromPlaylist(t.playlistId, t.track.id);
+      t.onRemoved?.(t.track, updated);
       closeTrackMenu();
     } catch {
       // Leave the menu open so the operator can retry.
