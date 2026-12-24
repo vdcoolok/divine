@@ -782,12 +782,12 @@
   }
 
   /* --- Flat skin surfaces: Material 3 Expressive / Pop (no glass noise) --- */
-  :global(:root[data-theme="material"] .app *),
-  :global(:root[data-theme="material"] .app *::before),
-  :global(:root[data-theme="material"] .app *::after),
-  :global(:root[data-theme="pop"] .app *),
-  :global(:root[data-theme="pop"] .app *::before),
-  :global(:root[data-theme="pop"] .app *::after) {
+  :global(:root[data-theme="material"] .app :not(.apple-dock):not(.apple-dock *):not(.chrome):not(.apple-lens):not(.mini-bubble):not(.bar-dock)),
+  :global(:root[data-theme="material"] .app :not(.apple-dock):not(.apple-dock *):not(.chrome):not(.apple-lens):not(.mini-bubble):not(.bar-dock)::before),
+  :global(:root[data-theme="material"] .app :not(.apple-dock):not(.apple-dock *):not(.chrome):not(.apple-lens):not(.mini-bubble):not(.bar-dock)::after),
+  :global(:root[data-theme="pop"] .app :not(.apple-dock):not(.apple-dock *):not(.chrome):not(.apple-lens):not(.mini-bubble):not(.bar-dock)),
+  :global(:root[data-theme="pop"] .app :not(.apple-dock):not(.apple-dock *):not(.chrome):not(.apple-lens):not(.mini-bubble):not(.bar-dock)::before),
+  :global(:root[data-theme="pop"] .app :not(.apple-dock):not(.apple-dock *):not(.chrome):not(.apple-lens):not(.mini-bubble):not(.bar-dock)::after) {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
   }
@@ -800,7 +800,7 @@
   }
 
   /* Material: flat surfaces, elevation only for floating chrome */
-  :global(:root[data-theme="material"] .app *) {
+  :global(:root[data-theme="material"] .app :not(.apple-dock):not(.apple-dock *):not(.chrome):not(.apple-lens):not(.mini-bubble):not(.bar-dock)) {
     box-shadow: none;
   }
 

@@ -553,6 +553,7 @@ function parseColor(color: string): [number, number, number] | null {
   const short = /^#([0-9a-f]{3})$/i.exec(value);
   const full = /^#([0-9a-f]{6})$/i.exec(value);
   const rgb = /^rgba?\(([^)]+)\)$/i.exec(value);
+  const srgb = /^color\(\s*srgb\s+([^)]+)\)$/i.exec(value);
   const clampByte = (n: number) => Math.max(0, Math.min(255, Math.round(n)));
   if (short) {
     return [
@@ -571,10 +572,59 @@ function parseColor(color: string): [number, number, number] | null {
   if (rgb) {
     const parts = rgb[1].split(/[,\s/]+/).map((p) => parseFloat(p));
     if (parts.length >= 3 && parts.slice(0, 3).every((n) => Number.isFinite(n))) {
+      if (parts.length >= 4 && parts[3] <= 0.01) return null;
       return [clampByte(parts[0]), clampByte(parts[1]), clampByte(parts[2])];
     }
   }
+  if (srgb) {
+    const parts = srgb[1].split(/[\s/]+/).map((p) => parseFloat(p));
+    if (parts.length >= 3 && parts.slice(0, 3).every((n) => Number.isFinite(n))) {
+      if (parts.length >= 4 && parts[3] <= 0.01) return null;
+      const scale = Math.max(...parts.slice(0, 3)) <= 1 ? 255 : 1;
+      return [clampByte(parts[0] * scale), clampByte(parts[1] * scale), clampByte(parts[2] * scale)];
+    }
+  }
   return null;
+}
+
+function parseAlpha(color: string): number {
+  const value = color.trim();
+  const hex4 = /^#([0-9a-f]{4})$/i.exec(value);
+  if (hex4) return parseInt(hex4[1].slice(3, 4), 16) / 15;
+  const hex8 = /^#([0-9a-f]{8})$/i.exec(value);
+  if (hex8) return parseInt(hex8[1].slice(6, 8), 16) / 255;
+  const rgb = /^rgba?\(([^)]+)\)$/i.exec(value);
+  if (rgb) {
+    const parts = rgb[1].split(/[,\s/]+/).map((p) => parseFloat(p));
+    if (parts.length >= 4 && Number.isFinite(parts[3])) return parts[3];
+  }
+  const srgb = /^color\([^)]*\)$/i.exec(value);
+  if (srgb) {
+    const slash = value.split("/");
+    if (slash.length > 1) {
+      const a = parseFloat(slash[slash.length - 1]);
+      if (Number.isFinite(a)) return a;
+    }
+  }
+  return 1;
+}
+
+export function resolveGlassBackground(themeMode = "dark"): string {
+  if (typeof document !== "undefined") {
+    try {
+      const rootStyle = getComputedStyle(document.documentElement);
+      const candidates = [
+        rootStyle.getPropertyValue("--bg").trim(),
+        getComputedStyle(document.body).backgroundColor,
+        rootStyle.backgroundColor,
+      ];
+      for (const candidate of candidates) {
+        if (!candidate) continue;
+        if (parseColor(candidate) && parseAlpha(candidate) > 0.01) return candidate;
+      }
+    } catch {}
+  }
+  return themeMode === "light" ? "rgb(244, 243, 238)" : "rgb(10, 10, 10)";
 }
 
 function rgba(color: string, alpha: number): string {
@@ -690,8 +740,9 @@ export async function captureDockBackdrop(
   const html2canvas = await loadHtml2Canvas();
   const dpr = typeof window !== "undefined" ? Math.max(1, window.devicePixelRatio || 1) : 1;
   const scale = lowQuality ? 1 : Math.max(1, Math.min(2, dpr));
+  const background = resolveGlassBackground(themeMode);
   const canvas = await html2canvas(app, {
-    backgroundColor: null,
+    backgroundColor: background,
     scale,
     x: rect.x,
     y: rect.y,
@@ -722,11 +773,151 @@ export async function captureDockBackdrop(
       doc.querySelectorAll<HTMLElement>(".app-pattern").forEach((el) => {
         el.style.setProperty("display", "none", "important");
       });
+      // Material/Pop set .app transparent; the capture root still needs the
+      // theme background so an empty region does not become transparent alpha.
+      const clonedBody = doc.body;
+      if (clonedBody) clonedBody.style.setProperty("background", background, "important");
+      const clonedApp = doc.querySelector<HTMLElement>(".app");
+      if (clonedApp) clonedApp.style.setProperty("background", background, "important");
+      try {
+        const style = doc.createElement("style");
+        style.textContent =
+          "*, *::before, *::after { transition: none !important; animation: none !important; caret-color: transparent !important; }";
+        (doc.head ?? doc.documentElement).appendChild(style);
+      } catch {}
     },
   });
-  if (!canvas) return null;
+  if (!canvas || canvas.width < 2 || canvas.height < 2) return null;
+  // Reject a fully transparent capture so the caller can use the DOM-sampled
+  // fallback instead of uploading an empty (black) texture.
+  try {
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      let opaque = 0;
+      for (let i = 3; i < data.length; i += 16) {
+        if (data[i] > 8) {
+          opaque++;
+          break;
+        }
+      }
+      if (opaque === 0) return null;
+    }
+  } catch {}
   paintDockSurface(canvas, rect, scale, themeMode);
   return canvas;
+}
+
+function isSafeImage(el: HTMLImageElement): boolean {
+  try {
+    const src = el.currentSrc || el.src || "";
+    if (!src) return false;
+    if (src.startsWith("data:") || src.startsWith("blob:")) return true;
+    if (el.crossOrigin) return true;
+    const url = new URL(src, location.href);
+    return url.origin === location.origin;
+  } catch {
+    return false;
+  }
+}
+
+function firstGradientColor(value: string): string | null {
+  if (!value || value === "none") return null;
+  const match = /(?:rgba?\([^)]+\)|#[0-9a-f]{3,8}|color\([^)]+\))/i.exec(value);
+  return match ? match[0] : null;
+}
+
+// Synchronous approximation of what sits behind the dock. Used immediately
+// while the html2canvas capture runs, and kept whenever that capture fails.
+export function sampleDockBackdrop(
+  rect: GlassRect,
+  opts: GlassBackdropOptions,
+): HTMLCanvasElement | null {
+  if (typeof document === "undefined") return null;
+  if (rect.width < 2 || rect.height < 2) return null;
+  const dpr = typeof window !== "undefined" ? Math.max(1, window.devicePixelRatio || 1) : 1;
+  const scale = opts.lowQuality ? 1 : Math.max(1, Math.min(2, dpr));
+  const w = Math.max(2, Math.round(rect.width * scale));
+  const h = Math.max(2, Math.round(rect.height * scale));
+  const raw = document.createElement("canvas");
+  raw.width = w;
+  raw.height = h;
+  const ctx = raw.getContext("2d");
+  if (!ctx) return null;
+  const background = parseColor(opts.background ?? "")
+    ? (opts.background as string)
+    : resolveGlassBackground(opts.themeMode);
+  ctx.fillStyle = background;
+  ctx.fillRect(0, 0, w, h);
+
+  if (typeof document.elementsFromPoint === "function") {
+    const cell = 12;
+    for (let cy = 0; cy < rect.height; cy += cell) {
+      for (let cx = 0; cx < rect.width; cx += cell) {
+        const px = rect.x + Math.min(rect.width - 1, cx + cell * 0.5);
+        const py = rect.y + Math.min(rect.height - 1, cy + cell * 0.5);
+        const x0 = rect.x + cx;
+        const y0 = rect.y + cy;
+        const x1 = Math.min(rect.x + rect.width, x0 + cell);
+        const y1 = Math.min(rect.y + rect.height, y0 + cell);
+        const dx = (x0 - rect.x) * scale;
+        const dy = (y0 - rect.y) * scale;
+        const dw = Math.max(1, (x1 - x0) * scale);
+        const dh = Math.max(1, (y1 - y0) * scale);
+        const stack = document.elementsFromPoint(px, py);
+        for (const node of stack) {
+          if (!(node instanceof HTMLElement)) continue;
+          if (node.closest(".apple-dock")) continue;
+          const r = node.getBoundingClientRect();
+          if (r.width < 1 || r.height < 1) continue;
+          const cs = getComputedStyle(node);
+          if (cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity) <= 0.01) {
+            continue;
+          }
+          if (node instanceof HTMLImageElement) {
+            if (node.complete && node.naturalWidth > 0 && isSafeImage(node)) {
+              try {
+                ctx.save();
+                ctx.beginPath();
+                ctx.rect(dx, dy, dw, dh);
+                ctx.clip();
+                const sx = ((x0 - r.left) / r.width) * node.naturalWidth;
+                const sy = ((y0 - r.top) / r.height) * node.naturalHeight;
+                const sw = ((x1 - x0) / r.width) * node.naturalWidth;
+                const sh = ((y1 - y0) / r.height) * node.naturalHeight;
+                ctx.drawImage(node, sx, sy, sw, sh, dx, dy, dw, dh);
+                ctx.restore();
+                stack.length = 0;
+                break;
+              } catch {
+                ctx.restore();
+              }
+            }
+          }
+          let fill = cs.backgroundColor;
+          let alpha = parseAlpha(fill);
+          if ((!fill || fill === "transparent" || alpha <= 0.01) && cs.backgroundImage !== "none") {
+            const grad = firstGradientColor(cs.backgroundImage);
+            if (grad) {
+              fill = grad;
+              alpha = parseAlpha(grad);
+            }
+          }
+          if (fill && fill !== "transparent" && alpha > 0.01 && parseColor(fill)) {
+            ctx.save();
+            ctx.globalAlpha = Math.min(1, Math.max(0, alpha));
+            ctx.fillStyle = fill;
+            ctx.fillRect(dx, dy, dw, dh);
+            ctx.restore();
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  paintDockSurface(raw, rect, scale, opts.themeMode);
+  return prepareDockBackdrop(raw, opts);
 }
 
 export function captureDockForeground(rect: GlassRect, lowQuality = false): HTMLCanvasElement | null {
@@ -896,7 +1087,13 @@ export function buildDockBackdrop(
   const ctx = base.getContext("2d");
   if (ctx) {
     const dark = opts.themeMode !== "light";
-    ctx.fillStyle = dark ? "#0f0f12" : "#f2f1ee";
+    const bgColor = opts.background ?? "";
+    ctx.fillStyle =
+      parseColor(bgColor) && parseAlpha(bgColor) > 0.01
+        ? bgColor
+        : dark
+          ? "#0f0f12"
+          : "#f2f1ee";
     ctx.fillRect(0, 0, w, h);
     const cool = ctx.createRadialGradient(w * 0.08, h * 1.12, 0, w * 0.08, h * 1.12, w * 0.56);
     cool.addColorStop(0, dark ? "rgba(88, 128, 206, 0.22)" : "rgba(120, 160, 220, 0.14)");

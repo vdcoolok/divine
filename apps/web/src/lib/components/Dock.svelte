@@ -1475,19 +1475,19 @@
   }
 
   :global(:root[data-theme="material"]) .chrome {
-    background: var(--surface-float);
+    background: color-mix(in srgb, var(--surface-float) 72%, transparent);
     border: none;
     box-shadow: var(--shadow-float);
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
+    backdrop-filter: blur(calc(24px * var(--bg-blur-scale, 1))) saturate(150%);
+    -webkit-backdrop-filter: blur(calc(24px * var(--bg-blur-scale, 1))) saturate(150%);
   }
 
   :global(:root[data-theme="pop"]) .chrome {
-    background: var(--pop-fill, var(--surface));
+    background: color-mix(in srgb, var(--pop-fill, var(--surface)) 78%, transparent);
     border: min(var(--pop-line), 2.5px) solid var(--pop-ink);
     box-shadow: var(--pop-offset) var(--pop-offset) 0 var(--pop-shadow);
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
+    backdrop-filter: blur(calc(24px * var(--bg-blur-scale, 1))) saturate(150%);
+    -webkit-backdrop-filter: blur(calc(24px * var(--bg-blur-scale, 1))) saturate(150%);
   }
 
   :global(:root[data-theme="material"]) .chrome.lit {
@@ -1855,17 +1855,19 @@
   }
 
   :global(:root[data-theme="material"]) .apple-lens {
-    background: var(--surface-float);
+    background: color-mix(in srgb, var(--surface-float) 72%, transparent);
     border: none;
     box-shadow: var(--shadow-float);
-    backdrop-filter: none;
+    backdrop-filter: blur(calc(24px * var(--bg-blur-scale, 1))) saturate(150%);
+    -webkit-backdrop-filter: blur(calc(24px * var(--bg-blur-scale, 1))) saturate(150%);
   }
 
   :global(:root[data-theme="pop"]) .apple-lens {
-    background: var(--pop-fill, var(--surface));
+    background: color-mix(in srgb, var(--pop-fill, var(--surface)) 78%, transparent);
     border: min(var(--pop-line), 2.5px) solid var(--pop-ink);
     box-shadow: var(--pop-offset) var(--pop-offset) 0 var(--pop-shadow);
-    backdrop-filter: none;
+    backdrop-filter: blur(calc(24px * var(--bg-blur-scale, 1))) saturate(150%);
+    -webkit-backdrop-filter: blur(calc(24px * var(--bg-blur-scale, 1))) saturate(150%);
   }
 
   .apple-lens-row {
@@ -2502,7 +2504,7 @@
 
   :global(:root[data-theme="material"]) .mini-bubble,
   :global(:root[data-theme="material"]) .bar-dock {
-    background: var(--surface-float);
+    background: color-mix(in srgb, var(--surface-float) 72%, transparent);
   }
 
   :global(:root[data-theme="material"]) .bar-tab.active .tab-glyph,

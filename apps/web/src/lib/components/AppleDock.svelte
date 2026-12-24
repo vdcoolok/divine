@@ -12,6 +12,7 @@
     captureDockBackdrop,
     captureDockForeground,
     prepareDockBackdrop,
+    sampleDockBackdrop,
     supportsWebglGlass,
   } from "../liquidGlass.ts";
   import Icon from "./Icon.svelte";
@@ -1012,11 +1013,23 @@
         : Math.max(1, Math.min(2, window.devicePixelRatio || 1));
     const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
     const background = getComputedStyle(document.body).backgroundColor;
-    const canvas = buildDockBackdrop(rect.width * dpr, rect.height * dpr, {
+    const opts = {
       themeMode: glassThemeMode(),
       accent,
       background,
-    });
+      blurCss: glassThemeMode() === "light" ? 8 : 16,
+      lowQuality: lowGlass,
+    };
+    let canvas: HTMLCanvasElement | null = null;
+    try {
+      canvas = sampleDockBackdrop(
+        { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+        opts,
+      );
+    } catch {}
+    if (!canvas) {
+      canvas = buildDockBackdrop(rect.width * dpr, rect.height * dpr, opts);
+    }
     fallbackTexture = { epoch: sceneEpoch, rectKey, canvas };
     return canvas;
   }
@@ -1163,15 +1176,22 @@
     const { rect, rectKey } = state;
     const glassRect = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
     const fallback = () => {
-      if (renderer.isDestroyed || renderer.hasBackdrop) return;
+      if (renderer.isDestroyed) return;
       const dpr = low
         ? 1
         : typeof window === "undefined"
           ? 1
           : Math.max(1, Math.min(2, window.devicePixelRatio || 1));
-      renderer.setBackdrop(
-        buildDockBackdrop(rect.width * dpr, rect.height * dpr, { themeMode, accent, background }),
-      );
+      const opts = { themeMode, accent, background, blurCss: themeMode === "light" ? 8 : 16, lowQuality: low };
+      let canvas: HTMLCanvasElement | null = null;
+      try {
+        canvas = sampleDockBackdrop(glassRect, opts);
+      } catch {}
+      if (!canvas) {
+        canvas = buildDockBackdrop(rect.width * dpr, rect.height * dpr, opts);
+      }
+      restTexture = { epoch: startScene, rectKey, canvas };
+      paintGlassBackdrop();
     };
     try {
       const snap = await captureDockBackdrop(glassRect, themeMode, low);
