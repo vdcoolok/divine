@@ -35,6 +35,7 @@ const FOLLOW_TAU = 0.05;
 const SIGN_TAU = 0.25;
 
 const MAX_SUBSTEP = 1 / 240;
+const MAX_FRAME_DT = 1 / 30;
 
 function springStep(
   x: number,
@@ -281,12 +282,13 @@ export class GlassPillMotion {
     if (this.running || typeof requestAnimationFrame === "undefined") return;
     this.running = true;
     let last = -1;
+    let elapsed = 0;
     const loop = (nowMs: number) => {
       if (!this.running) return;
-      const now = nowMs / 1000;
-      const dt = last < 0 ? 0 : (nowMs - last) / 1000;
+      const dt = last < 0 ? 0 : Math.min(MAX_FRAME_DT, (nowMs - last) / 1000);
       last = nowMs;
-      const keepGoing = this.tick(dt, now);
+      elapsed += dt;
+      const keepGoing = this.tick(dt, elapsed);
       if (!keepGoing) {
         this.running = false;
         return;
