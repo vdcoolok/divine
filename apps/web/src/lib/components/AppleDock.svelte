@@ -9,6 +9,8 @@
   import {
     LiquidGlassRenderer,
     buildDockBackdrop,
+    captureDockForeground,
+    compositeDockForeground,
     prepareDockBackdrop,
     sampleDockBackdrop,
     supportsWebglGlass,
@@ -1196,6 +1198,8 @@
         painted = fallback.painted;
       }
       if (texCanvas && acceptBackdrop({ canvas: texCanvas, painted })) {
+        const foreground = captureDockForeground(bubbleBox, texCanvas.width, texCanvas.height);
+        if (foreground) compositeDockForeground(texCanvas, foreground);
         pillTexture = { rectKey: glassRectKey(bubbleBox), canvas: texCanvas };
         renderer.setBackdrop(texCanvas);
         bubbleGlassReady = true;
@@ -1973,6 +1977,36 @@
       var(--ag-glass-bg);
   }
 
+  .glass::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    z-index: 5;
+    background: linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.3) 0%,
+      rgba(255, 255, 255, 0.08) 32%,
+      rgba(255, 255, 255, 0.02) 58%,
+      rgba(255, 255, 255, 0.1) 100%
+    );
+    box-shadow:
+      inset 0 0.5px 0 var(--ag-hi),
+      inset 0 -0.5px 0 var(--ag-lo),
+      inset 0 0 0 0.5px var(--ag-edge);
+  }
+
+  :global(:root[data-theme-mode="dark"]) .glass::after {
+    background: linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.15) 0%,
+      rgba(255, 255, 255, 0.04) 32%,
+      rgba(255, 255, 255, 0.012) 58%,
+      rgba(255, 255, 255, 0.06) 100%
+    );
+  }
+
   .reduce-blur .glass,
   :global(:root[data-theme-mode="dark"]) .reduce-blur .glass {
     background: var(--surface, #f4f4f5);
@@ -1982,6 +2016,10 @@
       inset 0 0.5px 0 var(--ag-hi),
       inset 0 -0.5px 0 var(--ag-lo),
       0 6px 24px var(--ag-shadow);
+  }
+
+  .reduce-blur .glass::after {
+    display: none;
   }
 
   /* ---------- Inline (collapsed) ---------- */
@@ -2170,7 +2208,7 @@
     border-radius: 999px;
     transform-origin: center;
     pointer-events: none;
-    z-index: 2;
+    z-index: 6;
     background:
       linear-gradient(
         180deg,
@@ -2186,13 +2224,13 @@
   }
 
   .pill-tint.bubble {
-    z-index: 2;
+    z-index: 6;
   }
 
   .pill-glass-layer {
     position: absolute;
     inset: -32px;
-    z-index: 1;
+    z-index: 4;
     pointer-events: none;
     will-change: opacity;
   }

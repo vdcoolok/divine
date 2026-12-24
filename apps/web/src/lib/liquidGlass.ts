@@ -940,6 +940,109 @@ function saturateCanvas(canvas: HTMLCanvasElement, sat: number, brightness: numb
   }
 }
 
+export function captureDockForeground(
+  rect: GlassRect,
+  width: number,
+  height: number,
+): HTMLCanvasElement | null {
+  if (typeof document === "undefined") return null;
+  if (rect.width < 2 || rect.height < 2) return null;
+  const out = document.createElement("canvas");
+  out.width = Math.max(2, Math.round(width));
+  out.height = Math.max(2, Math.round(height));
+  const ctx = out.getContext("2d");
+  if (!ctx) return null;
+  const sx = out.width / rect.width;
+  const sy = out.height / rect.height;
+
+  for (const btn of Array.from(document.querySelectorAll<HTMLElement>(".tab-bar .tab-btn"))) {
+    const cs = getComputedStyle(btn);
+    if (cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity) <= 0.01) continue;
+    const color = cs.color;
+    for (const svg of Array.from(btn.querySelectorAll<SVGSVGElement>("svg.bc-icon"))) {
+      const sr = svg.getBoundingClientRect();
+      if (sr.width < 1 || sr.height < 1) continue;
+      if (
+        sr.right < rect.x ||
+        sr.left > rect.x + rect.width ||
+        sr.bottom < rect.y ||
+        sr.top > rect.y + rect.height
+      ) {
+        continue;
+      }
+      const vb = (svg.getAttribute("viewBox") ?? "").trim().split(/[,\s]+/).map(Number);
+      if (vb.length !== 4 || !vb.every(Number.isFinite) || vb[2] <= 0 || vb[3] <= 0) continue;
+      ctx.save();
+      ctx.translate((sr.left - rect.x) * sx, (sr.top - rect.y) * sy);
+      ctx.scale((sr.width * sx) / vb[2], (sr.height * sy) / vb[3]);
+      ctx.translate(-vb[0], -vb[1]);
+      for (const path of Array.from(svg.querySelectorAll<SVGPathElement>("path"))) {
+        const d = path.getAttribute("d");
+        if (!d) continue;
+        const shape = new Path2D(d);
+        const fillAttr = path.getAttribute("fill");
+        if (fillAttr !== "none") {
+          ctx.fillStyle = !fillAttr || fillAttr === "currentColor" ? color : fillAttr;
+          ctx.fill(shape);
+        }
+        const strokeAttr = path.getAttribute("stroke");
+        if (strokeAttr && strokeAttr !== "none") {
+          ctx.strokeStyle = strokeAttr === "currentColor" ? color : strokeAttr;
+          ctx.lineWidth = parseFloat(path.getAttribute("stroke-width") || "1");
+          ctx.lineCap = (path.getAttribute("stroke-linecap") || "butt") as CanvasLineCap;
+          ctx.lineJoin = (path.getAttribute("stroke-linejoin") || "miter") as CanvasLineJoin;
+          ctx.stroke(shape);
+        }
+      }
+      ctx.restore();
+    }
+    const label = btn.querySelector<HTMLElement>(".tab-label");
+    if (!label) continue;
+    const lr = label.getBoundingClientRect();
+    const text = label.textContent ?? "";
+    if (lr.width < 1 || lr.height < 1 || !text) continue;
+    if (lr.top > rect.y + rect.height || lr.bottom < rect.y) continue;
+    const lcs = getComputedStyle(label);
+    const fontSize = parseFloat(lcs.fontSize) || 10;
+    const left = (lr.left - rect.x) * sx;
+    const top = (lr.top - rect.y) * sy;
+    const w = lr.width * sx;
+    const h = lr.height * sy;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(left, top, w, h);
+    ctx.clip();
+    ctx.font = `${lcs.fontStyle} ${lcs.fontWeight} ${fontSize * sy}px ${lcs.fontFamily}`;
+    ctx.fillStyle = lcs.color;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "alphabetic";
+    const spacing = lcs.letterSpacing;
+    if (spacing && spacing !== "normal") {
+      (ctx as CanvasRenderingContext2D & { letterSpacing?: string }).letterSpacing =
+        `${parseFloat(spacing) * sx}px`;
+    }
+    const metrics = ctx.measureText(text);
+    const ascent = metrics.actualBoundingBoxAscent || fontSize * sy * 0.8;
+    const descent = metrics.actualBoundingBoxDescent || fontSize * sy * 0.2;
+    ctx.fillText(text, left + w / 2, top + h / 2 + (ascent - descent) / 2);
+    ctx.restore();
+  }
+  return out;
+}
+
+export function compositeDockForeground(
+  base: HTMLCanvasElement,
+  foreground: HTMLCanvasElement,
+  alpha = 0.9,
+): void {
+  const ctx = base.getContext("2d");
+  if (!ctx) return;
+  ctx.save();
+  ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+  ctx.drawImage(foreground, 0, 0, base.width, base.height);
+  ctx.restore();
+}
+
 export function prepareDockBackdrop(
   snapshot: HTMLCanvasElement,
   opts: GlassBackdropOptions,
