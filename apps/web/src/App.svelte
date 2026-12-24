@@ -34,8 +34,8 @@
   let playerUp = $state(false);
   let contentEl = $state<HTMLElement | null>(null);
   const dockMode = $derived(
-    settingsStore.value?.dock_mode === "bitchord"
-      ? "bitchord"
+    settingsStore.value?.dock_mode === "liquid_glass" || settingsStore.value?.dock_mode === "bitchord"
+      ? "liquid_glass"
       : settingsStore.value?.dock_mode === "apple"
         ? "apple"
         : settingsStore.value?.dock_mode === "divine"
@@ -880,7 +880,9 @@
   :global(:root[data-theme="material"] .mini-art),
   :global(:root[data-theme="pop"] .mini-art),
   :global(:root[data-theme="material"] .land-mini-art),
-  :global(:root[data-theme="pop"] .land-mini-art){
+  :global(:root[data-theme="pop"] .land-mini-art),
+  :global(:root[data-theme="material"] .acc-art),
+  :global(:root[data-theme="pop"] .acc-art){
     border-radius: 10px;
     background: var(--pop-fill, var(--surface));
     box-shadow: none;
@@ -890,10 +892,14 @@
   :global(:root[data-theme="pop"] .mini-art .vinyl-stage),
   :global(:root[data-theme="material"] .land-mini-art .vinyl-stage),
   :global(:root[data-theme="pop"] .land-mini-art .vinyl-stage),
+  :global(:root[data-theme="material"] .acc-art .vinyl-stage),
+  :global(:root[data-theme="pop"] .acc-art .vinyl-stage),
   :global(:root[data-theme="material"] .mini-art .vinyl-disc),
   :global(:root[data-theme="pop"] .mini-art .vinyl-disc),
   :global(:root[data-theme="material"] .land-mini-art .vinyl-disc),
-  :global(:root[data-theme="pop"] .land-mini-art .vinyl-disc){
+  :global(:root[data-theme="pop"] .land-mini-art .vinyl-disc),
+  :global(:root[data-theme="material"] .acc-art .vinyl-disc),
+  :global(:root[data-theme="pop"] .acc-art .vinyl-disc){
     border-radius: 10px;
     background: transparent;
     transform: none !important;
@@ -902,7 +908,9 @@
   :global(:root[data-theme="material"] .mini-art .vinyl-disc img),
   :global(:root[data-theme="pop"] .mini-art .vinyl-disc img),
   :global(:root[data-theme="material"] .land-mini-art .vinyl-disc img),
-  :global(:root[data-theme="pop"] .land-mini-art .vinyl-disc img){
+  :global(:root[data-theme="pop"] .land-mini-art .vinyl-disc img),
+  :global(:root[data-theme="material"] .acc-art .vinyl-disc img),
+  :global(:root[data-theme="pop"] .acc-art .vinyl-disc img){
     width: 100%;
     height: 100%;
     border-radius: 10px;

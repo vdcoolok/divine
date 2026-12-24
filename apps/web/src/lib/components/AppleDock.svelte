@@ -43,9 +43,10 @@
   const SCROLL_TOP_MS = 550;
   const LAND_RIGHT = 16;
   const LAND_COL = 64;
+  const LAND_DOCK_COL = 80;
   const LAND_GAP = 10;
   const LAND_PAD = 4;
-  const LAND_SINK = LAND_RIGHT + LAND_COL + 24;
+  const LAND_SINK = LAND_RIGHT + LAND_DOCK_COL + 24;
   const PILL_BLEED = 32;
 
   let track = $state(appState.currentTrack);
@@ -128,12 +129,14 @@
 
   const landTabs = $derived(TABS.filter((t) => t.id !== "search"));
   const landActiveIndex = $derived(landTabs.findIndex((t) => t.id === activeTabId));
-  const landThick = $derived(Math.max(48, Math.round(LAND_COL * ds)));
+  const landThick = $derived(Math.max(56, Math.round(LAND_DOCK_COL * ds)));
   const landPad = $derived(Math.round(LAND_PAD * ds));
   const landMiniSize = $derived(Math.round(LAND_COL * ms));
   const landMiniArt = $derived(Math.round((landMiniSize * 54) / 64));
-  const landSearchSize = $derived(landThick);
+  const landSearchSize = $derived(Math.max(48, Math.round(LAND_COL * ds)));
   const landSearchIcon = $derived(Math.max(12, Math.round(26 * ds)));
+  const landCircleRight = $derived(LAND_RIGHT + (landThick - landSearchSize) / 2);
+  const landMiniRight = $derived(LAND_RIGHT + (landThick - landMiniSize) / 2);
   const landRoom = $derived(
     viewportH - 28 - (landSearchSize + LAND_GAP) - (hasAccessory ? landMiniSize + LAND_GAP : 0),
   );
@@ -1465,13 +1468,17 @@
           class="acc-art"
           bind:this={artEl}
           data-mini-origin
-          style="width:calc(30.4px * var(--ms));height:calc(30.4px * var(--ms));border-radius:calc(5.7px * var(--ms));"
+          style="width:calc(30.4px * var(--ms));height:calc(30.4px * var(--ms));"
         >
-          {#if track.thumbnail}
-            <img src={track.thumbnail} alt="" draggable="false" />
-          {:else}
-            <Icon name="music" size={16} />
-          {/if}
+          <span class="vinyl-stage">
+            <span class="vinyl-disc" class:spinning={isPlaying && !reducedMotion}>
+              {#if track.thumbnail}
+                <img src={track.thumbnail} alt="" draggable="false" />
+              {:else}
+                <Icon name="music" size={16} />
+              {/if}
+            </span>
+          </span>
         </span>
         <span class="acc-text">
           <span class="acc-title">{track.title}</span>
@@ -1518,13 +1525,13 @@
   bind:this={dockEl}
 >
   {#if isLandscape}
-    <div class="bitchord-land" class:hidden={hidden}>
+    <div class="liquid-land" class:hidden={hidden}>
       {#if track && showMini}
         <button
           type="button"
-          class="bitchord-land-mini glass"
+          class="liquid-land-mini glass"
           bind:this={landMiniEl}
-          style="right:{LAND_RIGHT}px;bottom:{landBase}px;width:{landMiniSize}px;height:{landMiniSize}px;border-radius:50%;"
+          style="right:{landMiniRight}px;bottom:{landBase}px;width:{landMiniSize}px;height:{landMiniSize}px;border-radius:50%;"
           aria-label={`Open player: ${track.title} by ${track.artist}`}
           onclick={openAccessory}
         >
@@ -1546,7 +1553,7 @@
         </button>
       {/if}
       <div
-        class="bitchord-land-dock"
+        class="liquid-land-dock"
         style="right:{LAND_RIGHT}px;bottom:{landDockBottom}px;width:{landThick}px;height:{landDockH}px;"
       >
         <div class="tab-shell vertical">
@@ -1596,9 +1603,9 @@
       </div>
       <button
         type="button"
-        class="bitchord-land-search glass"
+        class="liquid-land-search glass"
         class:active={route === "/search"}
-        style="right:{LAND_RIGHT}px;bottom:{landSearchBottom}px;width:{landSearchSize}px;height:{landSearchSize}px;border-radius:50%;"
+        style="right:{landCircleRight}px;bottom:{landSearchBottom}px;width:{landSearchSize}px;height:{landSearchSize}px;border-radius:50%;"
         aria-label="Search"
         aria-current={route === "/search" ? "page" : undefined}
         onclick={() => selectTab(SEARCH_INDEX)}
@@ -1979,8 +1986,8 @@
     height: 100%;
   }
 
-  /* ---------- BitChord landscape / vertical ---------- */
-  .bitchord-land {
+  /* ---------- Liquid Glass landscape / vertical ---------- */
+  .liquid-land {
     position: fixed;
     inset: 0;
     z-index: 100;
@@ -1988,18 +1995,18 @@
     transition: opacity 220ms ease-out;
   }
 
-  .bitchord-land.hidden {
+  .liquid-land.hidden {
     opacity: 0;
     pointer-events: none;
   }
 
-  .bitchord-land > * {
+  .liquid-land > * {
     position: absolute;
     pointer-events: auto;
   }
 
-  .bitchord-land-mini,
-  .bitchord-land-search {
+  .liquid-land-mini,
+  .liquid-land-search {
     display: flex;
     align-items: center;
     justify-content: center;
@@ -2010,16 +2017,16 @@
     transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
-  .bitchord-land-mini:active,
-  .bitchord-land-search:active {
+  .liquid-land-mini:active,
+  .liquid-land-search:active {
     transform: scale(0.94);
   }
 
-  .bitchord-land-search {
+  .liquid-land-search {
     color: rgba(var(--ag-ink-rgb), 0.72);
   }
 
-  .bitchord-land-search.active {
+  .liquid-land-search.active {
     color: rgb(var(--ag-ink-rgb));
   }
 
@@ -2069,7 +2076,7 @@
     }
   }
 
-  .bitchord-land-dock {
+  .liquid-land-dock {
     position: absolute;
   }
 
@@ -2151,20 +2158,45 @@
   }
 
   .acc-art {
+    position: relative;
     display: flex;
     align-items: center;
     justify-content: center;
     flex: none;
+    border-radius: 50%;
     overflow: hidden;
-    background: var(--surface-variant, var(--surface, #d9d9de));
-    color: rgba(var(--ag-ink-rgb), 0.7);
+    background: var(--vinyl-bg, #101010);
+    color: rgba(255, 255, 255, 0.85);
   }
 
-  .acc-art img {
-    width: 100%;
-    height: 100%;
+  .acc-art .vinyl-stage {
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    display: block;
+  }
+
+  .acc-art .vinyl-disc {
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: radial-gradient(circle at 50% 45%, var(--vinyl-1, #1b1b1b) 0%, var(--vinyl-2, #0c0c0c) 62%, var(--vinyl-3, #050505) 100%);
+  }
+
+  .acc-art .vinyl-disc img {
+    width: 78%;
+    height: 78%;
+    border-radius: 50%;
     object-fit: cover;
     display: block;
+    box-shadow: 0 0 0 1.5px var(--vinyl-ring, rgba(0, 0, 0, 0.9));
+  }
+
+  .acc-art .vinyl-disc.spinning {
+    animation: bc-vinyl-spin 8s linear infinite;
   }
 
   .acc-text {

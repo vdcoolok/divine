@@ -121,8 +121,8 @@
   let suppressDockClickUntil = 0;
 
   const dockMode = $derived(
-    settingsStore.value?.dock_mode === "bitchord"
-      ? "bitchord"
+    settingsStore.value?.dock_mode === "liquid_glass" || settingsStore.value?.dock_mode === "bitchord"
+      ? "liquid_glass"
       : settingsStore.value?.dock_mode === "apple"
         ? "apple"
         : settingsStore.value?.dock_mode === "divine"
@@ -612,7 +612,7 @@
   });
 
   $effect(() => {
-    if (dockMode === "bitchord") return;
+    if (dockMode === "liquid_glass") return;
     const o = originFor();
     registerPlayerOrigin(o);
   });
@@ -887,7 +887,7 @@
 </script>
 
 {#if visible}
-  {#if dockMode === "bitchord"}
+  {#if dockMode === "liquid_glass"}
     <AppleDock {route} {playerUp} {onReopen} />
   {:else if isLandscape}
     {#if dockMode === "bar"}

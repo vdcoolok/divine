@@ -184,8 +184,17 @@ function initialRoute(): string {
 
 export const LANDSCAPE_MIN_WIDTH = 1000;
 
+export function isTouchMobileViewport(): boolean {
+  if (typeof window === "undefined" || typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  return (
+    /Android|iPhone|iPad|iPod|Mobile/i.test(ua) ||
+    (typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches)
+  );
+}
+
 export function isLandscapeViewport(width: number, height: number): boolean {
-  return width > height && width >= LANDSCAPE_MIN_WIDTH;
+  return width > height && (width >= LANDSCAPE_MIN_WIDTH || isTouchMobileViewport());
 }
 
 export const appState: AppState = {

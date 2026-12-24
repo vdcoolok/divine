@@ -474,7 +474,7 @@
   ];
   const dockModeOptions: SegmentedOption[] = [
     { value: "apple", label: "Apple" },
-    { value: "bitchord", label: "BitChord" },
+    { value: "liquid_glass", label: "Liquid Glass" },
     { value: "divine", label: "Divine" },
     { value: "bar", label: "Bar" },
   ];
@@ -619,7 +619,12 @@
     popShadow = s.pop_shadow || "short";
     popShadowColor = s.pop_shadow_color === "accent" ? "accent" : "ink";
     popPattern = s.pop_pattern || "plain";
-    dockMode = s.dock_mode === "apple" || s.dock_mode === "bitchord" || s.dock_mode === "divine" ? s.dock_mode : "bar";
+    dockMode =
+      s.dock_mode === "apple" || s.dock_mode === "liquid_glass" || s.dock_mode === "bitchord" || s.dock_mode === "divine"
+        ? s.dock_mode === "bitchord"
+          ? "liquid_glass"
+          : s.dock_mode
+        : "bar";
     dockMerged = dockMode === "bar" && !!s.dock_merged;
     glassLowQuality = !!s.glass_low_quality;
     bgBlur = s.bg_blur || "medium";
@@ -1416,7 +1421,7 @@
                       void save("dock_merged", next);
                     })}
                   {/if}
-                  {#if dockMode === "bitchord"}
+                  {#if dockMode === "liquid_glass"}
                     {@render switchRow("glass-low-quality", "Low quality glass", "Lighter dock glass for low-end phones", glassLowQuality, (next) => {
                       glassLowQuality = next;
                       void save("glass_low_quality", next);
