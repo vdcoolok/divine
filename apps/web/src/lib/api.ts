@@ -240,6 +240,7 @@ export interface DivineSettings {
   disable_blend_effects: boolean;
   liquid_glass: boolean;
   glass_performance: boolean;
+  glass_low_quality: boolean;
   progressive_blur: boolean;
   full_bleed_artwork: boolean;
   portrait_cover_art: boolean;

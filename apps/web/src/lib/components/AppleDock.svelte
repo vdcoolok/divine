@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import { appState, onStateChange, setRoute, nextQueueIndex, selectQueueIndex } from "../state.ts";
   import { togglePlayback, playNow, loadMoreQueue } from "../player.ts";
   import { openPlayerAt, onPlayerProgress, registerPlayerOrigin, type PlayerOrigin } from "../transition.ts";
@@ -65,7 +65,6 @@
   let barW = $state(0);
   let barH = $state(0);
   let backdropCaptureSeq = 0;
-  let lastBackdropAt = 0;
   let backdropCaptureBusy = false;
   let backdropCaptureQueued = false;
   let backdropQueuedForce = false;
@@ -100,6 +99,7 @@
   const labels = $derived(dockPrefs.labels);
   const reduceBlur = $derived(settingsStore.value?.reduce_dynamic_blur === true);
   const glassPerf = $derived(settingsStore.value?.glass_performance === true);
+  const lowGlass = $derived(settingsStore.value?.glass_low_quality === true);
   const glassPillEnabled = $derived(!reduceBlur);
   const hidden = $derived(route === "/player" || playerUp);
   const hasAccessory = $derived(!!(track && showMini));
@@ -177,19 +177,16 @@
     deviation: 0,
     glassPresence: 0,
     isFlat: true,
+    bubbleActive: false,
   });
   const pill = new GlassPillMotion(0, (snapshot) => {
     pillSnap = snapshot;
   });
-  const pillBubble = $derived(
-    pillSnap.material > 0.02 ||
-      pillSnap.glassPresence > 0.02 ||
-      pillSnap.liftX > 0.02 ||
-      pillSnap.liftY > 0.02,
-  );
+  const pillBubble = $derived(pillSnap.bubbleActive);
   let bubbleCapture = false;
   let expandedReady = false;
   let pillOrient: boolean | null = null;
+  let renderedLowGlass: boolean | null = null;
 
   const liveW = $derived(
     (baseW + (liftedW - baseW) * pillSnap.liftX) *
@@ -466,6 +463,10 @@
       e.preventDefault();
       e.stopPropagation();
       return;
+    }
+    if (!inline) {
+      const current = vertical ? landActiveIndex : expandedIndex;
+      if (current >= 0 && current !== index && pill.index !== index) pill.animateTo(index);
     }
     selectTab(index);
   }
@@ -862,6 +863,26 @@
     };
   });
 
+  $effect(() => {
+    const renderer = glassRenderer;
+    const ready = glassReady;
+    const low = lowGlass;
+    if (!renderer || !ready || renderer.isDestroyed) return;
+    const changed = renderedLowGlass !== null && renderedLowGlass !== low;
+    renderedLowGlass = low;
+    renderer.setLowQuality(low);
+    if (changed) {
+      untrack(() => {
+        sceneEpoch++;
+        foregroundEpoch++;
+        restTexture = null;
+        foregroundTexture = null;
+        bubbleTexture = null;
+        refreshGlassBackdrop(true, false, false);
+      });
+    }
+  });
+
   function glassThemeMode(): string {
     const modeAttr = typeof document === "undefined" ? "" : document.documentElement.dataset.themeMode ?? "";
     const s = settingsStore.value;
@@ -902,15 +923,6 @@
       foregroundTexture = null;
       bubbleTexture = null;
     }
-    if (backdropCaptureBusy) {
-      backdropCaptureQueued = true;
-      backdropQueuedForce = backdropQueuedForce || force || invalidateScene || invalidateForeground;
-      backdropQueuedInvalidateScene = backdropQueuedInvalidateScene || invalidateScene;
-      backdropQueuedInvalidateForeground = backdropQueuedInvalidateForeground || invalidateForeground;
-      return;
-    }
-    const now = typeof performance === "undefined" ? Date.now() : performance.now();
-    if (!force && !invalidateScene && !invalidateForeground && now - lastBackdropAt < 700) return;
     const rect = canvas.getBoundingClientRect();
     if (rect.width < 2 || rect.height < 2) return;
     const rectKey = layerRectKey(rect);
@@ -923,7 +935,6 @@
 
     if (!bubble && restValid) {
       renderer.setBackdrop(restTexture!.canvas);
-      lastBackdropAt = now;
       return;
     }
     if (bubble && restValid && fgValid) {
@@ -939,11 +950,16 @@
         };
       }
       renderer.setBackdrop(bubbleTexture.canvas);
-      lastBackdropAt = now;
       return;
     }
 
-    lastBackdropAt = now;
+    if (backdropCaptureBusy) {
+      backdropCaptureQueued = true;
+      backdropQueuedForce = backdropQueuedForce || force || invalidateScene || invalidateForeground;
+      backdropQueuedInvalidateScene = backdropQueuedInvalidateScene || invalidateScene;
+      backdropQueuedInvalidateForeground = backdropQueuedInvalidateForeground || invalidateForeground;
+      return;
+    }
     backdropCaptureBusy = true;
     const seq = ++backdropCaptureSeq;
     const themeMode = glassThemeMode();
@@ -951,10 +967,15 @@
     const background = getComputedStyle(document.body).backgroundColor;
     const epoch = sceneEpoch;
     const fgEpoch = foregroundEpoch;
+    const low = lowGlass;
     const glassRect = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
     const fallback = () => {
-      if (seq !== backdropCaptureSeq || renderer.isDestroyed) return;
-      const dpr = typeof window === "undefined" ? 1 : Math.max(1, window.devicePixelRatio || 1);
+      if (seq !== backdropCaptureSeq || renderer.isDestroyed || renderer.hasBackdrop) return;
+      const dpr = low
+        ? 1
+        : typeof window === "undefined"
+          ? 1
+          : Math.max(1, Math.min(2, window.devicePixelRatio || 1));
       renderer.setBackdrop(
         buildDockBackdrop(rect.width * dpr, rect.height * dpr, { themeMode, accent, background }),
       );
@@ -964,18 +985,27 @@
         let base: HTMLCanvasElement | null =
           restTexture && restTexture.epoch === epoch ? restTexture.canvas : null;
         if (!base) {
-          const snap = await captureDockBackdrop(glassRect, themeMode);
+          const snap = await captureDockBackdrop(glassRect, themeMode, low);
           if (!snap) {
             fallback();
             return;
           }
-          base = prepareDockBackdrop(snap, { themeMode, accent, background, blurCss: 1.6 });
+          base = prepareDockBackdrop(snap, {
+            themeMode,
+            accent,
+            background,
+            blurCss: themeMode === "light" ? 8 : 16,
+            lowQuality: low,
+          });
           if (epoch !== sceneEpoch) return;
           restTexture = { epoch, canvas: base };
           if (!pillBubble && seq === backdropCaptureSeq && !renderer.isDestroyed) {
             renderer.setBackdrop(base);
           }
         }
+
+        // Always prewarm the dock foreground so the first drag/click can
+        // switch to the bubble backdrop with zero capture latency.
         let fg: HTMLCanvasElement | null =
           foregroundTexture &&
           foregroundTexture.epoch === fgEpoch &&
@@ -983,19 +1013,21 @@
             ? foregroundTexture.canvas
             : null;
         if (!fg) {
-          const captured = await captureDockForeground(glassRect);
+          const captured = await captureDockForeground(glassRect, low);
+          if (seq !== backdropCaptureSeq || renderer.isDestroyed) return;
           if (captured && fgEpoch === foregroundEpoch) {
             foregroundTexture = { epoch: fgEpoch, rectKey, canvas: captured };
             fg = captured;
           }
         }
         if (!fg || epoch !== sceneEpoch || fgEpoch !== foregroundEpoch) return;
+        const restCanvas = restTexture && restTexture.epoch === sceneEpoch ? restTexture.canvas : base;
         if (pillBubble) {
-          const composed = composeBubbleBackdrop(base, fg);
+          const composed = composeBubbleBackdrop(restCanvas, fg);
           bubbleTexture = { sceneEpoch: epoch, foregroundEpoch: fgEpoch, canvas: composed };
           if (seq === backdropCaptureSeq && !renderer.isDestroyed) renderer.setBackdrop(composed);
         } else if (seq === backdropCaptureSeq && !renderer.isDestroyed) {
-          renderer.setBackdrop(base);
+          renderer.setBackdrop(restCanvas);
         }
       } catch {
         fallback();
@@ -1050,6 +1082,7 @@
     const bh = barH;
     const visible = showPill && glassPillEnabled && !glassPerf && webglGlass;
     void settingsStore.value;
+    const low = lowGlass;
     const themeMode = glassThemeMode();
     const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
     void route;
@@ -1057,19 +1090,41 @@
     void viewportH;
     if (!renderer || !ready || !visible || bw <= 0 || bh <= 0) return;
     if (!renderer.hasBackdrop) {
-      const dpr = typeof window === "undefined" ? 1 : Math.max(1, window.devicePixelRatio || 1);
-      const scale = Math.max(1, Math.min(2, dpr));
+      const dpr = low
+        ? 1
+        : typeof window === "undefined"
+          ? 1
+          : Math.max(1, Math.min(2, window.devicePixelRatio || 1));
       renderer.setBackdrop(
         buildDockBackdrop(
-          (bw + PILL_BLEED * 2) * scale,
-          (bh + PILL_BLEED * 2) * scale,
+          (bw + PILL_BLEED * 2) * dpr,
+          (bh + PILL_BLEED * 2) * dpr,
           { themeMode, accent },
         ),
       );
     }
-    refreshGlassBackdrop(true, true, true);
-    const timer = window.setTimeout(() => refreshGlassBackdrop(true, true, false), 650);
-    return () => window.clearTimeout(timer);
+    let cancelled = false;
+    let poll = 0;
+    let late = 0;
+    const runWhenIdle = () => {
+      if (cancelled) return;
+      if (pillSnap.bubbleActive) {
+        poll = window.setTimeout(runWhenIdle, 120);
+        return;
+      }
+      refreshGlassBackdrop(true, true, true);
+    };
+    if (!restTexture) refreshGlassBackdrop(true, true, true);
+    else poll = window.setTimeout(runWhenIdle, 140);
+    late = window.setTimeout(() => {
+      if (cancelled || pillSnap.bubbleActive) return;
+      refreshGlassBackdrop(true, true, true);
+    }, 650);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(poll);
+      window.clearTimeout(late);
+    };
   });
 
   $effect(() => {
@@ -1086,7 +1141,10 @@
     let timer = 0;
     const onScroll = () => {
       if (timer) window.clearTimeout(timer);
-      timer = window.setTimeout(() => refreshGlassBackdrop(true, true, false), 220);
+      timer = window.setTimeout(
+        () => refreshGlassBackdrop(true, true, false),
+        lowGlass ? 420 : 220,
+      );
     };
     content.addEventListener("scroll", onScroll, { passive: true });
     return () => {

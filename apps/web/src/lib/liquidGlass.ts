@@ -2,10 +2,10 @@
 //
 // Ported from Muggleee/liquid-glass (Vue + WebGL2). The fragment shader keeps
 // the reference coordinate field, distortion, per-channel chromatic
-// dispersion, SDF shadow, highlight/exposure blend and warm tint, with the
-// signed-distance shape generalised from the reference circle to a rounded
-// pill. The texture is a blurred snapshot of the page behind the dock so the
-// pill refracts and frosts real content.
+// dispersion, highlight/exposure blend and warm tint, with the signed-distance
+// shape generalised from the reference circle to a rounded pill. The texture
+// is a blurred snapshot of the page behind the dock so the pill refracts and
+// frosts real content.
 
 export interface LiquidGlassParams {
   radius: number;
@@ -60,6 +60,7 @@ export interface GlassBackdropOptions {
   accent?: string;
   background?: string | null;
   blurCss?: number;
+  lowQuality?: boolean;
 }
 
 const VERTEX_SHADER = `#version 300 es
@@ -94,6 +95,7 @@ uniform float uHighlightIntensity;
 uniform float uHighlightSize;
 uniform float uHighlightOffsetX;
 uniform float uHighlightOffsetY;
+uniform float uLowQuality;
 
 const float PI = 3.14159265359;
 const float LENS_SCALE = 1.0 / 0.692;
@@ -149,35 +151,37 @@ void main() {
   vec2 nOut = sdGradient(st, halfSt, refR);
   vec2 nIn = -rot(-uRotSpeed * 2.0 * PI) * nOut;
 
-  // Reference displacement field: strong inward pull near the rim, zero at
-  // the center, with per-channel chromatic offsets 1.2 / 1.0 / 0.8.
-  float depthSafe = max(depth, 0.004);
-  float ratio = clamp((refR - depth) / depthSafe, 0.0, 24.0);
+  // Rim-weighted lens pull: zero at the center, strongest near the rim.
+  // Reference-scale displacement; channel split kept small so white edges
+  // stay white instead of splitting into RGB ghosts.
+  float depthSafe = max(depth, refR * 0.08);
+  float ratio = clamp((refR - depth) / depthSafe, 0.0, 8.0);
   float distortScale = 0.55 + 0.45 * clamp(uDistort / 2.3, 0.0, 2.0);
   float disp = uDispersion * 0.01;
-  vec2 shiftCss = nIn * ratio * disp * distortScale * (minHalf * 7.0);
+  vec2 shiftCss = nIn * ratio * disp * distortScale * stScale * 0.8;
+  vec2 redShift = localCss + shiftCss * 1.03;
+  vec2 greenShift = localCss + shiftCss;
+  vec2 blueShift = localCss + shiftCss * 0.97;
 
-  vec3 refr = vec3(
-    sampleCss(localCss + shiftCss * 1.2).r,
-    sampleCss(localCss + shiftCss * 1.0).g,
-    sampleCss(localCss + shiftCss * 0.8).b
-  );
+  vec3 refr;
+  if (uLowQuality > 0.5) {
+    refr = sampleCss(greenShift);
+  } else {
+    const float E = 0.6;
+    refr = 0.2 * (
+      vec3(sampleCss(redShift).r, sampleCss(greenShift).g, sampleCss(blueShift).b) +
+      vec3(sampleCss(redShift + vec2(E, 0.0)).r, sampleCss(greenShift + vec2(E, 0.0)).g, sampleCss(blueShift + vec2(E, 0.0)).b) +
+      vec3(sampleCss(redShift - vec2(E, 0.0)).r, sampleCss(greenShift - vec2(E, 0.0)).g, sampleCss(blueShift - vec2(E, 0.0)).b) +
+      vec3(sampleCss(redShift + vec2(0.0, E)).r, sampleCss(greenShift + vec2(0.0, E)).g, sampleCss(blueShift + vec2(0.0, E)).b) +
+      vec3(sampleCss(redShift - vec2(0.0, E)).r, sampleCss(greenShift - vec2(0.0, E)).g, sampleCss(blueShift - vec2(0.0, E)).b)
+    );
+  }
 
-  // Reference light falloff: distance from the lens center to the rim,
-  // generalized to the capsule so it stays uniform along the pill.
+  // Reference light falloff across the lens.
   float centerMetric = clamp(refR + sd, 0.0, refR);
   float lightAtten = 1.0 - smoothstep(0.0, 1.0, centerMetric / LENS_SCALE);
 
-  // Reference shadow field (offset, blur and intensity) against the capsule
-  // SDF, exactly as the reference circle shadow.
-  vec2 shSt = st + vec2(uShadowOffsetX, uShadowOffsetY) * LENS_SCALE;
-  float sdSh = sdRoundBox(shSt, halfSt, refR);
-  float shadow = 1.0 - smoothstep(-uShadowBlur, uShadowBlur, sdSh);
-  float shadowFactor = clamp(shadow * uShadowIntensity * lightAtten, 0.0, 1.0);
-  vec3 col = mix(refr, vec3(0.0), shadowFactor);
-
   // Reference highlight: expanded copy of the lens shape with center falloff.
-  // For a circle this is sdCircle(st, refR * highlightSize).
   vec2 hlSt = st + vec2(uHighlightOffsetX, uHighlightOffsetY) * LENS_SCALE;
   float hlSize = max(uHighlightSize, 0.05);
   float hlR = refR * hlSize;
@@ -186,11 +190,15 @@ void main() {
   hl *= 1.0 - smoothstep(0.0, hlR * 0.8, centerMetric);
   float highlight = hl * uHighlightIntensity * lightAtten;
 
-  // Reference highlight transfer: exposure/brightness blend with warm tint.
-  float exposure = 1.0 + highlight * 2.5;
-  vec3 exposed = 1.0 - exp(-col * exposure);
-  vec3 brightened = col * (1.0 + highlight * 1.8);
-  col = mix(exposed, brightened, 0.3);
+  // Reference highlight transfer, expressed as a pure lift so the
+  // unhighlighted lens preserves the captured backdrop color instead of
+  // compressing it through 1 - exp(-color) and reading dark.
+  vec3 col = refr;
+  vec3 baseExposure = 1.0 - exp(-col);
+  vec3 exposed = 1.0 - exp(-col * (1.0 + highlight * 2.5));
+  vec3 exposureLift = max(exposed - baseExposure, vec3(0.0));
+  vec3 brightLift = col * (highlight * 1.8);
+  col += mix(exposureLift, brightLift, 0.3);
   col *= mix(vec3(1.0), vec3(1.02, 1.01, 0.98), highlight * 0.3);
   col = clamp(col, 0.0, 1.0);
 
@@ -217,6 +225,7 @@ const UNIFORM_NAMES = [
   "uHighlightSize",
   "uHighlightOffsetX",
   "uHighlightOffsetY",
+  "uLowQuality",
 ] as const;
 
 type UniformName = (typeof UNIFORM_NAMES)[number];
@@ -289,6 +298,7 @@ export class LiquidGlassRenderer {
     pillHeight: 1,
   };
   private backdropSource: TexImageSource | null = null;
+  private lowQuality = false;
 
   constructor(canvas: HTMLCanvasElement, params: Partial<LiquidGlassParams> = {}) {
     this.canvas = canvas;
@@ -380,6 +390,14 @@ export class LiquidGlassRenderer {
     gl.uniform1f(u.uHighlightSize ?? null, p.highlightSize);
     gl.uniform1f(u.uHighlightOffsetX ?? null, p.highlightOffsetX);
     gl.uniform1f(u.uHighlightOffsetY ?? null, p.highlightOffsetY);
+    gl.uniform1f(u.uLowQuality ?? null, this.lowQuality ? 1 : 0);
+  }
+
+  setLowQuality(low: boolean): void {
+    if (low === this.lowQuality) return;
+    this.lowQuality = low;
+    this.applyParams();
+    if (this.cssW > 0 && this.cssH > 0) this.resize(this.cssW, this.cssH, true);
   }
 
   setParams(params: Partial<LiquidGlassParams>): void {
@@ -395,7 +413,8 @@ export class LiquidGlassRenderer {
     if (!force && w === this.cssW && h === this.cssH) return;
     this.cssW = w;
     this.cssH = h;
-    const dpr = typeof window !== "undefined" ? Math.max(1, window.devicePixelRatio || 1) : 1;
+    const rawDpr = typeof window !== "undefined" ? Math.max(1, window.devicePixelRatio || 1) : 1;
+    const dpr = this.lowQuality ? 1 : Math.min(2, rawDpr);
     const pw = Math.max(2, Math.round(w * dpr));
     const ph = Math.max(2, Math.round(h * dpr));
     if (this.canvas.width !== pw) this.canvas.width = pw;
@@ -618,6 +637,7 @@ function paintDockSurface(
 export async function captureDockBackdrop(
   rect: GlassRect,
   themeMode = "dark",
+  lowQuality = false,
 ): Promise<HTMLCanvasElement | null> {
   if (typeof document === "undefined") return null;
   const app = document.querySelector<HTMLElement>(".app") ?? document.body;
@@ -625,7 +645,7 @@ export async function captureDockBackdrop(
   if (rect.width < 2 || rect.height < 2) return null;
   const html2canvas = await loadHtml2Canvas();
   const dpr = typeof window !== "undefined" ? Math.max(1, window.devicePixelRatio || 1) : 1;
-  const scale = Math.max(1, Math.min(2, dpr));
+  const scale = lowQuality ? 1 : Math.max(1, Math.min(2, dpr));
   const canvas = await html2canvas(app, {
     backgroundColor: null,
     scale,
@@ -652,7 +672,7 @@ export async function captureDockBackdrop(
   return canvas;
 }
 
-export async function captureDockForeground(rect: GlassRect): Promise<HTMLCanvasElement | null> {
+export async function captureDockForeground(rect: GlassRect, lowQuality = false): Promise<HTMLCanvasElement | null> {
   if (typeof document === "undefined") return null;
   const dock = document.querySelector<HTMLElement>(".apple-dock");
   if (!dock || rect.width < 2 || rect.height < 2) return null;
@@ -661,7 +681,7 @@ export async function captureDockForeground(rect: GlassRect): Promise<HTMLCanvas
   if (tr.width < 2 || tr.height < 2) return null;
   const html2canvas = await loadHtml2Canvas();
   const dpr = typeof window !== "undefined" ? Math.max(1, window.devicePixelRatio || 1) : 1;
-  const scale = Math.max(1, Math.min(2, dpr));
+  const scale = lowQuality ? 1 : Math.max(1, Math.min(2, dpr));
   const fg = await html2canvas(target, {
     backgroundColor: null,
     scale,
@@ -707,6 +727,41 @@ export async function captureDockForeground(rect: GlassRect): Promise<HTMLCanvas
   return out;
 }
 
+function saturateCanvas(canvas: HTMLCanvasElement, sat: number, brightness: number): void {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  try {
+    const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const data = image.data;
+    for (let i = 0; i < data.length; i += 4) {
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const lum = r * 0.2126 + g * 0.7152 + b * 0.0722;
+      data[i] = Math.max(0, Math.min(255, Math.round((lum + (r - lum) * sat) * brightness)));
+      data[i + 1] = Math.max(0, Math.min(255, Math.round((lum + (g - lum) * sat) * brightness)));
+      data[i + 2] = Math.max(0, Math.min(255, Math.round((lum + (b - lum) * sat) * brightness)));
+    }
+    ctx.putImageData(image, 0, 0);
+  } catch {
+    if ("filter" in ctx) {
+      try {
+        const copy = document.createElement("canvas");
+        copy.width = canvas.width;
+        copy.height = canvas.height;
+        const c2 = copy.getContext("2d");
+        if (c2) {
+          c2.drawImage(canvas, 0, 0);
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          ctx.filter = `saturate(${sat}) brightness(${brightness})`;
+          ctx.drawImage(copy, 0, 0);
+          ctx.filter = "none";
+        }
+      } catch {}
+    }
+  }
+}
+
 export function prepareDockBackdrop(
   snapshot: HTMLCanvasElement,
   opts: GlassBackdropOptions,
@@ -724,17 +779,29 @@ export function prepareDockBackdrop(
   ctx.fillStyle = `rgb(${base[0]}, ${base[1]}, ${base[2]})`;
   ctx.fillRect(0, 0, w, h);
 
-  // Two-step downsample/upsample blur works in every WebView, including ones
-  // without CanvasRenderingContext2D.filter.
-  const dpr = typeof window !== "undefined" ? Math.max(1, window.devicePixelRatio || 1) : 1;
-  const blurCss = opts.blurCss ?? 9;
-  const factor = Math.max(2, Math.round((blurCss * dpr) / 2));
+  // Downsample/upsample blur works in every WebView. The blur radius follows
+  // the dock's CSS backdrop blur (16px dark / 8px light) so the pill reads as
+  // the same frosted surface.
+  const dpr = opts.lowQuality
+    ? 1
+    : typeof window !== "undefined"
+      ? Math.max(1, Math.min(2, window.devicePixelRatio || 1))
+      : 1;
+  const blurCss = opts.blurCss ?? (dark ? 16 : 8);
+  const factor = Math.max(2, Math.round(blurCss * dpr * (opts.lowQuality ? 0.75 : 0.5)));
   const smallW = Math.max(2, Math.round(w / factor));
   const smallH = Math.max(2, Math.round(h / factor));
   const small = downsample(snapshot, smallW, smallH);
   ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = "high";
+  ctx.imageSmoothingQuality = opts.lowQuality ? "medium" : "high";
+  ctx.filter = "saturate(1.65) brightness(1.04)";
+  const canFilter = ctx.filter !== "none";
   ctx.drawImage(small, 0, 0, w, h);
+  if (canFilter) {
+    ctx.filter = "none";
+  } else {
+    saturateCanvas(out, 1.65, 1.04);
+  }
   return out;
 }
 

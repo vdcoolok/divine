@@ -15,6 +15,7 @@ export interface PillSnapshot {
   deviation: number;
   glassPresence: number;
   isFlat: boolean;
+  bubbleActive: boolean;
 }
 
 const TRAVEL_STIFFNESS = 280.0;
@@ -137,6 +138,7 @@ export class GlassPillMotion {
   public deviation = 0;
   public glassPresence = 0;
   public isFlat = true;
+  public bubbleActive = false;
   public index: number;
   public stepDp = 0;
   public reduceMotion = false;
@@ -186,6 +188,7 @@ export class GlassPillMotion {
       deviation: this.deviation,
       glassPresence: this.glassPresence,
       isFlat: this.isFlat,
+      bubbleActive: this.bubbleActive,
     };
   }
 
@@ -202,6 +205,7 @@ export class GlassPillMotion {
     this.travelTarget = next;
     this.travelSign = this.signOfTravel(this.travelTarget - this.travelFrom);
     this.isFlat = false;
+    this.bubbleActive = true;
     this.emit();
     this.start();
   }
@@ -226,6 +230,7 @@ export class GlassPillMotion {
     this.squashModel.stop();
     this.travelSign = 0;
     this.travelSignEased = 0;
+    this.bubbleActive = false;
     this.publish();
     this.isFlat = true;
     this.emit();
@@ -240,6 +245,7 @@ export class GlassPillMotion {
     this.dragTarget = this.travelPos;
     this.travelVel = 0;
     this.isFlat = false;
+    this.bubbleActive = true;
     this.emit();
     this.start();
   }
@@ -322,6 +328,10 @@ export class GlassPillMotion {
     if (!this.dragging && (travelSettled || this.travelProgress() >= HANDOVER_START)) {
       this.lifted = false;
     }
+    // The bubble backdrop (page + dock foreground) covers the lifted
+    // journey; once the pill starts landing under the tab icon, hand back
+    // to the rest backdrop so the icon renders crisply on top.
+    if (!this.dragging && !this.lifted) this.bubbleActive = false;
     const liftTarget = this.lifted ? 1 : 0;
     [this.liftXPos, this.liftXVel] = stepLift(
       this.liftXPos,
