@@ -8,10 +8,9 @@
   import { GlassPillMotion, pullLiftValue, type PillSnapshot } from "../glassPill.ts";
   import {
     LiquidGlassRenderer,
-    backdropIsFlat,
     buildDockBackdrop,
+    captureDockBackdrop,
     captureDockForeground,
-    captureDockScene,
     prepareDockBackdrop,
     sampleDockBackdrop,
     supportsWebglGlass,
@@ -1033,7 +1032,7 @@
         opts,
       );
     } catch {}
-    if (!canvas || backdropIsFlat(canvas)) {
+    if (!canvas) {
       canvas = buildDockBackdrop(rect.width * dpr, rect.height * dpr, opts);
     }
     fallbackTexture = { epoch: sceneEpoch, rectKey, canvas };
@@ -1184,46 +1183,37 @@
       blurCss: themeMode === "light" ? 8 : 16,
       lowQuality: low,
     };
-    let sampled: HTMLCanvasElement | null = null;
-    const getSampled = (): HTMLCanvasElement | null => {
-      if (sampled) return sampled;
-      try {
-        sampled = sampleDockBackdrop(glassRect, opts);
-      } catch {}
-      return sampled;
-    };
     const fallback = () => {
       if (renderer.isDestroyed) return;
-      const sampledCanvas = getSampled();
-      const canvas =
-        sampledCanvas && !backdropIsFlat(sampledCanvas)
-          ? sampledCanvas
-          : buildDockBackdrop(
-              rect.width * (low ? 1 : Math.max(1, Math.min(2, window.devicePixelRatio || 1))),
-              rect.height * (low ? 1 : Math.max(1, Math.min(2, window.devicePixelRatio || 1))),
-              opts,
-            );
+      const dpr = low
+        ? 1
+        : typeof window === "undefined"
+          ? 1
+          : Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+      let canvas: HTMLCanvasElement | null = null;
+      try {
+        canvas = sampleDockBackdrop(glassRect, opts);
+      } catch {}
+      if (!canvas) {
+        canvas = buildDockBackdrop(rect.width * dpr, rect.height * dpr, opts);
+      }
       restTexture = { epoch: startScene, rectKey, canvas };
       paintGlassBackdrop();
     };
     try {
-      const capture = await captureDockScene(glassRect, themeMode, low);
+      const snap = await captureDockBackdrop(glassRect, themeMode, low);
       if (renderer.isDestroyed) return;
       if (sceneEpoch !== startScene) {
         backdropCapturePending = true;
         backdropCapturePendingForce = true;
         return;
       }
-      if (!capture) {
+      if (!snap) {
         fallback();
         return;
       }
-      const canvas = prepareDockBackdrop(capture.snapshot, opts, {
-        scene: capture.scene,
-        rect: glassRect,
-        scale: capture.scale,
-      });
-      restTexture = { epoch: startScene, rectKey, canvas };
+      const prepared = prepareDockBackdrop(snap, opts);
+      restTexture = { epoch: startScene, rectKey, canvas: prepared };
       paintGlassBackdrop();
     } catch {
       fallback();
