@@ -905,82 +905,6 @@ export function sampleDockBackdrop(
   return prepareDockBackdrop(raw, opts);
 }
 
-export function captureDockForeground(rect: GlassRect, lowQuality = false): HTMLCanvasElement | null {
-  if (typeof document === "undefined") return null;
-  if (rect.width < 2 || rect.height < 2) return null;
-  const dpr = typeof window !== "undefined" ? Math.max(1, window.devicePixelRatio || 1) : 1;
-  const scale = lowQuality ? 1 : Math.max(1, Math.min(2, dpr));
-  const out = document.createElement("canvas");
-  out.width = Math.max(2, Math.round(rect.width * scale));
-  out.height = Math.max(2, Math.round(rect.height * scale));
-  const ctx = out.getContext("2d");
-  if (!ctx) return out;
-  const buttons = document.querySelectorAll<HTMLElement>(".tab-bar .tab-btn");
-  for (const btn of buttons) {
-    const color = getComputedStyle(btn).color;
-    for (const svg of btn.querySelectorAll<SVGSVGElement>("svg.bc-icon")) {
-      const svgRect = svg.getBoundingClientRect();
-      if (svgRect.width < 1 || svgRect.height < 1) continue;
-      const vb = (svg.getAttribute("viewBox") ?? "").trim().split(/[,\s]+/).map(Number);
-      if (vb.length !== 4 || !vb.every(Number.isFinite) || vb[2] <= 0 || vb[3] <= 0) continue;
-      ctx.save();
-      ctx.translate((svgRect.left - rect.x) * scale, (svgRect.top - rect.y) * scale);
-      ctx.scale((svgRect.width * scale) / vb[2], (svgRect.height * scale) / vb[3]);
-      ctx.translate(-vb[0], -vb[1]);
-      for (const path of svg.querySelectorAll<SVGPathElement>("path")) {
-        const d = path.getAttribute("d");
-        if (!d) continue;
-        const shape = new Path2D(d);
-        const fillAttr = path.getAttribute("fill");
-        if (fillAttr !== "none") {
-          ctx.fillStyle = !fillAttr || fillAttr === "currentColor" ? color : fillAttr;
-          ctx.fill(shape);
-        }
-        const strokeAttr = path.getAttribute("stroke");
-        if (strokeAttr && strokeAttr !== "none") {
-          ctx.strokeStyle = strokeAttr === "currentColor" ? color : strokeAttr;
-          ctx.lineWidth = parseFloat(path.getAttribute("stroke-width") || "1");
-          ctx.lineCap = (path.getAttribute("stroke-linecap") || "butt") as CanvasLineCap;
-          ctx.lineJoin = (path.getAttribute("stroke-linejoin") || "miter") as CanvasLineJoin;
-          ctx.stroke(shape);
-        }
-      }
-      ctx.restore();
-    }
-    const label = btn.querySelector<HTMLElement>(".tab-label");
-    if (label) {
-      const lr = label.getBoundingClientRect();
-      const text = label.textContent ?? "";
-      if (lr.width >= 1 && lr.height >= 1 && text) {
-        const cs = getComputedStyle(label);
-        const fontSize = parseFloat(cs.fontSize) || 10;
-        const left = (lr.left - rect.x) * scale;
-        const top = (lr.top - rect.y) * scale;
-        const width = lr.width * scale;
-        const height = lr.height * scale;
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(left, top, width, height);
-        ctx.clip();
-        ctx.font = `${cs.fontWeight} ${fontSize * scale}px ${cs.fontFamily}`;
-        ctx.fillStyle = cs.color;
-        ctx.textAlign = "center";
-        ctx.textBaseline = "alphabetic";
-        const spacing = cs.letterSpacing;
-        if (spacing && spacing !== "normal") {
-          (ctx as CanvasRenderingContext2D & { letterSpacing?: string }).letterSpacing = `${parseFloat(spacing) * scale}px`;
-        }
-        const metrics = ctx.measureText(text);
-        const ascent = metrics.actualBoundingBoxAscent || fontSize * scale * 0.8;
-        const descent = metrics.actualBoundingBoxDescent || fontSize * scale * 0.2;
-        ctx.fillText(text, left + width / 2, top + height / 2 + (ascent - descent) / 2);
-        ctx.restore();
-      }
-    }
-  }
-  return out;
-}
-
 function saturateCanvas(canvas: HTMLCanvasElement, sat: number, brightness: number): void {
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
@@ -1052,12 +976,14 @@ export function prepareDockBackdrop(
     filterSupported = false;
   }
   if (filterSupported) {
-    const sigma = opts.lowQuality ? 2 : Math.max(1.5, Math.min(8, blurCss * dpr));
+    const sigma = opts.lowQuality
+      ? Math.max(0.9, blurCss)
+      : Math.max(0.75, Math.min(8, blurCss * dpr));
     ctx.filter = `blur(${sigma.toFixed(1)}px) saturate(1.5) brightness(1.04)`;
     ctx.drawImage(snapshot, 0, 0, w, h);
     ctx.filter = "none";
   } else {
-    const factor = opts.lowQuality ? 4 : Math.max(2, Math.round(2.5 * dpr));
+    const factor = opts.lowQuality ? 2 : Math.max(1.75, Math.min(2.5, 1.15 * dpr));
     const smallW = Math.max(2, Math.round(w / factor));
     const smallH = Math.max(2, Math.round(h / factor));
     const small = downsample(snapshot, smallW, smallH);

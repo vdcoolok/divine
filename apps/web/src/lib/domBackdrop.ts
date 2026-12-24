@@ -22,7 +22,13 @@ interface SnapshotCtx {
   ctx: CanvasRenderingContext2D;
   rect: GlassRect;
   scale: number;
+  painted: number;
   onImageReady?: () => void;
+}
+
+export interface BackdropSnapshot {
+  canvas: HTMLCanvasElement;
+  painted: number;
 }
 
 interface CacheEntry {
@@ -493,6 +499,7 @@ function paintOwnBackground(
   cs: CSSStyleDeclaration,
   r: DOMRect,
   s: SnapshotCtx,
+  count = true,
 ): void {
   const ctx = s.ctx;
   const color = parseCssColor(cs.backgroundColor);
@@ -500,6 +507,7 @@ function paintOwnBackground(
   if ((!color || color[3] <= 0.002) && !hasImage) return;
   const radii = parseBorderRadii(cs, r.width, r.height);
   const rounded = radii.some((v) => v > 0.25);
+  let drew = false;
   ctx.save();
   if (rounded) {
     pathRoundRect(ctx, r.left, r.top, r.width, r.height, radii);
@@ -508,14 +516,16 @@ function paintOwnBackground(
   if (color && color[3] > 0.002) {
     ctx.fillStyle = cssColor(color);
     ctx.fillRect(r.left, r.top, r.width, r.height);
+    drew = true;
   }
   if (hasImage) {
     const layers = splitTopLevel(cs.backgroundImage);
     for (let i = layers.length - 1; i >= 0; i--) {
-      paintBackgroundLayer(layers[i], cs, r, s);
+      if (paintBackgroundLayer(layers[i], cs, r, s)) drew = true;
     }
   }
   ctx.restore();
+  if (drew && count) s.painted++;
 }
 
 function paintBorder(cs: CSSStyleDeclaration, r: DOMRect, s: SnapshotCtx): void {
@@ -540,6 +550,7 @@ function paintBorder(cs: CSSStyleDeclaration, r: DOMRect, s: SnapshotCtx): void 
   ctx.lineWidth = width;
   ctx.stroke();
   ctx.restore();
+  s.painted++;
 }
 
 function intersects(r: DOMRect, rect: GlassRect): boolean {
@@ -608,6 +619,7 @@ function paintTextNode(node: Text, cs: CSSStyleDeclaration, s: SnapshotCtx): voi
     }
     ctx.fillText(text, r.left, r.top + r.height / 2);
     ctx.restore();
+    s.painted++;
     return;
   }
 
@@ -628,6 +640,7 @@ function paintTextNode(node: Text, cs: CSSStyleDeclaration, s: SnapshotCtx): voi
     ctx.clip();
     ctx.fillText(text, groupLeft, (groupTopV + groupBottom) / 2);
     ctx.restore();
+    s.painted++;
   };
   const charRange = document.createRange();
   for (let i = 0; i < len; i++) {
@@ -675,9 +688,6 @@ function paintElement(el: Element, s: SnapshotCtx, depth: number): void {
   ) {
     return;
   }
-  const cs = getComputedStyle(el);
-  if (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse") return;
-  if (parseFloat(cs.opacity) <= 0.01) return;
   const r = el.getBoundingClientRect();
   if (r.width <= 0.5 || r.height <= 0.5) {
     for (const child of Array.from(el.children)) paintElement(child, s, depth + 1);
@@ -685,6 +695,9 @@ function paintElement(el: Element, s: SnapshotCtx, depth: number): void {
   }
   if (!intersects(r, s.rect)) return;
   if (tag === "svg") return;
+  const cs = getComputedStyle(el);
+  if (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse") return;
+  if (parseFloat(cs.opacity) <= 0.01) return;
 
   paintOwnBackground(el, cs, r, s);
   paintBorder(cs, r, s);
@@ -705,6 +718,7 @@ function paintElement(el: Element, s: SnapshotCtx, depth: number): void {
     }
     drawImageBox(ctx, img, r, cs.objectFit, cs.objectPosition);
     ctx.restore();
+    s.painted++;
     return;
   }
 
@@ -736,7 +750,7 @@ export function renderDockBackdropSnapshot(
   rect: GlassRect,
   opts: GlassBackdropOptions,
   onImageReady?: () => void,
-): HTMLCanvasElement | null {
+): BackdropSnapshot | null {
   if (typeof document === "undefined") return null;
   if (rect.width < 2 || rect.height < 2) return null;
   const dpr = typeof window !== "undefined" ? Math.max(1, window.devicePixelRatio || 1) : 1;
@@ -762,9 +776,9 @@ export function renderDockBackdropSnapshot(
 
   const app = document.querySelector<HTMLElement>(".app") ?? document.body;
   if (!app) return null;
-  const s: SnapshotCtx = { ctx, rect, scale, onImageReady };
+  const s: SnapshotCtx = { ctx, rect, scale, painted: 0, onImageReady };
   const appStyle = getComputedStyle(app);
-  paintOwnBackground(app, appStyle, app.getBoundingClientRect(), s);
+  paintOwnBackground(app, appStyle, app.getBoundingClientRect(), s, false);
   for (const child of Array.from(app.children)) {
     paintElement(child, s, 0);
   }
@@ -773,5 +787,5 @@ export function renderDockBackdropSnapshot(
   if (opts.dockSurface !== false) {
     paintDockSurface(raw, rect, scale, opts.themeMode);
   }
-  return prepareDockBackdrop(raw, opts);
+  return { canvas: prepareDockBackdrop(raw, opts), painted: s.painted };
 }
