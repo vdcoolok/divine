@@ -12,6 +12,8 @@
     captureDockForeground,
     sampleDockBackdrop,
     supportsWebglGlass,
+    type GlassBackdropOptions,
+    type GlassRect,
   } from "../liquidGlass.ts";
   import { renderDockBackdropSnapshot } from "../domBackdrop.ts";
   import Icon from "./Icon.svelte";
@@ -66,27 +68,23 @@
   let rowH = $state(0);
   let barW = $state(0);
   let barH = $state(0);
-  let backdropCaptureBusy = false;
-  let backdropCapturePending = false;
-  let backdropCapturePendingForce = false;
-  let captureTimer = 0;
-  let captureIdle = 0;
-  let sceneSettleTimer = 0;
-  let lastGlassInteraction = 0;
-  let sceneEpoch = 0;
-  let foregroundEpoch = 0;
-  let restTexture: { epoch: number; rectKey: string; canvas: HTMLCanvasElement } | null = null;
-  let glassTexture: {
-    base: HTMLCanvasElement;
-    foreground: HTMLCanvasElement;
-    foregroundEpoch: number;
+  const BUBBLE_BLUR_CSS = 3;
+  const MINI_BLEED = 10;
+  const REFRESH_MIN_MS = 24;
+  interface BackdropTexture {
+    rectKey: string;
     canvas: HTMLCanvasElement;
-  } | null = null;
-  let foregroundTexture: { epoch: number; rectKey: string; canvas: HTMLCanvasElement } | null = null;
-  let fallbackTexture: { epoch: number; rectKey: string; canvas: HTMLCanvasElement } | null = null;
+  }
+  let refreshTimer = 0;
+  let refreshDueAt = 0;
+  let lastRefreshAt = 0;
+  let lastGlassInteraction = 0;
+  let pillTexture: BackdropTexture | null = null;
+  let miniTexture: BackdropTexture | null = null;
   let renderedGlassSceneKey = "";
   let renderedGlassRoute = "";
   let renderedLayerRect = "";
+  let renderedLowGlass: boolean | null = null;
   let glassWasVisible = false;
   let frameEl: HTMLElement | undefined = $state();
   let artEl: HTMLElement | undefined = $state();
@@ -99,6 +97,10 @@
   let glassReady = $state(false);
   let glassFailed = $state(false);
   let bubbleGlassReady = $state(false);
+  let accCanvas = $state<HTMLCanvasElement | null>(null);
+  let accRenderer: LiquidGlassRenderer | null = null;
+  let accReady = $state(false);
+  let accGlassReady = $state(false);
   const webglGlass = supportsWebglGlass();
 
   let pressed = $state(false);
@@ -204,10 +206,8 @@
     pillSnap = snapshot;
   });
   const pillBubble = $derived(pillSnap.bubbleActive);
-  let bubbleCapture = false;
   let expandedReady = false;
   let pillOrient: boolean | null = null;
-  let renderedLowGlass: boolean | null = null;
 
   const liveW = $derived(
     (baseW + (liftedW - baseW) * pillSnap.liftX) *
@@ -228,17 +228,19 @@
   const pillBoxStyle = $derived(
     `left:${pillLeft.toFixed(2)}px;top:${pillInset.toFixed(2)}px;width:${baseW.toFixed(2)}px;height:${baseH.toFixed(2)}px;transform:${pillTransform};`,
   );
-  const useWebglPill = $derived(glassPillEnabled && !glassPerf && webglGlass && glassReady);
   const webglExpected = $derived(
     glassPillEnabled && !glassPerf && webglGlass && !reduceBlur && !glassFailed,
   );
   const flatStyle = $derived(
-    `${pillBoxStyle}opacity:${webglExpected ? 0 : 1};`,
+    `${pillBoxStyle}opacity:${webglExpected && bubbleGlassReady ? 0 : 1};`,
   );
   const pillTintStyle = $derived(
     `${pillBoxStyle}opacity:${webglExpected ? 1 : 0};`,
   );
-  const glassLayerOpacity = $derived(webglExpected && showPill ? 1 : 0);
+  const glassLayerOpacity = $derived(
+    webglExpected && showPill && bubbleGlassReady ? 1 : 0,
+  );
+  const accLiquid = $derived(webglExpected && accReady && accGlassReady);
 
   function clamp(v: number, lo: number, hi: number): number {
     return Math.max(lo, Math.min(hi, v));
@@ -469,9 +471,6 @@
 
   function markGlassInteraction(): void {
     lastGlassInteraction = typeof performance !== "undefined" ? performance.now() : Date.now();
-    if (restTexture && (captureTimer || captureIdle)) {
-      scheduleBackdropRefresh(120, 200);
-    }
   }
 
   function selectTab(index: number) {
@@ -896,15 +895,14 @@
           if (glassRenderer !== renderer) return;
           glassFailed = false;
           glassReady = true;
-          untrack(() => paintGlassBackdrop());
+          untrack(() => paintPillBackdrop());
         },
       });
       glassRenderer = renderer;
       glassReady = true;
       glassFailed = false;
-      // Restoring a mounted canvas (inline <-> expanded toggle) must show the
-      // cached frame immediately instead of a blank layer for a frame.
-      untrack(() => paintGlassBackdrop());
+      bubbleGlassReady = false;
+      untrack(() => refreshPillTexture());
     } catch {
       glassRenderer = null;
       glassReady = false;
@@ -912,7 +910,58 @@
     }
     return () => {
       glassReady = false;
+      bubbleGlassReady = false;
       if (glassRenderer === renderer) glassRenderer = null;
+      renderer?.destroy();
+    };
+  });
+
+  $effect(() => {
+    const canvas = accCanvas;
+    if (!canvas || !webglGlass) {
+      accReady = false;
+      accGlassReady = false;
+      return;
+    }
+    let renderer: LiquidGlassRenderer | null = null;
+    try {
+      renderer = new LiquidGlassRenderer(
+        canvas,
+        {
+          radius: 0.3,
+          distort: 1.5,
+          dispersion: 0.45,
+          highlightIntensity: 0.32,
+          highlightSize: 1.2,
+          shadowIntensity: 0.24,
+        },
+        {
+          onContextLost: () => {
+            if (accRenderer !== renderer) return;
+            accReady = false;
+            accGlassReady = false;
+          },
+          onContextRestored: () => {
+            if (accRenderer !== renderer) return;
+            accReady = true;
+            accGlassReady = false;
+            untrack(() => paintMiniBackdrop());
+          },
+        },
+      );
+      accRenderer = renderer;
+      accReady = true;
+      accGlassReady = false;
+      untrack(() => refreshMiniTexture());
+    } catch {
+      accRenderer = null;
+      accReady = false;
+      accGlassReady = false;
+    }
+    return () => {
+      accReady = false;
+      accGlassReady = false;
+      if (accRenderer === renderer) accRenderer = null;
       renderer?.destroy();
     };
   });
@@ -925,10 +974,9 @@
     const changed = renderedLowGlass !== null && renderedLowGlass !== low;
     renderedLowGlass = low;
     renderer.setLowQuality(low);
+    if (accRenderer && !accRenderer.isDestroyed) accRenderer.setLowQuality(low);
     if (changed) {
-      untrack(() => {
-        requestGlassRefresh(true, true, 80);
-      });
+      untrack(() => refreshGlassNow());
     }
   });
 
@@ -966,17 +1014,6 @@
     return `${Math.round(rect.x)},${Math.round(rect.y)},${Math.round(rect.width)},${Math.round(rect.height)},${dpr}`;
   }
 
-  function composeBubbleBackdrop(base: HTMLCanvasElement, foreground: HTMLCanvasElement): HTMLCanvasElement {
-    const out = document.createElement("canvas");
-    out.width = base.width;
-    out.height = base.height;
-    const ctx = out.getContext("2d");
-    if (!ctx) return base;
-    ctx.drawImage(base, 0, 0);
-    ctx.drawImage(foreground, 0, 0, out.width, out.height);
-    return out;
-  }
-
   function glassLayerRect(): DOMRect | null {
     const canvas = glassCanvas;
     if (!canvas) return null;
@@ -985,255 +1022,196 @@
     return rect;
   }
 
-  function ensureForeground(rect: DOMRect, rectKey: string): HTMLCanvasElement | null {
-    if (
-      foregroundTexture &&
-      foregroundTexture.epoch === foregroundEpoch &&
-      foregroundTexture.rectKey === rectKey
-    ) {
-      return foregroundTexture.canvas;
-    }
-    const captured = captureDockForeground(
-      { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
-      lowGlass,
-    );
-    if (!captured) return null;
-    foregroundTexture = { epoch: foregroundEpoch, rectKey, canvas: captured };
-    return captured;
+  function backdropOpts(dockSurface: boolean): GlassBackdropOptions {
+    const themeMode = glassThemeMode();
+    return {
+      themeMode,
+      accent: getComputedStyle(document.documentElement).getPropertyValue("--accent").trim(),
+      background: getComputedStyle(document.body).backgroundColor,
+      blurCss: BUBBLE_BLUR_CSS,
+      lowQuality: lowGlass,
+      dockSurface,
+    };
   }
 
-  function ensureFallbackBackdrop(rect: DOMRect, rectKey: string): HTMLCanvasElement {
-    if (
-      fallbackTexture &&
-      fallbackTexture.epoch === sceneEpoch &&
-      fallbackTexture.rectKey === rectKey
-    ) {
-      return fallbackTexture.canvas;
-    }
+  const onBackdropImageReady = () => scheduleGlassRefresh(0);
+
+  function captureBackdrop(rect: GlassRect, opts: GlassBackdropOptions): HTMLCanvasElement {
+    try {
+      const snap = renderDockBackdropSnapshot(rect, opts, onBackdropImageReady);
+      if (snap) return snap;
+    } catch {}
+    try {
+      const sampled = sampleDockBackdrop(rect, opts);
+      if (sampled) return sampled;
+    } catch {}
     const dpr = lowGlass
       ? 1
       : typeof window === "undefined"
         ? 1
         : Math.max(1, Math.min(2, window.devicePixelRatio || 1));
-    const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
-    const background = getComputedStyle(document.body).backgroundColor;
-    const opts = {
-      themeMode: glassThemeMode(),
-      accent,
-      background,
-      blurCss: glassThemeMode() === "light" ? 8 : 16,
-      lowQuality: lowGlass,
-    };
-    let canvas: HTMLCanvasElement | null = null;
-    try {
-      canvas = renderDockBackdropSnapshot(
-        { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
-        opts,
-        () => scheduleBackdropRefresh(40, 120, true),
-      );
-    } catch {}
-    if (!canvas) {
-      try {
-        canvas = sampleDockBackdrop(
-          { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
-          opts,
-        );
-      } catch {}
-    }
-    if (!canvas) {
-      canvas = buildDockBackdrop(rect.width * dpr, rect.height * dpr, opts);
-    }
-    fallbackTexture = { epoch: sceneEpoch, rectKey, canvas };
-    return canvas;
+    return buildDockBackdrop(rect.width * dpr, rect.height * dpr, opts);
   }
 
-  function paintGlassBackdrop(): void {
+  function paintPillBackdrop(): void {
     const renderer = glassRenderer;
     if (!renderer || renderer.isDestroyed) return;
     const rect = glassLayerRect();
-    const rectKey = rect ? layerRectKey(rect) : "";
-    const restCanvas =
-      restTexture && restTexture.rectKey === rectKey ? restTexture.canvas : null;
-    const baseCanvas = restCanvas ?? (rect ? ensureFallbackBackdrop(rect, rectKey) : null);
-
-    if (baseCanvas && rect) {
-      const foreground = ensureForeground(rect, rectKey);
-      if (foreground) {
-        if (
-          !glassTexture ||
-          glassTexture.base !== baseCanvas ||
-          glassTexture.foreground !== foreground ||
-          glassTexture.foregroundEpoch !== foregroundEpoch ||
-          glassTexture.canvas.width !== baseCanvas.width ||
-          glassTexture.canvas.height !== baseCanvas.height
-        ) {
-          glassTexture = {
-            base: baseCanvas,
-            foreground,
-            foregroundEpoch,
-            canvas: composeBubbleBackdrop(baseCanvas, foreground),
-          };
-        }
-        renderer.setBackdrop(glassTexture.canvas);
-        bubbleGlassReady = true;
-        return;
-      }
-    }
-    // Missing foreground: render the lens under the real DOM icons instead of
-    // hiding them behind an incomplete glass layer.
-    if (baseCanvas) renderer.setBackdrop(baseCanvas);
-    bubbleGlassReady = false;
-  }
-
-  function glassLayerState(): { rect: DOMRect; rectKey: string; restOk: boolean } | null {
-    const renderer = glassRenderer;
-    if (!renderer || renderer.isDestroyed) return null;
-    const rect = glassLayerRect();
-    if (!rect) return null;
-    const rectKey = layerRectKey(rect);
-    return {
-      rect,
-      rectKey,
-      restOk:
-        !!restTexture && restTexture.epoch === sceneEpoch && restTexture.rectKey === rectKey,
-    };
-  }
-
-  function scheduleBackdropRefresh(
-    delayMs = 0,
-    idleTimeout = 260,
-    force = false,
-  ): void {
-    if (typeof window === "undefined") return;
-    if (captureTimer) {
-      window.clearTimeout(captureTimer);
-      captureTimer = 0;
-    }
-    if (captureIdle) {
-      if (typeof window.cancelIdleCallback === "function") window.cancelIdleCallback(captureIdle);
-      captureIdle = 0;
-    }
-    captureTimer = window.setTimeout(() => {
-      captureTimer = 0;
-      const run = () => {
-        captureIdle = 0;
-        void runBackdropCapture(force);
-      };
-      // The DOM snapshot is synchronous and bounded; run it immediately on the
-      // timer so the pill texture follows scroll and interaction without a
-      // half-second idle stall.
-      run();
-    }, delayMs);
-  }
-
-  function requestGlassRefresh(
-    scene: boolean,
-    foreground: boolean,
-    delayMs = 120,
-    idleTimeout = 260,
-  ): void {
-    if (scene) sceneEpoch++;
-    if (foreground) foregroundEpoch++;
-    paintGlassBackdrop();
-    scheduleBackdropRefresh(delayMs, idleTimeout);
-  }
-
-  function refreshGlassScene(): void {
-    sceneEpoch++;
-    foregroundEpoch++;
-    restTexture = null;
-    glassTexture = null;
-    foregroundTexture = null;
-    fallbackTexture = null;
-    paintGlassBackdrop();
-    scheduleBackdropRefresh(60, 80, true);
-    if (sceneSettleTimer) window.clearTimeout(sceneSettleTimer);
-    sceneSettleTimer = window.setTimeout(() => {
-      sceneSettleTimer = 0;
-      if (!glassRenderer || glassRenderer.isDestroyed || !glassWasVisible) return;
-      scheduleBackdropRefresh(0, 80, true);
-    }, 460);
-  }
-
-  async function runBackdropCapture(force = false): Promise<void> {
-    if (backdropCaptureBusy) {
-      backdropCapturePending = true;
-      if (force) backdropCapturePendingForce = true;
-      return;
-    }
-    const renderer = glassRenderer;
-    const state = glassLayerState();
-    if (!renderer || renderer.isDestroyed || !state) return;
-    if (!force && state.restOk) return;
-    backdropCaptureBusy = true;
-    const startScene = sceneEpoch;
-    const themeMode = glassThemeMode();
-    const low = lowGlass;
-    const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
-    const background = getComputedStyle(document.body).backgroundColor;
-    const { rect, rectKey } = state;
-    const glassRect = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
-    const opts = {
-      themeMode,
-      accent,
-      background,
-      blurCss: themeMode === "light" ? 8 : 16,
-      lowQuality: low,
-    };
-    const fallback = () => {
-      if (renderer.isDestroyed) return;
-      const dpr = low
-        ? 1
-        : typeof window === "undefined"
-          ? 1
-          : Math.max(1, Math.min(2, window.devicePixelRatio || 1));
-      let canvas: HTMLCanvasElement | null = null;
-      try {
-        canvas = renderDockBackdropSnapshot(glassRect, opts, () =>
-          scheduleBackdropRefresh(40, 120, true),
-        );
-      } catch {}
-      if (!canvas) {
-        try {
-          canvas = sampleDockBackdrop(glassRect, opts);
-        } catch {}
-      }
-      if (!canvas) {
-        canvas = buildDockBackdrop(rect.width * dpr, rect.height * dpr, opts);
-      }
-      restTexture = { epoch: startScene, rectKey, canvas };
-      paintGlassBackdrop();
-    };
-    try {
-      const snap = renderDockBackdropSnapshot(glassRect, opts, () =>
-        scheduleBackdropRefresh(40, 120, true),
+    if (!rect) return;
+    const key = layerRectKey(rect);
+    let tex = pillTexture;
+    if (!tex || tex.rectKey !== key) {
+      const canvas = captureBackdrop(
+        { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+        backdropOpts(false),
       );
-      if (renderer.isDestroyed) return;
-      if (sceneEpoch !== startScene) {
-        backdropCapturePending = true;
-        backdropCapturePendingForce = true;
-        return;
-      }
-      if (!snap) {
-        fallback();
-        return;
-      }
-      restTexture = { epoch: startScene, rectKey, canvas: snap };
-      paintGlassBackdrop();
-    } catch {
-      fallback();
-    } finally {
-      backdropCaptureBusy = false;
-      if (renderer.isDestroyed) return;
-      if (backdropCapturePending) {
-        const pendingForce = backdropCapturePendingForce;
-        backdropCapturePending = false;
-        backdropCapturePendingForce = false;
-        scheduleBackdropRefresh(140, 260, pendingForce);
-      } else if (sceneEpoch !== startScene) {
-        scheduleBackdropRefresh(140);
-      }
+      tex = { rectKey: key, canvas };
+      pillTexture = tex;
     }
+    renderer.setBackdrop(tex.canvas);
+    bubbleGlassReady = true;
+  }
+
+  function composeBubbleBackdrop(
+    base: HTMLCanvasElement,
+    foreground: HTMLCanvasElement,
+    rect: DOMRect,
+  ): HTMLCanvasElement {
+    const out = document.createElement("canvas");
+    out.width = base.width;
+    out.height = base.height;
+    const ctx = out.getContext("2d");
+    if (!ctx) return base;
+    ctx.drawImage(base, 0, 0);
+    const scale = out.width / Math.max(1, rect.width);
+    try {
+      ctx.filter = `blur(${(0.9 * scale).toFixed(2)}px)`;
+      ctx.globalAlpha = 0.86;
+    } catch {}
+    ctx.drawImage(foreground, 0, 0, out.width, out.height);
+    ctx.filter = "none";
+    ctx.globalAlpha = 1;
+    const dark = glassThemeMode() !== "light";
+    ctx.fillStyle = dark ? "rgba(18, 18, 22, 0.12)" : "rgba(255, 255, 255, 0.16)";
+    ctx.fillRect(0, 0, out.width, out.height);
+    const sheen = ctx.createLinearGradient(0, 0, 0, out.height);
+    sheen.addColorStop(0, dark ? "rgba(255, 255, 255, 0.12)" : "rgba(255, 255, 255, 0.24)");
+    sheen.addColorStop(0.45, dark ? "rgba(255, 255, 255, 0.02)" : "rgba(255, 255, 255, 0.04)");
+    sheen.addColorStop(1, dark ? "rgba(255, 255, 255, 0.05)" : "rgba(255, 255, 255, 0.1)");
+    ctx.fillStyle = sheen;
+    ctx.fillRect(0, 0, out.width, out.height);
+    return out;
+  }
+
+  function refreshPillTexture(): void {
+    const renderer = glassRenderer;
+    if (!renderer || renderer.isDestroyed) return;
+    const rect = glassLayerRect();
+    if (!rect) return;
+    const key = layerRectKey(rect);
+    let canvas = captureBackdrop(
+      { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+      backdropOpts(false),
+    );
+    const foreground = captureDockForeground(
+      { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+      lowGlass,
+    );
+    if (foreground) canvas = composeBubbleBackdrop(canvas, foreground, rect);
+    pillTexture = { rectKey: key, canvas };
+    renderer.setBackdrop(canvas);
+    bubbleGlassReady = true;
+  }
+
+  function miniRects(): { layer: DOMRect; card: DOMRect } | null {
+    if (!accCanvas || !frameEl) return null;
+    const layer = accCanvas.getBoundingClientRect();
+    const card = frameEl.getBoundingClientRect();
+    if (layer.width < 2 || layer.height < 2 || card.width < 2 || card.height < 2) return null;
+    return { layer, card };
+  }
+
+  function applyMiniTexture(
+    renderer: LiquidGlassRenderer,
+    rects: { layer: DOMRect; card: DOMRect },
+    canvas: HTMLCanvasElement,
+  ): void {
+    renderer.resize(rects.layer.width, rects.layer.height);
+    renderer.setGeometry({
+      layerWidth: rects.layer.width,
+      layerHeight: rects.layer.height,
+      pillCenterX: rects.card.left - rects.layer.left + rects.card.width / 2,
+      pillCenterY: rects.card.top - rects.layer.top + rects.card.height / 2,
+      pillWidth: rects.card.width,
+      pillHeight: rects.card.height,
+    });
+    renderer.setBackdrop(canvas);
+    accGlassReady = true;
+  }
+
+  function paintMiniBackdrop(): void {
+    const renderer = accRenderer;
+    if (!renderer || renderer.isDestroyed) return;
+    const rects = miniRects();
+    if (!rects) return;
+    const key = layerRectKey(rects.layer);
+    let tex = miniTexture;
+    if (!tex || tex.rectKey !== key) {
+      const canvas = captureBackdrop(
+        { x: rects.layer.x, y: rects.layer.y, width: rects.layer.width, height: rects.layer.height },
+        backdropOpts(false),
+      );
+      tex = { rectKey: key, canvas };
+      miniTexture = tex;
+    }
+    applyMiniTexture(renderer, rects, tex.canvas);
+  }
+
+  function refreshMiniTexture(): void {
+    const renderer = accRenderer;
+    if (!renderer || renderer.isDestroyed) return;
+    const rects = miniRects();
+    if (!rects) return;
+    const key = layerRectKey(rects.layer);
+    const canvas = captureBackdrop(
+      { x: rects.layer.x, y: rects.layer.y, width: rects.layer.width, height: rects.layer.height },
+      backdropOpts(false),
+    );
+    miniTexture = { rectKey: key, canvas };
+    applyMiniTexture(renderer, rects, canvas);
+  }
+
+  function runGlassRefresh(): void {
+    refreshTimer = 0;
+    refreshDueAt = 0;
+    lastRefreshAt = performance.now();
+    refreshPillTexture();
+    refreshMiniTexture();
+  }
+
+  function scheduleGlassRefresh(delay = 0, force = false): void {
+    if (typeof window === "undefined") return;
+    const now = performance.now();
+    const minWait = force ? 0 : Math.max(0, REFRESH_MIN_MS - (now - lastRefreshAt));
+    const due = now + Math.max(delay, minWait);
+    if (refreshTimer) {
+      if (due >= refreshDueAt - 1) return;
+      window.clearTimeout(refreshTimer);
+      refreshTimer = 0;
+    }
+    refreshDueAt = due;
+    refreshTimer = window.setTimeout(runGlassRefresh, Math.max(0, due - now));
+  }
+
+  function refreshGlassNow(): void {
+    if (typeof window !== "undefined" && refreshTimer) {
+      window.clearTimeout(refreshTimer);
+      refreshTimer = 0;
+      refreshDueAt = 0;
+    }
+    lastRefreshAt = performance.now();
+    refreshPillTexture();
+    refreshMiniTexture();
   }
 
   $effect(() => {
@@ -1283,12 +1261,20 @@
     renderedGlassSceneKey = sceneKey;
     const routeChanged = renderedGlassRoute !== "" && renderedGlassRoute !== currentRoute;
     renderedGlassRoute = currentRoute;
-    if (!wasVisible || first || sceneChanged || routeChanged) {
+    if (first) {
+      if (!bubbleGlassReady) untrack(() => refreshGlassNow());
+      return;
+    }
+    if (sceneChanged || routeChanged) {
       untrack(() => {
-        if (first || sceneChanged) refreshGlassScene();
-        else if (!wasVisible) requestGlassRefresh(true, true, 60, 160);
-        else requestGlassRefresh(true, true, 60, 160);
+        refreshGlassNow();
+        window.setTimeout(() => {
+          if (!glassWasVisible) return;
+          scheduleGlassRefresh(0, true);
+        }, 180);
       });
+    } else if (!wasVisible) {
+      untrack(() => scheduleGlassRefresh(0, true));
     }
   });
 
@@ -1302,7 +1288,7 @@
       const key = glassSceneKey();
       if (key === renderedGlassSceneKey) return;
       renderedGlassSceneKey = key;
-      untrack(() => refreshGlassScene());
+      untrack(() => refreshGlassNow());
     };
     const observer = new MutationObserver(() => {
       if (queued) return;
@@ -1329,8 +1315,12 @@
   });
 
   $effect(() => {
-    const canvas = glassCanvas;
+    const renderer = glassRenderer;
     const ready = glassReady;
+    if (!renderer || !ready || renderer.isDestroyed) return;
+    if (!glassPillEnabled || glassPerf || !webglGlass || reduceBlur) return;
+    void pillBubble;
+    void route;
     void viewportW;
     void viewportH;
     void isLandscape;
@@ -1340,31 +1330,31 @@
     void ds;
     void ms;
     void ws;
-    void track;
-    if (!canvas || !ready) return;
-    const rect = canvas.getBoundingClientRect();
-    if (rect.width < 2 || rect.height < 2) return;
-    const key = layerRectKey(rect);
-    if (key === renderedLayerRect) return;
-    const first = renderedLayerRect === "";
-    renderedLayerRect = key;
-    if (first) return;
-    untrack(() => {
-      requestGlassRefresh(true, true, 180, 340);
-    });
+    void showPill;
+    untrack(() => scheduleGlassRefresh(0));
   });
 
   $effect(() => {
-    const bubble = pillBubble;
-    if (bubble === bubbleCapture) return;
-    bubbleCapture = bubble;
-    paintGlassBackdrop();
-    if (!bubble) {
-      const state = glassLayerState();
-      if (state && !state.restOk && !captureTimer && !captureIdle && !backdropCaptureBusy) {
-        scheduleBackdropRefresh(160, 320);
-      }
-    }
+    const renderer = accRenderer;
+    const ready = accReady;
+    const pillReady = glassRenderer;
+    if (!renderer || !ready || renderer.isDestroyed) return;
+    void viewportW;
+    void viewportH;
+    void inline;
+    void hasAccessory;
+    void labels;
+    void ds;
+    void ms;
+    void ws;
+    void track;
+    void showMini;
+    void isLandscape;
+    void originRev;
+    void accLiquid;
+    void accCanvas;
+    void pillReady;
+    untrack(() => refreshMiniTexture());
   });
 
   $effect(() => {
@@ -1394,9 +1384,8 @@
       if (timer) return;
       timer = window.setTimeout(() => {
         timer = 0;
-        const state = glassLayerState();
-        if (!state) return;
-        requestGlassRefresh(true, false, 0, 120);
+        if (!glassWasVisible && !(accRenderer && accGlassReady)) return;
+        scheduleGlassRefresh(0, true);
       }, lowGlass ? 140 : 70);
     };
     content.addEventListener("scroll", onScroll, { passive: true });
@@ -1414,7 +1403,7 @@
       if (!(target instanceof HTMLImageElement)) return;
       if (!(target.closest(".app") || target.classList.contains("dyn-fallback"))) return;
       if (timer) window.clearTimeout(timer);
-      timer = window.setTimeout(() => requestGlassRefresh(true, false, 0, 120), 120);
+      timer = window.setTimeout(() => scheduleGlassRefresh(0, true), 120);
     };
     document.addEventListener("load", onLoad, true);
     return () => {
@@ -1472,8 +1461,8 @@
       if (timer) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         timer = 0;
-        requestGlassRefresh(true, false, 0, 420);
-      }, 460);
+        scheduleGlassRefresh(0, true);
+      }, 140);
     });
     observer.observe(content, {
       childList: true,
@@ -1585,9 +1574,7 @@
   $effect(() => {
     return () => {
       if (settleTimer) window.clearTimeout(settleTimer);
-      if (captureTimer) window.clearTimeout(captureTimer);
-      if (sceneSettleTimer) window.clearTimeout(sceneSettleTimer);
-      if (captureIdle && typeof window.cancelIdleCallback === "function") window.cancelIdleCallback(captureIdle);
+      if (refreshTimer) window.clearTimeout(refreshTimer);
       if (scrollRaf) cancelAnimationFrame(scrollRaf);
       removeTabListeners();
       clearMorph();
@@ -1621,6 +1608,11 @@
           }
         }}
       >
+        {#if webglExpected}
+          <div class="acc-liquid-layer" class:ready={accGlassReady} style="opacity:{accLiquid ? 1 : 0}">
+            <canvas class="acc-liquid-canvas" bind:this={accCanvas}></canvas>
+          </div>
+        {/if}
         <span
           class="acc-art"
           bind:this={artEl}
@@ -1813,6 +1805,9 @@
           <div class="tab-bar glass" bind:clientWidth={barW} bind:clientHeight={barH}>
             {#if showPill}
               <div class="pill-flat" class:bubble={pillBubble} aria-hidden="true" style={flatStyle}></div>
+            {/if}
+            {#if showPill && webglExpected}
+              <div class="pill-tint" class:bubble={pillBubble} aria-hidden="true" style={pillTintStyle}></div>
             {/if}
             <div
               class="tab-row"
@@ -2340,6 +2335,30 @@
   .inline-row .acc-outer {
     flex: 1 1 0%;
     min-width: 0;
+  }
+
+  .acc-liquid-layer {
+    position: absolute;
+    inset: -10px;
+    z-index: 1;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 120ms ease-out;
+  }
+
+  .acc-liquid-layer.ready {
+    opacity: 1;
+  }
+
+  .acc-liquid-canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  .acc-glass > :not(.acc-liquid-layer) {
+    position: relative;
+    z-index: 2;
   }
 
   .acc-art {

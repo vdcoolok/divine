@@ -61,6 +61,7 @@ export interface GlassBackdropOptions {
   background?: string | null;
   blurCss?: number;
   lowQuality?: boolean;
+  dockSurface?: boolean;
 }
 
 const VERTEX_SHADER = `#version 300 es
@@ -200,6 +201,8 @@ void main() {
   vec3 brightLift = col * (highlight * 1.8);
   col += mix(exposureLift, brightLift, 0.3);
   col *= mix(vec3(1.0), vec3(1.02, 1.01, 0.98), highlight * 0.3);
+  float rim = (1.0 - smoothstep(0.0, 1.3, depth * stScale)) * uHighlightIntensity * 0.5;
+  col += vec3(0.9, 0.95, 1.0) * rim;
   col = clamp(col, 0.0, 1.0);
 
   float alpha = cov;
@@ -1037,7 +1040,7 @@ export function prepareDockBackdrop(
     : typeof window !== "undefined"
       ? Math.max(1, Math.min(2, window.devicePixelRatio || 1))
       : 1;
-  const blurCss = opts.blurCss ?? (dark ? 16 : 8);
+  const blurCss = opts.blurCss ?? 3;
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = opts.lowQuality ? "medium" : "high";
   let filterSupported = false;
@@ -1049,17 +1052,17 @@ export function prepareDockBackdrop(
     filterSupported = false;
   }
   if (filterSupported) {
-    const sigma = opts.lowQuality ? 8 : Math.max(3, Math.min(18, blurCss * dpr * 0.42));
-    ctx.filter = `blur(${sigma.toFixed(1)}px) saturate(1.65) brightness(1.04)`;
+    const sigma = opts.lowQuality ? 2 : Math.max(1.5, Math.min(8, blurCss * dpr));
+    ctx.filter = `blur(${sigma.toFixed(1)}px) saturate(1.5) brightness(1.04)`;
     ctx.drawImage(snapshot, 0, 0, w, h);
     ctx.filter = "none";
   } else {
-    const factor = opts.lowQuality ? 4 : Math.max(2, Math.round((blurCss * dpr) / 6));
+    const factor = opts.lowQuality ? 4 : Math.max(2, Math.round(2.5 * dpr));
     const smallW = Math.max(2, Math.round(w / factor));
     const smallH = Math.max(2, Math.round(h / factor));
     const small = downsample(snapshot, smallW, smallH);
     ctx.drawImage(small, 0, 0, w, h);
-    saturateCanvas(out, 1.65, 1.04);
+    saturateCanvas(out, 1.5, 1.04);
   }
   return out;
 }

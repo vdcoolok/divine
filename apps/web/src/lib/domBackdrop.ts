@@ -770,6 +770,8 @@ export function renderDockBackdropSnapshot(
   }
 
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  paintDockSurface(raw, rect, scale, opts.themeMode);
+  if (opts.dockSurface !== false) {
+    paintDockSurface(raw, rect, scale, opts.themeMode);
+  }
   return prepareDockBackdrop(raw, opts);
 }
