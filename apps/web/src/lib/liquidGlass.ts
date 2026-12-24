@@ -700,7 +700,7 @@ function paintDockSurface(
   ctx.drawImage(canvas, 0, 0);
   ctx.globalCompositeOperation = "source-over";
   ctx.globalAlpha = 1;
-  ctx.fillStyle = dark ? "rgba(20, 20, 22, 0.42)" : "rgba(250, 250, 250, 0.34)";
+  ctx.fillStyle = dark ? "rgba(20, 20, 22, 0.34)" : "rgba(250, 250, 250, 0.22)";
   ctx.fillRect(x, y, w, h);
   const sheen = ctx.createLinearGradient(0, y, 0, y + h);
   if (dark) {
@@ -728,11 +728,18 @@ function sanitizeCaptureClone(doc: Document): void {
   });
 }
 
-export async function captureDockBackdrop(
+export interface DockSceneCapture {
+  snapshot: HTMLCanvasElement;
+  scene: HTMLCanvasElement;
+  rect: GlassRect;
+  scale: number;
+}
+
+export async function captureDockScene(
   rect: GlassRect,
   themeMode = "dark",
   lowQuality = false,
-): Promise<HTMLCanvasElement | null> {
+): Promise<DockSceneCapture | null> {
   if (typeof document === "undefined") return null;
   const app = document.querySelector<HTMLElement>(".app") ?? document.body;
   if (!app) return null;
@@ -741,13 +748,10 @@ export async function captureDockBackdrop(
   const dpr = typeof window !== "undefined" ? Math.max(1, window.devicePixelRatio || 1) : 1;
   const scale = lowQuality ? 1 : Math.max(1, Math.min(2, dpr));
   const background = resolveGlassBackground(themeMode);
-  const canvas = await html2canvas(app, {
+  const appRect = app.getBoundingClientRect();
+  const scene = await html2canvas(app, {
     backgroundColor: background,
     scale,
-    x: rect.x,
-    y: rect.y,
-    width: rect.width,
-    height: rect.height,
     windowWidth: window.innerWidth,
     windowHeight: window.innerHeight,
     scrollX: 0,
@@ -787,13 +791,13 @@ export async function captureDockBackdrop(
       } catch {}
     },
   });
-  if (!canvas || canvas.width < 2 || canvas.height < 2) return null;
+  if (!scene || scene.width < 2 || scene.height < 2) return null;
   // Reject a fully transparent capture so the caller can use the DOM-sampled
   // fallback instead of uploading an empty (black) texture.
   try {
-    const ctx = canvas.getContext("2d");
+    const ctx = scene.getContext("2d");
     if (ctx) {
-      const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      const data = ctx.getImageData(0, 0, scene.width, scene.height).data;
       let opaque = 0;
       for (let i = 3; i < data.length; i += 16) {
         if (data[i] > 8) {
@@ -804,8 +808,32 @@ export async function captureDockBackdrop(
       if (opaque === 0) return null;
     }
   } catch {}
-  paintDockSurface(canvas, rect, scale, themeMode);
-  return canvas;
+  const sceneCssW = Math.max(2, appRect.width || window.innerWidth);
+  const sceneCssH = Math.max(2, appRect.height || window.innerHeight);
+  const rx = (scene.width / sceneCssW) * (rect.x - appRect.left);
+  const ry = (scene.height / sceneCssH) * (rect.y - appRect.top);
+  const rw = (scene.width / sceneCssW) * rect.width;
+  const rh = (scene.height / sceneCssH) * rect.height;
+  const snapW = Math.max(2, Math.round(rw));
+  const snapH = Math.max(2, Math.round(rh));
+  const snapshot = document.createElement("canvas");
+  snapshot.width = snapW;
+  snapshot.height = snapH;
+  const snapCtx = snapshot.getContext("2d");
+  if (!snapCtx) return null;
+  snapCtx.drawImage(scene, rx, ry, rw, rh, 0, 0, snapW, snapH);
+  return { snapshot, scene, rect, scale };
+}
+
+export async function captureDockBackdrop(
+  rect: GlassRect,
+  themeMode = "dark",
+  lowQuality = false,
+): Promise<HTMLCanvasElement | null> {
+  const capture = await captureDockScene(rect, themeMode, lowQuality);
+  if (!capture) return null;
+  paintDockSurface(capture.snapshot, rect, capture.scale, themeMode);
+  return capture.snapshot;
 }
 
 function isSafeImage(el: HTMLImageElement): boolean {
@@ -1031,9 +1059,301 @@ function saturateCanvas(canvas: HTMLCanvasElement, sat: number, brightness: numb
   }
 }
 
+interface BackdropStats {
+  luma: number;
+  lumaStd: number;
+  sat: number;
+}
+
+function canvasBackdropStats(canvas: HTMLCanvasElement): BackdropStats | null {
+  const w = Math.max(2, Math.min(48, canvas.width));
+  const h = Math.max(2, Math.min(24, canvas.height));
+  const tmp = document.createElement("canvas");
+  tmp.width = w;
+  tmp.height = h;
+  const ctx = tmp.getContext("2d");
+  if (!ctx) return null;
+  ctx.drawImage(canvas, 0, 0, w, h);
+  let data: Uint8ClampedArray;
+  try {
+    data = ctx.getImageData(0, 0, w, h).data;
+  } catch {
+    return null;
+  }
+  let sum = 0;
+  let sumSq = 0;
+  let sat = 0;
+  const n = w * h;
+  for (let i = 0; i < data.length; i += 4) {
+    const r = data[i];
+    const g = data[i + 1];
+    const b = data[i + 2];
+    const lum = r * 0.2126 + g * 0.7152 + b * 0.0722;
+    sum += lum;
+    sumSq += lum * lum;
+    sat += Math.max(r, g, b) - Math.min(r, g, b);
+  }
+  const mean = sum / n;
+  return {
+    luma: mean,
+    lumaStd: Math.sqrt(Math.max(0, sumSq / n - mean * mean)),
+    sat: sat / n,
+  };
+}
+
+export function backdropIsFlat(canvas: HTMLCanvasElement): boolean {
+  const stats = canvasBackdropStats(canvas);
+  if (!stats) return true;
+  if (stats.luma < 38 && stats.sat < 12) return true;
+  return stats.sat < 8 && stats.lumaStd < 9;
+}
+
+type RgbTuple = [number, number, number];
+
+function boostAmbientColor(rgb: RgbTuple, saturation: number, targetLuma: number): RgbTuple {
+  const [r, g, b] = rgb;
+  const lum = r * 0.2126 + g * 0.7152 + b * 0.0722;
+  const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+  const boost = Math.max(
+    saturation,
+    chroma > 2 ? Math.min(3.6, 136 / chroma) : saturation,
+  );
+  const scale = Math.min(2.6, Math.max(1, targetLuma / Math.max(38, lum)));
+  const clampByte = (n: number) => Math.max(0, Math.min(255, Math.round(n)));
+  return [
+    clampByte((lum + (r - lum) * boost) * scale),
+    clampByte((lum + (g - lum) * boost) * scale),
+    clampByte((lum + (b - lum) * boost) * scale),
+  ];
+}
+
+function extractVividColors(
+  source: HTMLCanvasElement,
+  sx: number,
+  sy: number,
+  sw: number,
+  sh: number,
+): RgbTuple[] {
+  if (sw < 1 || sh < 1) return [];
+  try {
+    const sampleW = 64;
+    const sampleH = 36;
+    const sample = document.createElement("canvas");
+    sample.width = sampleW;
+    sample.height = sampleH;
+    const ctx = sample.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return [];
+    ctx.drawImage(source, sx, sy, sw, sh, 0, 0, sampleW, sampleH);
+    const data = ctx.getImageData(0, 0, sampleW, sampleH).data;
+    const buckets = new Map<number, { weight: number; r: number; g: number; b: number }>();
+    for (let i = 0; i < data.length; i += 4) {
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const max = Math.max(r, g, b);
+      const min = Math.min(r, g, b);
+      const chroma = max - min;
+      if (max < 44 || chroma < 18 || min > 238) continue;
+      let hue = 0;
+      if (max === r) hue = ((g - b) / chroma) % 6;
+      else if (max === g) hue = (b - r) / chroma + 2;
+      else hue = (r - g) / chroma + 4;
+      if (hue < 0) hue += 6;
+      const bucketId = Math.floor((hue / 6) * 12) % 12;
+      const weight = (chroma / 255) * (max / 255) * 1.5;
+      const bucket = buckets.get(bucketId);
+      if (bucket) {
+        bucket.weight += weight;
+        bucket.r += r * weight;
+        bucket.g += g * weight;
+        bucket.b += b * weight;
+      } else {
+        buckets.set(bucketId, { weight, r: r * weight, g: g * weight, b: b * weight });
+      }
+    }
+    return [...buckets.values()]
+      .sort((a, b) => b.weight - a.weight)
+      .slice(0, 3)
+      .map((bucket) => [
+        bucket.r / bucket.weight,
+        bucket.g / bucket.weight,
+        bucket.b / bucket.weight,
+      ] as RgbTuple);
+  } catch {
+    return [];
+  }
+}
+
+function paintAmbientBackdrop(
+  scene: HTMLCanvasElement,
+  width: number,
+  height: number,
+  dockRect: GlassRect,
+  opts: GlassBackdropOptions,
+): HTMLCanvasElement {
+  const out = document.createElement("canvas");
+  out.width = Math.max(2, width);
+  out.height = Math.max(2, height);
+  const ctx = out.getContext("2d");
+  if (!ctx) return out;
+  const dark = opts.themeMode !== "light";
+  const bgColor = opts.background ?? "";
+  ctx.fillStyle =
+    parseColor(bgColor) && parseAlpha(bgColor) > 0.01
+      ? bgColor
+      : dark
+        ? "#0f0f12"
+        : "#f2f1ee";
+  ctx.fillRect(0, 0, out.width, out.height);
+
+  const cssW =
+    typeof window !== "undefined" && window.innerWidth > 0
+      ? window.innerWidth
+      : Math.max(2, dockRect.x + dockRect.width);
+  const cssH =
+    typeof window !== "undefined" && window.innerHeight > 0
+      ? window.innerHeight
+      : Math.max(2, dockRect.y + dockRect.height);
+  const scaleX = scene.width / Math.max(1, cssW);
+  const scaleY = scene.height / Math.max(1, cssH);
+  const bandHeightCss = Math.max(dockRect.height * 2.4, 280);
+  const bandTopCss = Math.max(0, dockRect.y - bandHeightCss);
+  const bandBottomCss = Math.min(cssH, dockRect.y + dockRect.height);
+  const bandH = Math.max(1, bandBottomCss - bandTopCss);
+
+  // Reflection pass: the content just above/behind the dock (covers, cards,
+  // hero art) blurred down to a colour wash so the glass picks up the same
+  // hues the page shows instead of only the flat region directly behind it.
+  try {
+    const reflW = 40;
+    const reflH = Math.max(8, Math.round(reflW * out.height / Math.max(2, out.width)));
+    const refl = document.createElement("canvas");
+    refl.width = reflW;
+    refl.height = reflH;
+    const rctx = refl.getContext("2d");
+    if (rctx) {
+      rctx.imageSmoothingEnabled = true;
+      rctx.imageSmoothingQuality = "high";
+      rctx.drawImage(
+        scene,
+        0,
+        bandTopCss * scaleY,
+        scene.width,
+        Math.max(1, bandH * scaleY),
+        0,
+        0,
+        reflW,
+        reflH,
+      );
+      ctx.save();
+      ctx.globalCompositeOperation = dark ? "screen" : "source-over";
+      ctx.globalAlpha = dark ? 0.62 : 0.28;
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      try {
+        ctx.filter = dark ? "saturate(1.7) brightness(1.1)" : "saturate(1.5) brightness(1.04)";
+      } catch {}
+      ctx.drawImage(refl, 0, 0, out.width, out.height);
+      ctx.filter = "none";
+      ctx.restore();
+    }
+  } catch {}
+
+  let colors = extractVividColors(
+    scene,
+    0,
+    bandTopCss * scaleY,
+    scene.width,
+    Math.max(1, bandH * scaleY),
+  );
+  if (colors.length === 0) {
+    colors = extractVividColors(scene, 0, 0, scene.width, scene.height);
+  }
+
+  const accentRgb = parseColor(opts.accent ?? "") ?? [242, 242, 238];
+  const accentChroma = Math.max(...accentRgb) - Math.min(...accentRgb);
+  const defaults: RgbTuple[] = [
+    accentChroma > 24 ? accentRgb : [88, 128, 206],
+    [214, 128, 72],
+    accentChroma > 24 ? [214, 128, 72] : [64, 156, 168],
+  ];
+  const palette: RgbTuple[] = [0, 1, 2].map((i) =>
+    boostAmbientColor(colors[i] ?? defaults[i], dark ? 1.55 : 1.5, dark ? 158 : 150),
+  );
+  const blobs = [
+    { color: palette[0], x: 0.16, y: 0.34, r: 0.58, a: dark ? 0.95 : 0.58 },
+    { color: palette[1], x: 0.84, y: 0.66, r: 0.54, a: dark ? 0.9 : 0.54 },
+    { color: palette[2], x: 0.52, y: 0.24, r: 0.44, a: dark ? 0.72 : 0.44 },
+  ];
+  ctx.save();
+  ctx.globalCompositeOperation = dark ? "screen" : "source-over";
+  for (const blob of blobs) {
+    const cx = blob.x * out.width;
+    const cy = blob.y * out.height;
+    const radius = Math.max(out.width, out.height) * blob.r;
+    const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius);
+    const [r, g, b] = blob.color;
+    grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${blob.a})`);
+    grad.addColorStop(0.48, `rgba(${r}, ${g}, ${b}, ${blob.a * 0.55})`);
+    grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, out.width, out.height);
+  }
+  ctx.restore();
+  return out;
+}
+
+export interface DockBackdropScene {
+  scene: HTMLCanvasElement;
+  rect: GlassRect;
+  scale: number;
+}
+
+function composeDockBackdrop(
+  snapshot: HTMLCanvasElement,
+  ambient: HTMLCanvasElement,
+  dark: boolean,
+): HTMLCanvasElement {
+  const out = document.createElement("canvas");
+  out.width = snapshot.width;
+  out.height = snapshot.height;
+  const ctx = out.getContext("2d");
+  if (!ctx) return snapshot;
+  const stats = canvasBackdropStats(snapshot);
+  const rich = !!stats && stats.sat > 10 && stats.luma > 28;
+  // Flat/dark regions behind the dock let the ambient wash carry the glass;
+  // screen (dark) and multiply (light) keep captured text/edges on top.
+  if (dark) {
+    if (rich) {
+      ctx.drawImage(snapshot, 0, 0);
+      ctx.globalCompositeOperation = "screen";
+      ctx.globalAlpha = 0.34;
+      ctx.drawImage(ambient, 0, 0);
+    } else {
+      ctx.drawImage(ambient, 0, 0);
+      ctx.globalCompositeOperation = "screen";
+      ctx.globalAlpha = 0.95;
+      ctx.drawImage(snapshot, 0, 0);
+    }
+  } else if (rich) {
+    ctx.drawImage(snapshot, 0, 0);
+    ctx.globalAlpha = 0.22;
+    ctx.drawImage(ambient, 0, 0);
+  } else {
+    ctx.drawImage(ambient, 0, 0);
+    ctx.globalCompositeOperation = "multiply";
+    ctx.globalAlpha = 0.92;
+    ctx.drawImage(snapshot, 0, 0);
+  }
+  ctx.globalCompositeOperation = "source-over";
+  ctx.globalAlpha = 1;
+  return out;
+}
+
 export function prepareDockBackdrop(
   snapshot: HTMLCanvasElement,
   opts: GlassBackdropOptions,
+  sceneInfo?: DockBackdropScene | null,
 ): HTMLCanvasElement {
   const w = Math.max(2, snapshot.width);
   const h = Math.max(2, snapshot.height);
@@ -1048,6 +1368,19 @@ export function prepareDockBackdrop(
   ctx.fillStyle = `rgb(${base[0]}, ${base[1]}, ${base[2]})`;
   ctx.fillRect(0, 0, w, h);
 
+  let source = snapshot;
+  if (sceneInfo) {
+    const ambient = paintAmbientBackdrop(
+      sceneInfo.scene,
+      w,
+      h,
+      sceneInfo.rect,
+      opts,
+    );
+    source = composeDockBackdrop(snapshot, ambient, dark);
+    paintDockSurface(source, sceneInfo.rect, sceneInfo.scale, opts.themeMode);
+  }
+
   // Downsample/upsample blur works in every WebView. The blur radius follows
   // the dock's CSS backdrop blur (16px dark / 8px light) so the pill reads as
   // the same frosted surface.
@@ -1060,16 +1393,18 @@ export function prepareDockBackdrop(
   const factor = Math.max(2, Math.round(blurCss * dpr * (opts.lowQuality ? 0.75 : 0.5)));
   const smallW = Math.max(2, Math.round(w / factor));
   const smallH = Math.max(2, Math.round(h / factor));
-  const small = downsample(snapshot, smallW, smallH);
+  const small = downsample(source, smallW, smallH);
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = opts.lowQuality ? "medium" : "high";
-  ctx.filter = "saturate(1.65) brightness(1.04)";
-  const canFilter = ctx.filter !== "none";
+  const filterSupported = "filter" in ctx;
+  if (filterSupported) {
+    ctx.filter = dark ? "saturate(1.5) brightness(1.03)" : "saturate(1.55) brightness(1.02)";
+  }
   ctx.drawImage(small, 0, 0, w, h);
-  if (canFilter) {
+  if (filterSupported) {
     ctx.filter = "none";
   } else {
-    saturateCanvas(out, 1.65, 1.04);
+    saturateCanvas(out, dark ? 1.5 : 1.55, dark ? 1.03 : 1.02);
   }
   return out;
 }

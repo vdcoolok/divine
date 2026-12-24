@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.156.20"
+version = "1.156.21"
 edition = "2024"
 
 [profile.release]

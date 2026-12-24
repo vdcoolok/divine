@@ -8,9 +8,10 @@
   import { GlassPillMotion, pullLiftValue, type PillSnapshot } from "../glassPill.ts";
   import {
     LiquidGlassRenderer,
+    backdropIsFlat,
     buildDockBackdrop,
-    captureDockBackdrop,
     captureDockForeground,
+    captureDockScene,
     prepareDockBackdrop,
     sampleDockBackdrop,
     supportsWebglGlass,
@@ -77,7 +78,12 @@
   let sceneEpoch = 0;
   let foregroundEpoch = 0;
   let restTexture: { epoch: number; rectKey: string; canvas: HTMLCanvasElement } | null = null;
-  let bubbleTexture: { sceneEpoch: number; foregroundEpoch: number; canvas: HTMLCanvasElement } | null = null;
+  let glassTexture: {
+    base: HTMLCanvasElement;
+    foreground: HTMLCanvasElement;
+    foregroundEpoch: number;
+    canvas: HTMLCanvasElement;
+  } | null = null;
   let foregroundTexture: { epoch: number; rectKey: string; canvas: HTMLCanvasElement } | null = null;
   let fallbackTexture: { epoch: number; rectKey: string; canvas: HTMLCanvasElement } | null = null;
   let renderedGlassSceneKey = "";
@@ -1027,7 +1033,7 @@
         opts,
       );
     } catch {}
-    if (!canvas) {
+    if (!canvas || backdropIsFlat(canvas)) {
       canvas = buildDockBackdrop(rect.width * dpr, rect.height * dpr, opts);
     }
     fallbackTexture = { epoch: sceneEpoch, rectKey, canvas };
@@ -1039,39 +1045,35 @@
     if (!renderer || renderer.isDestroyed) return;
     const rect = glassLayerRect();
     const rectKey = rect ? layerRectKey(rect) : "";
-    const bubble = pillSnap.bubbleActive;
     const restCanvas =
       restTexture && restTexture.rectKey === rectKey ? restTexture.canvas : null;
     const baseCanvas = restCanvas ?? (rect ? ensureFallbackBackdrop(rect, rectKey) : null);
 
-    if (!bubble) {
-      if (baseCanvas) renderer.setBackdrop(baseCanvas);
-      bubbleGlassReady = false;
-      return;
-    }
     if (baseCanvas && rect) {
       const foreground = ensureForeground(rect, rectKey);
       if (foreground) {
         if (
-          !bubbleTexture ||
-          bubbleTexture.sceneEpoch !== sceneEpoch ||
-          bubbleTexture.foregroundEpoch !== foregroundEpoch ||
-          bubbleTexture.canvas.width !== baseCanvas.width ||
-          bubbleTexture.canvas.height !== baseCanvas.height
+          !glassTexture ||
+          glassTexture.base !== baseCanvas ||
+          glassTexture.foreground !== foreground ||
+          glassTexture.foregroundEpoch !== foregroundEpoch ||
+          glassTexture.canvas.width !== baseCanvas.width ||
+          glassTexture.canvas.height !== baseCanvas.height
         ) {
-          bubbleTexture = {
-            sceneEpoch,
+          glassTexture = {
+            base: baseCanvas,
+            foreground,
             foregroundEpoch,
             canvas: composeBubbleBackdrop(baseCanvas, foreground),
           };
         }
-        renderer.setBackdrop(bubbleTexture.canvas);
+        renderer.setBackdrop(glassTexture.canvas);
         bubbleGlassReady = true;
         return;
       }
     }
-    // Stale or missing foreground: render the lens under the real DOM icons
-    // instead of raising an outdated overlay above them.
+    // Missing foreground: render the lens under the real DOM icons instead of
+    // hiding them behind an incomplete glass layer.
     if (baseCanvas) renderer.setBackdrop(baseCanvas);
     bubbleGlassReady = false;
   }
@@ -1144,7 +1146,7 @@
     sceneEpoch++;
     foregroundEpoch++;
     restTexture = null;
-    bubbleTexture = null;
+    glassTexture = null;
     foregroundTexture = null;
     fallbackTexture = null;
     paintGlassBackdrop();
@@ -1175,44 +1177,53 @@
     const background = getComputedStyle(document.body).backgroundColor;
     const { rect, rectKey } = state;
     const glassRect = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+    const opts = {
+      themeMode,
+      accent,
+      background,
+      blurCss: themeMode === "light" ? 8 : 16,
+      lowQuality: low,
+    };
+    let sampled: HTMLCanvasElement | null = null;
+    const getSampled = (): HTMLCanvasElement | null => {
+      if (sampled) return sampled;
+      try {
+        sampled = sampleDockBackdrop(glassRect, opts);
+      } catch {}
+      return sampled;
+    };
     const fallback = () => {
       if (renderer.isDestroyed) return;
-      const dpr = low
-        ? 1
-        : typeof window === "undefined"
-          ? 1
-          : Math.max(1, Math.min(2, window.devicePixelRatio || 1));
-      const opts = { themeMode, accent, background, blurCss: themeMode === "light" ? 8 : 16, lowQuality: low };
-      let canvas: HTMLCanvasElement | null = null;
-      try {
-        canvas = sampleDockBackdrop(glassRect, opts);
-      } catch {}
-      if (!canvas) {
-        canvas = buildDockBackdrop(rect.width * dpr, rect.height * dpr, opts);
-      }
+      const sampledCanvas = getSampled();
+      const canvas =
+        sampledCanvas && !backdropIsFlat(sampledCanvas)
+          ? sampledCanvas
+          : buildDockBackdrop(
+              rect.width * (low ? 1 : Math.max(1, Math.min(2, window.devicePixelRatio || 1))),
+              rect.height * (low ? 1 : Math.max(1, Math.min(2, window.devicePixelRatio || 1))),
+              opts,
+            );
       restTexture = { epoch: startScene, rectKey, canvas };
       paintGlassBackdrop();
     };
     try {
-      const snap = await captureDockBackdrop(glassRect, themeMode, low);
+      const capture = await captureDockScene(glassRect, themeMode, low);
       if (renderer.isDestroyed) return;
       if (sceneEpoch !== startScene) {
         backdropCapturePending = true;
         backdropCapturePendingForce = true;
         return;
       }
-      if (!snap) {
+      if (!capture) {
         fallback();
         return;
       }
-      const prepared = prepareDockBackdrop(snap, {
-        themeMode,
-        accent,
-        background,
-        blurCss: themeMode === "light" ? 8 : 16,
-        lowQuality: low,
+      const canvas = prepareDockBackdrop(capture.snapshot, opts, {
+        scene: capture.scene,
+        rect: glassRect,
+        scale: capture.scale,
       });
-      restTexture = { epoch: startScene, rectKey, canvas: prepared };
+      restTexture = { epoch: startScene, rectKey, canvas };
       paintGlassBackdrop();
     } catch {
       fallback();
@@ -1745,7 +1756,7 @@
               {/each}
             </div>
             {#if showPill && !glassPerf && !reduceBlur}
-              <div class="pill-glass-layer" class:bubble={pillBubble} class:bubble-ready={pillBubble && bubbleGlassReady} aria-hidden="true" style="opacity:{glassLayerOpacity}">
+              <div class="pill-glass-layer" class:bubble={pillBubble} class:bubble-ready={bubbleGlassReady} aria-hidden="true" style="opacity:{glassLayerOpacity}">
                 <canvas class="pill-glass-canvas" bind:this={glassCanvas}></canvas>
               </div>
             {/if}
@@ -1833,7 +1844,7 @@
               {/each}
             </div>
             {#if showPill && !glassPerf && !reduceBlur}
-              <div class="pill-glass-layer" class:bubble={pillBubble} class:bubble-ready={pillBubble && bubbleGlassReady} aria-hidden="true" style="opacity:{glassLayerOpacity}">
+              <div class="pill-glass-layer" class:bubble={pillBubble} class:bubble-ready={bubbleGlassReady} aria-hidden="true" style="opacity:{glassLayerOpacity}">
                 <canvas class="pill-glass-canvas" bind:this={glassCanvas}></canvas>
               </div>
             {/if}
