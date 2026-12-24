@@ -746,11 +746,18 @@ function paintElement(el: Element, s: SnapshotCtx, depth: number): void {
   if (clipped) ctx.restore();
 }
 
-export function renderDockBackdropSnapshot(
+export interface RawBackdropSnapshot {
+  canvas: HTMLCanvasElement;
+  painted: number;
+  scale: number;
+  rect: GlassRect;
+}
+
+export function renderDockRawSnapshot(
   rect: GlassRect,
   opts: GlassBackdropOptions,
   onImageReady?: () => void,
-): BackdropSnapshot | null {
+): RawBackdropSnapshot | null {
   if (typeof document === "undefined") return null;
   if (rect.width < 2 || rect.height < 2) return null;
   const dpr = typeof window !== "undefined" ? Math.max(1, window.devicePixelRatio || 1) : 1;
@@ -787,5 +794,15 @@ export function renderDockBackdropSnapshot(
   if (opts.dockSurface !== false) {
     paintDockSurface(raw, rect, scale, opts.themeMode);
   }
-  return { canvas: prepareDockBackdrop(raw, opts), painted: s.painted };
+  return { canvas: raw, painted: s.painted, scale, rect: { ...rect } };
+}
+
+export function renderDockBackdropSnapshot(
+  rect: GlassRect,
+  opts: GlassBackdropOptions,
+  onImageReady?: () => void,
+): BackdropSnapshot | null {
+  const raw = renderDockRawSnapshot(rect, opts, onImageReady);
+  if (!raw) return null;
+  return { canvas: prepareDockBackdrop(raw.canvas, opts), painted: raw.painted };
 }

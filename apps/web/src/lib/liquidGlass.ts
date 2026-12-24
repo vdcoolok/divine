@@ -967,30 +967,136 @@ export function prepareDockBackdrop(
   const blurCss = opts.blurCss ?? 3;
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = opts.lowQuality ? "medium" : "high";
-  let filterSupported = false;
-  try {
-    ctx.filter = "blur(1px)";
-    filterSupported = ctx.filter === "blur(1px)";
-    ctx.filter = "none";
-  } catch {
-    filterSupported = false;
-  }
-  if (filterSupported) {
-    const sigma = opts.lowQuality
-      ? Math.max(0.9, blurCss)
-      : Math.max(0.75, Math.min(8, blurCss * dpr));
+  const sigma = opts.lowQuality
+    ? Math.max(0.9, blurCss)
+    : Math.max(0.75, Math.min(8, blurCss * dpr));
+  if (canvasFilterBlurSupported()) {
     ctx.filter = `blur(${sigma.toFixed(1)}px) saturate(1.5) brightness(1.04)`;
     ctx.drawImage(snapshot, 0, 0, w, h);
     ctx.filter = "none";
   } else {
-    const factor = opts.lowQuality ? 2 : Math.max(1.75, Math.min(2.5, 1.15 * dpr));
-    const smallW = Math.max(2, Math.round(w / factor));
-    const smallH = Math.max(2, Math.round(h / factor));
-    const small = downsample(snapshot, smallW, smallH);
-    ctx.drawImage(small, 0, 0, w, h);
+    ctx.drawImage(snapshot, 0, 0, w, h);
+    if (!boxBlurCanvas(out, sigma)) {
+      const factor = opts.lowQuality ? 2 : Math.max(1.75, Math.min(2.5, 1.15 * dpr));
+      const smallW = Math.max(2, Math.round(w / factor));
+      const smallH = Math.max(2, Math.round(h / factor));
+      const small = downsample(snapshot, smallW, smallH);
+      ctx.drawImage(small, 0, 0, w, h);
+    }
     saturateCanvas(out, 1.5, 1.04);
   }
   return out;
+}
+
+let cachedFilterBlur: boolean | null = null;
+
+function canvasFilterBlurSupported(): boolean {
+  if (cachedFilterBlur !== null) return cachedFilterBlur;
+  try {
+    const src = document.createElement("canvas");
+    src.width = 16;
+    src.height = 8;
+    const sx = src.getContext("2d", { willReadFrequently: true });
+    if (!sx) {
+      cachedFilterBlur = false;
+      return false;
+    }
+    sx.fillStyle = "#000";
+    sx.fillRect(0, 0, 16, 8);
+    sx.fillStyle = "#fff";
+    sx.fillRect(7, 0, 2, 8);
+    const dst = document.createElement("canvas");
+    dst.width = 16;
+    dst.height = 8;
+    const dx = dst.getContext("2d", { willReadFrequently: true });
+    if (!dx) {
+      cachedFilterBlur = false;
+      return false;
+    }
+    dx.filter = "blur(2px)";
+    dx.drawImage(src, 0, 0);
+    dx.filter = "none";
+    const edge = dx.getImageData(4, 4, 1, 1).data[0];
+    cachedFilterBlur = edge > 4;
+  } catch {
+    cachedFilterBlur = false;
+  }
+  return cachedFilterBlur;
+}
+
+function boxBlurPass(
+  src: Uint8ClampedArray,
+  dst: Uint8ClampedArray,
+  w: number,
+  h: number,
+  radius: number,
+  horizontal: boolean,
+): void {
+  const r = Math.max(1, radius);
+  const win = r * 2 + 1;
+  const inv = 1 / win;
+  const outer = horizontal ? h : w;
+  const inner = horizontal ? w : h;
+  for (let o = 0; o < outer; o++) {
+    let sr = 0;
+    let sg = 0;
+    let sb = 0;
+    let sa = 0;
+    for (let k = -r; k <= r; k++) {
+      const i = Math.max(0, Math.min(inner - 1, k));
+      const idx = (horizontal ? o * w + i : i * w + o) * 4;
+      sr += src[idx];
+      sg += src[idx + 1];
+      sb += src[idx + 2];
+      sa += src[idx + 3];
+    }
+    for (let i = 0; i < inner; i++) {
+      const idx = (horizontal ? o * w + i : i * w + o) * 4;
+      dst[idx] = Math.round(sr * inv);
+      dst[idx + 1] = Math.round(sg * inv);
+      dst[idx + 2] = Math.round(sb * inv);
+      dst[idx + 3] = Math.round(sa * inv);
+      const left = Math.max(0, Math.min(inner - 1, i - r));
+      const right = Math.max(0, Math.min(inner - 1, i + r + 1));
+      const li = (horizontal ? o * w + left : left * w + o) * 4;
+      const ri = (horizontal ? o * w + right : right * w + o) * 4;
+      sr += src[ri] - src[li];
+      sg += src[ri + 1] - src[li + 1];
+      sb += src[ri + 2] - src[li + 2];
+      sa += src[ri + 3] - src[li + 3];
+    }
+  }
+}
+
+function boxBlurCanvas(canvas: HTMLCanvasElement, sigma: number): boolean {
+  if (!(sigma > 0.3) || canvas.width < 2 || canvas.height < 2) return true;
+  try {
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return false;
+    const w = canvas.width;
+    const h = canvas.height;
+    const img = ctx.getImageData(0, 0, w, h);
+    const a = new Uint8ClampedArray(img.data);
+    const b = new Uint8ClampedArray(a.length);
+    const ideal = Math.sqrt((12 * sigma * sigma) / 3 + 1);
+    const wl = Math.max(1, Math.floor(ideal) | 1);
+    const wu = wl + 2;
+    const m = Math.round((12 * sigma * sigma - 3 * wl * wl - 12 * wl - 12) / (-4 * wl - 4));
+    const sizes = [0, 0, 0];
+    for (let i = 0; i < 3; i++) sizes[i] = i < m ? wl : wu;
+    let src = a;
+    let dst = b;
+    for (let pass = 0; pass < 3; pass++) {
+      const radius = Math.max(1, Math.round((sizes[pass] - 1) / 2));
+      boxBlurPass(src, dst, w, h, radius, true);
+      boxBlurPass(dst, src, w, h, radius, false);
+    }
+    img.data.set(src);
+    ctx.putImageData(img, 0, 0);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function buildDockBackdrop(

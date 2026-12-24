@@ -9,12 +9,13 @@
   import {
     LiquidGlassRenderer,
     buildDockBackdrop,
+    prepareDockBackdrop,
     sampleDockBackdrop,
     supportsWebglGlass,
     type GlassBackdropOptions,
     type GlassRect,
   } from "../liquidGlass.ts";
-  import { renderDockBackdropSnapshot } from "../domBackdrop.ts";
+  import { renderDockBackdropSnapshot, renderDockRawSnapshot, type RawBackdropSnapshot } from "../domBackdrop.ts";
   import Icon from "./Icon.svelte";
   import BitChordIcon from "./BitChordIcon.svelte";
 
@@ -67,8 +68,16 @@
   let rowH = $state(0);
   let barW = $state(0);
   let barH = $state(0);
-  const BUBBLE_BLUR_CSS = 1.2;
+  const BUBBLE_BLUR_RATIO = 0.8;
+  const BUBBLE_BLUR_FALLBACK_CSS = 6.4;
+  const DOCK_BLUR_FALLBACK_CSS = 8;
+  const DOCK_BLUR_BLEED = 16;
   const REFRESH_MIN_MS = 16;
+  const BACKDROP_FALLBACK =
+    typeof navigator !== "undefined" &&
+    /Linux/.test(navigator.userAgent || "") &&
+    /AppleWebKit/.test(navigator.userAgent || "") &&
+    !/Android|Chrome|Chromium|Edg\//.test(navigator.userAgent || "");
   interface BackdropTexture {
     rectKey: string;
     canvas: HTMLCanvasElement;
@@ -91,6 +100,12 @@
   let dockEl: HTMLElement | undefined = $state();
   let originRev = $state(0);
   let glassCanvas = $state<HTMLCanvasElement | null>(null);
+  let tabBlurCanvas = $state<HTMLCanvasElement | null>(null);
+  let miniBlurCanvas = $state<HTMLCanvasElement | null>(null);
+  let inlineTabBlurCanvas = $state<HTMLCanvasElement | null>(null);
+  let inlineSearchBlurCanvas = $state<HTMLCanvasElement | null>(null);
+  let landMiniBlurCanvas = $state<HTMLCanvasElement | null>(null);
+  let landSearchBlurCanvas = $state<HTMLCanvasElement | null>(null);
   let glassRenderer: LiquidGlassRenderer | null = null;
   let glassReady = $state(false);
   let glassFailed = $state(false);
@@ -965,13 +980,27 @@
     return rect;
   }
 
-  function backdropOpts(dockSurface: boolean): GlassBackdropOptions {
+  function bubbleBlurCss(): number {
+    const host = dockEl ?? document.querySelector<HTMLElement>(".apple-dock");
+    if (!host) return BUBBLE_BLUR_FALLBACK_CSS;
+    const px = parseFloat(getComputedStyle(host).getPropertyValue("--ag-blur"));
+    return Number.isFinite(px) && px > 0 ? px * BUBBLE_BLUR_RATIO : BUBBLE_BLUR_FALLBACK_CSS;
+  }
+
+  function dockBlurCss(): number {
+    const host = dockEl ?? document.querySelector<HTMLElement>(".apple-dock");
+    if (!host) return DOCK_BLUR_FALLBACK_CSS;
+    const px = parseFloat(getComputedStyle(host).getPropertyValue("--ag-blur"));
+    return Number.isFinite(px) && px > 0 ? px : DOCK_BLUR_FALLBACK_CSS;
+  }
+
+  function backdropOpts(dockSurface: boolean, blurCss = bubbleBlurCss()): GlassBackdropOptions {
     const themeMode = glassThemeMode();
     return {
       themeMode,
       accent: getComputedStyle(document.documentElement).getPropertyValue("--accent").trim(),
       background: getComputedStyle(document.body).backgroundColor,
-      blurCss: BUBBLE_BLUR_CSS,
+      blurCss,
       lowQuality: lowGlass,
       dockSurface,
     };
@@ -1009,8 +1038,97 @@
       lastPillContentAt = performance.now();
       return true;
     }
-    if (!pillTexture) return true;
+    if (!pillTexture) return false;
     return performance.now() - lastPillContentAt > 1400;
+  }
+
+  function glassRectKey(rect: GlassRect): string {
+    const dpr = typeof window === "undefined" ? 1 : Math.max(1, window.devicePixelRatio || 1);
+    return `${Math.round(rect.x)},${Math.round(rect.y)},${Math.round(rect.width)},${Math.round(rect.height)},${dpr}`;
+  }
+
+  function expandRect(rect: GlassRect, pad: number): GlassRect {
+    return {
+      x: rect.x - pad,
+      y: rect.y - pad,
+      width: Math.max(2, rect.width + pad * 2),
+      height: Math.max(2, rect.height + pad * 2),
+    };
+  }
+
+  function unionRect(a: GlassRect, b: GlassRect): GlassRect {
+    const x = Math.min(a.x, b.x);
+    const y = Math.min(a.y, b.y);
+    const right = Math.max(a.x + a.width, b.x + b.width);
+    const bottom = Math.max(a.y + a.height, b.y + b.height);
+    return { x, y, width: Math.max(2, right - x), height: Math.max(2, bottom - y) };
+  }
+
+  function rectFromElement(rect: DOMRect): GlassRect {
+    return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+  }
+
+  function cropRawSnapshot(raw: RawBackdropSnapshot, rect: GlassRect): HTMLCanvasElement | null {
+    const scaleX = raw.canvas.width / raw.rect.width;
+    const scaleY = raw.canvas.height / raw.rect.height;
+    if (!(scaleX > 0 && scaleY > 0)) return null;
+    const sx = (rect.x - raw.rect.x) * scaleX;
+    const sy = (rect.y - raw.rect.y) * scaleY;
+    const sw = Math.max(1, rect.width * scaleX);
+    const sh = Math.max(1, rect.height * scaleY);
+    const out = document.createElement("canvas");
+    out.width = Math.max(2, Math.round(sw));
+    out.height = Math.max(2, Math.round(sh));
+    const ctx = out.getContext("2d");
+    if (!ctx) return null;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(raw.canvas, sx, sy, sw, sh, 0, 0, out.width, out.height);
+    return out;
+  }
+
+  function paintDockBlurCanvas(canvas: HTMLCanvasElement, source: HTMLCanvasElement): void {
+    if (canvas.width !== source.width) canvas.width = source.width;
+    if (canvas.height !== source.height) canvas.height = source.height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(source, 0, 0, source.width, source.height, 0, 0, canvas.width, canvas.height);
+  }
+
+  interface DockBlurTarget {
+    canvas: HTMLCanvasElement;
+    rect: GlassRect;
+    blurCss: number;
+  }
+
+  function collectDockBlurTargets(dockBlur: number): DockBlurTarget[] {
+    if (!BACKDROP_FALLBACK) return [];
+    const out: DockBlurTarget[] = [];
+    for (const canvas of [
+      tabBlurCanvas,
+      miniBlurCanvas,
+      inlineTabBlurCanvas,
+      inlineSearchBlurCanvas,
+      landMiniBlurCanvas,
+      landSearchBlurCanvas,
+    ]) {
+      if (!canvas) continue;
+      const host = canvas.parentElement;
+      if (!host) continue;
+      const r = host.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2) continue;
+      if (
+        r.bottom < -DOCK_BLUR_BLEED ||
+        r.top > window.innerHeight + DOCK_BLUR_BLEED ||
+        r.right < -DOCK_BLUR_BLEED ||
+        r.left > window.innerWidth + DOCK_BLUR_BLEED
+      ) {
+        continue;
+      }
+      out.push({ canvas, rect: rectFromElement(r), blurCss: dockBlur });
+    }
+    return out;
   }
 
   function paintPillBackdrop(): void {
@@ -1034,26 +1152,74 @@
   }
 
   function refreshPillTexture(): void {
+    paintPillBackdrop();
+  }
+
+  function refreshGlassSurfaces(): void {
     const renderer = glassRenderer;
-    if (!renderer || renderer.isDestroyed) return;
-    const rect = glassLayerRect();
-    if (!rect) return;
-    const key = layerRectKey(rect);
-    const snap = captureBackdrop(
-      { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
-      backdropOpts(false),
-    );
-    if (!acceptBackdrop(snap)) return;
-    pillTexture = { rectKey: key, canvas: snap.canvas };
-    renderer.setBackdrop(snap.canvas);
-    bubbleGlassReady = true;
+    const bubbleRect = renderer && !renderer.isDestroyed ? glassLayerRect() : null;
+    const bubbleBox: GlassRect | null = bubbleRect ? rectFromElement(bubbleRect) : null;
+    const dockBlur = dockBlurCss();
+    const dockTargets = collectDockBlurTargets(dockBlur);
+    const bubbleOpts = backdropOpts(false, bubbleBlurCss());
+
+    let union: GlassRect | null = null;
+    if (bubbleBox) union = bubbleBox;
+    for (const target of dockTargets) {
+      const expanded = expandRect(target.rect, DOCK_BLUR_BLEED);
+      union = union ? unionRect(union, expanded) : expanded;
+    }
+    if (union) union = expandRect(union, 2);
+
+    let raw: RawBackdropSnapshot | null = null;
+    if (union) {
+      try {
+        raw = renderDockRawSnapshot(union, backdropOpts(false, dockBlur), onBackdropImageReady);
+      } catch {
+        raw = null;
+      }
+    }
+
+    if (bubbleBox && renderer && !renderer.isDestroyed) {
+      let texCanvas: HTMLCanvasElement | null = null;
+      let painted = 0;
+      if (raw) {
+        const cropped = cropRawSnapshot(raw, bubbleBox);
+        if (cropped) {
+          texCanvas = prepareDockBackdrop(cropped, bubbleOpts);
+          painted = raw.painted;
+        }
+      }
+      if (!texCanvas) {
+        const fallback = captureBackdrop(bubbleBox, bubbleOpts);
+        texCanvas = fallback.canvas;
+        painted = fallback.painted;
+      }
+      if (texCanvas && acceptBackdrop({ canvas: texCanvas, painted })) {
+        pillTexture = { rectKey: glassRectKey(bubbleBox), canvas: texCanvas };
+        renderer.setBackdrop(texCanvas);
+        bubbleGlassReady = true;
+      }
+    }
+
+    for (const target of dockTargets) {
+      const capRect = expandRect(target.rect, DOCK_BLUR_BLEED);
+      const opts = backdropOpts(false, target.blurCss);
+      let prepared: HTMLCanvasElement | null = null;
+      if (raw) {
+        const cropped = cropRawSnapshot(raw, capRect);
+        if (cropped) prepared = prepareDockBackdrop(cropped, opts);
+      }
+      if (!prepared) prepared = captureBackdrop(capRect, opts).canvas;
+      paintDockBlurCanvas(target.canvas, prepared);
+    }
   }
 
   function runGlassRefresh(): void {
     refreshTimer = 0;
     refreshDueAt = 0;
     lastRefreshAt = performance.now();
-    refreshPillTexture();
+    refreshGlassSurfaces();
   }
 
   function scheduleGlassRefresh(delay = 0, force = false): void {
@@ -1077,7 +1243,7 @@
       refreshDueAt = 0;
     }
     lastRefreshAt = performance.now();
-    refreshPillTexture();
+    refreshGlassSurfaces();
   }
 
   function clearRouteRefreshTimers(): void {
@@ -1088,7 +1254,7 @@
   function bumpRouteRefresh(): void {
     clearRouteRefreshTimers();
     refreshGlassNow();
-    for (const delay of [16, 50, 120, 240, 420, 700, 1100, 1500]) {
+    for (const delay of [16, 60, 160, 320, 640, 1000, 1500, 2200]) {
       routeRefreshTimers.push(
         window.setTimeout(() => {
           if (!glassWasVisible || !glassRenderer || glassRenderer.isDestroyed) return;
@@ -1129,7 +1295,7 @@
     const ready = glassReady;
     const bw = barW;
     const bh = barH;
-    const visible = showPill && glassPillEnabled && !glassPerf && webglGlass;
+    const visible = showPill && glassPillEnabled && !glassPerf && webglGlass && !hidden;
     const sceneKey = glassSceneKey();
     const currentRoute = route;
     void settingsStore.value;
@@ -1145,14 +1311,8 @@
     renderedGlassSceneKey = sceneKey;
     const routeChanged = renderedGlassRoute !== "" && renderedGlassRoute !== currentRoute;
     renderedGlassRoute = currentRoute;
-    if (first) {
-      if (!bubbleGlassReady) untrack(() => refreshGlassNow());
-      return;
-    }
-    if (sceneChanged || routeChanged) {
+    if (first || sceneChanged || routeChanged || !wasVisible) {
       untrack(() => bumpRouteRefresh());
-    } else if (!wasVisible) {
-      untrack(() => scheduleGlassRefresh(0, true));
     }
   });
 
@@ -1276,52 +1436,12 @@
     const content = document.querySelector<HTMLElement>(".content");
     if (!content) return;
     let raf = 0;
-    const intersectsGlass = (node: Node | null): boolean => {
-      const canvas = glassCanvas;
-      if (!canvas || !glassWasVisible) return false;
-      const cr = canvas.getBoundingClientRect();
-      if (cr.width < 2 || cr.height < 2) return false;
-      const el =
-        node instanceof Element ? node : node?.parentElement ?? null;
-      if (!el || el.closest(".apple-dock")) return false;
-      const r = el.getBoundingClientRect();
-      if (r.width <= 0 || r.height <= 0) return false;
-      return r.right >= cr.left && r.left <= cr.right && r.bottom >= cr.top && r.top <= cr.bottom;
-    };
-    const observer = new MutationObserver((records) => {
-      if (!glassWasVisible) return;
-      let hit = false;
-      for (const rec of records) {
-        if (rec.type === "childList") {
-          if (intersectsGlass(rec.target)) {
-            hit = true;
-            break;
-          }
-          for (const n of rec.addedNodes) {
-            if (intersectsGlass(n)) {
-              hit = true;
-              break;
-            }
-          }
-          if (hit) break;
-          for (const n of rec.removedNodes) {
-            if (intersectsGlass(n)) {
-              hit = true;
-              break;
-            }
-          }
-          if (hit) break;
-        } else if (intersectsGlass(rec.target)) {
-          hit = true;
-          break;
-        }
-      }
-      if (!hit) return;
-      if (raf) return;
+    const observer = new MutationObserver(() => {
+      if (!glassWasVisible || raf) return;
       raf = requestAnimationFrame(() => {
         raf = 0;
         if (!glassWasVisible) return;
-        refreshGlassNow();
+        scheduleGlassRefresh(0);
       });
     });
     observer.observe(content, {
@@ -1447,6 +1567,9 @@
 {#snippet accessory(inlineMode: boolean)}
   {#if track}
     <div class="acc-outer" class:settling={pullSettling} style="transform:translateY({-lift}px)">
+      {#if BACKDROP_FALLBACK}
+        <canvas class="dock-blur-canvas mini-blur" bind:this={miniBlurCanvas} aria-hidden="true"></canvas>
+      {/if}
       <div
         class="acc-glass glass"
         class:inline-mode={inlineMode}
@@ -1532,36 +1655,46 @@
   {#if isLandscape}
     <div class="liquid-land" class:hidden={hidden}>
       {#if track && showMini}
-        <button
-          type="button"
-          class="liquid-land-mini glass"
-          bind:this={landMiniEl}
-          style="right:{landMiniRight}px;bottom:{landBase}px;width:{landMiniSize}px;height:{landMiniSize}px;border-radius:50%;"
-          aria-label={`Open player: ${track.title} by ${track.artist}`}
-          onclick={openAccessory}
+        <span
+          class="land-circle"
+          style="right:{landMiniRight}px;bottom:{landBase}px;width:{landMiniSize}px;height:{landMiniSize}px;"
         >
-          <span
-            class="vinyl-land"
-            bind:this={landMiniArtEl}
-            style="width:{landMiniArt}px;height:{landMiniArt}px;opacity:{isPlaying ? 1 : 0.65};"
+          {#if BACKDROP_FALLBACK}
+            <canvas class="dock-blur-canvas land-blur-mini" bind:this={landMiniBlurCanvas} aria-hidden="true"></canvas>
+          {/if}
+          <button
+            type="button"
+            class="liquid-land-mini glass"
+            bind:this={landMiniEl}
+            aria-label={`Open player: ${track.title} by ${track.artist}`}
+            onclick={openAccessory}
           >
-            <span class="vinyl-stage">
-              <span class="vinyl-disc" class:spinning={isPlaying && !reducedMotion}>
-                {#if track.thumbnail}
-                  <img src={track.thumbnail} alt="" draggable="false" />
-                {:else}
-                  <Icon name="music" size={20} />
-                {/if}
+            <span
+              class="vinyl-land"
+              bind:this={landMiniArtEl}
+              style="width:{landMiniArt}px;height:{landMiniArt}px;opacity:{isPlaying ? 1 : 0.65};"
+            >
+              <span class="vinyl-stage">
+                <span class="vinyl-disc" class:spinning={isPlaying && !reducedMotion}>
+                  {#if track.thumbnail}
+                    <img src={track.thumbnail} alt="" draggable="false" />
+                  {:else}
+                    <Icon name="music" size={20} />
+                  {/if}
+                </span>
               </span>
             </span>
-          </span>
-        </button>
+          </button>
+        </span>
       {/if}
       <div
         class="liquid-land-dock"
         style="right:{LAND_RIGHT}px;bottom:{landDockBottom}px;width:{landThick}px;height:{landDockH}px;"
       >
         <div class="tab-shell vertical">
+          {#if BACKDROP_FALLBACK}
+            <canvas class="dock-blur-canvas dock-blur-tab" bind:this={tabBlurCanvas} aria-hidden="true"></canvas>
+          {/if}
           <div
             class="tab-bar glass vertical"
             bind:clientWidth={barW}
@@ -1609,17 +1742,24 @@
           </div>
         </div>
       </div>
-      <button
-        type="button"
-        class="liquid-land-search glass"
-        class:active={route === "/search"}
-        style="right:{landCircleRight}px;bottom:{landSearchBottom}px;width:{landSearchSize}px;height:{landSearchSize}px;border-radius:50%;"
-        aria-label="Search"
-        aria-current={route === "/search" ? "page" : undefined}
-        onclick={() => selectTab(SEARCH_INDEX)}
+      <span
+        class="land-circle"
+        style="right:{landCircleRight}px;bottom:{landSearchBottom}px;width:{landSearchSize}px;height:{landSearchSize}px;"
       >
-        <BitChordIcon name="search" size={landSearchIcon} />
-      </button>
+        {#if BACKDROP_FALLBACK}
+          <canvas class="dock-blur-canvas land-blur-search" bind:this={landSearchBlurCanvas} aria-hidden="true"></canvas>
+        {/if}
+        <button
+          type="button"
+          class="liquid-land-search glass"
+          class:active={route === "/search"}
+          aria-label="Search"
+          aria-current={route === "/search" ? "page" : undefined}
+          onclick={() => selectTab(SEARCH_INDEX)}
+        >
+          <BitChordIcon name="search" size={landSearchIcon} />
+        </button>
+      </span>
     </div>
   {:else}
   <div
@@ -1628,29 +1768,39 @@
   >
     {#if inline}
       <div class="inline-row" class:no-accessory={!hasAccessory}>
-        <button
-          type="button"
-          class="inline-tab glass"
-          class:active={activeTabId === inlineTab.id}
-          aria-label={inlineTab.label}
-          aria-current={activeTabId === inlineTab.id ? "page" : undefined}
-          onclick={inlineTabClick}
-        >
-          <BitChordIcon name={inlineTab.icon} size={iconPx} />
-        </button>
+        <span class="inline-item">
+          {#if BACKDROP_FALLBACK}
+            <canvas class="dock-blur-canvas" bind:this={inlineTabBlurCanvas} aria-hidden="true"></canvas>
+          {/if}
+          <button
+            type="button"
+            class="inline-tab glass"
+            class:active={activeTabId === inlineTab.id}
+            aria-label={inlineTab.label}
+            aria-current={activeTabId === inlineTab.id ? "page" : undefined}
+            onclick={inlineTabClick}
+          >
+            <BitChordIcon name={inlineTab.icon} size={iconPx} />
+          </button>
+        </span>
         {#if hasAccessory}
           {@render accessory(true)}
         {/if}
-        <button
-          type="button"
-          class="inline-search glass"
-          class:active={activeTabId === "search"}
-          aria-label="Search"
-          aria-current={activeTabId === "search" ? "page" : undefined}
-          onclick={() => selectTab(SEARCH_INDEX)}
-        >
-          <BitChordIcon name="search" size={iconPx} />
-        </button>
+        <span class="inline-item">
+          {#if BACKDROP_FALLBACK}
+            <canvas class="dock-blur-canvas" bind:this={inlineSearchBlurCanvas} aria-hidden="true"></canvas>
+          {/if}
+          <button
+            type="button"
+            class="inline-search glass"
+            class:active={activeTabId === "search"}
+            aria-label="Search"
+            aria-current={activeTabId === "search" ? "page" : undefined}
+            onclick={() => selectTab(SEARCH_INDEX)}
+          >
+            <BitChordIcon name="search" size={iconPx} />
+          </button>
+        </span>
       </div>
     {:else}
       <div class="expanded" style="gap:calc({COMPONENT_SPACING}px * var(--ds))">
@@ -1658,6 +1808,9 @@
           {@render accessory(false)}
         {/if}
         <div class="tab-shell">
+          {#if BACKDROP_FALLBACK}
+            <canvas class="dock-blur-canvas dock-blur-tab" bind:this={tabBlurCanvas} aria-hidden="true"></canvas>
+          {/if}
           <div class="tab-bar glass" bind:clientWidth={barW} bind:clientHeight={barH}>
             {#if showPill}
               <div class="pill-flat" class:bubble={pillBubble} aria-hidden="true" style={flatStyle}></div>
@@ -1725,6 +1878,7 @@
     --ag-edge: rgba(255, 255, 255, 0.16);
     --ag-shadow: rgba(0, 0, 0, 0.13);
     --ag-blur: 8px;
+    --ag-bubble-blur: 6.4px;
     font-family: inherit;
   }
 
@@ -1748,6 +1902,7 @@
 
   .apple-dock.glass-perf {
     --ag-blur: 16px;
+    --ag-bubble-blur: 12.8px;
   }
 
   .apple-dock.hidden {
@@ -1830,6 +1985,12 @@
   }
 
   /* ---------- Inline (collapsed) ---------- */
+  .inline-item {
+    position: relative;
+    display: inline-flex;
+    flex: none;
+  }
+
   .inline-row {
     display: flex;
     align-items: center;
@@ -1844,6 +2005,8 @@
 
   .inline-tab,
   .inline-search {
+    position: relative;
+    z-index: 1;
     width: calc(48px * var(--ds));
     height: calc(48px * var(--ds));
     flex: none;
@@ -1892,8 +2055,29 @@
     touch-action: pan-y;
   }
 
+  .dock-blur-canvas {
+    position: absolute;
+    inset: -16px;
+    width: calc(100% + 32px);
+    height: calc(100% + 32px);
+    display: block;
+    pointer-events: none;
+    z-index: 0;
+    border-radius: 999px;
+    clip-path: inset(16px round 999px);
+  }
+
+  .acc-outer {
+    position: relative;
+  }
+
+  .acc-glass {
+    z-index: 1;
+  }
+
   .tab-bar {
     position: relative;
+    z-index: 1;
     border-radius: 999px;
     padding: calc(4px * var(--ds));
     overflow: visible;
@@ -1976,8 +2160,8 @@
     box-shadow:
       inset 0 0.5px 0 rgba(255, 255, 255, 0.28),
       inset 0 -0.5px 0 rgba(255, 255, 255, 0.08);
-    -webkit-backdrop-filter: blur(1.2px) saturate(1.5) brightness(1.04);
-    backdrop-filter: blur(1.2px) saturate(1.5) brightness(1.04);
+    -webkit-backdrop-filter: blur(var(--ag-bubble-blur)) saturate(1.5) brightness(1.04);
+    backdrop-filter: blur(var(--ag-bubble-blur)) saturate(1.5) brightness(1.04);
   }
 
   .pill-tint {
@@ -2038,8 +2222,17 @@
     pointer-events: auto;
   }
 
+  .land-circle {
+    display: block;
+  }
+
   .liquid-land-mini,
   .liquid-land-search {
+    position: relative;
+    z-index: 1;
+    width: 100%;
+    height: 100%;
+    border-radius: 50%;
     display: flex;
     align-items: center;
     justify-content: center;

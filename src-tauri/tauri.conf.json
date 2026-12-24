@@ -1,6 +1,6 @@
 {
   "productName": "Divine",
-  "version": "1.156.26",
+  "version": "1.156.27",
   "identifier": "com.divine.music",
   "build": {
     "beforeDevCommand": "bun run dev",
