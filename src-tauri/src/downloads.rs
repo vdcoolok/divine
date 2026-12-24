@@ -16,7 +16,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_dialog::DialogExt;
 
 pub const DOWNLOAD_EVENT_CHANGED: &str = "downloads-changed";
 pub const DOWNLOAD_EVENT_PROGRESS: &str = "download-progress";
@@ -60,6 +61,19 @@ pub struct DownloadProgress {
     pub downloaded: u64,
     pub total: u64,
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ExportDownloadsResult {
+    pub destination: String,
+    pub exported: usize,
+    pub failed: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ExportFileSource {
+    pub path: String,
+    pub name: String,
 }
 
 pub struct ResolvedDownload {
@@ -256,6 +270,98 @@ impl DownloadManager {
         }
         let path = self.dir.join(&entry.file_name);
         path.is_file().then_some(path)
+    }
+
+    fn export_candidates(&self, track_ids: Option<&[String]>) -> Vec<DownloadEntry> {
+        let inner = self.lock();
+        let wanted: Option<HashSet<&str>> =
+            track_ids.map(|ids| ids.iter().map(String::as_str).collect());
+        inner
+            .order
+            .iter()
+            .filter_map(|id| inner.entries.get(id))
+            .filter(|entry| entry.status == DownloadStatus::Completed && !entry.file_name.is_empty())
+            .filter(|entry| wanted.as_ref().is_none_or(|set| set.contains(entry.track_id.as_str())))
+            .cloned()
+            .collect()
+    }
+
+    fn copy_candidates_into(
+        &self,
+        destination: &Path,
+        track_ids: Option<&[String]>,
+    ) -> (Vec<PathBuf>, Vec<String>) {
+        let candidates = self.export_candidates(track_ids);
+        let mut used = HashSet::new();
+        let mut copied = Vec::new();
+        let mut failed = Vec::new();
+        for entry in candidates {
+            let source = self.dir.join(&entry.file_name);
+            if !source.is_file() {
+                failed.push(format!("{}: source file missing", display_title(&entry)));
+                continue;
+            }
+            let name = unique_export_name(destination, &entry, &mut used);
+            let target = destination.join(&name);
+            match fs::copy(&source, &target) {
+                Ok(_) => copied.push(target),
+                Err(e) => {
+                    let _ = fs::remove_file(&target);
+                    failed.push(format!("{}: {e}", display_title(&entry)));
+                }
+            }
+        }
+        (copied, failed)
+    }
+
+    pub fn export_to(
+        &self,
+        destination: &Path,
+        track_ids: Option<&[String]>,
+    ) -> Result<ExportDownloadsResult, String> {
+        fs::create_dir_all(destination).map_err(|e| format!("Could not open export folder: {e}"))?;
+        if !destination.is_dir() {
+            return Err("Export destination is not a folder.".to_string());
+        }
+        let (copied, failed) = self.copy_candidates_into(destination, track_ids);
+        if copied.is_empty() {
+            if failed.is_empty() {
+                return Err("No completed downloads to export.".to_string());
+            }
+            return Err(format!("Export failed: {}", failed.join("; ")));
+        }
+        Ok(ExportDownloadsResult {
+            destination: destination.to_string_lossy().to_string(),
+            exported: copied.len(),
+            failed,
+        })
+    }
+
+    pub fn export_sources(
+        &self,
+        track_ids: Option<&[String]>,
+    ) -> Result<Vec<ExportFileSource>, String> {
+        let candidates = self.export_candidates(track_ids);
+        if candidates.is_empty() {
+            return Err("No completed downloads to export.".to_string());
+        }
+        let mut used = HashSet::new();
+        let mut sources = Vec::new();
+        for entry in candidates {
+            let source = self.dir.join(&entry.file_name);
+            if !source.is_file() {
+                continue;
+            }
+            let name = unique_batch_export_name(&entry, &mut used);
+            sources.push(ExportFileSource {
+                path: source.to_string_lossy().to_string(),
+                name,
+            });
+        }
+        if sources.is_empty() {
+            return Err("No completed downloads to export.".to_string());
+        }
+        Ok(sources)
     }
 
     pub fn storage_stats(&self) -> (u64, u64) {
@@ -1157,6 +1263,107 @@ fn prune_unreferenced_files(dir: &Path, entries: &HashMap<String, DownloadEntry>
     }
 }
 
+fn display_title(entry: &DownloadEntry) -> String {
+    let title = entry.title.trim();
+    if title.is_empty() {
+        return entry.track_id.clone();
+    }
+    let artist = entry.artist.trim();
+    if artist.is_empty() {
+        title.to_string()
+    } else {
+        format!("{title} — {artist}")
+    }
+}
+
+fn sanitize_export_component(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.').trim();
+    let bounded: String = trimmed.chars().take(140).collect();
+    if bounded.is_empty() {
+        return "track".to_string();
+    }
+    let stem = bounded.split('.').next().unwrap_or("").trim().to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit()
+            && stem.as_bytes()[3] != b'0');
+    if reserved {
+        format!("{bounded}_")
+    } else {
+        bounded
+    }
+}
+
+fn export_base_name(entry: &DownloadEntry) -> (String, String) {
+    let source_name = Path::new(&entry.file_name);
+    let extension = source_name
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| format!(".{}", ext.to_ascii_lowercase()))
+        .unwrap_or_default();
+    let base_title = if entry.title.trim().is_empty() {
+        source_name
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("track")
+            .to_string()
+    } else if entry.artist.trim().is_empty() {
+        entry.title.trim().to_string()
+    } else {
+        format!("{} - {}", entry.artist.trim(), entry.title.trim())
+    };
+    (sanitize_export_component(&base_title), extension)
+}
+
+fn unique_batch_export_name(entry: &DownloadEntry, used: &mut HashSet<String>) -> String {
+    let (base, extension) = export_base_name(entry);
+    for attempt in 1..=9999u32 {
+        let candidate = if attempt == 1 {
+            format!("{base}{extension}")
+        } else {
+            format!("{base} ({attempt}){extension}")
+        };
+        let lower = candidate.to_lowercase();
+        if !used.contains(&lower) {
+            used.insert(lower);
+            return candidate;
+        }
+    }
+    let fallback = format!("{base}-{}{extension}", safe_stem(&entry.track_id));
+    used.insert(fallback.to_lowercase());
+    fallback
+}
+
+fn unique_export_name(destination: &Path, entry: &DownloadEntry, used: &mut HashSet<String>) -> String {
+    let (base, extension) = export_base_name(entry);
+    for attempt in 1..=9999u32 {
+        let candidate = if attempt == 1 {
+            format!("{base}{extension}")
+        } else {
+            format!("{base} ({attempt}){extension}")
+        };
+        let lower = candidate.to_lowercase();
+        if !used.contains(&lower) && !destination.join(&candidate).exists() {
+            used.insert(lower);
+            return candidate;
+        }
+    }
+    let fallback = format!("{base}-{}{extension}", safe_stem(&entry.track_id));
+    used.insert(fallback.to_lowercase());
+    fallback
+}
+
 fn safe_stem(track_id: &str) -> String {
     let raw: String = track_id
         .chars()
@@ -1467,6 +1674,137 @@ pub fn remove_download(
     downloads.remove(&app, &track_id)
 }
 
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn mobile_export_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    #[cfg(target_os = "ios")]
+    {
+        let home = app
+            .path()
+            .home_dir()
+            .map_err(|e| format!("Could not resolve an export folder: {e}"))?;
+        return Ok(home.join("Documents").join("Divine"));
+    }
+    #[cfg(target_os = "android")]
+    {
+        let base = app
+            .path()
+            .audio_dir()
+            .or_else(|_| app.path().download_dir())
+            .or_else(|_| app.path().app_data_dir())
+            .map_err(|e| format!("Could not resolve an export folder: {e}"))?;
+        return Ok(base.join("Divine"));
+    }
+    #[allow(unreachable_code)]
+    Err("Could not resolve an export folder.".to_string())
+}
+
+#[tauri::command]
+pub async fn export_downloads(
+    app: AppHandle,
+    downloads: State<'_, DownloadManager>,
+    track_ids: Option<Vec<String>>,
+    destination: Option<String>,
+) -> Result<Option<ExportDownloadsResult>, String> {
+    let manager = downloads.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let chosen = match destination
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+        {
+            Some(explicit) => Some(PathBuf::from(explicit)),
+            None => {
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                {
+                    Some(mobile_export_dir(&app)?)
+                }
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                {
+                    app.dialog()
+                        .file()
+                        .set_title("Choose export folder")
+                        .blocking_pick_folder()
+                        .and_then(|folder| folder.into_path().ok())
+                }
+            }
+        };
+        let Some(destination) = chosen else {
+            return Ok(None);
+        };
+        let result = manager.export_to(&destination, track_ids.as_deref())?;
+        Ok(Some(result))
+    })
+    .await
+    .map_err(|e| format!("export failed: {e}"))?
+}
+
+#[tauri::command]
+pub fn list_export_files(
+    downloads: State<'_, DownloadManager>,
+    track_ids: Option<Vec<String>>,
+) -> Result<Vec<ExportFileSource>, String> {
+    downloads.export_sources(track_ids.as_deref())
+}
+
+#[tauri::command]
+pub fn open_folder(path: String) -> Result<(), String> {
+    let target = PathBuf::from(path.trim());
+    if target.as_os_str().is_empty() {
+        return Err("No folder to open.".to_string());
+    }
+    if !target.is_dir() {
+        return Err(format!("Folder not found: {}", target.display()));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg(&target)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Could not open File Explorer: {e}"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&target)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Could not open Finder: {e}"))
+    }
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android"), not(target_os = "ios")))]
+    {
+        match std::process::Command::new("xdg-open").arg(&target).spawn() {
+            Ok(_) => Ok(()),
+            Err(primary) => std::process::Command::new("gio")
+                .arg("open")
+                .arg(&target)
+                .spawn()
+                .map(|_| ())
+                .map_err(|fallback| {
+                    format!("Could not open file manager (xdg-open: {primary}; gio: {fallback})")
+                }),
+        }
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = target;
+        Err("Opening the file manager is handled by the device bridge.".to_string())
+    }
+    #[cfg(target_os = "ios")]
+    {
+        let _ = target;
+        Err("Open the Files app and choose On My iPhone > Divine.".to_string())
+    }
+    #[cfg(not(any(
+        target_os = "windows",
+        target_os = "macos",
+        all(unix, not(target_os = "android"), not(target_os = "ios"))
+    )))]
+    {
+        let _ = target;
+        Err("Opening the file manager is not supported on this platform.".to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1620,5 +1958,74 @@ mod tests {
         assert_eq!(manager.storage_stats(), (1, 1024));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_copies_completed_files_with_unique_names() {
+        let dir = temp_dir("export-src");
+        let dest = temp_dir("export-dest");
+        fs::write(dir.join("first.m4a"), b"first-bytes").expect("write first");
+        fs::write(dir.join("second.m4a"), b"second-bytes").expect("write second");
+        fs::write(dir.join("pending.part"), b"partial").expect("write partial");
+        let mut first = entry("t-first", "first.m4a", DownloadStatus::Completed);
+        first.title = "Song".to_string();
+        first.artist = "Artist".to_string();
+        let mut second = entry("t-second", "second.m4a", DownloadStatus::Completed);
+        second.title = "Song".to_string();
+        second.artist = "Artist".to_string();
+        let mut pending = entry("t-pending", "", DownloadStatus::Downloading);
+        pending.title = "Pending".to_string();
+        fs::write(
+            dir.join("downloads.json"),
+            serde_json::to_vec(&[first, second, pending]).expect("serialize"),
+        )
+        .expect("write index");
+        fs::write(dest.join("Artist - Song.m4a"), b"existing").expect("write existing");
+
+        let manager = DownloadManager::open(dir.clone());
+        let result = manager.export_to(&dest, None).expect("export succeeds");
+        assert_eq!(result.exported, 2);
+        assert!(result.failed.is_empty(), "{:?}", result.failed);
+        assert_eq!(
+            fs::read(dest.join("Artist - Song (2).m4a")).expect("read first export"),
+            b"first-bytes"
+        );
+        assert_eq!(
+            fs::read(dest.join("Artist - Song (3).m4a")).expect("read second export"),
+            b"second-bytes"
+        );
+        assert_eq!(
+            fs::read(dest.join("Artist - Song.m4a")).expect("read existing"),
+            b"existing"
+        );
+
+        let sources = manager
+            .export_sources(Some(&["t-second".to_string()]))
+            .expect("filtered export sources");
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].name, "Artist - Song.m4a");
+        assert!(sources[0].path.ends_with("second.m4a"));
+
+        let empty = manager.export_to(&dest, Some(&["missing".to_string()]));
+        assert!(empty.is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn export_names_sanitize_path_chars_and_reserved_names() {
+        assert_eq!(sanitize_export_component("a/b:c*d?"), "a_b_c_d_");
+        assert_eq!(sanitize_export_component("  ..  "), "track");
+        assert_eq!(sanitize_export_component("CON"), "CON_");
+        assert_eq!(sanitize_export_component("com1"), "com1_");
+        assert_eq!(sanitize_export_component("console"), "console");
+
+        let mut reserved = entry("t-con", "song.mp3", DownloadStatus::Completed);
+        reserved.artist = "CON".to_string();
+        reserved.title = "Track: One".to_string();
+        let (base, ext) = export_base_name(&reserved);
+        assert_eq!(ext, ".mp3");
+        assert_eq!(base, "CON - Track_ One");
     }
 }

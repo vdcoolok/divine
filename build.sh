@@ -567,9 +567,13 @@ build_android() {
       cp "$kt" "$kt_dst"
     fi
   done
-  if [ ! -f "$gen/app/src/main/res/xml/network_security_config.xml" ] || ! cmp -s "$ROOT/src-tauri/android/res/xml/network_security_config.xml" "$gen/app/src/main/res/xml/network_security_config.xml"; then
-    cp "$ROOT/src-tauri/android/res/xml/network_security_config.xml" "$gen/app/src/main/res/xml/network_security_config.xml"
-  fi
+  for xml in "$ROOT"/src-tauri/android/res/xml/*.xml; do
+    [ -f "$xml" ] || continue
+    local xml_dst="$gen/app/src/main/res/xml/$(basename "$xml")"
+    if [ ! -f "$xml_dst" ] || ! cmp -s "$xml" "$xml_dst"; then
+      cp "$xml" "$xml_dst"
+    fi
+  done
   local drawable
   for drawable in "$ROOT"/src-tauri/android/res/drawable/*; do
     [ -f "$drawable" ] || continue
@@ -834,6 +838,26 @@ build_ios() {
   local gen="$ROOT/src-tauri/gen/apple"
   if [ ! -d "$gen" ]; then
     (cd "$ROOT" && cargo tauri ios init --ci --skip-targets-install)
+  fi
+  local plist
+  plist="$(find "$gen" -name Info.plist -not -path '*/Pods/*' -not -path '*/build/*' -type f | head -1)"
+  if [ -n "$plist" ]; then
+    python3 - "$plist" <<'PY'
+import plistlib
+import sys
+
+path = sys.argv[1]
+with open(path, "rb") as fh:
+    data = plistlib.load(fh)
+changed = False
+for key in ("UIFileSharingEnabled", "LSSupportsOpeningDocumentsInPlace"):
+    if data.get(key) is not True:
+        data[key] = True
+        changed = True
+if changed:
+    with open(path, "wb") as fh:
+        plistlib.dump(data, fh)
+PY
   fi
   export CARGO_TARGET_DIR="$CARGO_TARGET"
   (cd "$ROOT" && cargo tauri ios build --ci --no-sign --target aarch64 --config "$TAURI_OVERRIDE")

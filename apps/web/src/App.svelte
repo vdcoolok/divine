@@ -14,6 +14,7 @@
   import PlaylistView from "./lib/components/PlaylistView.svelte";
   import PlaylistImportView from "./lib/components/PlaylistImportView.svelte";
   import DownloadsView from "./lib/components/DownloadsView.svelte";
+  import ArtistDownloadManager from "./lib/components/ArtistDownloadManager.svelte";
   import ArtistView from "./lib/components/ArtistView.svelte";
   import AlbumView from "./lib/components/AlbumView.svelte";
   import TrackContextMenu from "./lib/components/TrackContextMenu.svelte";
@@ -56,9 +57,22 @@
     if (rest.endsWith("/import")) return "";
     try { return decodeURIComponent(rest); } catch { return rest; }
   });
-  const downloadsPlaylistId = $derived(
-    route.startsWith("/downloads/") ? decodeURIComponent(route.slice("/downloads/".length).split("?")[0]) : "",
-  );
+  const artistDownloadsName = $derived.by(() => {
+    if (!route.startsWith("/downloads/artist/")) return "";
+    const raw = route.slice("/downloads/artist/".length).split("?")[0];
+    try { return decodeURIComponent(raw); } catch { return raw; }
+  });
+  const artistDownloadsId = $derived.by(() => {
+    if (!route.startsWith("/downloads/artist/")) return null;
+    const queryStart = route.indexOf("?");
+    if (queryStart < 0) return null;
+    return new URLSearchParams(route.slice(queryStart + 1)).get("id");
+  });
+  const downloadsPlaylistId = $derived.by(() => {
+    if (!route.startsWith("/downloads/") || route.startsWith("/downloads/artist/")) return "";
+    const raw = route.slice("/downloads/".length).split("?")[0];
+    try { return decodeURIComponent(raw); } catch { return raw; }
+  });
   const artistName = $derived(
     route.startsWith("/artist/") ? route.slice("/artist/".length).split("?")[0] : "",
   );
@@ -202,6 +216,7 @@
           }
         }
         else if (atRoute === "/settings") goBack("/library");
+        else if (atRoute.startsWith("/downloads/artist/")) goBack("/home");
         else if (atRoute.startsWith("/artist/")) goBack("/home");
         else if (atRoute.startsWith("/album/")) goBack("/home");
         else goBack("/home");
@@ -384,6 +399,8 @@
       <ArtistView {artistName} {artistId} />
     {:else if albumTitle}
       <AlbumView {albumTitle} />
+    {:else if artistDownloadsName}
+      <ArtistDownloadManager artistName={artistDownloadsName} artistId={artistDownloadsId} />
     {:else if downloadsPlaylistId}
       <DownloadsView playlistId={downloadsPlaylistId} />
     {:else if playlistImportId}

@@ -356,6 +356,17 @@ export interface DownloadProgress {
   error: string | null;
 }
 
+export interface ExportDownloadsResult {
+  destination: string;
+  exported: number;
+  failed: string[];
+}
+
+export interface ExportFileSource {
+  path: string;
+  name: string;
+}
+
 // --- Settings ---
 
 function announceSettingsChanged(settings: DivineSettings | null | undefined): void {
@@ -532,6 +543,26 @@ export function removeDownload(trackId: string): Promise<boolean> {
 
 export function clearDownloads(): Promise<StorageInfo> {
   return invoke("clear_downloads");
+}
+
+export function exportDownloads(
+  trackIds?: string[] | null,
+  destination?: string | null,
+): Promise<ExportDownloadsResult | null> {
+  return invoke("export_downloads", {
+    trackIds: trackIds && trackIds.length > 0 ? trackIds : null,
+    destination: destination ?? null,
+  });
+}
+
+export function listExportFiles(trackIds?: string[] | null): Promise<ExportFileSource[]> {
+  return invoke("list_export_files", {
+    trackIds: trackIds && trackIds.length > 0 ? trackIds : null,
+  });
+}
+
+export function openFolderNative(path: string): Promise<void> {
+  return invoke("open_folder", { path });
 }
 
 export function onDownloadsChanged(handler: (entries: DownloadEntry[]) => void): Promise<() => void> {

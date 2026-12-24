@@ -22,6 +22,14 @@
   } from "../downloads.svelte.ts";
   import { goBack } from "../state.ts";
   import { settingsStore, loadSettings, saveSetting } from "../settings.svelte.ts";
+  import {
+    exportTrackFiles,
+    hasAndroidExportBridge,
+    listenAndroidExport,
+    exportDestinationLabel as destinationLabel,
+    openExportedFolder,
+    type ExportOutcome,
+  } from "../downloadExport.ts";
 
   let { playlistId = "" } = $props();
 
@@ -63,6 +71,11 @@
   let busy = $state("");
   let notice = $state("");
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  let exporting = $state(false);
+  let exportOutcome = $state<ExportOutcome | null>(null);
+  let exportPromptOpen = $state(false);
+  let exportOpenError = $state("");
+  let lastExport = $state<ExportOutcome | null>(null);
 
   const entriesById = $derived.by(() => {
     const map = new Map<string, DownloadEntry>();
@@ -161,6 +174,9 @@
 
   const missingTracks = $derived(rows.filter((row) => row.missing).map((row) => row.track));
   const failedTracks = $derived(rows.filter((row) => row.failed).map((row) => row.track));
+  const exportableRows = $derived(
+    rows.filter((row) => !row.isLocal && row.entry?.status === "completed" && !!row.entry?.file_name),
+  );
   const pausedCount = $derived(rows.filter((row) => row.paused).length);
   const activeCount = $derived(rows.filter((row) => row.active).length);
   const stoppedCount = $derived(rows.filter((row) => row.active || row.paused).length);
@@ -258,12 +274,29 @@
   }
 
   onMount(() => {
+    const stopExportListener = listenAndroidExport((outcome) => {
+      if (!exporting) return;
+      exporting = false;
+      if (!outcome) return;
+      if (outcome.exported === 0) {
+        error = outcome.failed[0] ?? "Export failed.";
+        return;
+      }
+      exportOutcome = outcome;
+      lastExport = outcome;
+      exportPromptOpen = true;
+      exportOpenError = "";
+      flash(`Exported ${outcome.exported} ${outcome.exported === 1 ? "track" : "tracks"}`);
+    });
     void (async () => {
       await refreshDownloads().catch(() => {});
       void loadSettings().catch(() => {});
       await loadAll();
     })();
-    return () => { if (noticeTimer) clearTimeout(noticeTimer); };
+    return () => {
+      if (noticeTimer) clearTimeout(noticeTimer);
+      stopExportListener();
+    };
   });
 
   $effect(() => {
@@ -391,7 +424,75 @@
     filter = "all";
     query = "";
   }
+
+  async function exportCompleted() {
+    if (busy || exporting) return;
+    const ids = exportableRows.map((row) => row.track.id);
+    if (ids.length === 0) return;
+    error = "";
+    exportOpenError = "";
+    busy = "export";
+    try {
+      if (hasAndroidExportBridge()) {
+        exporting = true;
+        const pending = await exportTrackFiles(ids);
+        if (pending) {
+          exporting = false;
+          if (pending.exported > 0) {
+            exportOutcome = pending;
+            lastExport = pending;
+            exportPromptOpen = true;
+            flash(`Exported ${pending.exported} ${pending.exported === 1 ? "track" : "tracks"}`);
+          }
+        }
+      } else {
+        exporting = true;
+        const result = await exportTrackFiles(ids);
+        exporting = false;
+        if (result && result.exported > 0) {
+          exportOutcome = result;
+          lastExport = result;
+          exportPromptOpen = true;
+          flash(`Exported ${result.exported} ${result.exported === 1 ? "track" : "tracks"}`);
+        }
+      }
+    } catch (e) {
+      exporting = false;
+      error = errorMessage(e, "Could not export downloads.");
+    } finally {
+      busy = "";
+    }
+  }
+
+  async function openFolderNow(destination: string) {
+    exportOpenError = "";
+    try {
+      await openExportedFolder(destination);
+      exportPromptOpen = false;
+    } catch (e) {
+      exportOpenError = errorMessage(e, "Could not open the file manager.");
+    }
+  }
+
+  async function openLastExport() {
+    if (!lastExport) return;
+    error = "";
+    try {
+      await openExportedFolder(lastExport.destination);
+    } catch (e) {
+      error = errorMessage(e, "Could not open the file manager.");
+    }
+  }
+
+  function handleWindowKeydown(event: KeyboardEvent) {
+    if (event.key !== "Escape" || !exportPromptOpen) return;
+    event.preventDefault();
+    event.stopPropagation();
+    exportPromptOpen = false;
+  }
 </script>
+
+<svelte:window onkeydown={handleWindowKeydown} />
 
 <div class="downloads-page">
   <header class="dl-header">
@@ -483,6 +584,16 @@
             Retry failed ({failedTracks.length})
           </button>
         {/if}
+        <button
+          type="button"
+          class="dl-btn"
+          disabled={busy !== "" || exporting || exportableRows.length === 0}
+          title={exportableRows.length === 0 ? "Download tracks first to export them" : "Export downloaded audio to a folder"}
+          onclick={() => void exportCompleted()}
+        >
+          <Icon name="folder" size={16} />
+          {exporting ? "Exporting..." : `Export${exportableRows.length ? ` (${exportableRows.length})` : ""}`}
+        </button>
       </div>
     </div>
 
@@ -547,6 +658,27 @@
       {/if}
     </div>
   </section>
+
+  {#if lastExport}
+    <div class="dl-exported" role="status">
+      <Icon name="check" size={15} />
+      <span class="dl-exported-copy" title={lastExport.destination}>
+        Exported {lastExport.exported} {lastExport.exported === 1 ? "track" : "tracks"} to
+        {destinationLabel(lastExport.destination)}
+      </span>
+      <button type="button" class="dl-btn" onclick={() => void openLastExport()}>
+        <Icon name="folder" size={15} /> Open folder
+      </button>
+      <button
+        type="button"
+        class="dl-icon-btn"
+        aria-label="Dismiss export banner"
+        onclick={() => (lastExport = null)}
+      >
+        <Icon name="close" size={14} />
+      </button>
+    </div>
+  {/if}
 
   {#if error}
     <div class="dl-error" role="alert">
@@ -765,6 +897,45 @@
     </div>
   {/if}
 </div>
+
+{#if exportPromptOpen && exportOutcome}
+  <div
+    class="dl-export-backdrop"
+    role="presentation"
+    onclick={(event) => {
+      if (event.target === event.currentTarget) exportPromptOpen = false;
+    }}
+  >
+    <div class="dl-export-dialog" role="dialog" aria-modal="true" aria-labelledby="dl-export-title">
+      <span class="dl-export-icon" aria-hidden="true"><Icon name="folder" size={22} /></span>
+      <h2 id="dl-export-title">Export complete</h2>
+      <p class="dl-export-copy">
+        Exported {exportOutcome.exported} {exportOutcome.exported === 1 ? "track" : "tracks"} to
+        <strong title={exportOutcome.destination}>{destinationLabel(exportOutcome.destination)}</strong>.
+      </p>
+      {#if exportOutcome.failed.length > 0}
+        <div class="dl-export-failed" role="alert">
+          <span>{exportOutcome.failed.length} could not be exported:</span>
+          <ul>
+            {#each exportOutcome.failed.slice(0, 4) as item}
+              <li>{item}</li>
+            {/each}
+          </ul>
+        </div>
+      {/if}
+      {#if exportOpenError}
+        <p class="dl-export-note" role="alert">{exportOpenError}</p>
+      {/if}
+      <p class="dl-export-question">Open the file manager to see your files?</p>
+      <div class="dl-export-actions">
+        <button type="button" class="dl-btn primary" onclick={() => void openFolderNow(exportOutcome.destination)}>
+          <Icon name="folder" size={16} /> Open file manager
+        </button>
+        <button type="button" class="dl-btn" onclick={() => { exportPromptOpen = false; }}>Done</button>
+      </div>
+    </div>
+  </div>
+{/if}
 
 <style>
   .downloads-page {
@@ -1622,6 +1793,124 @@
     .dl-progress-line { margin-top: 5px; }
     .dl-list-shell { padding: 4px; }
     .dl-toast { bottom: calc(76px + env(safe-area-inset-bottom, 0px)); }
+  }
+
+  .dl-exported {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 14px;
+    border: 1px solid rgba(134, 239, 172, 0.28);
+    background: rgba(134, 239, 172, 0.08);
+    font-size: 12px;
+  }
+
+  .dl-exported > :global(svg) { color: var(--ok-text, #86efac); flex-shrink: 0; }
+
+  .dl-exported-copy {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .dl-export-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 1200;
+    display: grid;
+    place-items: center;
+    padding: 20px;
+    background: rgba(0, 0, 0, 0.55);
+    backdrop-filter: blur(4px);
+  }
+
+  .dl-export-dialog {
+    width: min(420px, 100%);
+    padding: 22px;
+    border-radius: 20px;
+    border: 1px solid var(--chrome-fill-stronger);
+    background: var(--float, #181818);
+    color: var(--text, #f2f2ee);
+    box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    box-sizing: border-box;
+  }
+
+  .dl-export-icon {
+    width: 44px;
+    height: 44px;
+    display: grid;
+    place-items: center;
+    border-radius: 14px;
+    background: color-mix(in srgb, var(--accent, #f2f2ee) 16%, transparent);
+    color: var(--accent, #f2f2ee);
+  }
+
+  .dl-export-dialog h2 {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 800;
+    letter-spacing: -0.01em;
+  }
+
+  .dl-export-copy {
+    margin: 0;
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--ink-soft);
+    overflow-wrap: anywhere;
+  }
+
+  .dl-export-copy strong { color: var(--text, #f2f2ee); }
+
+  .dl-export-failed {
+    padding: 8px 10px;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 69, 58, 0.25);
+    background: rgba(255, 69, 58, 0.1);
+    color: var(--danger-text, #ff453a);
+    font-size: 11.5px;
+    line-height: 1.4;
+  }
+
+  .dl-export-failed ul { margin: 4px 0 0; padding-left: 16px; }
+  .dl-export-failed li { overflow-wrap: anywhere; }
+
+  .dl-export-note {
+    margin: 0;
+    font-size: 11.5px;
+    color: var(--danger-text, #ff453a);
+    overflow-wrap: anywhere;
+  }
+
+  .dl-export-question {
+    margin: 4px 0 0;
+    font-size: 13px;
+    font-weight: 700;
+  }
+
+  .dl-export-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 4px;
+  }
+
+  .dl-export-dialog button:focus-visible {
+    outline: 2px solid var(--accent, #f2f2ee);
+    outline-offset: 2px;
+  }
+
+  @media (max-width: 760px) {
+    .dl-exported { flex-wrap: wrap; }
+    .dl-exported-copy { flex: 1 1 100%; white-space: normal; }
+    .dl-export-actions .dl-btn { flex: 1; }
   }
 
   @media (prefers-reduced-motion: reduce) {

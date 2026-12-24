@@ -7,7 +7,6 @@
   import { playMiniLanding } from "../miniLanding.ts";
   import { trackMenuAction } from "../trackMenu.svelte.ts";
   import Icon from "./Icon.svelte";
-  import ArtistDownloadManager from "./ArtistDownloadManager.svelte";
 
   let { artistName = "", artistId = null }: { artistName?: string; artistId?: string | null } = $props();
 
@@ -18,7 +17,6 @@
   let activeTrackId = $state<string | null>(appState.currentTrack?.id ?? null);
   let isPlaying = $state(appState.isPlaying);
   let toast = $state("");
-  let downloadManagerOpen = $state(false);
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   let loadToken = 0;
 
@@ -187,9 +185,11 @@
     playTrack(tracks[index], tracks, index, originEl);
   }
 
-  function openPlaylistById(id: string) {
-    downloadManagerOpen = false;
-    setRoute(`/playlist/${encodeURIComponent(id)}`);
+  function openDownloadManager() {
+    const name = artist?.name ?? decodedName;
+    if (!name) return;
+    const id = artistId ?? artist?.id ?? null;
+    setRoute(`/downloads/artist/${encodeURIComponent(name)}${id ? `?id=${encodeURIComponent(id)}` : ""}`);
   }
 
   function toggleLike(track: DivineTrack) {
@@ -281,7 +281,7 @@
           <button class="action-btn" disabled={tracks.length === 0} onclick={(e) => playAll(true, e.currentTarget)}>
             <Icon name="shuffle" size={18} /><span>Shuffle</span>
           </button>
-          <button class="action-btn" disabled={tracks.length === 0} onclick={() => { downloadManagerOpen = true; }}>
+          <button class="action-btn" disabled={tracks.length === 0} onclick={openDownloadManager}>
             <Icon name="cloud-download" size={18} /><span>Download manager</span>
           </button>
         </div>
@@ -430,16 +430,6 @@
 
   {#if toast}
     <div class="artist-toast" role="status">{toast}</div>
-  {/if}
-
-  {#if downloadManagerOpen}
-    <ArtistDownloadManager
-      artistName={artist?.name ?? decodedName}
-      {tracks}
-      onclose={() => { downloadManagerOpen = false; }}
-      ontoast={showToast}
-      onOpenPlaylist={openPlaylistById}
-    />
   {/if}
 
 </div>

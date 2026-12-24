@@ -64,6 +64,25 @@ jobs:
           if [ ! -d src-tauri/gen/apple ]; then
             cargo tauri ios init --ci --skip-targets-install
           fi
+          plist="$(find src-tauri/gen/apple -name Info.plist -not -path '*/Pods/*' -not -path '*/build/*' -type f | head -1)"
+          if [ -n "$plist" ]; then
+            python3 - "$plist" <<'PY'
+          import plistlib
+          import sys
+
+          path = sys.argv[1]
+          with open(path, "rb") as fh:
+              data = plistlib.load(fh)
+          changed = False
+          for key in ("UIFileSharingEnabled", "LSSupportsOpeningDocumentsInPlace"):
+              if data.get(key) is not True:
+                  data[key] = True
+                  changed = True
+          if changed:
+              with open(path, "wb") as fh:
+                  plistlib.dump(data, fh)
+          PY
+          fi
           cargo tauri ios build --ci --no-sign --target aarch64 --config "$RUNNER_TEMP/tauri-ci.json"
           ipa="$(find src-tauri/gen/apple -name '*.ipa' -type f | head -1)"
           test -n "$ipa"

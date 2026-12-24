@@ -1,5 +1,6 @@
 package com.divine.music
 
+import android.app.Activity
 import android.app.Dialog
 import android.content.BroadcastReceiver
 import android.content.ClipData
@@ -13,6 +14,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.DocumentsContract
 import android.provider.Settings
 import android.util.Log
 import android.view.KeyEvent
@@ -45,6 +47,7 @@ import java.security.MessageDigest
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import org.json.JSONArray
 import org.json.JSONObject
 
 class MainActivity : TauriActivity() {
@@ -58,6 +61,8 @@ class MainActivity : TauriActivity() {
   private var googleClient: YouTubeLoginWebViewClient? = null
   private val mainHandler = Handler(Looper.getMainLooper())
   private var pendingInstallPermission = false
+  private var pendingExportFiles: List<Pair<String, String>>? = null
+  private val exportFolderRequestCode = 4781
   @Volatile private var apkSha256Cache: String? = null
   private val apkDigestLock = Any()
 
@@ -186,6 +191,115 @@ class MainActivity : TauriActivity() {
         }
 
         @JavascriptInterface
+        fun pickExportFolder(filesJson: String): Boolean {
+          return try {
+            val arr = JSONArray(filesJson)
+            val files = ArrayList<Pair<String, String>>()
+            for (i in 0 until arr.length()) {
+              val item = arr.getJSONObject(i)
+              val path = item.optString("path").trim()
+              val name = item.optString("name").trim()
+              if (path.isNotEmpty()) {
+                files.add(path to name.ifEmpty { File(path).name })
+              }
+            }
+            if (files.isEmpty()) return false
+            pendingExportFiles = files
+            runOnUiThread {
+              try {
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                  addFlags(
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                      Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                      Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
+                  )
+                }
+                startActivityForResult(intent, exportFolderRequestCode)
+              } catch (t: Throwable) {
+                pendingExportFiles = null
+                dispatchExportResult(
+                  JSONObject().put("cancelled", true).put("error", t.message ?: "Could not open folder picker"),
+                )
+              }
+            }
+            true
+          } catch (t: Throwable) {
+            Log.e("DivineExport", "pickExportFolder failed: ${t.message}", t)
+            false
+          }
+        }
+
+        @JavascriptInterface
+        fun openFolder(path: String): Boolean {
+          val done = CountDownLatch(1)
+          val launched = AtomicBoolean(false)
+          runOnUiThread {
+            try {
+              val target = path.trim()
+              var treeUri: Uri? = null
+              val viewIntent: Intent
+              if (target.startsWith("content://")) {
+                treeUri = Uri.parse(target)
+                val docUri =
+                  try {
+                    val docId = DocumentsContract.getTreeDocumentId(treeUri)
+                    DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                  } catch (_: Throwable) {
+                    treeUri
+                  }
+                viewIntent =
+                  Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(docUri, DocumentsContract.Document.MIME_TYPE_DIR)
+                    addFlags(
+                      Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                        Intent.FLAG_ACTIVITY_NEW_TASK,
+                    )
+                  }
+              } else {
+                val file = File(target)
+                if (!file.exists()) return@runOnUiThread
+                val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", file)
+                viewIntent =
+                  Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "resource/folder")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                    clipData = ClipData.newRawUri("divine-export", uri)
+                  }
+              }
+              val opened =
+                try {
+                  startActivity(viewIntent)
+                  true
+                } catch (_: Throwable) {
+                  false
+                }
+              if (opened) {
+                launched.set(true)
+              } else if (treeUri != null) {
+                val fallback =
+                  Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                    putExtra(DocumentsContract.EXTRA_INITIAL_URI, treeUri)
+                    addFlags(
+                      Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
+                    )
+                  }
+                startActivity(fallback)
+                launched.set(true)
+              }
+            } catch (t: Throwable) {
+              Log.e("DivineExport", "openFolder failed: ${t.message}", t)
+            } finally {
+              done.countDown()
+            }
+          }
+          done.await(8, TimeUnit.SECONDS)
+          return launched.get()
+        }
+
+        @JavascriptInterface
         fun restartApp() {
           runOnUiThread { relaunchSelf() }
         }
@@ -208,6 +322,118 @@ class MainActivity : TauriActivity() {
       val granted = canInstallPackages()
       val script =
         "window.dispatchEvent(new CustomEvent('divine-install-permission-result',{detail:{granted:$granted}}));"
+      try {
+        appWebView?.evaluateJavascript(script, null)
+      } catch (_: Throwable) {
+      }
+    }
+  }
+
+  override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+    super.onActivityResult(requestCode, resultCode, data)
+    if (requestCode != exportFolderRequestCode) return
+    val files = pendingExportFiles
+    pendingExportFiles = null
+    if (files == null || files.isEmpty()) return
+    val treeUri = data?.data
+    if (resultCode != Activity.RESULT_OK || treeUri == null) {
+      dispatchExportResult(JSONObject().put("cancelled", true))
+      return
+    }
+    Thread {
+      val result = JSONObject()
+      val failed = JSONArray()
+      var exported = 0
+      val resolver = contentResolver
+      try {
+        resolver.takePersistableUriPermission(
+          treeUri,
+          Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+        )
+      } catch (_: Throwable) {
+      }
+      val existing = HashSet<String>()
+      try {
+        val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, treeDocId)
+        resolver.query(
+          childrenUri,
+          arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+          null,
+          null,
+          null,
+        )?.use { cursor ->
+          while (cursor.moveToNext()) {
+            cursor.getString(0)?.let { existing.add(it.lowercase()) }
+          }
+        }
+      } catch (_: Throwable) {
+      }
+      for ((sourcePath, rawName) in files) {
+        try {
+          val source = File(sourcePath)
+          if (!source.isFile) {
+            failed.put("$rawName: source file missing")
+            continue
+          }
+          var displayName = rawName
+          var counter = 2
+          while (existing.contains(displayName.lowercase())) {
+            val dot = rawName.lastIndexOf('.')
+            displayName =
+              if (dot > 0) {
+                "${rawName.substring(0, dot)} ($counter)${rawName.substring(dot)}"
+              } else {
+                "$rawName ($counter)"
+              }
+            counter += 1
+          }
+          val extension = displayName.substringAfterLast('.', "").lowercase()
+          val mime =
+            when (extension) {
+              "flac" -> "audio/flac"
+              "mp3" -> "audio/mpeg"
+              "m4a", "m4b" -> "audio/mp4"
+              "ogg", "oga" -> "audio/ogg"
+              "opus" -> "audio/opus"
+              "wav" -> "audio/wav"
+              "aac" -> "audio/aac"
+              "webm" -> "audio/webm"
+              else -> "application/octet-stream"
+            }
+          val docUri = DocumentsContract.createDocument(resolver, treeUri, mime, displayName)
+          if (docUri == null) {
+            failed.put("$rawName: could not create file")
+            continue
+          }
+          val output = resolver.openOutputStream(docUri)
+          if (output == null) {
+            failed.put("$rawName: could not open destination")
+            continue
+          }
+          output.use { out ->
+            source.inputStream().use { input -> input.copyTo(out) }
+          }
+          existing.add(displayName.lowercase())
+          exported += 1
+        } catch (t: Throwable) {
+          failed.put("$rawName: ${t.message ?: "copy failed"}")
+        }
+      }
+      try {
+        result.put("destination", treeUri.toString())
+        result.put("exported", exported)
+        result.put("failed", failed)
+      } catch (_: Throwable) {
+      }
+      dispatchExportResult(result)
+    }.start()
+  }
+
+  private fun dispatchExportResult(payload: JSONObject) {
+    val script =
+      "window.dispatchEvent(new CustomEvent('divine-export-result',{detail:$payload}));"
+    runOnUiThread {
       try {
         appWebView?.evaluateJavascript(script, null)
       } catch (_: Throwable) {
