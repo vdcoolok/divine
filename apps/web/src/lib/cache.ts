@@ -38,10 +38,48 @@ function readJson<T>(key: string): T | null {
   }
 }
 
-function writeJson(key: string, value: unknown) {
+function clearTransientCaches() {
   try {
-    window.localStorage.setItem(key, JSON.stringify(value));
+    const stale: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const key = window.localStorage.key(i);
+      if (!key) continue;
+      if (
+        key.startsWith("divine.playlist.tracks.v1.") ||
+        key.startsWith("divine.artist.detail.v1.")
+      ) {
+        stale.push(key);
+      }
+    }
+    for (const key of stale) window.localStorage.removeItem(key);
   } catch {}
+}
+
+function writeJson(key: string, value: unknown) {
+  const serialized = JSON.stringify(value);
+  try {
+    window.localStorage.setItem(key, serialized);
+    return;
+  } catch {}
+  clearTransientCaches();
+  try {
+    window.localStorage.setItem(key, serialized);
+  } catch {}
+}
+
+// Local file covers are base64 JPEG data URLs; keeping them on every track in
+// the snapshot cache can exhaust the localStorage quota and silently drop
+// library writes. Playlist cover thumbnails stay on the playlist objects.
+function compactTrack(track: DivineTrack): DivineTrack {
+  const thumb = track.thumbnail;
+  if (typeof thumb === "string" && thumb.startsWith("data:") && thumb.length > 16384) {
+    return { ...track, thumbnail: null };
+  }
+  return track;
+}
+
+function compactTracks(tracks: DivineTrack[]): DivineTrack[] {
+  return tracks.map(compactTrack);
 }
 
 export function readLibraryCache(): LibraryCache | null {
@@ -51,7 +89,25 @@ export function readLibraryCache(): LibraryCache | null {
 }
 
 export function writeLibraryCache(data: Omit<LibraryCache, "savedAt">) {
-  writeJson(LIBRARY_KEY, { ...data, savedAt: Date.now() });
+  writeJson(LIBRARY_KEY, {
+    ...data,
+    tracks: compactTracks(data.tracks),
+    artists: data.artists.map((artist) =>
+      typeof artist.thumbnail === "string" &&
+      artist.thumbnail.startsWith("data:") &&
+      artist.thumbnail.length > 16384
+        ? { ...artist, thumbnail: null }
+        : artist,
+    ),
+    albums: data.albums.map((album) =>
+      typeof album.thumbnail === "string" &&
+      album.thumbnail.startsWith("data:") &&
+      album.thumbnail.length > 16384
+        ? { ...album, thumbnail: null }
+        : album,
+    ),
+    savedAt: Date.now(),
+  });
 }
 
 export function readHomeCache(): HomeCache | null {
@@ -61,7 +117,11 @@ export function readHomeCache(): HomeCache | null {
 }
 
 export function writeHomeCache(featured: DivineTrack[], recent: DivineTrack[]) {
-  writeJson(HOME_KEY, { featured, recent, savedAt: Date.now() });
+  writeJson(HOME_KEY, {
+    featured: compactTracks(featured),
+    recent: compactTracks(recent),
+    savedAt: Date.now(),
+  });
 }
 
 export function readPlaylistTracks(playlistId: string): DivineTrack[] | null {
@@ -70,7 +130,7 @@ export function readPlaylistTracks(playlistId: string): DivineTrack[] | null {
 }
 
 export function writePlaylistTracks(playlistId: string, tracks: DivineTrack[]) {
-  writeJson(PLAYLIST_TRACKS_PREFIX + playlistId, tracks);
+  writeJson(PLAYLIST_TRACKS_PREFIX + playlistId, compactTracks(tracks));
 }
 
 export function clearPlaylistTracks(playlistId: string) {
@@ -86,27 +146,85 @@ export function readPlaylistMeta(playlistId: string): DivinePlaylist | null {
   return library?.playlists.find((p) => p.id === playlistId) ?? null;
 }
 
+function comparePlaylistNames(a: DivinePlaylist, b: DivinePlaylist): number {
+  const an = (a.name ?? "").toLowerCase();
+  const bn = (b.name ?? "").toLowerCase();
+  if (an < bn) return -1;
+  if (an > bn) return 1;
+  return 0;
+}
+
+// Mirror get_playlists(): provider playlists keep their provider order and
+// local playlists follow in SQLite's name COLLATE NOCASE order. Local entries
+// are re-sorted on rename so cached state matches the persisted reload order.
+export function upsertLibraryPlaylist(
+  list: DivinePlaylist[],
+  playlist: DivinePlaylist,
+): DivinePlaylist[] {
+  if (playlist.source !== "local") {
+    const existing = list.findIndex((p) => p.id === playlist.id);
+    if (existing >= 0) {
+      const next = list.slice();
+      next[existing] = playlist;
+      return next;
+    }
+    const firstLocal = list.findIndex((p) => p.source === "local");
+    const next = list.slice();
+    next.splice(firstLocal < 0 ? next.length : firstLocal, 0, playlist);
+    return next;
+  }
+  const without = list.filter((p) => p.id !== playlist.id);
+  let insertAt = without.length;
+  for (let i = 0; i < without.length; i += 1) {
+    const current = without[i];
+    if (current.source !== "local") continue;
+    if (comparePlaylistNames(playlist, current) < 0) {
+      insertAt = i;
+      break;
+    }
+  }
+  without.splice(insertAt, 0, playlist);
+  return without;
+}
+
+function hasPlaylistCover(playlist: DivinePlaylist): boolean {
+  return typeof playlist.thumbnail === "string" && playlist.thumbnail.trim().length > 0;
+}
+
+// GET responses can resolve after a local mutation has already written newer
+// metadata for the same playlist. Refuse a response that would drop a cover or
+// roll the track count backwards.
+export function isStalePlaylistMeta(
+  candidate: DivinePlaylist,
+  current: DivinePlaylist | null | undefined,
+): boolean {
+  if (!current) return false;
+  const currentCount = current.track_count ?? 0;
+  const candidateCount = candidate.track_count ?? 0;
+  if (candidateCount < currentCount) return true;
+  if (hasPlaylistCover(current) && !hasPlaylistCover(candidate) && candidateCount <= currentCount) {
+    return true;
+  }
+  return false;
+}
+
 export function writePlaylistMeta(playlist: DivinePlaylist) {
   writeJson(PLAYLIST_META_PREFIX + playlist.id, playlist);
   const library = readLibraryCache();
   if (!library) return;
-  const index = library.playlists.findIndex((p) => p.id === playlist.id);
-  if (index < 0) return;
-  const playlists = library.playlists.map((p) => (p.id === playlist.id ? playlist : p));
+  if (!library.playlists.some((p) => p.id === playlist.id)) return;
+  const playlists = upsertLibraryPlaylist(library.playlists, playlist);
   writeLibraryCache({ ...library, playlists });
 }
 
 // Persist playlist metadata and keep the LibraryCache copy aligned in the same
-// write. Newly created playlists are prepended without disturbing existing
-// entries; existing entries keep their current library order.
+// write. New entries land in their persisted position instead of jumping to
+// the front of the library ahead of a reload.
 export function rememberPlaylist(playlist: DivinePlaylist) {
   writeJson(PLAYLIST_META_PREFIX + playlist.id, playlist);
   const library = readLibraryCache();
   if (!library) return;
-  const index = library.playlists.findIndex((p) => p.id === playlist.id);
-  const playlists = index >= 0
-    ? library.playlists.map((p) => (p.id === playlist.id ? playlist : p))
-    : [playlist, ...library.playlists];
+  const playlists = upsertLibraryPlaylist(library.playlists, playlist);
   writeLibraryCache({ ...library, playlists });
 }
 

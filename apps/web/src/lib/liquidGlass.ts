@@ -276,9 +276,20 @@ function configureTexture(gl: WebGL2RenderingContext): void {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 }
 
+export function releaseWebglContext(canvas: HTMLCanvasElement | null | undefined): void {
+  if (!canvas) return;
+  try {
+    const gl =
+      canvas.getContext("webgl2") ??
+      canvas.getContext("webgl");
+    gl?.getExtension("WEBGL_lose_context")?.loseContext();
+  } catch {}
+}
+
 export class LiquidGlassRenderer {
   private canvas: HTMLCanvasElement;
   private gl: WebGL2RenderingContext;
+  private callbacks: { onContextLost?: () => void; onContextRestored?: () => void };
   private program: WebGLProgram | null = null;
   private vao: WebGLVertexArrayObject | null = null;
   private buffer: WebGLBuffer | null = null;
@@ -300,8 +311,13 @@ export class LiquidGlassRenderer {
   private backdropSource: TexImageSource | null = null;
   private lowQuality = false;
 
-  constructor(canvas: HTMLCanvasElement, params: Partial<LiquidGlassParams> = {}) {
+  constructor(
+    canvas: HTMLCanvasElement,
+    params: Partial<LiquidGlassParams> = {},
+    callbacks: { onContextLost?: () => void; onContextRestored?: () => void } = {},
+  ) {
     this.canvas = canvas;
+    this.callbacks = callbacks;
     this.params = { ...LIQUID_GLASS_DEFAULTS, ...params };
     const gl = canvas.getContext("webgl2", {
       alpha: true,
@@ -313,7 +329,14 @@ export class LiquidGlassRenderer {
     });
     if (!gl) throw new Error("WebGL2 unavailable");
     this.gl = gl;
-    this.initResources();
+    try {
+      this.initResources();
+    } catch (error) {
+      try {
+        gl.getExtension("WEBGL_lose_context")?.loseContext();
+      } catch {}
+      throw error;
+    }
     canvas.addEventListener("webglcontextlost", this.onContextLost);
     canvas.addEventListener("webglcontextrestored", this.onContextRestored);
   }
@@ -361,6 +384,7 @@ export class LiquidGlassRenderer {
   private onContextLost = (event: Event) => {
     event.preventDefault();
     this.contextLost = true;
+    this.callbacks.onContextLost?.();
   };
 
   private onContextRestored = () => {
@@ -369,7 +393,11 @@ export class LiquidGlassRenderer {
       this.initResources();
       if (this.cssW > 0 && this.cssH > 0) this.resize(this.cssW, this.cssH, true);
       this.render();
-    } catch {}
+      this.callbacks.onContextRestored?.();
+    } catch {
+      this.contextLost = true;
+      this.callbacks.onContextLost?.();
+    }
   };
 
   private applyParams(): void {
@@ -492,6 +520,13 @@ export class LiquidGlassRenderer {
     if (this.buffer) gl.deleteBuffer(this.buffer);
     if (this.vao) gl.deleteVertexArray(this.vao);
     if (this.program) gl.deleteProgram(this.program);
+    this.texture = null;
+    this.buffer = null;
+    this.vao = null;
+    this.program = null;
+    try {
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
+    } catch {}
   }
 }
 
@@ -878,12 +913,25 @@ export function buildDockBackdrop(
   return base;
 }
 
+let cachedWebglSupport: boolean | null = null;
+
 export function supportsWebglGlass(): boolean {
+  if (cachedWebglSupport !== null) return cachedWebglSupport;
   if (typeof document === "undefined") return false;
   try {
     const canvas = document.createElement("canvas");
-    return !!canvas.getContext("webgl2");
+    const gl = canvas.getContext("webgl2");
+    if (!gl) {
+      cachedWebglSupport = false;
+      return false;
+    }
+    try {
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
+    } catch {}
+    cachedWebglSupport = true;
+    return true;
   } catch {
+    cachedWebglSupport = false;
     return false;
   }
 }

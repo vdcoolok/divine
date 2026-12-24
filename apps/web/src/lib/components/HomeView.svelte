@@ -21,6 +21,7 @@
     readHomeCache,
     writeHomeCache,
     writePlaylistMeta,
+    readPlaylistMeta,
     recordPlaylistPlayed,
     sortPlaylistsForHome,
     lastPlayedAt,
@@ -461,7 +462,7 @@
 
   function openPlaylist(playlist: any, originEl?: Element | null) {
     if (editing || !playlist?.id) return;
-    writePlaylistMeta(playlist);
+    writePlaylistMeta(readPlaylistMeta(playlist.id) ?? playlist);
     recordPlaylistPlayed(playlist.id);
     playedVersion += 1;
     startPlaylistIntro(playlist, originEl);

@@ -878,7 +878,19 @@
     }
     let renderer: LiquidGlassRenderer | null = null;
     try {
-      renderer = new LiquidGlassRenderer(canvas);
+      renderer = new LiquidGlassRenderer(canvas, {}, {
+        onContextLost: () => {
+          if (glassRenderer !== renderer) return;
+          glassReady = false;
+          glassFailed = true;
+        },
+        onContextRestored: () => {
+          if (glassRenderer !== renderer) return;
+          glassFailed = false;
+          glassReady = true;
+          untrack(() => paintGlassBackdrop());
+        },
+      });
       glassRenderer = renderer;
       glassReady = true;
       glassFailed = false;

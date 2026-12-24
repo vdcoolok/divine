@@ -12,6 +12,7 @@
     writePlaylistTracks,
     readPlaylistMeta,
     writePlaylistMeta,
+    isStalePlaylistMeta,
     recordPlaylistPlayed,
   } from "../cache.ts";
   import Icon from "./Icon.svelte";
@@ -299,6 +300,14 @@
     }
   });
 
+  function applyFetchedMeta(candidate: DivinePlaylist | null | undefined) {
+    if (!candidate || candidate.id !== playlistId) return;
+    const current = readPlaylistMeta(playlistId) ?? meta;
+    if (isStalePlaylistMeta(candidate, current)) return;
+    meta = candidate;
+    writePlaylistMeta(candidate);
+  }
+
   function errorMessage(e: unknown, fallback: string): string {
     if (typeof e === "string") return e;
     if (e && typeof e === "object" && "message" in e) {
@@ -505,9 +514,8 @@
           if (token !== loadToken) return;
           const found = (list ?? []).find((p) => p.id === id);
           if (found) {
-            meta = found;
-            writePlaylistMeta(found);
-            if (tracks.length > 0 && meta.track_count > 0) {
+            applyFetchedMeta(found);
+            if (tracks.length > 0 && meta && meta.track_count > 0) {
               hasMore = tracks.length < meta.track_count;
             }
           }
@@ -525,10 +533,7 @@
       }
       loading = false;
       error = "";
-      if (page.playlist) {
-        meta = page.playlist;
-        writePlaylistMeta(page.playlist);
-      }
+      applyFetchedMeta(page.playlist);
       hasMore = !!page.has_more;
     } catch (e) {
       if (token !== loadToken) return;
@@ -550,10 +555,7 @@
     try {
       const page = await getPlaylistTracksPage(playlistId, tracks.length, PAGE_SIZE, false);
       if (token !== loadToken) return;
-      if (page.playlist) {
-        meta = page.playlist;
-        writePlaylistMeta(page.playlist);
-      }
+      applyFetchedMeta(page.playlist);
       const seen = new Set(tracks.map((t) => t.id));
       const additions = (page.tracks ?? []).filter((t) => !seen.has(t.id));
       if (additions.length > 0) {

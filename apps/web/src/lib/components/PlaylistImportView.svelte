@@ -14,6 +14,7 @@
   import type { DivineTrack, DivinePlaylist } from "../api.ts";
   import {
     clearPlaylistTracks,
+    isStalePlaylistMeta,
     readPlaylistMeta,
     readPlaylistTracks,
     writePlaylistMeta,
@@ -66,6 +67,17 @@
     addRows.length > 0 ? Math.round(((importAddedCount + importDuplicateCount) / addRows.length) * 100) : 0,
   );
 
+  function applyFetchedMeta(found: DivinePlaylist | undefined) {
+    if (!found) return;
+    const current = readPlaylistMeta(playlistId) ?? meta;
+    if (isStalePlaylistMeta(found, current)) {
+      if (current) meta = current;
+      return;
+    }
+    meta = found;
+    writePlaylistMeta(found);
+  }
+
   onMount(() => {
     let alive = true;
     void (async () => {
@@ -74,22 +86,14 @@
       try {
         const list = await getPlaylists();
         if (!alive) return;
-        const found = (list ?? []).find((playlist) => playlist.id === playlistId);
-        if (found) {
-          meta = found;
-          writePlaylistMeta(found);
-        }
+        applyFetchedMeta((list ?? []).find((playlist) => playlist.id === playlistId));
       } catch {
         if (!alive) return;
         if (!meta) {
           try {
             const list = await getPlaylists();
             if (!alive) return;
-            const found = (list ?? []).find((playlist) => playlist.id === playlistId);
-            if (found) {
-              meta = found;
-              writePlaylistMeta(found);
-            }
+            applyFetchedMeta((list ?? []).find((playlist) => playlist.id === playlistId));
           } catch {}
         }
       }

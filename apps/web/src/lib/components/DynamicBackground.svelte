@@ -2,6 +2,7 @@
   import { untrack } from "svelte";
   import Kawarp from "@kawarp/core";
   import { proxyImageUrl } from "../api.ts";
+  import { releaseWebglContext } from "../liquidGlass.ts";
   import {
     FALLBACK_PALETTE,
     buildPalette,
@@ -33,7 +34,8 @@
   let canvasReady = $state(false);
   let glFailed = $state(false);
   let engineTick = $state(0);
-  let glGeneration = $state(0);
+  let canvasKey = $state(0);
+  let glRetries = 0;
   let pageVisible = $state(typeof document === "undefined" ? true : !document.hidden);
 
   let paletteA = $state<BackgroundPalette>(FALLBACK_PALETTE);
@@ -312,8 +314,6 @@
     const canvas = canvasEl;
     const host = hostEl;
     const still = reducedMotion;
-    const generation = glGeneration;
-    void generation;
     if (!canvas || !host || still) {
       canvasReady = false;
       return;
@@ -323,6 +323,7 @@
     try {
       kw = new Kawarp(canvas, { ...KAWARP_OPTIONS });
     } catch {
+      releaseWebglContext(canvas);
       glFailed = true;
       canvasReady = false;
       return;
@@ -335,18 +336,42 @@
       engineTick += 1;
     });
 
+    let recreateTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearRecreate = () => {
+      if (recreateTimer !== null) {
+        clearTimeout(recreateTimer);
+        recreateTimer = null;
+      }
+    };
+    const recreateCanvas = (delay: number) => {
+      if (recreateTimer !== null) return;
+      recreateTimer = setTimeout(() => {
+        recreateTimer = null;
+        if (kawarp !== kw) return;
+        // A lost context cannot be reused; mount a fresh canvas instead.
+        untrack(() => {
+          canvasKey += 1;
+        });
+      }, delay);
+    };
+
     const onContextLost = (event: Event) => {
       event.preventDefault();
       if (kawarp !== kw) return;
       stopPausedRaf();
+      try {
+        kw.stop();
+      } catch {}
       canvasReady = false;
       glFailed = true;
+      glRetries += 1;
+      if (glRetries <= 3) recreateCanvas(350 * glRetries);
     };
     const onContextRestored = () => {
       if (kawarp !== kw) return;
-      glFailed = false;
+      clearRecreate();
       untrack(() => {
-        glGeneration += 1;
+        canvasKey += 1;
       });
     };
     canvas.addEventListener("webglcontextlost", onContextLost);
@@ -356,12 +381,18 @@
     observer.observe(host);
 
     return () => {
+      clearRecreate();
       canvas.removeEventListener("webglcontextlost", onContextLost);
       canvas.removeEventListener("webglcontextrestored", onContextRestored);
       observer.disconnect();
       stopPausedRaf();
-      kw.stop();
-      kw.dispose();
+      try {
+        kw.stop();
+      } catch {}
+      try {
+        kw.dispose();
+      } catch {}
+      releaseWebglContext(canvas);
       if (kawarp === kw) {
         kawarp = null;
         appliedSrc = "";
@@ -449,6 +480,10 @@
             canvasReady = true;
             pausedUntil = performance.now() + TRANSITION_MS + 120;
             kickPaused(kw);
+            // Reset the recovery budget only after the context stays healthy.
+            setTimeout(() => {
+              if (kawarp === kw && canvasReady && !glFailed) glRetries = 0;
+            }, 5000);
           }
         } else {
           decoded.close();
@@ -486,13 +521,18 @@
       stopPausedRaf();
       return;
     }
-    if (playing && onScreen && ready) {
-      stopPausedRaf();
-      kw.start();
-    } else {
-      kw.stop();
-      if (onScreen && ready) kickPaused(kw);
-      else stopPausedRaf();
+    try {
+      if (playing && onScreen && ready) {
+        stopPausedRaf();
+        kw.start();
+      } else {
+        kw.stop();
+        if (onScreen && ready) kickPaused(kw);
+        else stopPausedRaf();
+      }
+    } catch {
+      canvasReady = false;
+      glFailed = true;
     }
     return () => {
       stopPausedRaf();
@@ -531,11 +571,13 @@
     {/if}
   {/each}
   {#if !reducedMotion}
-    <canvas
-      class="dyn-canvas"
-      class:ready={canvasReady && !glFailed}
-      bind:this={canvasEl}
-    ></canvas>
+    {#key canvasKey}
+      <canvas
+        class="dyn-canvas"
+        class:ready={canvasReady && !glFailed}
+        bind:this={canvasEl}
+      ></canvas>
+    {/key}
   {/if}
   <div class="dyn-veil"></div>
 </div>

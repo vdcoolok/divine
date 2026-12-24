@@ -13,7 +13,7 @@
   } from "../api.ts";
   import { playNow } from "../player.ts";
   import { playMiniLanding } from "../miniLanding.ts";
-  import { readLibraryCache, writeLibraryCache, writePlaylistMeta, readPlaylistMeta, rememberPlaylist, forgetPlaylist } from "../cache.ts";
+  import { readLibraryCache, writeLibraryCache, writePlaylistMeta, readPlaylistMeta, rememberPlaylist, forgetPlaylist, upsertLibraryPlaylist } from "../cache.ts";
   import {
     readPreferences,
     subscribePreferences,
@@ -128,6 +128,7 @@
   let editName = $state("");
   let editDescription = $state("");
   let editThumb = $state("");
+  let editOriginalThumb = $state("");
   let editSaving = $state(false);
   let editError = $state("");
   let deleteEntry = $state<LibraryEntry | null>(null);
@@ -558,7 +559,7 @@
       const latest = readPlaylistMeta(entry.id) ?? (entry.raw as DivinePlaylist | null);
       if (latest) {
         writePlaylistMeta(latest);
-        playlists = playlists.map((p) => (p.id === latest.id ? latest : p));
+        playlists = upsertLibraryPlaylist(playlists, latest);
       }
       startPlaylistIntro(latest ?? entry.raw ?? { id: entry.id }, originEl);
       setRoute(`/playlist/${encodeURIComponent(entry.id)}`);
@@ -752,10 +753,12 @@
 
   function openEdit(entry: LibraryEntry) {
     const raw = entry.raw as DivinePlaylist | null;
+    const latest = readPlaylistMeta(entry.id) ?? raw;
     editEntry = entry;
-    editName = raw?.name ?? entry.title;
-    editDescription = raw?.description ?? "";
-    editThumb = raw?.thumbnail ?? entry.thumb ?? "";
+    editName = latest?.name ?? entry.title;
+    editDescription = latest?.description ?? "";
+    editThumb = latest?.thumbnail ?? entry.thumb ?? "";
+    editOriginalThumb = editThumb;
     editError = "";
     editSaving = false;
     menuEntry = null;
@@ -811,7 +814,7 @@
   }
 
   function updatePlaylistLocal(updated: DivinePlaylist) {
-    playlists = playlists.map((p) => (p.id === updated.id ? updated : p));
+    playlists = upsertLibraryPlaylist(playlists, updated);
     writePlaylistMeta(updated);
     if (selected?.kind === "playlist" && selected.id === updated.id) {
       selected = {
@@ -836,11 +839,12 @@
     editSaving = true;
     editError = "";
     try {
-      const updated = await updatePlaylistDetails(editEntry.id, {
+      const changes: { name: string; description: string; thumbnail?: string } = {
         name,
         description: editDescription,
-        thumbnail: editThumb,
-      });
+      };
+      if (editThumb !== editOriginalThumb) changes.thumbnail = editThumb;
+      const updated = await updatePlaylistDetails(editEntry.id, changes);
       updatePlaylistLocal(updated);
       editEntry = null;
       showToast("Playlist updated");
@@ -947,7 +951,7 @@
       importOpen = false;
       importValue = "";
       if (playlist) {
-        playlists = [playlist, ...playlists.filter((p) => p.id !== playlist.id)];
+        playlists = upsertLibraryPlaylist(playlists, playlist);
         rememberPlaylist(playlist);
         writeLibraryCache({ tracks, playlists, artists, albums, likedIds });
         filter = "playlist";
@@ -970,7 +974,7 @@
     pickedM3u = "";
     pickedFiles = [];
     importError = "";
-    playlists = [playlist, ...playlists.filter((p) => p.id !== playlist.id)];
+    playlists = upsertLibraryPlaylist(playlists, playlist);
     rememberPlaylist(playlist);
     writeLibraryCache({ tracks, playlists, artists, albums, likedIds });
     filter = "playlist";

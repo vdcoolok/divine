@@ -1607,6 +1607,8 @@ pub async fn import_playlist(
             }
             let _ = db.insert_playlist(&playlist);
             persist_playlist_tracks(&db, &id, &tracks);
+            crate::playlist_tools::apply_local_playlist_cover(&mut playlist, &tracks);
+            let _ = db.insert_playlist(&playlist);
             if let Some(edit) = db.get_playlist_edit(&id).ok().flatten() {
                 if edit.deleted {
                     return Err("playlist was deleted".to_string());
@@ -1625,6 +1627,8 @@ pub async fn import_playlist(
             }
             let _ = db.insert_playlist(&playlist);
             persist_playlist_tracks(&db, &id, &tracks);
+            crate::playlist_tools::apply_local_playlist_cover(&mut playlist, &tracks);
+            let _ = db.insert_playlist(&playlist);
             if let Some(edit) = db.get_playlist_edit(&id).ok().flatten() {
                 if edit.deleted {
                     return Err("playlist was deleted".to_string());
@@ -1679,10 +1683,17 @@ pub async fn update_playlist_details(
         edit.archived = archived;
     }
     db.upsert_playlist_edit(&id, &edit).map_err(|e| e.to_string())?;
-    let playlist = db
+    let mut playlist = db
         .get_playlist(&id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "playlist not found".to_string())?;
+    // Local playlists are ordered by the base row's name, so keep that row in
+    // sync with the edit overlay; otherwise a rename would reorder itself back
+    // to the old name after the next reload.
+    if playlist.source == TrackSource::Local {
+        let _ = db.apply_playlist_edit(&mut playlist);
+        let _ = db.insert_playlist(&playlist);
+    }
     let mut dto = PlaylistDto::from(playlist);
     dto.archived = edit.archived;
     dto.name = edit.name.unwrap_or(dto.name);
@@ -2573,7 +2584,7 @@ pub struct AddTracksToPlaylistResult {
 pub fn add_tracks_to_playlist(
     db: State<'_, Database>,
     playlist_id: String,
-    tracks: Vec<Track>,
+    mut tracks: Vec<Track>,
 ) -> Result<AddTracksToPlaylistResult, String> {
     let id = playlist_id.trim().to_string();
     if id.is_empty() {
@@ -2594,6 +2605,7 @@ pub fn add_tracks_to_playlist(
             added_track_ids: Vec::new(),
         });
     }
+    crate::playlist_tools::ensure_local_thumbnails(&db, &mut tracks);
     let added_track_ids = db
         .append_playlist_tracks(&id, &tracks)
         .map_err(|e| e.to_string())?;
