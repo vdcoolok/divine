@@ -642,14 +642,69 @@ export async function captureDockBackdrop(
     useCORS: true,
     allowTaint: false,
     removeContainer: true,
-    ignoreElements: (el: Element) =>
-      el.classList?.contains("apple-dock") ||
-      el.classList?.contains("dock-ghost") ||
-      el.classList?.contains("pill-glass-layer"),
+    ignoreElements: (el: Element) => {
+      const cls = el.classList;
+      return !!cls && (cls.contains("apple-dock") || cls.contains("dock-ghost") || cls.contains("pill-glass-layer") || cls.contains("pill-flat"));
+    },
   });
   if (!canvas) return null;
   paintDockSurface(canvas, rect, scale, themeMode);
   return canvas;
+}
+
+export async function captureDockForeground(rect: GlassRect): Promise<HTMLCanvasElement | null> {
+  if (typeof document === "undefined") return null;
+  const dock = document.querySelector<HTMLElement>(".apple-dock");
+  if (!dock || rect.width < 2 || rect.height < 2) return null;
+  const target = dock.querySelector<HTMLElement>(".bitchord-land-dock") ?? dock;
+  const tr = target.getBoundingClientRect();
+  if (tr.width < 2 || tr.height < 2) return null;
+  const html2canvas = await loadHtml2Canvas();
+  const dpr = typeof window !== "undefined" ? Math.max(1, window.devicePixelRatio || 1) : 1;
+  const scale = Math.max(1, Math.min(2, dpr));
+  const fg = await html2canvas(target, {
+    backgroundColor: null,
+    scale,
+    windowWidth: window.innerWidth,
+    windowHeight: window.innerHeight,
+    scrollX: 0,
+    scrollY: 0,
+    imageTimeout: 1500,
+    logging: false,
+    useCORS: true,
+    allowTaint: false,
+    removeContainer: true,
+    ignoreElements: (el: Element) => {
+      const cls = el.classList;
+      return !!cls && (cls.contains("dock-ghost") || cls.contains("pill-glass-layer") || cls.contains("pill-flat"));
+    },
+    onclone: (doc: Document) => {
+      doc.querySelectorAll<HTMLElement>(".apple-dock .glass").forEach((el) => {
+        el.style.background = "transparent";
+        el.style.boxShadow = "none";
+        el.style.backdropFilter = "none";
+        el.style.setProperty("-webkit-backdrop-filter", "none");
+      });
+    },
+  });
+  if (!fg) return null;
+  const out = document.createElement("canvas");
+  out.width = Math.max(2, Math.round(rect.width * scale));
+  out.height = Math.max(2, Math.round(rect.height * scale));
+  const ctx = out.getContext("2d");
+  if (!ctx) return out;
+  ctx.drawImage(
+    fg,
+    (rect.x - tr.left) * scale,
+    (rect.y - tr.top) * scale,
+    rect.width * scale,
+    rect.height * scale,
+    0,
+    0,
+    out.width,
+    out.height,
+  );
+  return out;
 }
 
 export function prepareDockBackdrop(

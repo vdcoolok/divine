@@ -10,6 +10,7 @@
     LiquidGlassRenderer,
     buildDockBackdrop,
     captureDockBackdrop,
+    captureDockForeground,
     prepareDockBackdrop,
     supportsWebglGlass,
   } from "../liquidGlass.ts";
@@ -67,6 +68,14 @@
   let lastBackdropAt = 0;
   let backdropCaptureBusy = false;
   let backdropCaptureQueued = false;
+  let backdropQueuedForce = false;
+  let backdropQueuedInvalidateScene = false;
+  let backdropQueuedInvalidateForeground = false;
+  let sceneEpoch = 0;
+  let foregroundEpoch = 0;
+  let restTexture: { epoch: number; canvas: HTMLCanvasElement } | null = null;
+  let bubbleTexture: { sceneEpoch: number; foregroundEpoch: number; canvas: HTMLCanvasElement } | null = null;
+  let foregroundTexture: { epoch: number; rectKey: string; canvas: HTMLCanvasElement } | null = null;
   let frameEl: HTMLElement | undefined = $state();
   let artEl: HTMLElement | undefined = $state();
   let landMiniEl: HTMLElement | undefined = $state();
@@ -172,6 +181,13 @@
   const pill = new GlassPillMotion(0, (snapshot) => {
     pillSnap = snapshot;
   });
+  const pillBubble = $derived(
+    pillSnap.material > 0.02 ||
+      pillSnap.glassPresence > 0.02 ||
+      pillSnap.liftX > 0.02 ||
+      pillSnap.liftY > 0.02,
+  );
+  let bubbleCapture = false;
   let expandedReady = false;
   let pillOrient: boolean | null = null;
 
@@ -703,18 +719,18 @@
 
   function tabRowDown(e: PointerEvent) {
     if (e.pointerType === "mouse" && e.button !== 0) return;
-    if (inline || rowW <= 0 || expandedIndex < 0) return;
-    refreshGlassBackdrop();
+    const startIndex = vertical ? landActiveIndex : expandedIndex;
+    if (inline || rowW <= 0 || startIndex < 0) return;
     removeTabListeners();
     tabDrag = {
       pointerId: e.pointerId,
       downX: e.clientX,
       downY: e.clientY,
-      startIndex: expandedIndex,
+      startIndex,
       dragging: false,
-      abs: expandedIndex,
+      abs: startIndex,
       total: 0,
-      lastTick: expandedIndex,
+      lastTick: startIndex,
     };
     window.addEventListener("pointermove", tabRowMove);
     window.addEventListener("pointerup", tabRowUp);
@@ -728,7 +744,8 @@
     const dy = e.clientY - d.downY;
     if (!d.dragging) {
       if (Math.hypot(dx, dy) < TOUCH_SLOP) return;
-      if (Math.abs(dy) > Math.abs(dx)) {
+      const crossAxis = vertical ? Math.abs(dx) > Math.abs(dy) : Math.abs(dy) > Math.abs(dx);
+      if (crossAxis) {
         tabDrag = null;
         removeTabListeners();
         return;
@@ -737,9 +754,10 @@
       suppressTabClick = true;
       pill.startDrag();
     }
-    const step = Math.max(1, rowW / TABS.length);
-    const last = TABS.length - 1;
-    d.total = dx;
+    const count = vertical ? landTabs.length : TABS.length;
+    const step = Math.max(1, vertical ? rowH / Math.max(1, count) : rowW / count);
+    const last = count - 1;
+    d.total = vertical ? dy : dx;
     d.abs = clamp(d.startIndex + d.total / step, 0, last);
     pill.dragTo(d.abs);
     const rounded = Math.round(d.abs);
@@ -854,24 +872,86 @@
         : "dark";
   }
 
-  function refreshGlassBackdrop(force = false): void {
+  function layerRectKey(rect: DOMRect): string {
+    const dpr = typeof window === "undefined" ? 1 : Math.max(1, window.devicePixelRatio || 1);
+    return `${Math.round(rect.x)},${Math.round(rect.y)},${Math.round(rect.width)},${Math.round(rect.height)},${dpr}`;
+  }
+
+  function composeBubbleBackdrop(base: HTMLCanvasElement, foreground: HTMLCanvasElement): HTMLCanvasElement {
+    const out = document.createElement("canvas");
+    out.width = base.width;
+    out.height = base.height;
+    const ctx = out.getContext("2d");
+    if (!ctx) return base;
+    ctx.drawImage(base, 0, 0);
+    ctx.drawImage(foreground, 0, 0, out.width, out.height);
+    return out;
+  }
+
+  function refreshGlassBackdrop(force = false, invalidateScene = false, invalidateForeground = false): void {
     const canvas = glassCanvas;
     const renderer = glassRenderer;
     if (!canvas || !renderer || renderer.isDestroyed) return;
+    if (invalidateScene) {
+      sceneEpoch++;
+      restTexture = null;
+      bubbleTexture = null;
+    }
+    if (invalidateForeground) {
+      foregroundEpoch++;
+      foregroundTexture = null;
+      bubbleTexture = null;
+    }
     if (backdropCaptureBusy) {
       backdropCaptureQueued = true;
+      backdropQueuedForce = backdropQueuedForce || force || invalidateScene || invalidateForeground;
+      backdropQueuedInvalidateScene = backdropQueuedInvalidateScene || invalidateScene;
+      backdropQueuedInvalidateForeground = backdropQueuedInvalidateForeground || invalidateForeground;
       return;
     }
     const now = typeof performance === "undefined" ? Date.now() : performance.now();
-    if (!force && now - lastBackdropAt < 700) return;
+    if (!force && !invalidateScene && !invalidateForeground && now - lastBackdropAt < 700) return;
     const rect = canvas.getBoundingClientRect();
     if (rect.width < 2 || rect.height < 2) return;
+    const rectKey = layerRectKey(rect);
+    const bubble = pillBubble;
+    const fgValid =
+      foregroundTexture !== null &&
+      foregroundTexture.epoch === foregroundEpoch &&
+      foregroundTexture.rectKey === rectKey;
+    const restValid = restTexture !== null && restTexture.epoch === sceneEpoch;
+
+    if (!bubble && restValid) {
+      renderer.setBackdrop(restTexture!.canvas);
+      lastBackdropAt = now;
+      return;
+    }
+    if (bubble && restValid && fgValid) {
+      if (
+        !bubbleTexture ||
+        bubbleTexture.sceneEpoch !== sceneEpoch ||
+        bubbleTexture.foregroundEpoch !== foregroundEpoch
+      ) {
+        bubbleTexture = {
+          sceneEpoch,
+          foregroundEpoch,
+          canvas: composeBubbleBackdrop(restTexture!.canvas, foregroundTexture!.canvas),
+        };
+      }
+      renderer.setBackdrop(bubbleTexture.canvas);
+      lastBackdropAt = now;
+      return;
+    }
+
     lastBackdropAt = now;
     backdropCaptureBusy = true;
+    const seq = ++backdropCaptureSeq;
     const themeMode = glassThemeMode();
     const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
     const background = getComputedStyle(document.body).backgroundColor;
-    const seq = ++backdropCaptureSeq;
+    const epoch = sceneEpoch;
+    const fgEpoch = foregroundEpoch;
+    const glassRect = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
     const fallback = () => {
       if (seq !== backdropCaptureSeq || renderer.isDestroyed) return;
       const dpr = typeof window === "undefined" ? 1 : Math.max(1, window.devicePixelRatio || 1);
@@ -881,24 +961,57 @@
     };
     void (async () => {
       try {
-        const snap = await captureDockBackdrop(
-          { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
-          themeMode,
-        );
-        if (seq !== backdropCaptureSeq || renderer.isDestroyed) return;
-        if (!snap) {
-          fallback();
-          return;
+        let base: HTMLCanvasElement | null =
+          restTexture && restTexture.epoch === epoch ? restTexture.canvas : null;
+        if (!base) {
+          const snap = await captureDockBackdrop(glassRect, themeMode);
+          if (!snap) {
+            fallback();
+            return;
+          }
+          base = prepareDockBackdrop(snap, { themeMode, accent, background, blurCss: 1.6 });
+          if (epoch !== sceneEpoch) return;
+          restTexture = { epoch, canvas: base };
+          if (!pillBubble && seq === backdropCaptureSeq && !renderer.isDestroyed) {
+            renderer.setBackdrop(base);
+          }
         }
-        const prepared = prepareDockBackdrop(snap, { themeMode, accent, background, blurCss: 1.6 });
-        renderer.setBackdrop(prepared);
+        let fg: HTMLCanvasElement | null =
+          foregroundTexture &&
+          foregroundTexture.epoch === fgEpoch &&
+          foregroundTexture.rectKey === rectKey
+            ? foregroundTexture.canvas
+            : null;
+        if (!fg) {
+          const captured = await captureDockForeground(glassRect);
+          if (captured && fgEpoch === foregroundEpoch) {
+            foregroundTexture = { epoch: fgEpoch, rectKey, canvas: captured };
+            fg = captured;
+          }
+        }
+        if (!fg || epoch !== sceneEpoch || fgEpoch !== foregroundEpoch) return;
+        if (pillBubble) {
+          const composed = composeBubbleBackdrop(base, fg);
+          bubbleTexture = { sceneEpoch: epoch, foregroundEpoch: fgEpoch, canvas: composed };
+          if (seq === backdropCaptureSeq && !renderer.isDestroyed) renderer.setBackdrop(composed);
+        } else if (seq === backdropCaptureSeq && !renderer.isDestroyed) {
+          renderer.setBackdrop(base);
+        }
       } catch {
         fallback();
       } finally {
         backdropCaptureBusy = false;
-        if (backdropCaptureQueued) {
+        const modeChanged = pillBubble !== bubble;
+        const stale = epoch !== sceneEpoch || fgEpoch !== foregroundEpoch;
+        if (backdropCaptureQueued || modeChanged || stale) {
+          const nextForce = backdropQueuedForce || modeChanged || stale;
+          const nextInvalidateScene = backdropQueuedInvalidateScene;
+          const nextInvalidateForeground = backdropQueuedInvalidateForeground;
           backdropCaptureQueued = false;
-          refreshGlassBackdrop(true);
+          backdropQueuedForce = false;
+          backdropQueuedInvalidateScene = false;
+          backdropQueuedInvalidateForeground = false;
+          refreshGlassBackdrop(nextForce, nextInvalidateScene, nextInvalidateForeground);
         }
       }
     })();
@@ -918,7 +1031,7 @@
     const layerW = bw + PILL_BLEED * 2;
     const layerH = bh + PILL_BLEED * 2;
     renderer.resize(layerW, layerH);
-    const cx = PILL_BLEED + inset + baseW * (pos + 0.5);
+    const cx = PILL_BLEED + inset + baseW * ((vert ? 0 : pos) + 0.5);
     const cy = PILL_BLEED + inset + baseH * ((vert ? pos : 0) + 0.5);
     renderer.setGeometry({
       layerWidth: layerW,
@@ -954,9 +1067,16 @@
         ),
       );
     }
-    refreshGlassBackdrop();
-    const timer = window.setTimeout(() => refreshGlassBackdrop(true), 650);
+    refreshGlassBackdrop(true, true, true);
+    const timer = window.setTimeout(() => refreshGlassBackdrop(true, true, false), 650);
     return () => window.clearTimeout(timer);
+  });
+
+  $effect(() => {
+    const bubble = pillBubble;
+    if (bubble === bubbleCapture) return;
+    bubbleCapture = bubble;
+    refreshGlassBackdrop(true);
   });
 
   $effect(() => {
@@ -966,7 +1086,7 @@
     let timer = 0;
     const onScroll = () => {
       if (timer) window.clearTimeout(timer);
-      timer = window.setTimeout(() => refreshGlassBackdrop(true), 220);
+      timer = window.setTimeout(() => refreshGlassBackdrop(true, true, false), 220);
     };
     content.addEventListener("scroll", onScroll, { passive: true });
     return () => {
@@ -1202,7 +1322,7 @@
             style="padding:{landPad}px;border-radius:{Math.round(landThick / 2)}px;"
           >
             {#if showPill}
-              <div class="pill-flat" aria-hidden="true" style={flatStyle}></div>
+              <div class="pill-flat" class:bubble={pillBubble} aria-hidden="true" style={flatStyle}></div>
             {/if}
             <div
               class="tab-row vertical"
@@ -1210,6 +1330,7 @@
               tabindex="-1"
               bind:clientWidth={rowW}
               bind:clientHeight={rowH}
+              onpointerdown={tabRowDown}
             >
               {#each landTabs as tab, i (tab.id)}
                 <button
@@ -1231,7 +1352,7 @@
               {/each}
             </div>
             {#if showPill && !glassPerf && !reduceBlur}
-              <div class="pill-glass-layer" aria-hidden="true" style="opacity:{glassLayerOpacity}">
+              <div class="pill-glass-layer" class:bubble={pillBubble} aria-hidden="true" style="opacity:{glassLayerOpacity}">
                 <canvas class="pill-glass-canvas" bind:this={glassCanvas}></canvas>
               </div>
             {/if}
@@ -1289,7 +1410,7 @@
         <div class="tab-shell">
           <div class="tab-bar glass" bind:clientWidth={barW} bind:clientHeight={barH}>
             {#if showPill}
-              <div class="pill-flat" aria-hidden="true" style={flatStyle}></div>
+              <div class="pill-flat" class:bubble={pillBubble} aria-hidden="true" style={flatStyle}></div>
             {/if}
             <div
               class="tab-row"
@@ -1319,7 +1440,7 @@
               {/each}
             </div>
             {#if showPill && !glassPerf && !reduceBlur}
-              <div class="pill-glass-layer" aria-hidden="true" style="opacity:{glassLayerOpacity}">
+              <div class="pill-glass-layer" class:bubble={pillBubble} aria-hidden="true" style="opacity:{glassLayerOpacity}">
                 <canvas class="pill-glass-canvas" bind:this={glassCanvas}></canvas>
               </div>
             {/if}
@@ -1602,6 +1723,11 @@
     box-shadow:
       inset 0 0.5px 0 rgba(255, 255, 255, 0.28),
       inset 0 -0.5px 0 rgba(255, 255, 255, 0.08);
+  }
+
+  .pill-flat.bubble,
+  .pill-glass-layer.bubble {
+    z-index: 3;
   }
 
   .pill-glass-layer {
