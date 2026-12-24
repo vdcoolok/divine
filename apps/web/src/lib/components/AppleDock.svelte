@@ -68,15 +68,18 @@
   let barH = $state(0);
   let backdropCaptureBusy = false;
   let backdropCapturePending = false;
+  let backdropCapturePendingForce = false;
   let captureTimer = 0;
   let captureIdle = 0;
+  let sceneSettleTimer = 0;
   let lastGlassInteraction = 0;
   let sceneEpoch = 0;
   let foregroundEpoch = 0;
   let restTexture: { epoch: number; rectKey: string; canvas: HTMLCanvasElement } | null = null;
   let bubbleTexture: { sceneEpoch: number; foregroundEpoch: number; canvas: HTMLCanvasElement } | null = null;
   let foregroundTexture: { epoch: number; rectKey: string; canvas: HTMLCanvasElement } | null = null;
-  let renderedGlassTheme = "";
+  let fallbackTexture: { epoch: number; rectKey: string; canvas: HTMLCanvasElement } | null = null;
+  let renderedGlassSceneKey = "";
   let renderedGlassRoute = "";
   let renderedLayerRect = "";
   let glassWasVisible = false;
@@ -934,6 +937,25 @@
         : "dark";
   }
 
+  function glassSceneKey(): string {
+    const mode = glassThemeMode();
+    if (typeof document === "undefined") return mode;
+    const data = document.documentElement.dataset;
+    return [
+      mode,
+      data.theme ?? "",
+      data.colorPalette ?? "",
+      data.materialAccent ?? "",
+      data.popTheme ?? "",
+      data.popLine ?? "",
+      data.popShadow ?? "",
+      data.popShadowColor ?? "",
+      data.popPattern ?? "",
+      data.bgBlur ?? "",
+      data.compact ?? "",
+    ].join("|");
+  }
+
   function layerRectKey(rect: DOMRect): string {
     const dpr = typeof window === "undefined" ? 1 : Math.max(1, window.devicePixelRatio || 1);
     return `${Math.round(rect.x)},${Math.round(rect.y)},${Math.round(rect.width)},${Math.round(rect.height)},${dpr}`;
@@ -975,35 +997,59 @@
     return captured;
   }
 
+  function ensureFallbackBackdrop(rect: DOMRect, rectKey: string): HTMLCanvasElement {
+    if (
+      fallbackTexture &&
+      fallbackTexture.epoch === sceneEpoch &&
+      fallbackTexture.rectKey === rectKey
+    ) {
+      return fallbackTexture.canvas;
+    }
+    const dpr = lowGlass
+      ? 1
+      : typeof window === "undefined"
+        ? 1
+        : Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+    const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
+    const background = getComputedStyle(document.body).backgroundColor;
+    const canvas = buildDockBackdrop(rect.width * dpr, rect.height * dpr, {
+      themeMode: glassThemeMode(),
+      accent,
+      background,
+    });
+    fallbackTexture = { epoch: sceneEpoch, rectKey, canvas };
+    return canvas;
+  }
+
   function paintGlassBackdrop(): void {
     const renderer = glassRenderer;
     if (!renderer || renderer.isDestroyed) return;
     const rect = glassLayerRect();
     const rectKey = rect ? layerRectKey(rect) : "";
     const bubble = pillSnap.bubbleActive;
-    const restCanvas = restTexture?.canvas ?? null;
-    const restCurrent =
-      !!restTexture && restTexture.epoch === sceneEpoch && restTexture.rectKey === rectKey;
+    const restCanvas =
+      restTexture && restTexture.rectKey === rectKey ? restTexture.canvas : null;
+    const baseCanvas = restCanvas ?? (rect ? ensureFallbackBackdrop(rect, rectKey) : null);
 
     if (!bubble) {
-      if (restCanvas) renderer.setBackdrop(restCanvas);
+      if (baseCanvas) renderer.setBackdrop(baseCanvas);
       bubbleGlassReady = false;
       return;
     }
-    if (restCanvas && rect) {
+    if (baseCanvas && rect) {
       const foreground = ensureForeground(rect, rectKey);
       if (foreground) {
         if (
           !bubbleTexture ||
           bubbleTexture.sceneEpoch !== sceneEpoch ||
           bubbleTexture.foregroundEpoch !== foregroundEpoch ||
-          bubbleTexture.canvas.width !== restCanvas.width ||
-          bubbleTexture.canvas.height !== restCanvas.height
+          bubbleTexture.canvas.width !== baseCanvas.width ||
+          bubbleTexture.canvas.height !== baseCanvas.height
         ) {
           bubbleTexture = {
             sceneEpoch,
             foregroundEpoch,
-            canvas: composeBubbleBackdrop(restCanvas, foreground),
+            canvas: composeBubbleBackdrop(baseCanvas, foreground),
           };
         }
         renderer.setBackdrop(bubbleTexture.canvas);
@@ -1013,7 +1059,7 @@
     }
     // Stale or missing foreground: render the lens under the real DOM icons
     // instead of raising an outdated overlay above them.
-    if (restCanvas) renderer.setBackdrop(restCanvas);
+    if (baseCanvas) renderer.setBackdrop(baseCanvas);
     bubbleGlassReady = false;
   }
 
@@ -1031,7 +1077,11 @@
     };
   }
 
-  function scheduleBackdropRefresh(delayMs = 0, idleTimeout = 260): void {
+  function scheduleBackdropRefresh(
+    delayMs = 0,
+    idleTimeout = 260,
+    force = false,
+  ): void {
     if (typeof window === "undefined") return;
     if (captureTimer) {
       window.clearTimeout(captureTimer);
@@ -1045,19 +1095,19 @@
       captureTimer = 0;
       const run = () => {
         captureIdle = 0;
-        if (pillSnap.bubbleActive) {
+        if (!force && pillSnap.bubbleActive) {
           scheduleBackdropRefresh(120);
           return;
         }
         const now = typeof performance !== "undefined" ? performance.now() : Date.now();
         const since = now - lastGlassInteraction;
-        if (lastGlassInteraction > 0 && since < 900) {
+        if (!force && lastGlassInteraction > 0 && since < 900) {
           scheduleBackdropRefresh(Math.max(140, 920 - since), idleTimeout);
           return;
         }
-        void runBackdropCapture();
+        void runBackdropCapture(force);
       };
-      if (typeof window.requestIdleCallback === "function") {
+      if (!force && typeof window.requestIdleCallback === "function") {
         captureIdle = window.requestIdleCallback(run, { timeout: idleTimeout });
       } else {
         run();
@@ -1077,15 +1127,33 @@
     scheduleBackdropRefresh(delayMs, idleTimeout);
   }
 
-  async function runBackdropCapture(): Promise<void> {
+  function refreshGlassScene(): void {
+    sceneEpoch++;
+    foregroundEpoch++;
+    restTexture = null;
+    bubbleTexture = null;
+    foregroundTexture = null;
+    fallbackTexture = null;
+    paintGlassBackdrop();
+    scheduleBackdropRefresh(60, 80, true);
+    if (sceneSettleTimer) window.clearTimeout(sceneSettleTimer);
+    sceneSettleTimer = window.setTimeout(() => {
+      sceneSettleTimer = 0;
+      if (!glassRenderer || glassRenderer.isDestroyed || !glassWasVisible) return;
+      scheduleBackdropRefresh(0, 80, true);
+    }, 460);
+  }
+
+  async function runBackdropCapture(force = false): Promise<void> {
     if (backdropCaptureBusy) {
       backdropCapturePending = true;
+      if (force) backdropCapturePendingForce = true;
       return;
     }
     const renderer = glassRenderer;
     const state = glassLayerState();
     if (!renderer || renderer.isDestroyed || !state) return;
-    if (state.restOk) return;
+    if (!force && state.restOk) return;
     backdropCaptureBusy = true;
     const startScene = sceneEpoch;
     const themeMode = glassThemeMode();
@@ -1110,6 +1178,7 @@
       if (renderer.isDestroyed) return;
       if (sceneEpoch !== startScene) {
         backdropCapturePending = true;
+        backdropCapturePendingForce = true;
         return;
       }
       if (!snap) {
@@ -1131,8 +1200,10 @@
       backdropCaptureBusy = false;
       if (renderer.isDestroyed) return;
       if (backdropCapturePending) {
+        const pendingForce = backdropCapturePendingForce;
         backdropCapturePending = false;
-        scheduleBackdropRefresh(140);
+        backdropCapturePendingForce = false;
+        scheduleBackdropRefresh(140, 260, pendingForce);
       } else if (sceneEpoch !== startScene) {
         scheduleBackdropRefresh(140);
       }
@@ -1171,7 +1242,7 @@
     const bw = barW;
     const bh = barH;
     const visible = showPill && glassPillEnabled && !glassPerf && webglGlass;
-    const themeMode = glassThemeMode();
+    const sceneKey = glassSceneKey();
     const currentRoute = route;
     void settingsStore.value;
     if (!renderer || !ready || bw <= 0 || bh <= 0) return;
@@ -1181,18 +1252,54 @@
     }
     const wasVisible = glassWasVisible;
     glassWasVisible = true;
-    const first = renderedGlassTheme === "";
-    const themeChanged = !first && renderedGlassTheme !== themeMode;
-    renderedGlassTheme = themeMode;
+    const first = renderedGlassSceneKey === "";
+    const sceneChanged = !first && renderedGlassSceneKey !== sceneKey;
+    renderedGlassSceneKey = sceneKey;
     const routeChanged = renderedGlassRoute !== "" && renderedGlassRoute !== currentRoute;
     renderedGlassRoute = currentRoute;
-    if (!wasVisible || first || themeChanged || routeChanged) {
+    if (!wasVisible || first || sceneChanged || routeChanged) {
       untrack(() => {
-        if (first || themeChanged) requestGlassRefresh(true, true, 70, 300);
+        if (first || sceneChanged) refreshGlassScene();
         else if (!wasVisible) requestGlassRefresh(true, true, 80, 300);
         else requestGlassRefresh(true, true, 1400, 700);
       });
     }
+  });
+
+  $effect(() => {
+    if (typeof document === "undefined" || typeof MutationObserver === "undefined") return;
+    let queued = false;
+    const applyThemeChange = () => {
+      queued = false;
+      const renderer = glassRenderer;
+      if (!renderer || renderer.isDestroyed || !glassWasVisible) return;
+      const key = glassSceneKey();
+      if (key === renderedGlassSceneKey) return;
+      renderedGlassSceneKey = key;
+      untrack(() => refreshGlassScene());
+    };
+    const observer = new MutationObserver(() => {
+      if (queued) return;
+      queued = true;
+      queueMicrotask(applyThemeChange);
+    });
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: [
+        "data-theme-mode",
+        "data-theme",
+        "data-color-palette",
+        "data-material-accent",
+        "data-pop-theme",
+        "data-pop-line",
+        "data-pop-shadow",
+        "data-pop-shadow-color",
+        "data-pop-pattern",
+        "data-bg-blur",
+        "data-compact",
+      ],
+    });
+    return () => observer.disconnect();
   });
 
   $effect(() => {
@@ -1450,6 +1557,7 @@
     return () => {
       if (settleTimer) window.clearTimeout(settleTimer);
       if (captureTimer) window.clearTimeout(captureTimer);
+      if (sceneSettleTimer) window.clearTimeout(sceneSettleTimer);
       if (captureIdle && typeof window.cancelIdleCallback === "function") window.cancelIdleCallback(captureIdle);
       if (scrollRaf) cancelAnimationFrame(scrollRaf);
       removeTabListeners();
