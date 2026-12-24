@@ -228,7 +228,7 @@
     `${pillBoxStyle}opacity:${webglExpected ? 0 : 1};`,
   );
   const pillTintStyle = $derived(
-    `${pillBoxStyle}opacity:${webglExpected && !pillBubble ? 1 : 0};`,
+    `${pillBoxStyle}opacity:${webglExpected ? 1 : 0};`,
   );
   const glassLayerOpacity = $derived(webglExpected && showPill ? 1 : 0);
 
@@ -1575,7 +1575,7 @@
               <div class="pill-flat" class:bubble={pillBubble} aria-hidden="true" style={flatStyle}></div>
             {/if}
             {#if showPill && webglExpected}
-              <div class="pill-tint" aria-hidden="true" style={pillTintStyle}></div>
+              <div class="pill-tint" class:bubble={pillBubble} aria-hidden="true" style={pillTintStyle}></div>
             {/if}
             <div
               class="tab-row vertical"
@@ -2002,6 +2002,10 @@
       inset 0 0 0 1px rgba(255, 255, 255, 0.24),
       inset 0 1px 0 rgba(255, 255, 255, 0.35),
       0 3px 10px rgba(0, 0, 0, 0.22);
+  }
+
+  .pill-tint.bubble {
+    z-index: 4;
   }
 
   .pill-glass-layer {
