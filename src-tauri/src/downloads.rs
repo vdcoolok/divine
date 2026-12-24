@@ -1756,23 +1756,23 @@ pub fn open_folder(path: String) -> Result<(), String> {
     }
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new("explorer.exe")
+        return std::process::Command::new("explorer.exe")
             .arg(&target)
             .spawn()
             .map(|_| ())
-            .map_err(|e| format!("Could not open File Explorer: {e}"))
+            .map_err(|e| format!("Could not open File Explorer: {e}"));
     }
     #[cfg(target_os = "macos")]
     {
-        std::process::Command::new("open")
+        return std::process::Command::new("open")
             .arg(&target)
             .spawn()
             .map(|_| ())
-            .map_err(|e| format!("Could not open Finder: {e}"))
+            .map_err(|e| format!("Could not open Finder: {e}"));
     }
     #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android"), not(target_os = "ios")))]
     {
-        match std::process::Command::new("xdg-open").arg(&target).spawn() {
+        return match std::process::Command::new("xdg-open").arg(&target).spawn() {
             Ok(_) => Ok(()),
             Err(primary) => std::process::Command::new("gio")
                 .arg("open")
@@ -1782,23 +1782,28 @@ pub fn open_folder(path: String) -> Result<(), String> {
                 .map_err(|fallback| {
                     format!("Could not open file manager (xdg-open: {primary}; gio: {fallback})")
                 }),
-        }
+        };
     }
     #[cfg(target_os = "android")]
     {
         let _ = target;
-        Err("Opening the file manager is handled by the device bridge.".to_string())
+        return Err("Opening the file manager is handled by the device bridge.".to_string());
     }
     #[cfg(target_os = "ios")]
     {
         let _ = target;
-        Err("Open the Files app and choose On My iPhone > Divine.".to_string())
+        return Err("Open the Files app and choose On My iPhone > Divine.".to_string());
     }
     #[cfg(not(any(
         target_os = "windows",
         target_os = "macos",
         all(unix, not(target_os = "android"), not(target_os = "ios"))
     )))]
+    {
+        let _ = target;
+        return Err("Opening the file manager is not supported on this platform.".to_string());
+    }
+    #[allow(unreachable_code)]
     {
         let _ = target;
         Err("Opening the file manager is not supported on this platform.".to_string())
