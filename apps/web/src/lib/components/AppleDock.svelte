@@ -48,6 +48,7 @@
   const LAND_PAD = 4;
   const LAND_SINK = LAND_RIGHT + LAND_DOCK_COL + 24;
   const PILL_BLEED = 32;
+  const LAND_PILL_INSET = 6;
 
   let track = $state(appState.currentTrack);
   let isPlaying = $state(appState.isPlaying);
@@ -157,9 +158,13 @@
   const landSearchBottom = $derived(landDockBottom + landDockH + LAND_GAP);
 
   const vertical = $derived(isLandscape);
-  const baseW = $derived(vertical ? rowW : rowW > 0 ? rowW / TABS.length : 0);
-  const baseH = $derived(vertical ? (rowH > 0 ? rowH / Math.max(1, landTabs.length) : 0) : rowH);
   const pillInset = $derived(4 * ds);
+  const landPillInset = $derived(vertical ? Math.round(LAND_PILL_INSET * ds) : 0);
+  const pillLeft = $derived(pillInset + landPillInset);
+  const baseW = $derived(
+    vertical ? Math.max(0, rowW - landPillInset * 2) : rowW > 0 ? rowW / TABS.length : 0,
+  );
+  const baseH = $derived(vertical ? (rowH > 0 ? rowH / Math.max(1, landTabs.length) : 0) : rowH);
   const liftedW = $derived.by(() => {
     if (baseW <= 0 || baseH <= 0) return 0;
     if (vertical) return baseW + pillInset * 2 + PILL_GROW_HEIGHT * ds;
@@ -213,7 +218,7 @@
       : `translateX(${(pillSnap.position * baseW).toFixed(2)}px) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
   });
   const pillBoxStyle = $derived(
-    `left:${pillInset.toFixed(2)}px;top:${pillInset.toFixed(2)}px;width:${baseW.toFixed(2)}px;height:${baseH.toFixed(2)}px;transform:${pillTransform};`,
+    `left:${pillLeft.toFixed(2)}px;top:${pillInset.toFixed(2)}px;width:${baseW.toFixed(2)}px;height:${baseH.toFixed(2)}px;transform:${pillTransform};`,
   );
   const useWebglPill = $derived(glassPillEnabled && !glassPerf && webglGlass && glassReady);
   const webglExpected = $derived(
@@ -221,6 +226,9 @@
   );
   const flatStyle = $derived(
     `${pillBoxStyle}opacity:${webglExpected ? 0 : 1};`,
+  );
+  const pillTintStyle = $derived(
+    `${pillBoxStyle}opacity:${webglExpected && !pillBubble ? 1 : 0};`,
   );
   const glassLayerOpacity = $derived(webglExpected && showPill ? 1 : 0);
 
@@ -1128,13 +1136,13 @@
     const h = liveH;
     const pos = pillSnap.position;
     const vert = vertical;
-    const inset = pillInset;
+    const left = pillLeft;
     if (!renderer || !ready || !webglGlass || bw <= 0 || bh <= 0 || w <= 0 || h <= 0) return;
     const layerW = bw + PILL_BLEED * 2;
     const layerH = bh + PILL_BLEED * 2;
     renderer.resize(layerW, layerH);
-    const cx = PILL_BLEED + inset + baseW * ((vert ? 0 : pos) + 0.5);
-    const cy = PILL_BLEED + inset + baseH * ((vert ? pos : 0) + 0.5);
+    const cx = PILL_BLEED + left + baseW * ((vert ? 0 : pos) + 0.5);
+    const cy = PILL_BLEED + pillInset + baseH * ((vert ? pos : 0) + 0.5);
     renderer.setGeometry({
       layerWidth: layerW,
       layerHeight: layerH,
@@ -1566,6 +1574,9 @@
             {#if showPill}
               <div class="pill-flat" class:bubble={pillBubble} aria-hidden="true" style={flatStyle}></div>
             {/if}
+            {#if showPill && webglExpected}
+              <div class="pill-tint" aria-hidden="true" style={pillTintStyle}></div>
+            {/if}
             <div
               class="tab-row vertical"
               role="tablist"
@@ -1970,6 +1981,27 @@
   .pill-flat.bubble,
   .pill-glass-layer.bubble-ready {
     z-index: 3;
+  }
+
+  .pill-tint {
+    position: absolute;
+    box-sizing: border-box;
+    border-radius: 999px;
+    transform-origin: center;
+    pointer-events: none;
+    z-index: 2;
+    background:
+      linear-gradient(
+        180deg,
+        rgba(255, 255, 255, 0.22) 0%,
+        rgba(255, 255, 255, 0.05) 46%,
+        rgba(255, 255, 255, 0.13) 100%
+      ),
+      var(--ag-indicator);
+    box-shadow:
+      inset 0 0 0 1px rgba(255, 255, 255, 0.24),
+      inset 0 1px 0 rgba(255, 255, 255, 0.35),
+      0 3px 10px rgba(0, 0, 0, 0.22);
   }
 
   .pill-glass-layer {
