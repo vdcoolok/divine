@@ -7,15 +7,20 @@
   import { readPreferences, subscribePreferences, type DockPrefs } from "../preferences.ts";
   import { GlassPillMotion, pullLiftValue, type PillSnapshot } from "../glassPill.ts";
   import {
+    LIQUID_GLASS_DEFAULTS,
     LiquidGlassRenderer,
     buildDockBackdrop,
+    buildLuminanceGrid,
     captureDockForeground,
     compositeDockForeground,
     prepareDockBackdrop,
     sampleDockBackdrop,
+    sampleLuminanceGrid,
     supportsWebglGlass,
+    tintBubbleGlass,
     type GlassBackdropOptions,
     type GlassRect,
+    type LuminanceGrid,
   } from "../liquidGlass.ts";
   import { renderDockBackdropSnapshot, renderDockRawSnapshot, type RawBackdropSnapshot } from "../domBackdrop.ts";
   import Icon from "./Icon.svelte";
@@ -89,6 +94,9 @@
   let lastRefreshAt = 0;
   let lastGlassInteraction = 0;
   let pillTexture: BackdropTexture | null = null;
+  let pillBaseCanvas: HTMLCanvasElement | null = null;
+  let pillBaseGrid: LuminanceGrid | null = null;
+  let bubbleLayerBox: GlassRect | null = null;
   let lastPillContentAt = 0;
   let routeRefreshTimers: number[] = [];
   let renderedGlassSceneKey = "";
@@ -112,6 +120,8 @@
   let glassReady = $state(false);
   let glassFailed = $state(false);
   let bubbleGlassReady = $state(false);
+  let bubbleDark = $state(glassThemeMode() === "light");
+  let appliedBubbleDark: boolean | null = null;
   const webglGlass = supportsWebglGlass();
 
   let pressed = $state(false);
@@ -913,6 +923,10 @@
       glassReady = true;
       glassFailed = false;
       bubbleGlassReady = false;
+      appliedBubbleDark = null;
+      pillBaseCanvas = null;
+      pillBaseGrid = null;
+      bubbleLayerBox = null;
       untrack(() => refreshPillTexture());
     } catch {
       glassRenderer = null;
@@ -922,6 +936,10 @@
     return () => {
       glassReady = false;
       bubbleGlassReady = false;
+      appliedBubbleDark = null;
+      pillBaseCanvas = null;
+      pillBaseGrid = null;
+      bubbleLayerBox = null;
       if (glassRenderer === renderer) glassRenderer = null;
       renderer?.destroy();
     };
@@ -989,6 +1007,19 @@
     return Number.isFinite(px) && px > 0 ? px * BUBBLE_BLUR_RATIO : BUBBLE_BLUR_FALLBACK_CSS;
   }
 
+  function pillRectInLayer(): GlassRect | null {
+    if (baseW <= 0 || baseH <= 0 || barW <= 0 || barH <= 0) return null;
+    const pos = pillSnap.position;
+    const cx = PILL_BLEED + pillLeft + baseW * ((vertical ? 0 : pos) + 0.5);
+    const cy = PILL_BLEED + pillInset + baseH * ((vertical ? pos : 0) + 0.5);
+    return {
+      x: cx - liveW / 2,
+      y: cy - liveH / 2,
+      width: Math.max(1, liveW),
+      height: Math.max(1, liveH),
+    };
+  }
+
   function dockBlurCss(): number {
     const host = dockEl ?? document.querySelector<HTMLElement>(".apple-dock");
     if (!host) return DOCK_BLUR_FALLBACK_CSS;
@@ -1040,7 +1071,7 @@
       lastPillContentAt = performance.now();
       return true;
     }
-    if (!pillTexture) return false;
+    if (!pillTexture) return true;
     return performance.now() - lastPillContentAt > 1400;
   }
 
@@ -1141,14 +1172,22 @@
     const key = layerRectKey(rect);
     let tex = pillTexture;
     if (!tex || tex.rectKey !== key) {
-      const snap = captureBackdrop(
-        { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
-        backdropOpts(false),
-      );
+      const opts = backdropOpts(false);
+      const box = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+      const snap = captureBackdrop(box, opts);
       if (!acceptBackdrop(snap)) return;
-      tex = { rectKey: key, canvas: snap.canvas };
+      const base = snap.canvas;
+      const tinted = cloneCanvas(base);
+      tintBubbleGlass(tinted, bubbleDark);
+      const foreground = captureDockForeground(box, tinted.width, tinted.height, !bubbleDark);
+      if (foreground) compositeDockForeground(tinted, foreground);
+      pillBaseCanvas = base;
+      bubbleLayerBox = box;
+      pillBaseGrid = buildLuminanceGrid(base, rect.width, rect.height);
+      tex = { rectKey: key, canvas: tinted };
       pillTexture = tex;
     }
+    applyBubbleRendererTone();
     renderer.setBackdrop(tex.canvas);
     bubbleGlassReady = true;
   }
@@ -1157,13 +1196,66 @@
     paintPillBackdrop();
   }
 
+  function cloneCanvas(source: HTMLCanvasElement): HTMLCanvasElement {
+    const out = document.createElement("canvas");
+    out.width = source.width;
+    out.height = source.height;
+    out.getContext("2d")?.drawImage(source, 0, 0);
+    return out;
+  }
+
+  function applyBubbleRendererTone(): void {
+    const renderer = glassRenderer;
+    if (!renderer || renderer.isDestroyed) return;
+    if (appliedBubbleDark === bubbleDark) return;
+    appliedBubbleDark = bubbleDark;
+    renderer.setParams(
+      bubbleDark
+        ? {
+            ...LIQUID_GLASS_DEFAULTS,
+            highlightIntensity: 0.22,
+            dispersion: 0.42,
+            distort: 1.75,
+          }
+        : LIQUID_GLASS_DEFAULTS,
+    );
+  }
+
+  function recolorBubbleInk(): void {
+    const renderer = glassRenderer;
+    const box = bubbleLayerBox;
+    const base = pillBaseCanvas;
+    if (!renderer || renderer.isDestroyed || !box || !base) return;
+    const canvas = cloneCanvas(base);
+    tintBubbleGlass(canvas, bubbleDark);
+    const foreground = captureDockForeground(box, canvas.width, canvas.height, !bubbleDark);
+    if (foreground) compositeDockForeground(canvas, foreground);
+    pillTexture = { rectKey: glassRectKey(box), canvas };
+    renderer.setBackdrop(canvas);
+  }
+
+  function updateBubbleToneFromCache(): void {
+    const grid = pillBaseGrid;
+    if (!grid) return;
+    const rect = pillRectInLayer();
+    if (!rect) return;
+    const tone = sampleLuminanceGrid(grid, rect.x, rect.y, rect.width, rect.height);
+    const nextDark = bubbleDark ? tone > 0.28 : tone > 0.42;
+    if (nextDark === bubbleDark) return;
+    bubbleDark = nextDark;
+    applyBubbleRendererTone();
+    recolorBubbleInk();
+    scheduleGlassRefresh(0);
+  }
+
   function refreshGlassSurfaces(): void {
     const renderer = glassRenderer;
     const bubbleRect = renderer && !renderer.isDestroyed ? glassLayerRect() : null;
     const bubbleBox: GlassRect | null = bubbleRect ? rectFromElement(bubbleRect) : null;
     const dockBlur = dockBlurCss();
     const dockTargets = collectDockBlurTargets(dockBlur);
-    const bubbleOpts = backdropOpts(false, bubbleBlurCss());
+    let bubbleTone: number | null = null;
+    let bubbleOpts = backdropOpts(false, bubbleBlurCss());
 
     let union: GlassRect | null = null;
     if (bubbleBox) union = bubbleBox;
@@ -1184,23 +1276,58 @@
 
     if (bubbleBox && renderer && !renderer.isDestroyed) {
       let texCanvas: HTMLCanvasElement | null = null;
+      let baseCanvas: HTMLCanvasElement | null = null;
       let painted = 0;
+      let cropped: HTMLCanvasElement | null = null;
       if (raw) {
-        const cropped = cropRawSnapshot(raw, bubbleBox);
+        cropped = cropRawSnapshot(raw, bubbleBox);
         if (cropped) {
-          texCanvas = prepareDockBackdrop(cropped, bubbleOpts);
+          const grid = buildLuminanceGrid(cropped, bubbleBox.width, bubbleBox.height);
+          if (grid) {
+            const pillRect = pillRectInLayer();
+            const sample = pillRect ?? {
+              x: 0,
+              y: 0,
+              width: bubbleBox.width,
+              height: bubbleBox.height,
+            };
+            bubbleTone = sampleLuminanceGrid(grid, sample.x, sample.y, sample.width, sample.height);
+          }
+          const tone = bubbleTone ?? 0;
+          const brightFactor = clamp((tone - 0.24) / 0.3, 0, 1);
+          const nextDark = bubbleDark ? tone > 0.28 : tone > 0.42;
+          if (nextDark !== bubbleDark) bubbleDark = nextDark;
+          const blur = bubbleBlurCss() * (1 - brightFactor * 0.6);
+          bubbleOpts = backdropOpts(false, blur);
+          const prepared = prepareDockBackdrop(cropped, bubbleOpts);
+          if (prepared) {
+            baseCanvas = prepared;
+            texCanvas = cloneCanvas(prepared);
+            tintBubbleGlass(texCanvas, bubbleDark);
+          }
           painted = raw.painted;
         }
       }
       if (!texCanvas) {
         const fallback = captureBackdrop(bubbleBox, bubbleOpts);
-        texCanvas = fallback.canvas;
+        baseCanvas = fallback.canvas;
+        texCanvas = cloneCanvas(baseCanvas);
+        tintBubbleGlass(texCanvas, bubbleDark);
         painted = fallback.painted;
       }
-      if (texCanvas && acceptBackdrop({ canvas: texCanvas, painted })) {
-        const foreground = captureDockForeground(bubbleBox, texCanvas.width, texCanvas.height);
+      if (texCanvas && baseCanvas && acceptBackdrop({ canvas: texCanvas, painted })) {
+        const foreground = captureDockForeground(
+          bubbleBox,
+          texCanvas.width,
+          texCanvas.height,
+          !bubbleDark,
+        );
         if (foreground) compositeDockForeground(texCanvas, foreground);
         pillTexture = { rectKey: glassRectKey(bubbleBox), canvas: texCanvas };
+        pillBaseCanvas = baseCanvas;
+        bubbleLayerBox = bubbleBox;
+        pillBaseGrid = buildLuminanceGrid(baseCanvas, bubbleBox.width, bubbleBox.height);
+        applyBubbleRendererTone();
         renderer.setBackdrop(texCanvas);
         bubbleGlassReady = true;
       }
@@ -1354,6 +1481,24 @@
       ],
     });
     return () => observer.disconnect();
+  });
+
+  $effect(() => {
+    const renderer = glassRenderer;
+    const ready = glassReady;
+    if (!renderer || !ready || renderer.isDestroyed) return;
+    if (!glassPillEnabled || glassPerf || !webglGlass || reduceBlur) return;
+    void bubbleGlassReady;
+    void pillSnap.position;
+    void pillSnap.liftX;
+    void pillSnap.liftY;
+    void pillSnap.deviation;
+    void vertical;
+    void baseW;
+    void baseH;
+    void liveW;
+    void liveH;
+    untrack(() => updateBubbleToneFromCache());
   });
 
   $effect(() => {
@@ -1709,7 +1854,7 @@
               <div class="pill-flat" class:bubble={pillBubble} aria-hidden="true" style={flatStyle}></div>
             {/if}
             {#if showPill && webglExpected}
-              <div class="pill-tint" class:bubble={pillBubble} aria-hidden="true" style={pillTintStyle}></div>
+              <div class="pill-tint" class:bubble={pillBubble} class:dark={bubbleDark} aria-hidden="true" style={pillTintStyle}></div>
             {/if}
             <div
               class="tab-row vertical"
@@ -1820,7 +1965,7 @@
               <div class="pill-flat" class:bubble={pillBubble} aria-hidden="true" style={flatStyle}></div>
             {/if}
             {#if showPill && webglExpected}
-              <div class="pill-tint" class:bubble={pillBubble} aria-hidden="true" style={pillTintStyle}></div>
+              <div class="pill-tint" class:bubble={pillBubble} class:dark={bubbleDark} aria-hidden="true" style={pillTintStyle}></div>
             {/if}
             <div
               class="tab-row"
@@ -2209,22 +2354,33 @@
     transform-origin: center;
     pointer-events: none;
     z-index: 6;
-    background:
-      linear-gradient(
-        180deg,
-        rgba(255, 255, 255, 0.22) 0%,
-        rgba(255, 255, 255, 0.05) 46%,
-        rgba(255, 255, 255, 0.13) 100%
-      ),
-      var(--ag-indicator);
+    background: linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.16) 0%,
+      rgba(255, 255, 255, 0.02) 44%,
+      rgba(255, 255, 255, 0.07) 100%
+    );
     box-shadow:
-      inset 0 0 0 1px rgba(255, 255, 255, 0.24),
-      inset 0 1px 0 rgba(255, 255, 255, 0.35),
-      0 3px 10px rgba(0, 0, 0, 0.22);
+      inset 0 0 0 1px rgba(255, 255, 255, 0.4),
+      inset 0 1px 0 rgba(255, 255, 255, 0.55),
+      0 4px 14px rgba(0, 0, 0, 0.3);
   }
 
   .pill-tint.bubble {
     z-index: 6;
+  }
+
+  .pill-tint.dark {
+    background: linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.12) 0%,
+      rgba(255, 255, 255, 0.02) 44%,
+      rgba(255, 255, 255, 0.06) 100%
+    );
+    box-shadow:
+      inset 0 0 0 1px rgba(255, 255, 255, 0.26),
+      inset 0 1px 0 rgba(255, 255, 255, 0.48),
+      0 5px 16px rgba(0, 0, 0, 0.36);
   }
 
   .pill-glass-layer {

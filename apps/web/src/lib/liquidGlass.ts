@@ -940,10 +940,91 @@ function saturateCanvas(canvas: HTMLCanvasElement, sat: number, brightness: numb
   }
 }
 
+const SRGB_LUT = (() => {
+  const lut = new Float32Array(256);
+  for (let i = 0; i < 256; i++) {
+    const s = i / 255;
+    lut[i] = s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  }
+  return lut;
+})();
+
+function pixelLuminance(r: number, g: number, b: number): number {
+  return 0.2126 * SRGB_LUT[r] + 0.7152 * SRGB_LUT[g] + 0.0722 * SRGB_LUT[b];
+}
+
+export interface LuminanceGrid {
+  cols: number;
+  rows: number;
+  lum: Float32Array;
+  cssWidth: number;
+  cssHeight: number;
+}
+
+export function buildLuminanceGrid(
+  canvas: HTMLCanvasElement,
+  cssWidth: number,
+  cssHeight: number,
+): LuminanceGrid | null {
+  if (canvas.width < 2 || canvas.height < 2 || cssWidth < 2 || cssHeight < 2) return null;
+  try {
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return null;
+    const w = canvas.width;
+    const h = canvas.height;
+    const data = ctx.getImageData(0, 0, w, h).data;
+    const cols = 24;
+    const rows = 12;
+    const lum = new Float32Array(cols * rows);
+    const counts = new Uint32Array(cols * rows);
+    const step = Math.max(1, Math.round(Math.min(w, h) / 96));
+    for (let y = 0; y < h; y += step) {
+      const ry = Math.min(rows - 1, Math.floor((y * rows) / h));
+      for (let x = 0; x < w; x += step) {
+        const rx = Math.min(cols - 1, Math.floor((x * cols) / w));
+        const i = (y * w + x) * 4;
+        const cell = ry * cols + rx;
+        lum[cell] += pixelLuminance(data[i], data[i + 1], data[i + 2]);
+        counts[cell]++;
+      }
+    }
+    for (let i = 0; i < lum.length; i++) {
+      if (counts[i] > 0) lum[i] /= counts[i];
+    }
+    return { cols, rows, lum, cssWidth, cssHeight };
+  } catch {
+    return null;
+  }
+}
+
+export function sampleLuminanceGrid(
+  grid: LuminanceGrid,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): number {
+  if (!(grid.cssWidth > 0 && grid.cssHeight > 0)) return 0;
+  const c0 = Math.max(0, Math.min(grid.cols - 1, Math.floor((x / grid.cssWidth) * grid.cols)));
+  const c1 = Math.max(c0, Math.min(grid.cols - 1, Math.floor(((x + w) / grid.cssWidth) * grid.cols)));
+  const r0 = Math.max(0, Math.min(grid.rows - 1, Math.floor((y / grid.cssHeight) * grid.rows)));
+  const r1 = Math.max(r0, Math.min(grid.rows - 1, Math.floor(((y + h) / grid.cssHeight) * grid.rows)));
+  let sum = 0;
+  let n = 0;
+  for (let r = r0; r <= r1; r++) {
+    for (let c = c0; c <= c1; c++) {
+      sum += grid.lum[r * grid.cols + c];
+      n++;
+    }
+  }
+  return n > 0 ? sum / n : 0;
+}
+
 export function captureDockForeground(
   rect: GlassRect,
   width: number,
   height: number,
+  darkInk = false,
 ): HTMLCanvasElement | null {
   if (typeof document === "undefined") return null;
   if (rect.width < 2 || rect.height < 2) return null;
@@ -955,10 +1036,17 @@ export function captureDockForeground(
   const sx = out.width / rect.width;
   const sy = out.height / rect.height;
 
+  function ink(cssColor: string): string {
+    const alpha = parseAlpha(cssColor);
+    return darkInk
+      ? `rgba(8, 8, 10, ${Math.max(alpha, 0.84)})`
+      : `rgba(255, 255, 255, ${Math.max(alpha, 0.8)})`;
+  }
+
   for (const btn of Array.from(document.querySelectorAll<HTMLElement>(".tab-bar .tab-btn"))) {
     const cs = getComputedStyle(btn);
     if (cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity) <= 0.01) continue;
-    const color = cs.color;
+    const color = ink(cs.color);
     for (const svg of Array.from(btn.querySelectorAll<SVGSVGElement>("svg.bc-icon"))) {
       const sr = svg.getBoundingClientRect();
       if (sr.width < 1 || sr.height < 1) continue;
@@ -1013,7 +1101,7 @@ export function captureDockForeground(
     ctx.rect(left, top, w, h);
     ctx.clip();
     ctx.font = `${lcs.fontStyle} ${lcs.fontWeight} ${fontSize * sy}px ${lcs.fontFamily}`;
-    ctx.fillStyle = lcs.color;
+    ctx.fillStyle = ink(lcs.color);
     ctx.textAlign = "center";
     ctx.textBaseline = "alphabetic";
     const spacing = lcs.letterSpacing;
@@ -1033,7 +1121,7 @@ export function captureDockForeground(
 export function compositeDockForeground(
   base: HTMLCanvasElement,
   foreground: HTMLCanvasElement,
-  alpha = 0.9,
+  alpha = 0.95,
 ): void {
   const ctx = base.getContext("2d");
   if (!ctx) return;
@@ -1089,6 +1177,26 @@ export function prepareDockBackdrop(
     saturateCanvas(out, 1.5, 1.04);
   }
   return out;
+}
+
+export function tintBubbleGlass(canvas: HTMLCanvasElement, dark: boolean): void {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const h = Math.max(1, canvas.height);
+  const g = ctx.createLinearGradient(0, 0, 0, h);
+  if (dark) {
+    g.addColorStop(0, "rgba(14, 14, 22, 0.87)");
+    g.addColorStop(0.46, "rgba(10, 10, 16, 0.81)");
+    g.addColorStop(1, "rgba(6, 6, 10, 0.88)");
+  } else {
+    g.addColorStop(0, "rgba(255, 255, 255, 0.84)");
+    g.addColorStop(0.46, "rgba(255, 253, 251, 0.74)");
+    g.addColorStop(1, "rgba(251, 251, 253, 0.82)");
+  }
+  ctx.save();
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, canvas.width, h);
+  ctx.restore();
 }
 
 let cachedFilterBlur: boolean | null = null;
