@@ -1962,6 +1962,8 @@
   :global(:root[data-theme="material"]) .apple-search .search-inner.active {
     position: absolute;
     inset: 6px;
+    width: auto;
+    height: auto;
     background: var(--surface-well);
     box-shadow: var(--shadow-well);
   }
@@ -2236,6 +2238,8 @@
   :global(:root[data-theme="material"]) .land-search .search-inner.active {
     position: absolute;
     inset: 6px;
+    width: auto;
+    height: auto;
     background: var(--surface-well);
     box-shadow: var(--shadow-well);
   }

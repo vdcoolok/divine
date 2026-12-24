@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { appState, setRoute, goBack, hasRememberedGuest, onStateChange, setLandscape, setAuthStatus, setLoginError, setLikedTrackIds, setShowMiniPlayer, setReducedMotion, setRouteChangeHook, syncRouteFromHistory } from "./lib/state.ts";
+  import { appState, setRoute, goBack, hasRememberedGuest, onStateChange, setLandscape, setAuthStatus, setLoginError, setLikedTrackIds, setShowMiniPlayer, setReducedMotion, setRouteChangeHook, syncRouteFromHistory, isLandscapeViewport } from "./lib/state.ts";
   import { getSettings, getAuthStatus, completeGoogleLogin, completeSpotifyLogin, getLikedTracks, syncProviders } from "./lib/api.ts";
   import { initPlayer, setVolumeLevel, applyAudioSettings } from "./lib/player.ts";
   import { warmMonochromeSession } from "./lib/monochromeSession.svelte.ts";
@@ -110,7 +110,7 @@
   });
 
   function readViewport() {
-    setLandscape(window.innerWidth > window.innerHeight);
+    setLandscape(isLandscapeViewport(window.innerWidth, window.innerHeight));
     syncStageViewport();
   }
 

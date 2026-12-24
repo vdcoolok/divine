@@ -182,6 +182,12 @@ function initialRoute(): string {
   return hasRememberedGuest() ? "/home" : "/login";
 }
 
+export const LANDSCAPE_MIN_WIDTH = 1000;
+
+export function isLandscapeViewport(width: number, height: number): boolean {
+  return width > height && width >= LANDSCAPE_MIN_WIDTH;
+}
+
 export const appState: AppState = {
   isAuthenticated: false,
   loginError: "",
@@ -200,7 +206,8 @@ export const appState: AppState = {
 
   route: initialRoute(),
   reducedMotion: false,
-  isLandscape: typeof window !== "undefined" && window.innerWidth > window.innerHeight,
+  isLandscape:
+    typeof window !== "undefined" && isLandscapeViewport(window.innerWidth, window.innerHeight),
 
   isPlaying: false,
   currentTrack: null,
