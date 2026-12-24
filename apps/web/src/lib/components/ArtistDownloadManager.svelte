@@ -1,9 +1,14 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import Icon from "./Icon.svelte";
-  import { readArtistDetail, writeArtistDetail, rememberPlaylist } from "../cache.ts";
+  import { rememberPlaylist } from "../cache.ts";
   import {
-    getArtistDetails,
+    artistDetailKey,
+    artistDetails,
+    ensureArtistDetail,
+    refreshArtistDetail,
+  } from "../artistDetail.svelte.ts";
+  import {
     addTracksToPlaylist,
     createPlaylist,
     getPlaylists,
@@ -84,9 +89,6 @@
     }
   });
 
-  let detail = $state<ArtistDetail | null>(null);
-  let loadingDetail = $state(true);
-  let loadError = $state("");
   let error = $state("");
   let filter = $state<FilterId>("all");
   let query = $state("");
@@ -111,6 +113,13 @@
   let exportPromptOpen = $state(false);
   let exportOpenError = $state("");
   let lastExport = $state<ExportOutcome | null>(null);
+
+  ensureArtistDetail(decodedName);
+
+  const artistEntry = $derived(artistDetails.entries[artistDetailKey(decodedName)] ?? null);
+  const detail = $derived<ArtistDetail | null>(artistEntry?.detail ?? null);
+  const loadingDetail = $derived(!detail && (artistEntry?.loading ?? true));
+  const loadError = $derived(artistEntry?.error ?? "");
 
   const artistTitle = $derived(detail?.artist?.name || decodedName || "Artist");
   const tracks = $derived(detail?.tracks ?? []);
@@ -341,29 +350,10 @@
     }, 3200);
   }
 
-  async function loadArtist() {
+  function loadArtist(force = true) {
     const name = decodedName;
-    if (!name) {
-      loadingDetail = false;
-      loadError = "No artist selected.";
-      return;
-    }
-    loadingDetail = true;
-    loadError = "";
-    const cached = readArtistDetail(name);
-    if (cached) {
-      detail = cached;
-      loadingDetail = false;
-    }
-    try {
-      const res = await getArtistDetails(name, artistId);
-      detail = res;
-      writeArtistDetail(name, res);
-    } catch (e) {
-      if (!cached) loadError = errorMessage(e, "Could not load this artist.");
-    } finally {
-      loadingDetail = false;
-    }
+    if (!name) return Promise.resolve();
+    return refreshArtistDetail(name, artistId, { force });
   }
 
   function artistBackRoute(): string {
@@ -408,15 +398,20 @@
       exportOpenError = "";
       flash(`Exported ${outcome.exported} ${outcome.exported === 1 ? "track" : "tracks"}`);
     });
-    void (async () => {
-      await refreshDownloads().catch(() => {});
-      void loadSettings().catch(() => {});
-      await loadArtist();
-    })();
+    void refreshDownloads().catch(() => {});
+    void loadSettings().catch(() => {});
     return () => {
       if (noticeTimer) clearTimeout(noticeTimer);
       stopExportListener();
     };
+  });
+
+  $effect(() => {
+    const name = decodedName;
+    const id = artistId;
+    if (!name) return;
+    ensureArtistDetail(name);
+    void refreshArtistDetail(name, id);
   });
 
   $effect(() => {

@@ -1,8 +1,13 @@
 <script lang="ts">
   import { appState, onStateChange, goBack as historyGoBack, toggleLikedTrackId, openAlbum, setRoute } from "../state.ts";
-  import { getArtistDetails, setLiked } from "../api.ts";
-  import type { ArtistDetail, DivineTrack } from "../api.ts";
-  import { readArtistDetail, writeArtistDetail } from "../cache.ts";
+  import { setLiked } from "../api.ts";
+  import type { DivineTrack } from "../api.ts";
+  import {
+    artistDetailKey,
+    artistDetails,
+    ensureArtistDetail,
+    refreshArtistDetail,
+  } from "../artistDetail.svelte.ts";
   import { playNow } from "../player.ts";
   import { playMiniLanding } from "../miniLanding.ts";
   import { trackMenuAction } from "../trackMenu.svelte.ts";
@@ -10,15 +15,11 @@
 
   let { artistName = "", artistId = null }: { artistName?: string; artistId?: string | null } = $props();
 
-  let detail = $state<ArtistDetail | null>(null);
-  let loading = $state(true);
-  let error = $state("");
   let likedIds = $state<string[]>(appState.likedTrackIds.slice());
   let activeTrackId = $state<string | null>(appState.currentTrack?.id ?? null);
   let isPlaying = $state(appState.isPlaying);
   let toast = $state("");
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
-  let loadToken = 0;
 
   const decodedName = $derived.by(() => {
     try {
@@ -28,6 +29,12 @@
     }
   });
 
+  ensureArtistDetail(decodedName);
+
+  const artistEntry = $derived(artistDetails.entries[artistDetailKey(decodedName)] ?? null);
+  const detail = $derived(artistEntry?.detail ?? null);
+  const loading = $derived(!detail && (artistEntry?.loading ?? true));
+  const error = $derived(artistEntry?.error ?? "");
   const artist = $derived(detail?.artist ?? null);
   const tracks = $derived(detail?.tracks ?? []);
   const albums = $derived(detail?.albums ?? []);
@@ -61,61 +68,17 @@
     };
   });
 
-  function detailSignature(d: ArtistDetail): string {
-    return JSON.stringify({
-      artist: [d.artist.id, d.artist.name, d.artist.thumbnail ?? "", d.artist.source],
-      is_band: d.is_band,
-      members: d.members.map((m) => [m.name, m.roles, m.years, m.current]),
-      tracks: d.tracks.map((t) => [t.id, t.title, t.artist, t.album, t.duration_ms, t.thumbnail ?? "", t.source]),
-      albums: d.albums.map((a) => [a.id, a.title, a.artist, a.year ?? 0, a.thumbnail ?? "", a.source]),
-    });
-  }
-
-  function sameDetail(a: ArtistDetail | null, b: ArtistDetail): boolean {
-    return a != null && detailSignature(a) === detailSignature(b);
-  }
-
-  function fetchArtist(name: string, id: string | null, token: number, hadCache: boolean) {
-    getArtistDetails(name, id)
-      .then((res) => {
-        if (token !== loadToken) return;
-        if (!hadCache || !sameDetail(detail, res)) {
-          detail = res;
-          writeArtistDetail(name, res);
-        }
-        error = "";
-      })
-      .catch((e: any) => {
-        if (token !== loadToken) return;
-        if (!hadCache && !detail) {
-          error = typeof e === "string" ? e : e?.message ?? "Could not load this artist.";
-        }
-      })
-      .finally(() => {
-        if (token === loadToken) loading = false;
-      });
-  }
-
   function retryLoad() {
-    const name = decodedName;
-    if (!name) return;
-    const token = ++loadToken;
-    detail = null;
-    loading = true;
-    error = "";
-    fetchArtist(name, artistId, token, false);
+    if (!decodedName) return;
+    void refreshArtistDetail(decodedName, artistId, { force: true });
   }
 
   $effect(() => {
     const name = decodedName;
     const id = artistId;
     if (!name) return;
-    const token = ++loadToken;
-    const cached = readArtistDetail(name);
-    detail = cached;
-    loading = !cached;
-    error = "";
-    fetchArtist(name, id, token, !!cached);
+    ensureArtistDetail(name);
+    void refreshArtistDetail(name, id);
   });
 
   function errorText(e: unknown, fallback: string) {
