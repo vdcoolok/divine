@@ -6,6 +6,14 @@
   import { settingsStore } from "../settings.svelte.ts";
   import { readPreferences, subscribePreferences, type DockPrefs } from "../preferences.ts";
   import { GlassPillMotion, pullLiftValue, type PillSnapshot } from "../glassPill.ts";
+  import {
+    LiquidGlassRenderer,
+    buildDockBackdrop,
+    captureDockForeground,
+    sampleDockBackdrop,
+    supportsWebglGlass,
+  } from "../liquidGlass.ts";
+  import { renderDockBackdropSnapshot } from "../domBackdrop.ts";
   import Icon from "./Icon.svelte";
   import BitChordIcon from "./BitChordIcon.svelte";
 
@@ -39,6 +47,7 @@
   const LAND_GAP = 10;
   const LAND_PAD = 4;
   const LAND_SINK = LAND_RIGHT + LAND_DOCK_COL + 24;
+  const PILL_BLEED = 32;
   const LAND_PILL_INSET = 6;
 
   let track = $state(appState.currentTrack);
@@ -57,6 +66,40 @@
   let rowH = $state(0);
   let barW = $state(0);
   let barH = $state(0);
+  let backdropCaptureBusy = false;
+  let backdropCapturePending = false;
+  let backdropCapturePendingForce = false;
+  let captureTimer = 0;
+  let captureIdle = 0;
+  let sceneSettleTimer = 0;
+  let lastGlassInteraction = 0;
+  let sceneEpoch = 0;
+  let foregroundEpoch = 0;
+  let restTexture: { epoch: number; rectKey: string; canvas: HTMLCanvasElement } | null = null;
+  let glassTexture: {
+    base: HTMLCanvasElement;
+    foreground: HTMLCanvasElement;
+    foregroundEpoch: number;
+    canvas: HTMLCanvasElement;
+  } | null = null;
+  let foregroundTexture: { epoch: number; rectKey: string; canvas: HTMLCanvasElement } | null = null;
+  let fallbackTexture: { epoch: number; rectKey: string; canvas: HTMLCanvasElement } | null = null;
+  let renderedGlassSceneKey = "";
+  let renderedGlassRoute = "";
+  let renderedLayerRect = "";
+  let glassWasVisible = false;
+  let frameEl: HTMLElement | undefined = $state();
+  let artEl: HTMLElement | undefined = $state();
+  let landMiniEl: HTMLElement | undefined = $state();
+  let landMiniArtEl: HTMLElement | undefined = $state();
+  let dockEl: HTMLElement | undefined = $state();
+  let originRev = $state(0);
+  let glassCanvas = $state<HTMLCanvasElement | null>(null);
+  let glassRenderer: LiquidGlassRenderer | null = null;
+  let glassReady = $state(false);
+  let glassFailed = $state(false);
+  let bubbleGlassReady = $state(false);
+  const webglGlass = supportsWebglGlass();
 
   let pressed = $state(false);
   let pull = $state(0);
@@ -70,6 +113,9 @@
   const ws = $derived(dockPrefs.width);
   const labels = $derived(dockPrefs.labels);
   const reduceBlur = $derived(settingsStore.value?.reduce_dynamic_blur === true);
+  const glassPerf = $derived(settingsStore.value?.glass_performance === true);
+  const lowGlass = $derived(settingsStore.value?.glass_low_quality === true);
+  const glassPillEnabled = $derived(!reduceBlur);
   const hidden = $derived(route === "/player" || playerUp);
   const hasAccessory = $derived(!!(track && showMini));
   const iconPx = $derived(Math.max(12, Math.round(28 * ds)));
@@ -157,8 +203,11 @@
   const pill = new GlassPillMotion(0, (snapshot) => {
     pillSnap = snapshot;
   });
+  const pillBubble = $derived(pillSnap.bubbleActive);
+  let bubbleCapture = false;
   let expandedReady = false;
   let pillOrient: boolean | null = null;
+  let renderedLowGlass: boolean | null = null;
 
   const liveW = $derived(
     (baseW + (liftedW - baseW) * pillSnap.liftX) *
@@ -179,7 +228,17 @@
   const pillBoxStyle = $derived(
     `left:${pillLeft.toFixed(2)}px;top:${pillInset.toFixed(2)}px;width:${baseW.toFixed(2)}px;height:${baseH.toFixed(2)}px;transform:${pillTransform};`,
   );
-  const flatStyle = $derived(pillBoxStyle);
+  const useWebglPill = $derived(glassPillEnabled && !glassPerf && webglGlass && glassReady);
+  const webglExpected = $derived(
+    glassPillEnabled && !glassPerf && webglGlass && !reduceBlur && !glassFailed,
+  );
+  const flatStyle = $derived(
+    `${pillBoxStyle}opacity:${webglExpected ? 0 : 1};`,
+  );
+  const pillTintStyle = $derived(
+    `${pillBoxStyle}opacity:${webglExpected ? 1 : 0};`,
+  );
+  const glassLayerOpacity = $derived(webglExpected && showPill ? 1 : 0);
 
   function clamp(v: number, lo: number, hi: number): number {
     return Math.max(lo, Math.min(hi, v));
@@ -408,7 +467,15 @@
     }
   }
 
+  function markGlassInteraction(): void {
+    lastGlassInteraction = typeof performance !== "undefined" ? performance.now() : Date.now();
+    if (restTexture && (captureTimer || captureIdle)) {
+      scheduleBackdropRefresh(120, 200);
+    }
+  }
+
   function selectTab(index: number) {
+    markGlassInteraction();
     const tab = TABS[index];
     if (!tab) return;
     const active = activeTabId === tab.id;
@@ -541,6 +608,7 @@
     if (e.pointerType === "mouse" && e.button !== 0) return;
     if ((e.target as Element | null)?.closest("[data-accessory-btn]")) return;
     if (gest) return;
+    markGlassInteraction();
     const el = e.currentTarget as HTMLElement;
     try {
       el.setPointerCapture(e.pointerId);
@@ -688,6 +756,7 @@
 
   function tabRowDown(e: PointerEvent) {
     if (e.pointerType === "mouse" && e.button !== 0) return;
+    markGlassInteraction();
     const startIndex = vertical ? landActiveIndex : expandedIndex;
     if (inline || rowW <= 0 || startIndex < 0) return;
     removeTabListeners();
@@ -807,6 +876,615 @@
 
   $effect(() => {
     if (expandedIndex >= 0 && expandedIndex < SEARCH_INDEX) lastNonSearchIndex = expandedIndex;
+  });
+
+  $effect(() => {
+    const canvas = glassCanvas;
+    if (!canvas || !webglGlass) {
+      glassReady = false;
+      return;
+    }
+    let renderer: LiquidGlassRenderer | null = null;
+    try {
+      renderer = new LiquidGlassRenderer(canvas, {}, {
+        onContextLost: () => {
+          if (glassRenderer !== renderer) return;
+          glassReady = false;
+          glassFailed = true;
+        },
+        onContextRestored: () => {
+          if (glassRenderer !== renderer) return;
+          glassFailed = false;
+          glassReady = true;
+          untrack(() => paintGlassBackdrop());
+        },
+      });
+      glassRenderer = renderer;
+      glassReady = true;
+      glassFailed = false;
+      // Restoring a mounted canvas (inline <-> expanded toggle) must show the
+      // cached frame immediately instead of a blank layer for a frame.
+      untrack(() => paintGlassBackdrop());
+    } catch {
+      glassRenderer = null;
+      glassReady = false;
+      glassFailed = true;
+    }
+    return () => {
+      glassReady = false;
+      if (glassRenderer === renderer) glassRenderer = null;
+      renderer?.destroy();
+    };
+  });
+
+  $effect(() => {
+    const renderer = glassRenderer;
+    const ready = glassReady;
+    const low = lowGlass;
+    if (!renderer || !ready || renderer.isDestroyed) return;
+    const changed = renderedLowGlass !== null && renderedLowGlass !== low;
+    renderedLowGlass = low;
+    renderer.setLowQuality(low);
+    if (changed) {
+      untrack(() => {
+        requestGlassRefresh(true, true, 80);
+      });
+    }
+  });
+
+  function glassThemeMode(): string {
+    const modeAttr = typeof document === "undefined" ? "" : document.documentElement.dataset.themeMode ?? "";
+    const s = settingsStore.value;
+    return modeAttr === "light" || modeAttr === "dark"
+      ? modeAttr
+      : s?.theme_mode === "light"
+        ? "light"
+        : "dark";
+  }
+
+  function glassSceneKey(): string {
+    const mode = glassThemeMode();
+    if (typeof document === "undefined") return mode;
+    const data = document.documentElement.dataset;
+    return [
+      mode,
+      data.theme ?? "",
+      data.colorPalette ?? "",
+      data.materialAccent ?? "",
+      data.popTheme ?? "",
+      data.popLine ?? "",
+      data.popShadow ?? "",
+      data.popShadowColor ?? "",
+      data.popPattern ?? "",
+      data.bgBlur ?? "",
+      data.compact ?? "",
+    ].join("|");
+  }
+
+  function layerRectKey(rect: DOMRect): string {
+    const dpr = typeof window === "undefined" ? 1 : Math.max(1, window.devicePixelRatio || 1);
+    return `${Math.round(rect.x)},${Math.round(rect.y)},${Math.round(rect.width)},${Math.round(rect.height)},${dpr}`;
+  }
+
+  function composeBubbleBackdrop(base: HTMLCanvasElement, foreground: HTMLCanvasElement): HTMLCanvasElement {
+    const out = document.createElement("canvas");
+    out.width = base.width;
+    out.height = base.height;
+    const ctx = out.getContext("2d");
+    if (!ctx) return base;
+    ctx.drawImage(base, 0, 0);
+    ctx.drawImage(foreground, 0, 0, out.width, out.height);
+    return out;
+  }
+
+  function glassLayerRect(): DOMRect | null {
+    const canvas = glassCanvas;
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width < 2 || rect.height < 2) return null;
+    return rect;
+  }
+
+  function ensureForeground(rect: DOMRect, rectKey: string): HTMLCanvasElement | null {
+    if (
+      foregroundTexture &&
+      foregroundTexture.epoch === foregroundEpoch &&
+      foregroundTexture.rectKey === rectKey
+    ) {
+      return foregroundTexture.canvas;
+    }
+    const captured = captureDockForeground(
+      { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+      lowGlass,
+    );
+    if (!captured) return null;
+    foregroundTexture = { epoch: foregroundEpoch, rectKey, canvas: captured };
+    return captured;
+  }
+
+  function ensureFallbackBackdrop(rect: DOMRect, rectKey: string): HTMLCanvasElement {
+    if (
+      fallbackTexture &&
+      fallbackTexture.epoch === sceneEpoch &&
+      fallbackTexture.rectKey === rectKey
+    ) {
+      return fallbackTexture.canvas;
+    }
+    const dpr = lowGlass
+      ? 1
+      : typeof window === "undefined"
+        ? 1
+        : Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+    const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
+    const background = getComputedStyle(document.body).backgroundColor;
+    const opts = {
+      themeMode: glassThemeMode(),
+      accent,
+      background,
+      blurCss: glassThemeMode() === "light" ? 8 : 16,
+      lowQuality: lowGlass,
+    };
+    let canvas: HTMLCanvasElement | null = null;
+    try {
+      canvas = renderDockBackdropSnapshot(
+        { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+        opts,
+        () => scheduleBackdropRefresh(40, 120, true),
+      );
+    } catch {}
+    if (!canvas) {
+      try {
+        canvas = sampleDockBackdrop(
+          { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+          opts,
+        );
+      } catch {}
+    }
+    if (!canvas) {
+      canvas = buildDockBackdrop(rect.width * dpr, rect.height * dpr, opts);
+    }
+    fallbackTexture = { epoch: sceneEpoch, rectKey, canvas };
+    return canvas;
+  }
+
+  function paintGlassBackdrop(): void {
+    const renderer = glassRenderer;
+    if (!renderer || renderer.isDestroyed) return;
+    const rect = glassLayerRect();
+    const rectKey = rect ? layerRectKey(rect) : "";
+    const restCanvas =
+      restTexture && restTexture.rectKey === rectKey ? restTexture.canvas : null;
+    const baseCanvas = restCanvas ?? (rect ? ensureFallbackBackdrop(rect, rectKey) : null);
+
+    if (baseCanvas && rect) {
+      const foreground = ensureForeground(rect, rectKey);
+      if (foreground) {
+        if (
+          !glassTexture ||
+          glassTexture.base !== baseCanvas ||
+          glassTexture.foreground !== foreground ||
+          glassTexture.foregroundEpoch !== foregroundEpoch ||
+          glassTexture.canvas.width !== baseCanvas.width ||
+          glassTexture.canvas.height !== baseCanvas.height
+        ) {
+          glassTexture = {
+            base: baseCanvas,
+            foreground,
+            foregroundEpoch,
+            canvas: composeBubbleBackdrop(baseCanvas, foreground),
+          };
+        }
+        renderer.setBackdrop(glassTexture.canvas);
+        bubbleGlassReady = true;
+        return;
+      }
+    }
+    // Missing foreground: render the lens under the real DOM icons instead of
+    // hiding them behind an incomplete glass layer.
+    if (baseCanvas) renderer.setBackdrop(baseCanvas);
+    bubbleGlassReady = false;
+  }
+
+  function glassLayerState(): { rect: DOMRect; rectKey: string; restOk: boolean } | null {
+    const renderer = glassRenderer;
+    if (!renderer || renderer.isDestroyed) return null;
+    const rect = glassLayerRect();
+    if (!rect) return null;
+    const rectKey = layerRectKey(rect);
+    return {
+      rect,
+      rectKey,
+      restOk:
+        !!restTexture && restTexture.epoch === sceneEpoch && restTexture.rectKey === rectKey,
+    };
+  }
+
+  function scheduleBackdropRefresh(
+    delayMs = 0,
+    idleTimeout = 260,
+    force = false,
+  ): void {
+    if (typeof window === "undefined") return;
+    if (captureTimer) {
+      window.clearTimeout(captureTimer);
+      captureTimer = 0;
+    }
+    if (captureIdle) {
+      if (typeof window.cancelIdleCallback === "function") window.cancelIdleCallback(captureIdle);
+      captureIdle = 0;
+    }
+    captureTimer = window.setTimeout(() => {
+      captureTimer = 0;
+      const run = () => {
+        captureIdle = 0;
+        void runBackdropCapture(force);
+      };
+      // The DOM snapshot is synchronous and bounded; run it immediately on the
+      // timer so the pill texture follows scroll and interaction without a
+      // half-second idle stall.
+      run();
+    }, delayMs);
+  }
+
+  function requestGlassRefresh(
+    scene: boolean,
+    foreground: boolean,
+    delayMs = 120,
+    idleTimeout = 260,
+  ): void {
+    if (scene) sceneEpoch++;
+    if (foreground) foregroundEpoch++;
+    paintGlassBackdrop();
+    scheduleBackdropRefresh(delayMs, idleTimeout);
+  }
+
+  function refreshGlassScene(): void {
+    sceneEpoch++;
+    foregroundEpoch++;
+    restTexture = null;
+    glassTexture = null;
+    foregroundTexture = null;
+    fallbackTexture = null;
+    paintGlassBackdrop();
+    scheduleBackdropRefresh(60, 80, true);
+    if (sceneSettleTimer) window.clearTimeout(sceneSettleTimer);
+    sceneSettleTimer = window.setTimeout(() => {
+      sceneSettleTimer = 0;
+      if (!glassRenderer || glassRenderer.isDestroyed || !glassWasVisible) return;
+      scheduleBackdropRefresh(0, 80, true);
+    }, 460);
+  }
+
+  async function runBackdropCapture(force = false): Promise<void> {
+    if (backdropCaptureBusy) {
+      backdropCapturePending = true;
+      if (force) backdropCapturePendingForce = true;
+      return;
+    }
+    const renderer = glassRenderer;
+    const state = glassLayerState();
+    if (!renderer || renderer.isDestroyed || !state) return;
+    if (!force && state.restOk) return;
+    backdropCaptureBusy = true;
+    const startScene = sceneEpoch;
+    const themeMode = glassThemeMode();
+    const low = lowGlass;
+    const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
+    const background = getComputedStyle(document.body).backgroundColor;
+    const { rect, rectKey } = state;
+    const glassRect = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+    const opts = {
+      themeMode,
+      accent,
+      background,
+      blurCss: themeMode === "light" ? 8 : 16,
+      lowQuality: low,
+    };
+    const fallback = () => {
+      if (renderer.isDestroyed) return;
+      const dpr = low
+        ? 1
+        : typeof window === "undefined"
+          ? 1
+          : Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+      let canvas: HTMLCanvasElement | null = null;
+      try {
+        canvas = renderDockBackdropSnapshot(glassRect, opts, () =>
+          scheduleBackdropRefresh(40, 120, true),
+        );
+      } catch {}
+      if (!canvas) {
+        try {
+          canvas = sampleDockBackdrop(glassRect, opts);
+        } catch {}
+      }
+      if (!canvas) {
+        canvas = buildDockBackdrop(rect.width * dpr, rect.height * dpr, opts);
+      }
+      restTexture = { epoch: startScene, rectKey, canvas };
+      paintGlassBackdrop();
+    };
+    try {
+      const snap = renderDockBackdropSnapshot(glassRect, opts, () =>
+        scheduleBackdropRefresh(40, 120, true),
+      );
+      if (renderer.isDestroyed) return;
+      if (sceneEpoch !== startScene) {
+        backdropCapturePending = true;
+        backdropCapturePendingForce = true;
+        return;
+      }
+      if (!snap) {
+        fallback();
+        return;
+      }
+      restTexture = { epoch: startScene, rectKey, canvas: snap };
+      paintGlassBackdrop();
+    } catch {
+      fallback();
+    } finally {
+      backdropCaptureBusy = false;
+      if (renderer.isDestroyed) return;
+      if (backdropCapturePending) {
+        const pendingForce = backdropCapturePendingForce;
+        backdropCapturePending = false;
+        backdropCapturePendingForce = false;
+        scheduleBackdropRefresh(140, 260, pendingForce);
+      } else if (sceneEpoch !== startScene) {
+        scheduleBackdropRefresh(140);
+      }
+    }
+  }
+
+  $effect(() => {
+    const renderer = glassRenderer;
+    const ready = glassReady;
+    const bw = barW;
+    const bh = barH;
+    const w = liveW;
+    const h = liveH;
+    const pos = pillSnap.position;
+    const vert = vertical;
+    const left = pillLeft;
+    if (!renderer || !ready || !webglGlass || bw <= 0 || bh <= 0 || w <= 0 || h <= 0) return;
+    const layerW = bw + PILL_BLEED * 2;
+    const layerH = bh + PILL_BLEED * 2;
+    renderer.resize(layerW, layerH);
+    const cx = PILL_BLEED + left + baseW * ((vert ? 0 : pos) + 0.5);
+    const cy = PILL_BLEED + pillInset + baseH * ((vert ? pos : 0) + 0.5);
+    renderer.setGeometry({
+      layerWidth: layerW,
+      layerHeight: layerH,
+      pillCenterX: cx,
+      pillCenterY: cy,
+      pillWidth: w,
+      pillHeight: h,
+    });
+  });
+
+  $effect(() => {
+    const renderer = glassRenderer;
+    const ready = glassReady;
+    const bw = barW;
+    const bh = barH;
+    const visible = showPill && glassPillEnabled && !glassPerf && webglGlass;
+    const sceneKey = glassSceneKey();
+    const currentRoute = route;
+    void settingsStore.value;
+    if (!renderer || !ready || bw <= 0 || bh <= 0) return;
+    if (!visible) {
+      glassWasVisible = false;
+      return;
+    }
+    const wasVisible = glassWasVisible;
+    glassWasVisible = true;
+    const first = renderedGlassSceneKey === "";
+    const sceneChanged = !first && renderedGlassSceneKey !== sceneKey;
+    renderedGlassSceneKey = sceneKey;
+    const routeChanged = renderedGlassRoute !== "" && renderedGlassRoute !== currentRoute;
+    renderedGlassRoute = currentRoute;
+    if (!wasVisible || first || sceneChanged || routeChanged) {
+      untrack(() => {
+        if (first || sceneChanged) refreshGlassScene();
+        else if (!wasVisible) requestGlassRefresh(true, true, 60, 160);
+        else requestGlassRefresh(true, true, 60, 160);
+      });
+    }
+  });
+
+  $effect(() => {
+    if (typeof document === "undefined" || typeof MutationObserver === "undefined") return;
+    let queued = false;
+    const applyThemeChange = () => {
+      queued = false;
+      const renderer = glassRenderer;
+      if (!renderer || renderer.isDestroyed || !glassWasVisible) return;
+      const key = glassSceneKey();
+      if (key === renderedGlassSceneKey) return;
+      renderedGlassSceneKey = key;
+      untrack(() => refreshGlassScene());
+    };
+    const observer = new MutationObserver(() => {
+      if (queued) return;
+      queued = true;
+      queueMicrotask(applyThemeChange);
+    });
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: [
+        "data-theme-mode",
+        "data-theme",
+        "data-color-palette",
+        "data-material-accent",
+        "data-pop-theme",
+        "data-pop-line",
+        "data-pop-shadow",
+        "data-pop-shadow-color",
+        "data-pop-pattern",
+        "data-bg-blur",
+        "data-compact",
+      ],
+    });
+    return () => observer.disconnect();
+  });
+
+  $effect(() => {
+    const canvas = glassCanvas;
+    const ready = glassReady;
+    void viewportW;
+    void viewportH;
+    void isLandscape;
+    void inline;
+    void hasAccessory;
+    void labels;
+    void ds;
+    void ms;
+    void ws;
+    void track;
+    if (!canvas || !ready) return;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width < 2 || rect.height < 2) return;
+    const key = layerRectKey(rect);
+    if (key === renderedLayerRect) return;
+    const first = renderedLayerRect === "";
+    renderedLayerRect = key;
+    if (first) return;
+    untrack(() => {
+      requestGlassRefresh(true, true, 180, 340);
+    });
+  });
+
+  $effect(() => {
+    const bubble = pillBubble;
+    if (bubble === bubbleCapture) return;
+    bubbleCapture = bubble;
+    paintGlassBackdrop();
+    if (!bubble) {
+      const state = glassLayerState();
+      if (state && !state.restOk && !captureTimer && !captureIdle && !backdropCaptureBusy) {
+        scheduleBackdropRefresh(160, 320);
+      }
+    }
+  });
+
+  $effect(() => {
+    if (typeof window === "undefined") return;
+    const bump = () => {
+      lastGlassInteraction = performance.now();
+    };
+    const opts = { passive: true, capture: true } as AddEventListenerOptions;
+    window.addEventListener("pointerdown", bump, opts);
+    window.addEventListener("touchstart", bump, opts);
+    window.addEventListener("keydown", bump, opts);
+    window.addEventListener("wheel", bump, opts);
+    return () => {
+      window.removeEventListener("pointerdown", bump, opts);
+      window.removeEventListener("touchstart", bump, opts);
+      window.removeEventListener("keydown", bump, opts);
+      window.removeEventListener("wheel", bump, opts);
+    };
+  });
+
+  $effect(() => {
+    if (typeof document === "undefined") return;
+    const content = document.querySelector<HTMLElement>(".content");
+    if (!content) return;
+    let timer = 0;
+    const onScroll = () => {
+      if (timer) return;
+      timer = window.setTimeout(() => {
+        timer = 0;
+        const state = glassLayerState();
+        if (!state) return;
+        requestGlassRefresh(true, false, 0, 120);
+      }, lowGlass ? 140 : 70);
+    };
+    content.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      content.removeEventListener("scroll", onScroll);
+      if (timer) window.clearTimeout(timer);
+    };
+  });
+
+  $effect(() => {
+    if (typeof document === "undefined") return;
+    let timer = 0;
+    const onLoad = (e: Event) => {
+      const target = e.target;
+      if (!(target instanceof HTMLImageElement)) return;
+      if (!(target.closest(".app") || target.classList.contains("dyn-fallback"))) return;
+      if (timer) window.clearTimeout(timer);
+      timer = window.setTimeout(() => requestGlassRefresh(true, false, 0, 120), 120);
+    };
+    document.addEventListener("load", onLoad, true);
+    return () => {
+      document.removeEventListener("load", onLoad, true);
+      if (timer) window.clearTimeout(timer);
+    };
+  });
+
+  $effect(() => {
+    if (typeof document === "undefined" || typeof MutationObserver === "undefined") return;
+    const content = document.querySelector<HTMLElement>(".content");
+    if (!content) return;
+    let timer = 0;
+    const intersectsGlass = (node: Node | null): boolean => {
+      const canvas = glassCanvas;
+      if (!canvas || !glassWasVisible) return false;
+      const cr = canvas.getBoundingClientRect();
+      if (cr.width < 2 || cr.height < 2) return false;
+      const el =
+        node instanceof Element ? node : node?.parentElement ?? null;
+      if (!el || el.closest(".apple-dock")) return false;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return false;
+      return r.right >= cr.left && r.left <= cr.right && r.bottom >= cr.top && r.top <= cr.bottom;
+    };
+    const observer = new MutationObserver((records) => {
+      if (!glassWasVisible || pillSnap.bubbleActive) return;
+      let hit = false;
+      for (const rec of records) {
+        if (rec.type === "childList") {
+          if (intersectsGlass(rec.target)) {
+            hit = true;
+            break;
+          }
+          for (const n of rec.addedNodes) {
+            if (intersectsGlass(n)) {
+              hit = true;
+              break;
+            }
+          }
+          if (hit) break;
+          for (const n of rec.removedNodes) {
+            if (intersectsGlass(n)) {
+              hit = true;
+              break;
+            }
+          }
+          if (hit) break;
+        } else if (intersectsGlass(rec.target)) {
+          hit = true;
+          break;
+        }
+      }
+      if (!hit) return;
+      if (timer) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = 0;
+        requestGlassRefresh(true, false, 0, 420);
+      }, 460);
+    });
+    observer.observe(content, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["src", "style", "class"],
+    });
+    return () => {
+      observer.disconnect();
+      if (timer) window.clearTimeout(timer);
+    };
   });
 
   $effect(() => {
@@ -998,6 +1676,7 @@
   class:landscape={isLandscape}
   class:hidden
   class:reduce-blur={reduceBlur}
+  class:glass-perf={glassPerf}
   class:reduced={reducedMotion}
   style="--ag-width:{ws};--ds:{ds};--ms:{ms};"
   bind:this={dockEl}
@@ -1042,7 +1721,10 @@
             style="padding:{landPad}px;border-radius:{Math.round(landThick / 2)}px;"
           >
             {#if showPill}
-              <div class="pill-flat" aria-hidden="true" style={flatStyle}></div>
+              <div class="pill-flat" class:bubble={pillBubble} aria-hidden="true" style={flatStyle}></div>
+            {/if}
+            {#if showPill && webglExpected}
+              <div class="pill-tint" class:bubble={pillBubble} aria-hidden="true" style={pillTintStyle}></div>
             {/if}
             <div
               class="tab-row vertical"
@@ -1071,6 +1753,11 @@
                 </button>
               {/each}
             </div>
+            {#if showPill && !glassPerf && !reduceBlur}
+              <div class="pill-glass-layer" class:bubble={pillBubble} class:bubble-ready={bubbleGlassReady} aria-hidden="true" style="opacity:{glassLayerOpacity}">
+                <canvas class="pill-glass-canvas" bind:this={glassCanvas}></canvas>
+              </div>
+            {/if}
           </div>
         </div>
       </div>
@@ -1125,7 +1812,7 @@
         <div class="tab-shell">
           <div class="tab-bar glass" bind:clientWidth={barW} bind:clientHeight={barH}>
             {#if showPill}
-              <div class="pill-flat" aria-hidden="true" style={flatStyle}></div>
+              <div class="pill-flat" class:bubble={pillBubble} aria-hidden="true" style={flatStyle}></div>
             {/if}
             <div
               class="tab-row"
@@ -1154,6 +1841,11 @@
                 </button>
               {/each}
             </div>
+            {#if showPill && !glassPerf && !reduceBlur}
+              <div class="pill-glass-layer" class:bubble={pillBubble} class:bubble-ready={bubbleGlassReady} aria-hidden="true" style="opacity:{glassLayerOpacity}">
+                <canvas class="pill-glass-canvas" bind:this={glassCanvas}></canvas>
+              </div>
+            {/if}
           </div>
         </div>
       </div>
@@ -1182,13 +1874,6 @@
     --ag-edge: rgba(255, 255, 255, 0.16);
     --ag-shadow: rgba(0, 0, 0, 0.13);
     --ag-blur: 8px;
-    --ag-pill-bg: rgba(250, 250, 250, 0.38);
-    --ag-pill-sheen-0: rgba(255, 255, 255, 0.42);
-    --ag-pill-sheen-1: rgba(255, 255, 255, 0.12);
-    --ag-pill-sheen-2: rgba(255, 255, 255, 0.04);
-    --ag-pill-sheen-3: rgba(255, 255, 255, 0.14);
-    --ag-pill-edge: rgba(255, 255, 255, 0.55);
-    --ag-pill-shadow: rgba(0, 0, 0, 0.14);
     font-family: inherit;
   }
 
@@ -1201,13 +1886,6 @@
     --ag-lo: rgba(255, 255, 255, 0.08);
     --ag-edge: rgba(255, 255, 255, 0.09);
     --ag-shadow: rgba(0, 0, 0, 0.38);
-    --ag-pill-bg: rgba(20, 20, 22, 0.34);
-    --ag-pill-sheen-0: rgba(255, 255, 255, 0.22);
-    --ag-pill-sheen-1: rgba(255, 255, 255, 0.06);
-    --ag-pill-sheen-2: rgba(255, 255, 255, 0.015);
-    --ag-pill-sheen-3: rgba(255, 255, 255, 0.09);
-    --ag-pill-edge: rgba(255, 255, 255, 0.32);
-    --ag-pill-shadow: rgba(0, 0, 0, 0.22);
   }
 
   .apple-dock.landscape {
@@ -1215,6 +1893,10 @@
     bottom: auto;
     padding: 0;
     display: block;
+  }
+
+  .apple-dock.glass-perf {
+    --ag-blur: 16px;
   }
 
   .apple-dock.hidden {
@@ -1435,29 +2117,58 @@
     background:
       linear-gradient(
         180deg,
-        var(--ag-pill-sheen-0) 0%,
-        var(--ag-pill-sheen-1) 46%,
-        var(--ag-pill-sheen-2) 62%,
-        var(--ag-pill-sheen-3) 100%
+        rgba(255, 255, 255, 0.18) 0%,
+        rgba(255, 255, 255, 0.04) 42%,
+        rgba(255, 255, 255, 0.09) 100%
       ),
-      var(--ag-pill-bg);
-    -webkit-backdrop-filter: blur(var(--ag-blur)) saturate(1.65) brightness(1.04);
-    backdrop-filter: blur(var(--ag-blur)) saturate(1.65) brightness(1.04);
+      var(--ag-indicator);
     box-shadow:
-      inset 0 0.5px 0 var(--ag-pill-edge),
-      inset 0 -0.5px 0 rgba(255, 255, 255, 0.12),
-      inset 0 0 0 0.5px rgba(255, 255, 255, 0.14),
-      0 3px 12px var(--ag-pill-shadow);
+      inset 0 0.5px 0 rgba(255, 255, 255, 0.28),
+      inset 0 -0.5px 0 rgba(255, 255, 255, 0.08);
   }
 
-  .reduce-blur .pill-flat {
-    background: var(--surface, #f4f4f5);
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
+  .pill-flat.bubble,
+  .pill-glass-layer.bubble-ready {
+    z-index: 3;
+  }
+
+  .pill-tint {
+    position: absolute;
+    box-sizing: border-box;
+    border-radius: 999px;
+    transform-origin: center;
+    pointer-events: none;
+    z-index: 2;
+    background:
+      linear-gradient(
+        180deg,
+        rgba(255, 255, 255, 0.22) 0%,
+        rgba(255, 255, 255, 0.05) 46%,
+        rgba(255, 255, 255, 0.13) 100%
+      ),
+      var(--ag-indicator);
     box-shadow:
-      inset 0 0.5px 0 var(--ag-hi),
-      inset 0 -0.5px 0 var(--ag-lo),
-      0 3px 10px var(--ag-shadow);
+      inset 0 0 0 1px rgba(255, 255, 255, 0.24),
+      inset 0 1px 0 rgba(255, 255, 255, 0.35),
+      0 3px 10px rgba(0, 0, 0, 0.22);
+  }
+
+  .pill-tint.bubble {
+    z-index: 4;
+  }
+
+  .pill-glass-layer {
+    position: absolute;
+    inset: -32px;
+    z-index: 1;
+    pointer-events: none;
+    will-change: opacity;
+  }
+
+  .pill-glass-canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
   }
 
   /* ---------- Liquid Glass landscape / vertical ---------- */
@@ -1578,6 +2289,10 @@
     padding: calc(4px * var(--ds)) 0;
     gap: calc(2px * var(--ds));
     touch-action: manipulation;
+  }
+
+  .reduce-blur .pill-glass-layer {
+    display: none;
   }
 
   /* ---------- Now-playing accessory ---------- */
