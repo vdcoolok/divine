@@ -16,6 +16,20 @@
     <script>
       try {
         var cached = JSON.parse(localStorage.getItem("divine.theme.cache") || "null");
+        if (!cached && typeof window.__TAURI_INTERNALS__ !== "object") {
+          var saved = JSON.parse(localStorage.getItem("divine.settings.cache") || "null");
+          if (saved) {
+            cached = {
+              theme: saved.theme,
+              theme_mode: saved.theme_mode,
+              color_palette: saved.color_palette,
+              material_dark: saved.material_dark,
+              material_accent: saved.material_accent,
+              pop_theme: saved.pop_theme,
+              pop_follow_system: saved.pop_follow_system,
+            };
+          }
+        }
         if (cached) {
           var light = cached.theme_mode === "light"
             || (cached.theme_mode === "system"

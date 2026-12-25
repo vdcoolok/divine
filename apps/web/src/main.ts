@@ -12,6 +12,10 @@ installLogging();
 try {
   const cached = JSON.parse(localStorage.getItem("divine.theme.cache") || "null");
   if (cached) applyTheme(cached);
+  else if (typeof (window as any).__TAURI_INTERNALS__ !== "object") {
+    const saved = JSON.parse(localStorage.getItem("divine.settings.cache") || "null");
+    if (saved) applyTheme(saved);
+  }
 } catch {}
 
 const isAndroidNative =
