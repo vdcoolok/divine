@@ -51,6 +51,12 @@
   .fluid-tab-bar-host {
     flex-shrink: 0;
     max-width: 100%;
+    /* Tiny alpha keeps the kit's surface probe on the theme tone instead of a translucent row. */
+    background-color: rgba(255, 255, 255, 0.02);
+  }
+
+  :global(:root[data-theme-mode="dark"]) .fluid-tab-bar-host {
+    background-color: rgba(13, 14, 16, 0.02);
   }
 
   .fluid-tab-bar-host :global(.fluid-glass-tab-bar) {
