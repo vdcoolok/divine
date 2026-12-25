@@ -5754,4 +5754,36 @@
     background: var(--pop-fill);
     box-shadow: 3px 3px 0 var(--pop-shadow);
   }
+
+  /* --- Fluid motion settings tabs --- */
+  :global(:root[data-theme="fluid"]) .settings-tab.active {
+    background: rgba(0, 0, 0, 0.08);
+    color: var(--brand, var(--accent-red, #e5342a));
+    box-shadow:
+      inset 0 0 0 1px rgba(0, 0, 0, 0.06),
+      inset 0 1px 0 rgba(255, 255, 255, 0.7);
+  }
+
+  :global(:root[data-theme="fluid"][data-theme-mode="dark"]) .settings-tab.active {
+    background: rgba(0, 0, 0, 0.42);
+    color: var(--brand, var(--accent-red, #ff453a));
+    box-shadow:
+      inset 0 0 0 1px rgba(255, 255, 255, 0.09),
+      inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  }
+
+  :global(:root[data-theme="fluid"]) .settings-tab.active .tab-icon {
+    background: rgba(0, 0, 0, 0.06);
+    color: var(--brand, var(--accent-red, #e5342a));
+  }
+
+  :global(:root[data-theme="fluid"][data-theme-mode="dark"]) .settings-tab.active .tab-icon {
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--brand, var(--accent-red, #ff453a));
+  }
+
+  :global(:root[data-theme="fluid"]) .settings-tab.active .tab-desc {
+    color: inherit;
+    opacity: 0.72;
+  }
 </style>
