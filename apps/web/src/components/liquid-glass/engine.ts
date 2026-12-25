@@ -2153,31 +2153,31 @@ function createEngine(): GlassEngine | null {
   }
   /** A program of the glass, and what is kept of it: where its uniforms are and what they hold. */
   type Drawing = { program: WebGLProgram; at: Map<string, WebGLUniformLocation | null>; held: Map<string, [number, number, number, number]>; frostPassAt: WebGLUniformLocation | null; frostPassHeld: number }
+  type Linked = { program: WebGLProgram; shaders: WebGLShader[]; ready?: Drawing; failed?: boolean }
+  const parallel = gl.getExtension('KHR_parallel_shader_compile') as { COMPLETION_STATUS_KHR: number } | null
   const vs = compile(gl.VERTEX_SHADER, VERTEX)
-  const fs = compile(gl.FRAGMENT_SHADER, FRAGMENT)
-  const program = gl.createProgram()
-  if (!vs || !fs || !program) return null
-  gl.attachShader(program, vs)
-  gl.attachShader(program, fs)
-  gl.linkProgram(program)
-  // A shader's own status is asked for only when linking fails: every such question waits for
-  // the GPU, and a program that linked has answered it.
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-    for (const s of [vs, fs]) if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.warn('[liquid-glass] shader failed to compile', gl.getShaderInfoLog(s))
-    return null
+  if (!vs) return null
+  const link = (src: string): Linked | null => {
+    const shader = compile(gl.FRAGMENT_SHADER, src)
+    const program = gl.createProgram()
+    if (!shader || !program) return null
+    gl.attachShader(program, vs)
+    gl.attachShader(program, shader)
+    gl.bindAttribLocation(program, 0, 'a')
+    gl.linkProgram(program)
+    return { program, shaders: [vs, shader] }
   }
-  gl.useProgram(program)
+  const attr = 0
   gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer())
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW)
-  const attr = gl.getAttribLocation(program, 'a')
   gl.enableVertexAttribArray(attr)
   gl.vertexAttribPointer(attr, 2, gl.FLOAT, false, 0, 0)
 
   // Shared canvases for textured lenses: what lies beneath, and what rides on top.
   // Each view keeps its own pair of textures, so a frame that only moves the light re-uses them.
-  const layer = () => {
+  const layer = (frequent = false) => {
     const canvas = document.createElement('canvas')
-    return { canvas, ctx: canvas.getContext('2d') }
+    return { canvas, ctx: canvas.getContext('2d', frequent ? { willReadFrequently: true } : undefined) }
   }
   const filters = (mipmapped: boolean) => {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
@@ -2308,7 +2308,7 @@ function createEngine(): GlassEngine | null {
   const painted = new Map<GlassView, Painted>()
   // A third, small one for what surrounds a lens (its reflection), and each view's own texture of it:
   // where the picture was taken (the canvas's box then, CSS px) and how far past it it reaches.
-  const around = layer()
+  const around = layer(true)
   if (!around.ctx) return null
   /**
    * `busy`: a picture is due (or was taken) while something on the page moved or was lit: it is taken once all is still.
@@ -2316,8 +2316,7 @@ function createEngine(): GlassEngine | null {
    * two pictures mixed: `was`, what it held when that began, and `next`, the new one. `since`:
    * when it began (0 = it is not under way), `over`: how long it takes (ms), `even`: at an even
    * pace (`live` glass, whose pictures follow one another) and not as a breath, `dx`, `dy`:
-   * where `was` lies from the new picture, in its widths and heights. `glance`: the last picture
-   * taken, very small, to tell whether the next one shows anything new.
+   * where `was` lies from the new picture, in its widths and heights.
    */
   type Mirrored = {
     pic: Picture
@@ -2328,7 +2327,6 @@ function createEngine(): GlassEngine | null {
     even: boolean
     dx: number
     dy: number
-    glance: Uint8ClampedArray | null
     w: number
     h: number
     at: number
@@ -2346,35 +2344,6 @@ function createEngine(): GlassEngine | null {
   const AROUND_SCALE = 0.5
   /** The views whose picture of the surroundings is going over to a new one: each is drawn on every frame until it has. */
   const turning = new Set<GlassView>()
-  /**
-   * A picture at a glance: a quarter of its size each way, which is still finer than the glass
-   * ever sees it (the rim reads it blurred over its reach). Two pictures alike at a glance, to
-   * within `GLANCE_APART` levels of 255, show the same on the rim: the new one starts no fade.
-   * The canvas only grows, and is read on the CPU (it is never drawn on the GPU).
-   */
-  const GLANCE = 0.25
-  const GLANCE_APART = 2
-  const glance = document.createElement('canvas')
-  const glanceCtx = glance.getContext('2d', { willReadFrequently: true })
-  const glanceOf = (from: HTMLCanvasElement) => {
-    if (!glanceCtx) return null
-    const w = Math.max(1, Math.round(from.width * GLANCE))
-    const h = Math.max(1, Math.round(from.height * GLANCE))
-    if (glance.width < w || glance.height < h) {
-      glance.width = Math.max(glance.width, w)
-      glance.height = Math.max(glance.height, h)
-    }
-    glanceCtx.globalCompositeOperation = 'copy'
-    glanceCtx.imageSmoothingQuality = 'high'
-    // ('copy' clears the whole canvas first: what is read is this picture alone.)
-    glanceCtx.drawImage(from, 0, 0, from.width, from.height, 0, 0, w, h)
-    return glanceCtx.getImageData(0, 0, w, h).data
-  }
-  const unlike = (a: Uint8ClampedArray, b: Uint8ClampedArray) => {
-    if (a.length !== b.length) return true
-    for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > GLANCE_APART) return true
-    return false
-  }
   /**
    * What mixes two pictures of the surroundings into a third (MIX), made when glass first takes
    * such a picture: a program of a few lines and the framebuffer it draws through. null = it could not be
@@ -2397,7 +2366,7 @@ function createEngine(): GlassEngine | null {
     gl.useProgram(mixing)
     gl.uniform1i(gl.getUniformLocation(mixing, 'uWas'), 4)
     gl.uniform1i(gl.getUniformLocation(mixing, 'uNext'), 5)
-    gl.useProgram(drawing.program)
+    gl.useProgram(drawing!.program)
     return (mixer = { program: mixing, at: gl.getUniformLocation(mixing, 'uMix'), fbo, sure: false })
   }
   /** A fade that has run its time: the new picture is the one the glass reads. */
@@ -2435,7 +2404,7 @@ function createEngine(): GlassEngine | null {
     gl.uniform4f(m.at, a.dx, a.dy, share, 0)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
-    gl.useProgram(drawing.program)
+    gl.useProgram(drawing!.program)
     gl.viewport(0, 0, devW, devH)
     gl.generateMipmap(gl.TEXTURE_2D)
   }
@@ -2512,38 +2481,49 @@ function createEngine(): GlassEngine | null {
     return { program: of, at: new Map(), held: new Map(), frostPassAt: gl.getUniformLocation(of, 'uFrostPass'), frostPassHeld: 0 }
   }
   /** The kit's own glass, and the one in use now (it, or the one below). */
-  const plain = drawingOf(program)
-  let drawing = plain
+  let drawing: Drawing | null = null
+  let wakeLater = 0
+  const later = () => {
+    if (wakeLater) return
+    wakeLater = window.setTimeout(() => {
+      wakeLater = 0
+      if (!dead) wake()
+    }, 30)
+  }
+  const stateOf = (p: Linked | null | undefined): Drawing | null | undefined => {
+    if (!p) return null
+    if (p.ready) return p.ready
+    if (p.failed) return null
+    if (parallel && gl.getProgramParameter(p.program, parallel.COMPLETION_STATUS_KHR) !== true) {
+      later()
+      return undefined
+    }
+    if (!gl.getProgramParameter(p.program, gl.LINK_STATUS)) {
+      p.failed = true
+      for (const s of p.shaders) if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.warn('[liquid-glass] shader failed to compile', gl.getShaderInfoLog(s))
+      return null
+    }
+    return (p.ready = drawingOf(p.program))
+  }
+  const base = link(FRAGMENT)
+  const plainOf = () => stateOf(base)
   /**
    * The program with the frosted face and the tab bar's lens in it (FACE in FRAGMENT): a page with
    * neither never compiles it. `prepare` starts on it ahead of its first frame, off the main thread
    * where the browser can; asked for its state before then, it would hold that thread up.
    */
-  let faced: { started: WebGLProgram; ready?: Drawing } | null | undefined
+  let faced: Linked | null | undefined
   const prepare = () => {
     if (faced !== undefined) return
-    faced = null
-    const shader = compile(gl.FRAGMENT_SHADER, FRAGMENT.replace('\n', '\n#define FACE\n'))
-    const started = gl.createProgram()
-    if (!shader || !started) return
-    gl.attachShader(started, vs)
-    gl.attachShader(started, shader)
-    gl.bindAttribLocation(started, attr, 'a')
-    gl.linkProgram(started)
-    faced = { started }
+    faced = link(FRAGMENT.replace('\n', '\n#define FACE\n'))
   }
   const facedOf = () => {
     prepare()
-    if (!faced) return plain
-    if (faced.ready) return faced.ready
-    if (gl.getProgramParameter(faced.started, gl.LINK_STATUS)) return (faced.ready = drawing = drawingOf(faced.started))
-    console.warn('[liquid-glass] the frosted surface failed to compile', gl.getAttachedShaders(faced.started)?.map((s) => gl.getShaderInfoLog(s)).join(' '))
-    faced = null
-    return plain
+    return stateOf(faced)
   }
   const u = (name: string) => {
-    const { at } = drawing
-    if (!at.has(name)) at.set(name, gl.getUniformLocation(drawing.program, name))
+    const { at } = drawing!
+    if (!at.has(name)) at.set(name, gl.getUniformLocation(drawing!.program, name))
     return at.get(name) ?? null
   }
   // Every uniform of a frame goes through `set`, which keeps the values: a view whose frame
@@ -2559,7 +2539,7 @@ function createEngine(): GlassEngine | null {
     sent.push(a, b ?? 0, c ?? 0, d ?? 0)
   }
   const send = () => {
-    const { held } = drawing
+    const { held } = drawing!
     for (let i = 0; i < names.length; i++) {
       const at = i * 4
       const a = sent[at]
@@ -3166,6 +3146,15 @@ function createEngine(): GlassEngine | null {
     // the layers are painted here, on plain 2D canvases, and put into their textures at the end.
     const unit = m.unit
     const r = m.refraction
+    const ready = m.face || r?.tab || m.frame ? facedOf() : plainOf()
+    if (!ready) {
+      if (ready === undefined) v.dirty = true
+      else {
+        v.ctx.clearRect(0, 0, v.canvas.width, v.canvas.height)
+        on.sent.length = 0
+      }
+      return
+    }
     /** The layers are the ones this view was last drawn with. */
     let fresh = true
     let p: Painted | undefined
@@ -3235,17 +3224,12 @@ function createEngine(): GlassEngine | null {
     }
     /** A picture of the surroundings taken on this frame, to upload. */
     let picture: Mirrored | undefined
-    /** That picture shows something new: the rim goes over to it from this frame on (MIRROR.fade). */
-    let begun = false
     /** The surroundings this view has, and how much of the new picture is in them on this frame (-1 = all of it, as ever). */
     let seen: Mirrored | undefined
     let share = -1
     if (f) {
       let a = mirrored.get(v)
       if (!a) {
-        // What mixes two pictures is made with the first picture, as the glass comes in, and
-        // not on the frame a neighbour first changes colour.
-        if (MIRROR.fade > 0) mixerOf()
         mirrored.set(
           v,
           (a = {
@@ -3257,7 +3241,6 @@ function createEngine(): GlassEngine | null {
             even: false,
             dx: 0,
             dy: 0,
-            glance: null,
             w: 0,
             h: 0,
             at: 0,
@@ -3312,17 +3295,11 @@ function createEngine(): GlassEngine | null {
         // and goes from each to the next at an even pace, in the time between two.
         if (a.since && now - a.since >= a.over) settle(a)
         const over = Math.max(0, f.live ? Math.min(MIRROR.fade, AROUND_EVERY) : MIRROR.fade)
-        const same = a.pic.tex !== null && a.w === aw && a.h === ah && a.reach === reach
-        const glanced = over > 0 ? glanceOf(around.canvas) : null
-        if (same && glanced && a.glance && unlike(glanced, a.glance) && mixerOf()) {
-          begun = true
-          a.since = now
-          a.over = over
-          a.even = !!f.live
-          a.dx = ((m.left - a.left) * AROUND_SCALE) / aw
-          a.dy = (-(m.top - a.top) * AROUND_SCALE) / ah
-        } else if (!same) a.since = 0
-        a.glance = glanced
+        // A new picture replaces the last at once: comparing the two meant reading pixels
+        // back from a canvas on every retake, which stalled on the compositor far longer
+        // than the rim's short fade ever showed.
+        if (!(a.pic.tex !== null && a.w === aw && a.h === ah && a.reach === reach)) a.since = 0
+        void over
         a.w = aw
         a.h = ah
         a.at = now
@@ -3529,26 +3506,14 @@ function createEngine(): GlassEngine | null {
     else gl.bindTexture(gl.TEXTURE_2D, (fronted && p?.front.tex) || blank.front)
     // A new picture of the surroundings that shows what the last one did takes its place; one
     // that shows something new is mixed into what the glass reads, a little more on every frame.
-    if (picture && begun) {
-      // What the glass read until now is where the fade starts from.
-      ;[picture.pic, picture.was] = [picture.was, picture.pic]
-      gl.activeTexture(gl.TEXTURE5)
-      upload(picture.next, around.canvas, true)
-    } else if (picture) {
+    if (picture) {
       gl.activeTexture(picture.since ? gl.TEXTURE5 : gl.TEXTURE2)
       upload(picture.since ? picture.next : picture.pic, around.canvas, true)
     }
-    if (seen?.since) {
-      if (share >= 1) settle(seen)
-      else mix(seen, share, devW, devH)
-    }
     gl.activeTexture(gl.TEXTURE2)
     gl.bindTexture(gl.TEXTURE_2D, seen?.pic.tex || blank.back)
-    const wanted = face || r?.tab || m.frame ? facedOf() : plain
-    if (drawing !== wanted) {
-      drawing = wanted
-      gl.useProgram(wanted.program)
-    }
+    const active = (drawing = ready)
+    gl.useProgram(active.program)
     send()
     // The frost's own pass (FROST_PASS): on large, softly frosted glass the frost is drawn first,
     // into a smaller picture that the glass then reads.
@@ -3566,16 +3531,16 @@ function createEngine(): GlassEngine | null {
       // Nothing of what it held is kept: a GPU that draws in tiles need not load it back.
       gl.invalidateFramebuffer(gl.FRAMEBUFFER, [gl.COLOR_ATTACHMENT0])
       gl.viewport(0, 0, fw, fh)
-      gl.uniform4f(drawing.frostPassAt, 1, texel, sx, sy)
+      gl.uniform4f(active.frostPassAt, 1, texel, sx, sy)
       gl.drawArrays(gl.TRIANGLES, 0, 3)
       gl.bindFramebuffer(gl.FRAMEBUFFER, null)
       gl.viewport(0, 0, devW, devH)
       gl.bindTexture(gl.TEXTURE_2D, frostPic.tex)
-      gl.uniform4f(drawing.frostPassAt, 2, texel, sx, sy)
-      drawing.frostPassHeld = 2
-    } else if (drawing.frostPassHeld) {
-      gl.uniform4f(drawing.frostPassAt, 0, 1, 0, 0)
-      drawing.frostPassHeld = 0
+      gl.uniform4f(active.frostPassAt, 2, texel, sx, sy)
+      active.frostPassHeld = 2
+    } else if (active.frostPassHeld) {
+      gl.uniform4f(active.frostPassAt, 0, 1, 0, 0)
+      active.frostPassHeld = 0
     }
     // Only where this frame is anything but empty (see `shownOf`): the rest of the canvas is cleared.
     const only = shownOf(m, dpr, devW, devH, count, !!glow?.halo)

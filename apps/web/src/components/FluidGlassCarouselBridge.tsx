@@ -24,6 +24,8 @@ export type FluidGlassCarouselBridgeProps = {
   onMenu?: (index: number, x: number, y: number, cardEl: HTMLElement | null) => void;
   onSubtitleClick?: (index: number) => void;
   onManage?: () => void;
+  orientation?: "horizontal" | "vertical";
+  height?: string;
   slideSize?: string;
   className?: string;
 };
@@ -34,14 +36,22 @@ function FluidGlassCarouselBridge({
   onPlay,
   onMenu,
   onSubtitleClick,
-  slideSize = "clamp(168px, 24cqw, 250px)",
+  orientation = "vertical",
+  height,
+  slideSize,
   className = "",
 }: FluidGlassCarouselBridgeProps) {
   if (slides.length === 0) return null;
+  const vertical = orientation === "vertical";
+  const size =
+    slideSize ??
+    (vertical ? "min(60cqh, 308px, calc(100cqw - 52px))" : "clamp(168px, 24cqw, 250px)");
   return (
     <GlassCarousel
       aria-label={ariaLabel}
-      slideSize={slideSize}
+      orientation={orientation}
+      height={height}
+      slideSize={size}
       className={`divine-glass-carousel ${className}`}
     >
       <GlassCarouselSlides fade bend>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { flushSync, tick, untrack } from "svelte";
   import { appState, setRoute, goBack, hasRememberedGuest, onStateChange, setLandscape, setAuthStatus, setLoginError, setLikedTrackIds, setShowMiniPlayer, setReducedMotion, setRouteChangeHook, syncRouteFromHistory, isLandscapeViewport } from "./lib/state.ts";
   import { getSettings, getAuthStatus, completeGoogleLogin, completeSpotifyLogin, getLikedTracks, syncProviders } from "./lib/api.ts";
   import { initPlayer, setVolumeLevel, applyAudioSettings } from "./lib/player.ts";
@@ -10,6 +11,8 @@
   import { setPrewarmHook, warmPlayerStage, syncPlayerStage, syncStageViewport, closePlayer, isPlayerClosing, onPlayerClosed, reopenPlayer } from "./lib/transition.ts";
 
   import HomeView from "./lib/components/HomeView.svelte";
+  import FluidGlassLoadingCard from "./lib/components/FluidGlassLoadingCard.svelte";
+  import { sweepFrom, sweepPage } from "./components/liquid-glass/glass-sweep";
   import LibraryView from "./lib/components/LibraryView.svelte";
   import SearchView from "./lib/components/SearchView.svelte";
   import PlaylistView from "./lib/components/PlaylistView.svelte";
@@ -31,7 +34,29 @@
   let loginError = $state(appState.loginError);
   let reducedMotion = $state(appState.reducedMotion);
   let isLandscape = $state(appState.isLandscape);
-  let bootChecked = $state(appState.route !== "/login");
+  let bootChecked = $state(true);
+  const startsAtHome =
+    appState.route !== "/login" &&
+    appState.route !== "/search" &&
+    appState.route !== "/library" &&
+    appState.route !== "/settings" &&
+    appState.route !== "/player" &&
+    !appState.route.startsWith("/artist/") &&
+    !appState.route.startsWith("/album/") &&
+    !appState.route.startsWith("/downloads/") &&
+    !appState.route.startsWith("/playlist/");
+  let bootVisible = $state(startsAtHome);
+  let bootLoaded = $state(false);
+  let bootLeaving = $state(false);
+  let bootOrigin = $state({ x: "50%", y: "50%" });
+  let bootCardEl: HTMLElement | null = $state(null);
+  let bootSweepStarted = false;
+  let homeReady = $state(false);
+  let bootShownAt = typeof performance !== "undefined" ? performance.now() : 0;
+  const BOOT_MIN_MS = 560;
+  const BOOT_LOADED_MS = 440;
+  const BOOT_MAX_MS = 7500;
+  const BOOT_SWEEP_COLORS = ["#4b0b12", "#ff453a", "#ff8b7d", "#fff1e8"] as const;
   let playerMounted = $state(false);
   let playerUp = $state(false);
   let loginSplash = $state(false);
@@ -104,19 +129,90 @@
     !playlistImportId &&
     !playlistId,
   );
-  let homeMounted = $state(
-    appState.route !== "/login" &&
-    appState.route !== "/search" &&
-    appState.route !== "/library" &&
-    appState.route !== "/settings" &&
-    appState.route !== "/player" &&
-    !appState.route.startsWith("/artist/") &&
-    !appState.route.startsWith("/album/") &&
-    !appState.route.startsWith("/downloads/") &&
-    !appState.route.startsWith("/playlist/"),
-  );
+  let homeMounted = $state(startsAtHome);
+
+  function showBoot() {
+    bootVisible = true;
+    bootLoaded = false;
+    bootLeaving = false;
+    bootSweepStarted = false;
+    bootShownAt = performance.now();
+  }
+
   $effect(() => {
-    if (homeRoute) homeMounted = true;
+    if (!homeRoute || homeMounted) return;
+    homeMounted = true;
+    if (!loginSplash) showBoot();
+  });
+
+  function leaveBoot() {
+    const still = reducedMotion || (typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches);
+    if (still) {
+      bootVisible = false;
+      bootLeaving = false;
+      return;
+    }
+    bootLeaving = true;
+    window.setTimeout(() => {
+      bootVisible = false;
+      bootLeaving = false;
+    }, 640);
+  }
+
+  function sweepBoot() {
+    if (!bootVisible || bootSweepStarted) return;
+    bootSweepStarted = true;
+    const card = bootCardEl;
+    if (card && route !== "/login") {
+      const box = card.getBoundingClientRect();
+      if (box.width > 0) {
+        bootOrigin = {
+          x: `${Math.round(box.left + box.width / 2)}px`,
+          y: `${Math.round(box.top + box.height / 2)}px`,
+        };
+      }
+      const played = sweepPage({
+        ...sweepFrom(card, "center"),
+        keep: undefined,
+        from: "center",
+        lean: true,
+        colors: BOOT_SWEEP_COLORS,
+        tune: { gather: 420, hold: 1.32, strike: 1.9, snap: 340, beat: 0, letGo: 420 },
+        work: Promise.resolve(),
+        change: () => {
+          flushSync(() => {
+            bootVisible = false;
+            bootLeaving = false;
+          });
+        },
+      });
+      if (played) return;
+    }
+    leaveBoot();
+  }
+
+  $effect(() => {
+    if (!bootVisible || bootLoaded || !homeReady) return;
+    const wait = Math.max(0, BOOT_MIN_MS - (performance.now() - bootShownAt));
+    const timer = setTimeout(() => {
+      if (bootVisible) bootLoaded = true;
+    }, wait);
+    return () => clearTimeout(timer);
+  });
+
+  $effect(() => {
+    if (!bootVisible || !bootLoaded) return;
+    const timer = setTimeout(sweepBoot, BOOT_LOADED_MS);
+    return () => clearTimeout(timer);
+  });
+
+  $effect(() => {
+    if (!bootVisible) return;
+    // A load that never settles must not hold the boot overlay forever: lift it and let
+    // HomeView's own loading card take over where the sweep leaves off.
+    const wait = Math.max(0, BOOT_MAX_MS - (performance.now() - bootShownAt));
+    const timer = setTimeout(sweepBoot, wait);
+    return () => clearTimeout(timer);
   });
 
   $effect(() => {
@@ -149,7 +245,7 @@
   });
 
   $effect(() => {
-    if (!bootChecked || playerMounted) return;
+    if (!bootChecked || playerMounted || bootVisible || loginSplash || route === "/login") return;
     const timer = setTimeout(() => {
       playerMounted = true;
     }, 900);
@@ -369,16 +465,10 @@
 
   let glassEngineWarmed = false;
   $effect(() => {
-    if (!bootChecked || glassEngineWarmed) return;
-    if (settingsStore.value?.theme !== "fluid") return;
+    if (!bootChecked || glassEngineWarmed || route === "/login") return;
     glassEngineWarmed = true;
-    const warm = () => {
-      const engine = getGlassEngine();
-      engine?.prepare();
-    };
-    const idle = (window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
-    if (typeof idle === "function") idle(warm, { timeout: 1200 });
-    else setTimeout(warm, 200);
+    const engine = getGlassEngine();
+    engine?.prepare();
   });
 
   $effect(() => {
@@ -410,15 +500,17 @@
 
   $effect(() => {
     let alive = true;
-    void initDownloads();
-    loadSettings(true).then((s: any) => {
-      if (!alive || !s) return;
-      if (s.reduced_motion !== undefined) setReducedMotion(!!s.reduced_motion);
-      if (s.show_mini_player !== undefined) setShowMiniPlayer(!!s.show_mini_player);
-      if (typeof s.default_volume === "number" && !appState.currentTrack) {
-        setVolumeLevel(Math.max(0, Math.min(1, s.default_volume / 100)));
-      }
-    }).catch(() => {});
+    untrack(() => {
+      void initDownloads();
+      loadSettings(true).then((s: any) => {
+        if (!alive || !s) return;
+        if (s.reduced_motion !== undefined) setReducedMotion(!!s.reduced_motion);
+        if (s.show_mini_player !== undefined) setShowMiniPlayer(!!s.show_mini_player);
+        if (typeof s.default_volume === "number" && !appState.currentTrack) {
+          setVolumeLevel(Math.max(0, Math.min(1, s.default_volume / 100)));
+        }
+      }).catch(() => {});
+    });
     return () => { alive = false; };
   });
 
@@ -438,6 +530,7 @@
     if (seq !== loginSplashSeq) return;
     loginSplash = false;
     loginSplashLeaving = false;
+    if (appState.route === "/home" && route !== "/login") showBoot();
   }
 
   function navigate(path: string) {
@@ -447,6 +540,28 @@
 
 <div class="app" class:landscape={isLandscape} data-reduced-motion={reducedMotion ? "on" : undefined}>
   <div class="app-pattern" aria-hidden="true"></div>
+  {#if bootVisible}
+    <div
+      class="app-boot"
+      class:app-boot-loaded={bootLoaded}
+      class:app-boot-leaving={bootLeaving}
+      style={`--boot-x: ${bootOrigin.x}; --boot-y: ${bootOrigin.y};`}
+      role="status"
+      aria-live="polite"
+      aria-label={bootLoaded ? "Loaded" : "Loading your music"}
+    >
+      <div class="app-boot-backdrop" aria-hidden="true">
+        <div class="app-boot-grid"></div>
+        <div class="app-boot-glow"></div>
+      </div>
+      <div class="app-boot-stack">
+        <div class="app-boot-wordmark dot-display">Divine</div>
+        <div class="app-boot-card-host" bind:this={bootCardEl}>
+          <FluidGlassLoadingCard label={bootLoaded ? "Loaded" : "Loading..."} done={bootLoaded} />
+        </div>
+      </div>
+    </div>
+  {/if}
   {#if bootChecked}
   <main
     bind:this={contentEl}
@@ -458,7 +573,7 @@
   >
     {#if homeMounted}
       <div class="home-view-host" class:home-view-host-hidden={!homeRoute}>
-        <HomeView />
+        <HomeView bootOverlay={bootVisible || loginSplash} onReady={() => { homeReady = true; }} />
       </div>
     {/if}
     {#if route === "/login"}
@@ -737,6 +852,389 @@
 
   .home-view-host-hidden {
     display: none;
+  }
+
+  .app-boot {
+    position: fixed;
+    inset: 0;
+    z-index: 2000;
+    display: grid;
+    place-items: center;
+    padding:
+      calc(24px + env(safe-area-inset-top, 0px))
+      calc(24px + env(safe-area-inset-right, 0px))
+      calc(24px + env(safe-area-inset-bottom, 0px))
+      calc(24px + env(safe-area-inset-left, 0px));
+    background: var(--bg, #0a0a0a);
+    color: var(--text, #f2f2ee);
+    overflow: hidden;
+    isolation: isolate;
+  }
+
+  .app-boot-backdrop {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+
+  .app-boot-grid {
+    position: absolute;
+    inset: 0;
+    background-image: radial-gradient(color-mix(in srgb, var(--text, #f2f2ee) 13%, transparent) 1px, transparent 1.3px);
+    background-size: 22px 22px;
+    mask-image: radial-gradient(ellipse 68% 54% at 50% 50%, #000 12%, transparent 74%);
+    -webkit-mask-image: radial-gradient(ellipse 68% 54% at 50% 50%, #000 12%, transparent 74%);
+  }
+
+  .app-boot-glow {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: min(116vw, 940px);
+    aspect-ratio: 1;
+    transform: translate(-50%, -54%);
+    background: radial-gradient(circle, rgba(255, 69, 58, 0.2), rgba(255, 69, 58, 0.055) 40%, transparent 66%);
+    filter: blur(8px);
+  }
+
+  .app-boot-stack {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: clamp(18px, 3vh, 26px);
+    animation: app-boot-rise 560ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+  }
+
+  .app-boot-wordmark {
+    font-size: 22px;
+    line-height: 1;
+    letter-spacing: 0.04em;
+    color: color-mix(in srgb, var(--text, #f2f2ee) 86%, transparent);
+  }
+
+  .app-boot-card-host {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .app-boot-leaving {
+    pointer-events: none;
+    animation: app-boot-fallback 520ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  @keyframes app-boot-rise {
+    from {
+      opacity: 0;
+      transform: translateY(10px) scale(0.985);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+
+  @keyframes app-boot-fallback {
+    to {
+      opacity: 0;
+      transform: translateY(-10px) scale(1.015);
+    }
+  }
+
+  :global(.app-boot .home-loading-card) {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    width: min(292px, calc(100vw - 44px));
+    padding: 32px 28px 28px;
+    color: var(--text, #f2f2ee);
+    font-family: "DivineRounded", "Nunito", -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+
+  :global(.app-boot .home-loading-card:not([data-glass-ready])) {
+    background: linear-gradient(
+      160deg,
+      color-mix(in srgb, var(--text, #f2f2ee) 12%, transparent),
+      color-mix(in srgb, var(--text, #f2f2ee) 4%, transparent) 64%,
+      color-mix(in srgb, var(--text, #f2f2ee) 6%, transparent)
+    ) !important;
+    border: 1px solid color-mix(in srgb, var(--text, #f2f2ee) 14%, transparent) !important;
+    box-shadow:
+      inset 0 1px 0 color-mix(in srgb, var(--text, #f2f2ee) 18%, transparent),
+      0 30px 74px rgba(0, 0, 0, 0.4) !important;
+  }
+
+  :global(.app-boot .home-loading-mark) {
+    position: relative;
+    width: 92px;
+    height: 92px;
+    display: grid;
+    place-items: center;
+    margin-bottom: 20px;
+  }
+
+  :global(.app-boot .home-loading-mark::before) {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    border: 1px solid color-mix(in srgb, var(--text, #f2f2ee) 9%, transparent);
+  }
+
+  :global(.app-boot .home-loading-halo) {
+    position: absolute;
+    inset: 6%;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(255, 69, 58, 0.34), rgba(255, 69, 58, 0.08) 52%, transparent 72%);
+    filter: blur(3px);
+    transition: opacity 300ms ease, transform 360ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  :global(.app-boot .home-loading-ring) {
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    background: conic-gradient(from 0deg, transparent 0 24%, rgba(255, 69, 58, 0.9) 47%, #ffc4bc 68%, transparent 76%);
+    -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 1.5px));
+    mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 1.5px));
+    animation: app-boot-spin 1.05s linear infinite;
+    transition: opacity 220ms ease, transform 340ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  :global(.app-boot .home-loading-orb) {
+    position: relative;
+    z-index: 1;
+    width: 62px;
+    height: 62px;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    overflow: hidden;
+    background:
+      radial-gradient(circle at 35% 26%, var(--chrome-fill-stronger, rgba(255, 255, 255, 0.14)), transparent 64%),
+      var(--chrome-fill, rgba(255, 255, 255, 0.055));
+    box-shadow:
+      inset 0 1px 0 var(--chrome-border-strong, rgba(255, 255, 255, 0.14)),
+      0 10px 24px rgba(0, 0, 0, 0.3);
+    transition: opacity 220ms ease, transform 340ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  :global(.app-boot .home-loading-orb img) {
+    display: block;
+    width: 118%;
+    max-width: none;
+    height: auto;
+    transform: translateY(6%);
+    filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.35));
+    user-select: none;
+    -webkit-user-drag: none;
+  }
+
+  :global(.app-boot .home-loading-check) {
+    position: absolute;
+    inset: 15px;
+    z-index: 2;
+    border-radius: 50%;
+    opacity: 0;
+    transform: scale(0.56) rotate(-10deg);
+    background: linear-gradient(150deg, #ff7b70, #ff453a 54%, #c9201a);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.4),
+      inset 0 -2px 6px rgba(0, 0, 0, 0.2),
+      0 12px 28px rgba(255, 69, 58, 0.34);
+    transition: opacity 200ms ease, transform 380ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  :global(.app-boot .home-loading-check::after) {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 46%;
+    width: 9px;
+    height: 16px;
+    border-right: 2.8px solid #fff;
+    border-bottom: 2.8px solid #fff;
+    transform: translate(-50%, -52%) rotate(45deg);
+    border-radius: 1px;
+  }
+
+  :global(.app-boot .home-loading-label) {
+    font-size: 16px;
+    font-weight: 750;
+    line-height: 1.1;
+    letter-spacing: -0.01em;
+    color: color-mix(in srgb, var(--text, #f2f2ee) 90%, transparent);
+  }
+
+  :global(.app-boot .home-loading-bar) {
+    position: relative;
+    width: 128px;
+    height: 3px;
+    margin-top: 18px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: color-mix(in srgb, var(--text, #f2f2ee) 9%, transparent);
+  }
+
+  :global(.app-boot .home-loading-bar i) {
+    position: absolute;
+    inset: 0 auto 0 0;
+    display: block;
+    width: 42%;
+    border-radius: inherit;
+    background: linear-gradient(90deg, #ff453a, #ff8b82);
+    animation: app-boot-bar 1.15s cubic-bezier(0.65, 0, 0.35, 1) infinite;
+  }
+
+  .app-boot-loaded :global(.home-loading-ring) {
+    opacity: 0;
+    transform: scale(0.8) rotate(70deg);
+    animation-play-state: paused;
+  }
+
+  .app-boot-loaded :global(.home-loading-orb) {
+    opacity: 0;
+    transform: scale(0.64);
+  }
+
+  .app-boot-loaded :global(.home-loading-halo) {
+    opacity: 0.85;
+    transform: scale(1.12);
+  }
+
+  .app-boot-loaded :global(.home-loading-check) {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+
+  .app-boot-loaded :global(.home-loading-label) {
+    color: var(--text, #f2f2ee);
+  }
+
+  .app-boot-loaded :global(.home-loading-bar i) {
+    width: 100%;
+    animation: none;
+    transform: translateX(0);
+    background: linear-gradient(90deg, #4fd6a0, #a5f3d0);
+    transition: width 320ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  @keyframes app-boot-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  @keyframes app-boot-bar {
+    from {
+      transform: translateX(-105%);
+    }
+    to {
+      transform: translateX(260%);
+    }
+  }
+
+  @media (max-width: 560px) {
+    .app-boot-wordmark {
+      font-size: 20px;
+    }
+
+    :global(.app-boot .home-loading-card) {
+      width: min(276px, calc(100vw - 44px));
+      padding: 28px 24px 24px;
+    }
+
+    :global(.app-boot .home-loading-mark) {
+      width: 84px;
+      height: 84px;
+      margin-bottom: 17px;
+    }
+
+    :global(.app-boot .home-loading-orb) {
+      width: 56px;
+      height: 56px;
+    }
+
+    :global(.app-boot .home-loading-check) {
+      inset: 14px;
+    }
+  }
+
+  @media (max-height: 560px) and (orientation: landscape) {
+    .app-boot-stack {
+      gap: 12px;
+    }
+
+    .app-boot-wordmark {
+      font-size: 17px;
+    }
+
+    :global(.app-boot .home-loading-card) {
+      width: 260px;
+      padding: 18px 22px 20px;
+    }
+
+    :global(.app-boot .home-loading-mark) {
+      width: 64px;
+      height: 64px;
+      margin-bottom: 10px;
+    }
+
+    :global(.app-boot .home-loading-orb) {
+      width: 44px;
+      height: 44px;
+    }
+
+    :global(.app-boot .home-loading-check) {
+      inset: 10px;
+    }
+
+    :global(.app-boot .home-loading-check::after) {
+      width: 7px;
+      height: 12px;
+      border-width: 0 2.2px 2.2px 0;
+    }
+
+    :global(.app-boot .home-loading-bar) {
+      margin-top: 12px;
+    }
+  }
+
+  :global(:root[data-theme-mode="light"]) .app-boot-glow {
+    opacity: 0.65;
+  }
+
+  :global(:root[data-theme-mode="light"]) .app-boot .home-loading-orb {
+    background:
+      radial-gradient(circle at 35% 26%, rgba(255, 255, 255, 0.95), rgba(255, 255, 255, 0.6) 64%),
+      rgba(255, 255, 255, 0.5);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.95),
+      0 10px 24px rgba(24, 24, 38, 0.14);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .app-boot-stack,
+    .app-boot-leaving,
+    :global(.app-boot .home-loading-ring),
+    :global(.app-boot .home-loading-bar i) {
+      animation: none;
+    }
+
+    :global(.app-boot .home-loading-bar i) {
+      width: 100%;
+    }
+
+    :global(.app-boot .home-loading-card),
+    :global(.app-boot .home-loading-ring),
+    :global(.app-boot .home-loading-orb),
+    :global(.app-boot .home-loading-check) {
+      transition-duration: 1ms;
+    }
   }
 
   .content {

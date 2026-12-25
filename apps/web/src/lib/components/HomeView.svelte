@@ -72,6 +72,8 @@
     startY: number;
   }
 
+  let { bootOverlay = false, onReady }: { bootOverlay?: boolean; onReady?: () => void } = $props();
+
   const libraryCache = readLibraryCache();
   let desktopWide = $state(false);
   onMount(() => {
@@ -98,6 +100,12 @@
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   let homeRoot: HTMLElement | undefined = $state();
   let loadingCardEl: HTMLElement | null = $state(null);
+  let readyNotified = false;
+  function notifyReady() {
+    if (readyNotified) return;
+    readyNotified = true;
+    onReady?.();
+  }
   let scrolled = $state(false);
   let playedVersion = $state(0);
   let profileOpen = $state(false);
@@ -362,6 +370,14 @@
     syncLocal();
     const off = onStateChange(syncLocal);
     untrack(() => {
+      if (!loading) {
+        void tick().then(() => {
+          if (!alive) return;
+          requestAnimationFrame(() => {
+            if (alive) notifyReady();
+          });
+        });
+      }
       void loadHome(() => alive);
     });
     return () => {
@@ -425,7 +441,17 @@
   }
 
   function finishHomeLoad() {
-    if (!loading) return;
+    if (!loading) {
+      notifyReady();
+      return;
+    }
+    if (bootOverlay) {
+      flushSync(() => {
+        loading = false;
+      });
+      notifyReady();
+      return;
+    }
     const card = loadingCardEl;
     if (card) {
       const played = sweepPage({
@@ -1486,7 +1512,7 @@
     </section>
   {/if}
 
-  {#if loading}
+  {#if loading && !bootOverlay}
     <div class="home-loading" aria-live="polite">
       <div class="home-loading-card-host" bind:this={loadingCardEl}>
         <FluidGlassLoadingCard label="Loading..." />
@@ -3686,36 +3712,120 @@
   }
 
   :global(.home-loading-card) {
+    position: relative;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 14px;
-    min-width: 190px;
-    padding: 28px 34px;
-    border-radius: 28px;
+    width: min(292px, calc(100vw - 44px));
+    padding: 32px 28px 28px;
     color: var(--text, #f2f2ee);
     font-family: "DivineRounded", "Nunito", -apple-system, BlinkMacSystemFont, sans-serif;
   }
 
-  :global(.home-loading-card .home-loading-spinner) {
-    width: 34px;
-    height: 34px;
+  :global(.home-loading-card .home-loading-mark) {
+    position: relative;
+    width: 92px;
+    height: 92px;
+    display: grid;
+    place-items: center;
+    margin-bottom: 20px;
+  }
+
+  :global(.home-loading-card .home-loading-mark::before) {
+    content: "";
+    position: absolute;
+    inset: 0;
     border-radius: 50%;
-    border: 3px solid rgba(242, 242, 238, 0.18);
-    border-top-color: currentColor;
-    animation: home-loading-spin 0.8s linear infinite;
+    border: 1px solid color-mix(in srgb, var(--text, #f2f2ee) 9%, transparent);
+  }
+
+  :global(.home-loading-card .home-loading-halo) {
+    position: absolute;
+    inset: 6%;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(255, 69, 58, 0.34), rgba(255, 69, 58, 0.08) 52%, transparent 72%);
+    filter: blur(3px);
+  }
+
+  :global(.home-loading-card .home-loading-ring) {
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    background: conic-gradient(from 0deg, transparent 0 24%, rgba(255, 69, 58, 0.9) 47%, #ffc4bc 68%, transparent 76%);
+    -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 1.5px));
+    mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 1.5px));
+    animation: home-loading-spin 1.05s linear infinite;
+  }
+
+  :global(.home-loading-card .home-loading-orb) {
+    position: relative;
+    z-index: 1;
+    width: 62px;
+    height: 62px;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    overflow: hidden;
+    background:
+      radial-gradient(circle at 35% 26%, var(--chrome-fill-stronger, rgba(255, 255, 255, 0.14)), transparent 64%),
+      var(--chrome-fill, rgba(255, 255, 255, 0.055));
+    box-shadow:
+      inset 0 1px 0 var(--chrome-border-strong, rgba(255, 255, 255, 0.14)),
+      0 10px 24px rgba(0, 0, 0, 0.3);
+  }
+
+  :global(.home-loading-card .home-loading-orb img) {
+    display: block;
+    width: 118%;
+    max-width: none;
+    height: auto;
+    transform: translateY(6%);
+    filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.35));
+    user-select: none;
+    -webkit-user-drag: none;
   }
 
   :global(.home-loading-card .home-loading-label) {
-    font-size: 15px;
-    font-weight: 700;
+    font-size: 16px;
+    font-weight: 750;
+    line-height: 1.1;
     letter-spacing: -0.01em;
+    color: color-mix(in srgb, var(--text, #f2f2ee) 90%, transparent);
+  }
+
+  :global(.home-loading-card .home-loading-bar) {
+    position: relative;
+    width: 128px;
+    height: 3px;
+    margin-top: 18px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: color-mix(in srgb, var(--text, #f2f2ee) 9%, transparent);
+  }
+
+  :global(.home-loading-card .home-loading-bar i) {
+    position: absolute;
+    inset: 0 auto 0 0;
+    display: block;
+    width: 42%;
+    border-radius: inherit;
+    background: linear-gradient(90deg, #ff453a, #ff8b82);
+    animation: home-loading-bar 1.15s cubic-bezier(0.65, 0, 0.35, 1) infinite;
   }
 
   @keyframes home-loading-spin {
     to {
       transform: rotate(360deg);
+    }
+  }
+
+  @keyframes home-loading-bar {
+    from {
+      transform: translateX(-105%);
+    }
+    to {
+      transform: translateX(260%);
     }
   }
 
@@ -3822,7 +3932,8 @@
     .home-view .pl-tile,
     .home-view .recent-card,
     .home-view .featured-card,
-    :global(.home-loading-card .home-loading-spinner) {
+    :global(.home-loading-card .home-loading-ring),
+    :global(.home-loading-card .home-loading-bar i) {
       animation: none !important;
     }
   }

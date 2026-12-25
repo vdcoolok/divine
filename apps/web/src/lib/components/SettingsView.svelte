@@ -381,6 +381,8 @@
   });
 
   let resetting = $state(false);
+  let resetButtonKey = $state(0);
+  let resetConfirm: { resolve: () => void; reject: (error: unknown) => void } | null = null;
   let settingsError = $state("");
   let statusNote = $state("");
   let customizeNote = $state("");
@@ -1082,10 +1084,32 @@
     await refreshUpdate();
   }
 
-  async function resetAll() {
+  function requestResetAll() {
+    if (resetConfirm) return Promise.resolve();
+    return new Promise<void>((resolve, reject) => {
+      resetConfirm = { resolve, reject };
+      confirmResetAll = true;
+    });
+  }
+
+  function settleResetAll(confirmed: boolean) {
+    confirmResetAll = false;
+    if (!confirmed) {
+      const pending = resetConfirm;
+      resetConfirm = null;
+      pending?.reject(new Error("cancelled"));
+      // Splitting the droplet back never counts as a failed action.
+      resetButtonKey += 1;
+      return;
+    }
+    void resetAll();
+  }
+
+  async function resetAll(): Promise<boolean> {
     resetting = true;
     settingsError = "";
     statusNote = "";
+    let ok = false;
     try {
       const next = await resetAllSettings();
       applySettings(next);
@@ -1096,11 +1120,17 @@
       ]);
       if (sync) syncState = sync;
       if (info) storage = info;
+      ok = true;
     } catch (e: any) {
       settingsError = typeof e === "string" ? e : e?.message ?? "Could not reset settings.";
     } finally {
       resetting = false;
+      const pending = resetConfirm;
+      resetConfirm = null;
+      if (ok) pending?.resolve();
+      else pending?.reject(new Error(settingsError || "Could not reset settings."));
     }
+    return ok;
   }
 
   const reducedClass = $derived(reducedMotionLocal);
@@ -2761,22 +2791,28 @@
                   <span class="value-chip">v{appVersion}</span>
                 </div>
 
-                <div class="row">
+                <div class="row reset-row">
                   <div class="body">
                     <span class="label">Reset Settings</span>
                     <span class="hint">Restore all settings to defaults</span>
                   </div>
                   {#if fluidTheme}
-                    <FluidGlassButton
+                    <FluidGlassActionButton
                       label="Reset All"
-                      material="clear"
-                      size="sm"
-                      tint={0.76}
+                      pendingLabel="Resetting"
+                      successLabel="Reset"
+                      errorLabel="Reset All"
+                      icon="trash"
+                      size="lg"
+                      material="tinted"
+                      resetAfter={2400}
+                      resetKey={resetButtonKey}
+                      className="settings-action-btn settings-reset-btn bg-rose-600 text-white"
                       disabled={resetting}
-                      onClick={() => { confirmResetAll = true; }}
+                      onAction={() => requestResetAll()}
                     />
                   {:else}
-                    <button type="button" class="pill-btn danger" disabled={resetting} onclick={resetAll}>
+                    <button type="button" class="pill-btn danger" disabled={resetting} onclick={() => { confirmResetAll = true; }}>
                       {resetting ? "Resetting…" : "Reset All"}
                     </button>
                   {/if}
@@ -3222,8 +3258,7 @@
       cancelLabel="Cancel"
       destructive
       onResult={(confirmed) => {
-        confirmResetAll = false;
-        if (confirmed) void resetAll();
+        settleResetAll(confirmed);
       }}
     />
   {/if}
@@ -6144,6 +6179,19 @@
     font-size: 14px;
     font-weight: 700;
     letter-spacing: -0.01em;
+  }
+  .settings-view :global(.settings-reset-btn) {
+    background-color: #e11d48;
+    color: #ffffff;
+  }
+  .settings-view :global(.settings-reset-btn:hover) {
+    background-color: #be123c;
+  }
+  /* Keep the destructive action on its own line on narrow phones, whatever its label width. */
+  @media (max-width: 420px) {
+    .reset-row .body {
+      flex-basis: 100%;
+    }
   }
   .settings-view :global(.settings-fluid-btn .divine-glass-label),
   .settings-view :global(.parity-fluid-btn .divine-glass-label) {

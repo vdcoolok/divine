@@ -41,6 +41,8 @@ export type GlassCardProps = {
   /** `liquid`: fine-tuning of the glass: tint colour, a rim line, frost mix, bend, light and shadow. Merged over the card's own. */
   optics?: GlassOptics
   className?: string
+  /** Draw only the CSS fallback: the look it has before the glass layer draws, with no WebGL layer. */
+  plain?: boolean
 } & Omit<HTMLAttributes<HTMLDivElement>, 'children' | 'className'>
 
 // The numbers of `frosted` and `clear` are in glass-surface.tsx. Those of `liquid`: the rim pulls the backdrop towards the centre by 6.5% of the viewport,
@@ -91,7 +93,7 @@ const fallback: Record<GlassMaterial, string> = {
 
 const AMOUNT = { clear: 0, default: 0.5, tinted: 1 }
 
-export function GlassCard({ children, material = 'clear', surface: ownSurface, tintAmount = 'default', tintColor, adaptive = true, tint, blur: ownBlur, live = false, optics, className = '', style, ...rest }: GlassCardProps) {
+export function GlassCard({ children, material = 'clear', surface: ownSurface, tintAmount = 'default', tintColor, adaptive = true, tint, blur: ownBlur, live = false, optics, plain = false, className = '', style, ...rest }: GlassCardProps) {
   // (A tint, a frost or optics of yours are those of `liquid`.)
   const around = useGlassSurface(ownSurface === 'clear' ? undefined : ownSurface, tint === undefined && ownBlur === undefined && !optics ? 'frosted' : 'liquid')
   const surface = ownSurface === 'clear' ? ownSurface : around
@@ -126,7 +128,7 @@ export function GlassCard({ children, material = 'clear', surface: ownSurface, t
   return (
     <div data-glass-host="" className={`${corners} ${fallback[material]} ${className}`} style={{ ...look, ...style }} {...rest}>
       {/* The glass layer must be the host's first child. */}
-      <GlassLayer material={material} surface={surface} darkSurface={surface === 'hybrid' ? 'liquid' : undefined} look={made} tint={tint ?? TINT} blur={blur} live={live} swell={false} optics={glass} />
+      {!plain && <GlassLayer material={material} surface={surface} darkSurface={surface === 'hybrid' ? 'liquid' : undefined} look={made} tint={tint ?? TINT} blur={blur} live={live} swell={false} optics={glass} />}
       {/* The drop shadow, under the glass: an outer box-shadow never paints inside its own box. (The `frosted` and `clear` faces cast their own; a `hybrid` card has that face on a light page only, and is the kit's own card on a dark one.) */}
       {((surface !== 'frosted' && surface !== 'clear') || material !== 'clear') && (
         <span

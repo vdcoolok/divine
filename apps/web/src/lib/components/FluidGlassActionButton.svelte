@@ -10,6 +10,7 @@
     successLabel,
     errorLabel,
     resetAfter = 1600,
+    resetKey = undefined,
     size = "md",
     material = "clear",
     surface = undefined,
@@ -25,6 +26,7 @@
     successLabel?: string;
     errorLabel?: string;
     resetAfter?: number;
+    resetKey?: unknown;
     size?: "sm" | "md" | "lg";
     material?: "clear" | "tinted";
     surface?: "liquid" | "frosted" | "hybrid";
@@ -52,6 +54,6 @@
 {#key mode}
   <ReactIsland
     component={FluidGlassActionButtonBridge}
-    props={{ label, onAction, onError, pendingLabel, successLabel, errorLabel, resetAfter, size, material, surface, icon, tint, className, disabled }}
+    props={{ label, onAction, onError, pendingLabel, successLabel, errorLabel, resetAfter, resetKey, size, material, surface, icon, tint, className, disabled }}
   />
 {/key}

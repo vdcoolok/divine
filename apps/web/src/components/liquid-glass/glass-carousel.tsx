@@ -950,7 +950,13 @@ export function GlassCarouselSlides({ children, className = '', contentClassName
     }
     const glass = drawn && frameRef.current && startRef.current && endRef.current ? createBend(frameRef.current, viewport, [startRef.current, endRef.current], look, () => touch(), vertical) : null
 
-    const slides = () => Array.from(content.querySelectorAll<HTMLElement>(':scope > [data-glass-carousel-item]'))
+    // (The slides and the gap between them are read from the page when they change, not on every
+    // frame of a drag: a computed style read and a query on every frame cost more than the move.)
+    let itemsCache: HTMLElement[] | null = null
+    const slides = () => (itemsCache ??= Array.from(content.querySelectorAll<HTMLElement>(':scope > [data-glass-carousel-item]')))
+    let rowGapValid = false
+    let rowGap = 0
+    const faces = new WeakMap<HTMLElement, [string, string, string]>()
 
     // The glide. UI SDK springs the row to a slide in a third of a second; a slide the row is
     // sent to is shown arriving on a softer spring (CAROUSEL.glide) instead. The row itself is
@@ -1035,8 +1041,12 @@ export function GlassCarouselSlides({ children, className = '', contentClassName
       const box = viewport.getBoundingClientRect()
       if (!(vertical ? box.height : box.width)) return
       const middle = vertical ? box.top + box.height / 2 : box.left + box.width / 2
-      const gaps = getComputedStyle(content)
-      const between = parseFloat(vertical ? gaps.rowGap : gaps.columnGap) || 0
+      if (!rowGapValid) {
+        const gaps = getComputedStyle(content)
+        rowGap = parseFloat(vertical ? gaps.rowGap : gaps.columnGap) || 0
+        rowGapValid = true
+      }
+      const between = rowGap
       const boxes = items.map((item) => item.getBoundingClientRect())
       const by = glide(boxes, middle)
       const bent = boxes.map((r): Bent => {
@@ -1048,8 +1058,13 @@ export function GlassCarouselSlides({ children, className = '', contentClassName
       items.forEach((item, i) => {
         const face = item.firstElementChild as HTMLElement | null
         if (!face) return
-        face.style.scale = bent[i].scale.toFixed(4)
-        face.style.opacity = bent[i].opacity.toFixed(4)
+        const scale = bent[i].scale.toFixed(4)
+        const opacity = bent[i].opacity.toFixed(4)
+        const was = faces.get(face)
+        if (was && was[0] === scale && was[1] === opacity && was[2] === slid) return
+        faces.set(face, [scale, opacity, slid])
+        face.style.scale = scale
+        face.style.opacity = opacity
         if (face.style.translate !== slid) face.style.translate = slid
       })
       // The glass on the ends draws the same slides, at the same places, in this same frame.
@@ -1065,15 +1080,22 @@ export function GlassCarouselSlides({ children, className = '', contentClassName
       seen = now
       glass?.draw(items, lead ? bent.map((b) => (vertical ? { ...b, y: b.y + lead } : { ...b, x: b.x + lead })) : bent)
     }
+    let needsPlace = true
     const step = () => {
-      place()
+      // (A frame only draws when something moved or a glide is still on its way: the watch after
+      // the last move keeps the loop awake for the next scroll event, not busy redrawing the row.)
+      if (needsPlace || glides()) {
+        needsPlace = false
+        place()
+      }
       frame = performance.now() < until || glides() ? requestAnimationFrame(step) : 0
       if (!frame) fingered = false
     }
-    /** The slides moved, or may be about to: read them for a while. */
-    const touch = () => {
+    /** The slides moved, or may be about to: read them for a while. `placed`: the caller has read this move already. */
+    const touch = (placed = false) => {
       if (!live) return
       until = performance.now() + CAROUSEL.watch
+      if (!placed) needsPlace = true
       if (!frame) frame = requestAnimationFrame(step)
     }
 
@@ -1117,7 +1139,8 @@ export function GlassCarouselSlides({ children, className = '', contentClassName
     // carousel (--carousel-progress) and a pull on the row (translate).
     const moved = new MutationObserver(() => {
       place()
-      touch()
+      needsPlace = false
+      touch(true)
     })
     moved.observe(root, { attributes: true, attributeFilter: ['style'] })
     moved.observe(content, { attributes: true, attributeFilter: ['style'] })
@@ -1125,6 +1148,8 @@ export function GlassCarouselSlides({ children, className = '', contentClassName
     // a dot or the play button changing is nothing a slide shows, and picturing the slides again
     // for it is the most a frame here can cost.)
     const grown = new MutationObserver(() => {
+      itemsCache = null
+      rowGapValid = false
       glass?.retake()
       touch()
     })
@@ -1139,6 +1164,7 @@ export function GlassCarouselSlides({ children, className = '', contentClassName
       const next = sizeOf()
       if (next === size) return
       size = next
+      rowGapValid = false
       glass?.retake()
       touch()
     })
@@ -1146,6 +1172,7 @@ export function GlassCarouselSlides({ children, className = '', contentClassName
     // What a slide shows is pictured for the glass: again when its text changes, when the theme
     // does (a class on the page) and once the fonts are in, if they were not when it was first pictured.
     const written = new MutationObserver(() => {
+      rowGapValid = false
       glass?.retake()
       touch()
     })
@@ -1154,6 +1181,7 @@ export function GlassCarouselSlides({ children, className = '', contentClassName
       written.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] })
       if (document.fonts && document.fonts.status !== 'loaded')
         document.fonts.ready.then(() => {
+          rowGapValid = false
           glass.retake()
           touch()
         })
@@ -1167,10 +1195,12 @@ export function GlassCarouselSlides({ children, className = '', contentClassName
       : null
     onScreen?.observe(viewport)
     place()
-    touch()
+    needsPlace = false
+    touch(true)
     redraw.current = () => {
       place()
-      touch()
+      needsPlace = false
+      touch(true)
     }
 
     return () => {

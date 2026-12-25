@@ -9,6 +9,7 @@ export type FluidGlassActionButtonBridgeProps = {
   successLabel?: string;
   errorLabel?: string;
   resetAfter?: number;
+  resetKey?: unknown;
   size?: "sm" | "md" | "lg";
   material?: "clear" | "tinted";
   surface?: GlassSurface;
@@ -26,6 +27,7 @@ export default function FluidGlassActionButtonBridge({
   successLabel,
   errorLabel,
   resetAfter = 1400,
+  resetKey,
   size = "md",
   material = "clear",
   surface,
@@ -47,6 +49,7 @@ export default function FluidGlassActionButtonBridge({
       successLabel={successLabel}
       errorLabel={errorLabel}
       resetAfter={resetAfter}
+      resetKey={resetKey}
       onAction={onAction}
       onActionError={onError}
     >

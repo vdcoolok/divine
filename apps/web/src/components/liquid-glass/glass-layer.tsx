@@ -71,6 +71,38 @@ import {
 import { createAdapting, readLevels } from './glass-adapt'
 import { FROSTED, faceOf, frameOf, labelsOn, useGlassSurface, type GlassLook, type GlassSurface } from './glass-surface'
 
+/**
+ * Whether two boxes meet, cached for a run of inner-box scrolling: neither the scrolling box nor
+ * a glass outside it moves while its own content scrolls, so this is read once for the run
+ * instead of on every scroll event for every glass layer on the page.
+ */
+const scrollRects = {
+  until: 0,
+  boxes: new WeakMap<Element, DOMRect>(),
+  hosts: new WeakMap<HTMLElement, DOMRect>(),
+}
+function duringScroll(box: Element, host: HTMLElement): boolean {
+  const now = performance.now()
+  if (now > scrollRects.until) {
+    scrollRects.boxes = new WeakMap()
+    scrollRects.hosts = new WeakMap()
+  }
+  scrollRects.until = now + 160
+  let a = scrollRects.boxes.get(box)
+  if (!a) {
+    a = box.getBoundingClientRect()
+    scrollRects.boxes.set(box, a)
+  }
+  let b = scrollRects.hosts.get(host)
+  if (!b) {
+    // (The host, not its canvas: the canvas keeps room around it for shadows, growth and
+    // droplets, and a box that only touches that room lies beside the glass, not under it.)
+    b = host.getBoundingClientRect()
+    scrollRects.hosts.set(host, b)
+  }
+  return a.right > b.left && a.left < b.right && a.bottom > b.top && a.top < b.bottom
+}
+
 export type GlassMaterial = 'clear' | 'tinted'
 export type GlassDroplet = 'none' | 'apart' | 'merged'
 
@@ -1460,13 +1492,11 @@ export function GlassLayer({
     // box that scrolls beside it is the engine's to take again: see `around` on GlassView.)
     const onScroll = (e: Event) => {
       const box = e.target instanceof Element ? e.target : null
-      if (!box) page.scrolled = true
-      else if (box.contains(host)) page.stale = true
-      else {
-        const a = box.getBoundingClientRect()
-        const b = canvas.getBoundingClientRect()
-        if (!(a.right > b.left && a.left < b.right && a.bottom > b.top && a.top < b.bottom)) return
-      }
+      if (!box) {
+        scrollRects.until = 0
+        page.scrolled = true
+      } else if (box.contains(host)) page.stale = true
+      else if (!duringScroll(box, host)) return
       view.repaint = true
       engine.wake()
     }

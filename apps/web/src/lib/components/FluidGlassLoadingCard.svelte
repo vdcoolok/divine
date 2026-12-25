@@ -2,7 +2,7 @@
   import ReactIsland from "../../components/ReactIsland.svelte";
   import FluidGlassLoadingCardBridge from "../../components/FluidGlassLoadingCardBridge.tsx";
 
-  let { label = "Loading..." }: { label?: string } = $props();
+  let { label = "Loading...", done = false }: { label?: string; done?: boolean } = $props();
 
   let mode = $state<"light" | "dark">("dark");
   $effect(() => {
@@ -20,5 +20,5 @@
 </script>
 
 {#key mode}
-  <ReactIsland component={FluidGlassLoadingCardBridge} props={{ label }} />
+  <ReactIsland component={FluidGlassLoadingCardBridge} props={{ label, done }} />
 {/key}

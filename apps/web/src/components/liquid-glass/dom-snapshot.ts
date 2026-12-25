@@ -89,31 +89,19 @@ function placeOf(position: string, freeX: number, freeY: number): [number, numbe
 
 // ── Sources: loading, and keeping the canvas readable ────────────────────────
 
-const verdicts = new WeakMap<Drawable, { key: string; ok: boolean }>()
-
 /**
  * Is this source safe to draw? One image without CORS (or an SVG, in some browsers)
- * taints the whole canvas and WebGL can then no longer read it, so each source is
- * tried once on a 1×1 canvas first. `key` is whatever makes it a different picture.
+ * taints the whole canvas and WebGL can then no longer read it. Instead of probing each
+ * source with a canvas read-back (which can stall the compositor for hundreds of ms),
+ * decide from the URL and how it was loaded: same-origin images, and images fetched in
+ * CORS mode (which only load at all when the server allows it), are safe. Cross-origin
+ * elements without `crossorigin` are left to our CORS copy in `imageCopy`.
  */
 function isClean(source: Drawable, key = '') {
-  const known = verdicts.get(source)
-  if (known && known.key === key) return known.ok
-  let ok = false
-  try {
-    const probe = document.createElement('canvas')
-    probe.width = probe.height = 1
-    const ctx = probe.getContext('2d', { willReadFrequently: true })
-    if (ctx) {
-      ctx.drawImage(source, 0, 0, 1, 1)
-      ctx.getImageData(0, 0, 1, 1)
-      ok = true
-    }
-  } catch {
-    // SecurityError: another origin without CORS. InvalidStateError: a broken image.
-  }
-  verdicts.set(source, { key, ok })
-  return ok
+  if (source instanceof HTMLCanvasElement) return true
+  const src = key || source.currentSrc || source.src
+  if (!src) return false
+  return isSameOrigin(src) || source.crossOrigin != null
 }
 
 const waiting = new WeakMap<HTMLImageElement, Set<() => void>>()
@@ -187,7 +175,7 @@ function drawFitted(ctx: CanvasRenderingContext2D, source: Drawable, sw: number,
   if (clips) ctx.restore()
 }
 
-const svgCache = new WeakMap<Element, { key: string; image: HTMLImageElement }>()
+const svgCache = new WeakMap<Element, { key: string; image: HTMLImageElement; clean?: boolean }>()
 /** Set when this browser treats an SVG image as unreadable: icons are then left out. */
 let svgTaints = false
 
@@ -222,7 +210,22 @@ function drawSvg(ctx: CanvasRenderingContext2D, svg: SVGSVGElement, color: strin
     svgCache.set(svg, entry)
   }
   if (!isLoaded(entry.image, onStale)) return
-  if (isClean(entry.image)) ctx.drawImage(entry.image, box.x, box.y, box.w, box.h)
+  // SVG images can taint a canvas in older browsers; probe once per built image.
+  if (entry.clean === undefined) {
+    entry.clean = false
+    try {
+      const probe = document.createElement('canvas')
+      probe.width = probe.height = 1
+      const ctx = probe.getContext('2d', { willReadFrequently: true })
+      if (ctx) {
+        ctx.drawImage(entry.image, 0, 0, 1, 1)
+        ctx.getImageData(0, 0, 1, 1)
+        entry.clean = true
+      }
+    } catch {}
+    if (!entry.clean) svgTaints = true
+  }
+  if (entry.clean) ctx.drawImage(entry.image, box.x, box.y, box.w, box.h)
   else svgTaints = true
 }
 

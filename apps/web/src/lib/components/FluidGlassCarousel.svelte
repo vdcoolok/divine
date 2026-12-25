@@ -8,6 +8,8 @@
     onPlay,
     onMenu,
     onSubtitleClick,
+    orientation = "vertical",
+    height,
     slideSize,
     className = "",
   }: {
@@ -16,6 +18,8 @@
     onPlay: (index: number, coverEl: HTMLElement | null) => void;
     onMenu?: (index: number, x: number, y: number, cardEl: HTMLElement | null) => void;
     onSubtitleClick?: (index: number) => void;
+    orientation?: "horizontal" | "vertical";
+    height?: string;
     slideSize?: string;
     className?: string;
   } = $props();
@@ -38,13 +42,37 @@
 {#key mode}
   <ReactIsland
     component={FluidGlassCarouselBridge}
-    props={{ slides, ariaLabel, onPlay, onMenu, onSubtitleClick, slideSize, className }}
+    props={{ slides, ariaLabel, onPlay, onMenu, onSubtitleClick, orientation, height, slideSize, className }}
   />
 {/key}
 
 <style>
   :global(.divine-glass-carousel) {
     width: 100%;
+  }
+  :global(.divine-glass-carousel[data-orientation="vertical"]) {
+    max-width: 24.5rem;
+    margin-inline: auto;
+  }
+  :global(.divine-glass-carousel[data-orientation="vertical"] .dgc-card) {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr) auto;
+    align-content: stretch;
+    gap: 12px;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+  }
+  :global(.divine-glass-carousel[data-orientation="vertical"] .dgc-cover) {
+    aspect-ratio: auto;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    box-shadow: 0 20px 44px rgba(0, 0, 0, 0.24);
+  }
+  :global(.divine-glass-carousel[data-orientation="vertical"] .dgc-info) {
+    gap: 1px;
+    padding: 0 4px 2px;
   }
   :global(.divine-glass-carousel .dgc-card) {
     display: flex;

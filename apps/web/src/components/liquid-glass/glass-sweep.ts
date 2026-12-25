@@ -651,12 +651,13 @@ type WaveTurn = Pick<SweepOptions, 'keep' | 'under' | 'span' | 'above' | 'work' 
   from: SweepFrom
   colors: readonly string[] | null
   taken: Pulled | null
+  lean: boolean
   engine: NonNullable<ReturnType<typeof getGlassEngine>>
   w: Wave
 }
 
 /** The page turns behind the wave: the lean and the blow are the band's own, to the number; what crosses the screen after them is the wave. */
-function turnBehindWave({ point, keep, under, span, above, work, change, S, from, colors, taken, engine, w }: WaveTurn) {
+function turnBehindWave({ point, keep, under, span, above, work, change, S, from, colors, taken, lean: pull, engine, w }: WaveTurn) {
   playing = true
   // What was pressed takes no second press until the page has turned. (It gets the focus back if it had it.)
   const pressed = keep instanceof HTMLElement ? keep : null
@@ -676,8 +677,9 @@ function turnBehindWave({ point, keep, under, span, above, work, change, S, from
   const held = taken?.lean.canvas.isConnected ? taken : null
   // The wave brings its own way in (it gathers: see AT_ONCE), a ring as a front from an edge: the
   // page is not leaned in or struck first, in a picture of its own, and nothing waits for a lean.
-  // Only a page a slide has already pulled in keeps its lean, and is struck from there.
-  const plain = !held
+  // Only a page a slide has already pulled in, or one whose turn asks to lean first, keeps its
+  // lean, and is struck from there.
+  const plain = !held && !pull
   let lean: PageLean | null = held ? held.lean : plain ? null : leanAround(point, span, keep, above)
   const leanFrom = held?.gather ?? 0
   const hazeFrom = held?.haze ?? 0
@@ -1146,6 +1148,12 @@ export type SweepOptions = {
    */
   tune?: Partial<typeof SWEEP>
   /**
+   * Lean the page in towards `at` and strike it before the wave leaves, as a slide's pull does.
+   * Default false: a wave from a control gathers on its own; a page a slide already pulled keeps
+   * its lean either way.
+   */
+  lean?: boolean
+  /**
    * What the page waits on, as it is: the wave gathers and leaves when it settles. (Where the
    * page leans in first, after a slide's pull or under the band, it leans for as long as this
    * takes, `SWEEP.gather` ms at the least, so that the lean is seen however soon the work is done.)
@@ -1159,7 +1167,7 @@ export type SweepOptions = {
  * Turns the page behind a band. `false` when nothing plays (reduced motion, no WebGL, no view
  * transitions, a hidden page, or a sweep already on the screen): `change` is not called then.
  */
-export function sweepPage({ at: point, keep, under = keep, span, above, tune, work, change, ...own }: SweepOptions): boolean {
+export function sweepPage({ at: point, keep, under = keep, span, above, lean: bend = false, tune, work, change, ...own }: SweepOptions): boolean {
   /** The numbers of this turn: `SWEEP`'s, with what this call brings of its own. */
   const S = { ...SWEEP, ...tune }
   const from = own.from ?? S.from
@@ -1170,7 +1178,7 @@ export function sweepPage({ at: point, keep, under = keep, span, above, tune, wo
   const engine = canSweep() && !playing ? getGlassEngine() : null
   // The wave, where it can be drawn (WebGL2); the band where it cannot.
   const w = engine && S.look === 'wave' ? waveOf() : null
-  if (engine && w) return turnBehindWave({ point, keep, under, span, above, work, change, S, from, colors: given?.length ? given : null, taken, engine, w })
+  if (engine && w) return turnBehindWave({ point, keep, under, span, above, work, change, S, from, colors: given?.length ? given : null, taken, lean: bend, engine, w })
   const b = engine && bandOf()
   if (!engine || !b) {
     taken?.lean.end()
