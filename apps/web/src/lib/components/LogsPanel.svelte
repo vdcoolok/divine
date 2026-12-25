@@ -10,6 +10,9 @@
   } from "../logger.ts";
   import { getPlaybackDiagnostics, type PlaybackDiagnostics } from "../player.ts";
   import Icon from "./Icon.svelte";
+  import FluidGlassButton from "./FluidGlassButton.svelte";
+  import FluidGlassTabs from "./FluidGlassTabs.svelte";
+  import { settingsStore } from "../settings.svelte.ts";
 
   type LevelFilter = "all" | LogLevel;
 
@@ -29,6 +32,7 @@
   let clearing = $state(false);
   let diagnostics = $state<PlaybackDiagnostics>(getPlaybackDiagnostics());
   let listEl = $state<HTMLDivElement | null>(null);
+  const fluidTheme = $derived(settingsStore.value?.theme === "fluid");
 
   $effect(() => {
     entries = getLogEntries();
@@ -179,14 +183,35 @@
       </div>
 
       <div class="diag-actions">
-        <button class="pill-btn" type="button" onclick={refreshDiagnostics}>
-          <Icon name="sync" size={15} />
-          Refresh
-        </button>
-        <button class="pill-btn" type="button" onclick={() => copyText(diagnosticsText(diagnostics), "diagnostics")}>
-          <Icon name={copied === "diagnostics" ? "check" : "copy"} size={15} />
-          {copied === "diagnostics" ? "Copied" : "Copy diagnostics"}
-        </button>
+        {#if fluidTheme}
+          <FluidGlassButton
+            label="Refresh"
+            icon="sync"
+            iconPosition="start"
+            material="clear"
+            size="sm"
+            className="logs-fluid-btn"
+            onClick={refreshDiagnostics}
+          />
+          <FluidGlassButton
+            label={copied === "diagnostics" ? "Copied" : "Copy diagnostics"}
+            icon={copied === "diagnostics" ? "check" : "copy"}
+            iconPosition="start"
+            material="clear"
+            size="sm"
+            className="logs-fluid-btn"
+            onClick={() => void copyText(diagnosticsText(diagnostics), "diagnostics")}
+          />
+        {:else}
+          <button class="pill-btn" type="button" onclick={refreshDiagnostics}>
+            <Icon name="sync" size={15} />
+            Refresh
+          </button>
+          <button class="pill-btn" type="button" onclick={() => copyText(diagnosticsText(diagnostics), "diagnostics")}>
+            <Icon name={copied === "diagnostics" ? "check" : "copy"} size={15} />
+            {copied === "diagnostics" ? "Copied" : "Copy diagnostics"}
+          </button>
+        {/if}
       </div>
     </div>
   </section>
@@ -196,19 +221,29 @@
     <div class="logs-card">
       <div class="logs-toolbar">
         <div class="filter-pills" role="group" aria-label="Filter logs by level">
-          {#each filters as filter (filter.id)}
-            <button
-              class="filter-pill"
-              class:active={levelFilter === filter.id}
-              type="button"
-              aria-pressed={levelFilter === filter.id}
-              onclick={() => (levelFilter = filter.id)}
-            >
-              <span class="pill-dot" class:error={filter.id === "error"} class:warn={filter.id === "warn"} aria-hidden="true"></span>
-              {filter.label}
-              <span class="pill-count">{counts[filter.id]}</span>
-            </button>
-          {/each}
+          {#if fluidTheme}
+            <FluidGlassTabs
+              ariaLabel="Filter logs by level"
+              value={levelFilter}
+              options={filters.map((filter) => ({ value: filter.id, label: `${filter.label} ${counts[filter.id]}` }))}
+              onChange={(value) => (levelFilter = value as LevelFilter)}
+              size="sm"
+            />
+          {:else}
+            {#each filters as filter (filter.id)}
+              <button
+                class="filter-pill"
+                class:active={levelFilter === filter.id}
+                type="button"
+                aria-pressed={levelFilter === filter.id}
+                onclick={() => (levelFilter = filter.id)}
+              >
+                <span class="pill-dot" class:error={filter.id === "error"} class:warn={filter.id === "warn"} aria-hidden="true"></span>
+                {filter.label}
+                <span class="pill-count">{counts[filter.id]}</span>
+              </button>
+            {/each}
+          {/if}
         </div>
 
         <label class="search-wrap">
@@ -218,34 +253,67 @@
       </div>
 
       <div class="logs-actions">
-        <button
-          class="pill-btn"
-          type="button"
-          disabled={filtered.length === 0}
-          onclick={() => copyText(formatLogText(filtered), "logs")}
-        >
-          <Icon name={copied === "logs" ? "check" : "copy"} size={15} />
-          {copied === "logs" ? "Copied logs" : "Copy visible"}
-        </button>
-        <button
-          class="pill-btn"
-          class:on={autoScroll}
-          type="button"
-          aria-pressed={autoScroll}
-          onclick={() => (autoScroll = !autoScroll)}
-        >
-          <Icon name="chevron-down" size={15} />
-          Auto-scroll
-        </button>
-        <button
-          class="pill-btn danger"
-          type="button"
-          disabled={clearing || entries.length === 0}
-          onclick={clearLogs}
-        >
-          <Icon name="trash" size={15} />
-          {clearing ? "Clearing…" : "Clear logs"}
-        </button>
+        {#if fluidTheme}
+          <FluidGlassButton
+            label={copied === "logs" ? "Copied logs" : "Copy visible"}
+            icon={copied === "logs" ? "check" : "copy"}
+            iconPosition="start"
+            material="clear"
+            size="sm"
+            className="logs-fluid-btn"
+            disabled={filtered.length === 0}
+            onClick={() => void copyText(formatLogText(filtered), "logs")}
+          />
+          <FluidGlassButton
+            label="Auto-scroll"
+            icon="chevron-down"
+            iconPosition="start"
+            material={autoScroll ? "tinted" : "clear"}
+            size="sm"
+            className="logs-fluid-btn"
+            aria-pressed={autoScroll}
+            onClick={() => (autoScroll = !autoScroll)}
+          />
+          <FluidGlassButton
+            label={clearing ? "Clearing…" : "Clear logs"}
+            icon="trash"
+            iconPosition="start"
+            material="clear"
+            size="sm"
+            className="logs-fluid-btn"
+            disabled={clearing || entries.length === 0}
+            onClick={() => void clearLogs()}
+          />
+        {:else}
+          <button
+            class="pill-btn"
+            type="button"
+            disabled={filtered.length === 0}
+            onclick={() => copyText(formatLogText(filtered), "logs")}
+          >
+            <Icon name={copied === "logs" ? "check" : "copy"} size={15} />
+            {copied === "logs" ? "Copied logs" : "Copy visible"}
+          </button>
+          <button
+            class="pill-btn"
+            class:on={autoScroll}
+            type="button"
+            aria-pressed={autoScroll}
+            onclick={() => (autoScroll = !autoScroll)}
+          >
+            <Icon name="chevron-down" size={15} />
+            Auto-scroll
+          </button>
+          <button
+            class="pill-btn danger"
+            type="button"
+            disabled={clearing || entries.length === 0}
+            onclick={clearLogs}
+          >
+            <Icon name="trash" size={15} />
+            {clearing ? "Clearing…" : "Clear logs"}
+          </button>
+        {/if}
       </div>
 
       <div class="log-list" bind:this={listEl} role="log" aria-label="Captured logs" aria-live="polite">
@@ -844,4 +912,16 @@
     .log-row {
       transition: none;
     }
-  }</style>
+  }
+  :global(:root[data-theme="fluid"]) .logs-fluid-btn {
+    min-height: 40px;
+    padding-inline: 18px !important;
+    font-size: 13.5px;
+    font-weight: 700;
+    gap: 8px;
+  }
+  :global(:root[data-theme="fluid"]) .logs-fluid-btn svg {
+    width: 16px;
+    height: 16px;
+  }
+</style>

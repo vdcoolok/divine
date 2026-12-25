@@ -404,11 +404,9 @@
           label="Search music"
           placeholder="Songs, artists, albums…"
           layers={glassLayers}
-          empty="No results in your library"
-          limit={30}
           material="clear"
           tint={0.74}
-          onAction={handleGlassAction}
+          plain
           onQueryChange={handleGlassQuery}
           className="w-full"
         />
@@ -1448,5 +1446,11 @@
   .fluid-search-form :global(.divine-glass-search > *) {
     width: 100%;
     max-width: 100%;
+  }
+  .fluid-search-form :global(input:focus),
+  .fluid-search-form :global(input:focus-visible),
+  .fluid-search-form :global([data-glass-host]:focus-visible) {
+    outline: none !important;
+    box-shadow: none !important;
   }
 </style>

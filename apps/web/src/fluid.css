@@ -12,3 +12,9 @@
   outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
+
+.fluid-range-slider-disabled {
+  opacity: 0.45;
+  pointer-events: none;
+  filter: grayscale(0.37);
+}

@@ -11,6 +11,7 @@
     ariaLabel = "",
     size = "md",
     color = undefined,
+    disabled = false,
   }: {
     value: number;
     onChange: (value: number) => void;
@@ -20,6 +21,7 @@
     ariaLabel?: string;
     size?: "sm" | "md" | "lg" | "xl";
     color?: string;
+    disabled?: boolean;
   } = $props();
 
   let mode = $state<"light" | "dark">("dark");
@@ -48,5 +50,5 @@
 
 <ReactIsland
   component={FluidRangeSliderBridge}
-  props={{ value, onChange, min, max, step, ariaLabel, size, color: accent, theme: mode }}
+  props={{ value, onChange, min, max, step, ariaLabel, size, color: accent, theme: mode, disabled }}
 />

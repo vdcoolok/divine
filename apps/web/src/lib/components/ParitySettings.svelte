@@ -32,6 +32,7 @@
   import FluidGlassSelect from "./FluidGlassSelect.svelte";
   import FluidGlassButton from "./FluidGlassButton.svelte";
   import FluidGlassActionButton from "./FluidGlassActionButton.svelte";
+  import FluidSlider from "./FluidSlider.svelte";
 
   let { tab, subTab = "" }: { tab: string; subTab?: string } = $props();
 
@@ -40,6 +41,17 @@
   const dspCaps = $derived(audioDspCapabilities());
   let note = $state("");
   let error = $state("");
+
+  const sliderSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  function queueSliderSave(key: string, value: number, min: number, max: number) {
+    const next = clampedNumber(value, min, max);
+    const pending = sliderSaveTimers.get(key);
+    if (pending) clearTimeout(pending);
+    sliderSaveTimers.set(key, setTimeout(() => {
+      sliderSaveTimers.delete(key);
+      void save(key, next);
+    }, 110));
+  }
 
   async function save(key: string, value: unknown): Promise<boolean> {
     error = "";
@@ -162,6 +174,9 @@
   function applyPreset(name: string) {
     const preset = EQ_PRESETS.find((p) => p.value === name);
     if (!preset) return;
+    for (const pending of eqBandTimers.values()) clearTimeout(pending);
+    eqBandTimers.clear();
+    eqDraft = {};
     eqWrite = eqWrite.then(async () => {
       if (settingsStore.value?.eq_enabled !== true && !(await save("eq_enabled", true))) return;
       if (!(await save("eq_preset", preset.value))) return;
@@ -177,9 +192,25 @@
       while (next.length < EQ_BANDS.length) next.push(0);
       next[index] = gain;
       if (settingsStore.value?.eq_enabled !== true && !(await save("eq_enabled", true))) return;
-      if (!(await save("eq_preset", "custom"))) return;
+      if (settingsStore.value?.eq_preset !== "custom" && !(await save("eq_preset", "custom"))) return;
       await save("eq_gains", next);
     });
+  }
+
+  let eqDraft = $state<Record<number, number>>({});
+  const eqBandTimers = new Map<number, ReturnType<typeof setTimeout>>();
+  function eqGain(index: number): number {
+    return eqDraft[index] ?? ((s?.eq_gains as number[] | undefined)?.[index] ?? 0);
+  }
+  function queueEqBand(index: number, value: number) {
+    const gain = clampedNumber(value, -12, 12);
+    eqDraft = { ...eqDraft, [index]: gain };
+    const pending = eqBandTimers.get(index);
+    if (pending) clearTimeout(pending);
+    eqBandTimers.set(index, setTimeout(() => {
+      eqBandTimers.delete(index);
+      setEqBand(index, gain);
+    }, 140));
   }
 
   // --- Lyrics providers ---
@@ -636,17 +667,31 @@
       </div>
       <span class="chip">{format(numVal(key, min))}</span>
     </div>
-    <input
-      type="range"
-      class="range"
-      aria-label={label}
-      min={min}
-      max={max}
-      step={step}
-      value={numVal(key, min)}
-      disabled={disabled}
-      onchange={(e) => save(key, clampedNumber(inputNumber(e, min), min, max))}
-    />
+    {#if fluidTheme}
+      <div class="fluid-slider-row parity-fluid-slider">
+        <FluidSlider
+          value={numVal(key, min)}
+          min={min}
+          max={max}
+          step={step}
+          ariaLabel={label}
+          {disabled}
+          onChange={(value) => queueSliderSave(key, value, min, max)}
+        />
+      </div>
+    {:else}
+      <input
+        type="range"
+        class="range"
+        aria-label={label}
+        min={min}
+        max={max}
+        step={step}
+        value={numVal(key, min)}
+        disabled={disabled}
+        onchange={(e) => save(key, clampedNumber(inputNumber(e, min), min, max))}
+      />
+    {/if}
   </div>
 {/snippet}
 
@@ -679,9 +724,21 @@
           </div>
           <div class="row-actions">
             {@render dropdown("parity-output-device", "Output device", strVal("output_device"), deviceOptions, (value) => void save("output_device", value))}
-            <button type="button" class="pill-btn" onclick={() => void refreshDevices()}>
-              {devicesLoading ? "Scanning…" : "Refresh"}
-            </button>
+            {#if fluidTheme}
+              <FluidGlassButton
+                label={devicesLoading ? "Scanning…" : "Refresh"}
+                icon="sync"
+                iconPosition="start"
+                material="clear"
+                size="sm"
+                className="parity-fluid-btn"
+                onClick={() => void refreshDevices()}
+              />
+            {:else}
+              <button type="button" class="pill-btn" onclick={() => void refreshDevices()}>
+                {devicesLoading ? "Scanning…" : "Refresh"}
+              </button>
+            {/if}
           </div>
         </div>
         {@render selectRow("output_pcm_mode", "Output PCM format", "32-bit float or packed 16-bit PCM.", pcmModes)}
@@ -700,12 +757,31 @@
             </span>
           </div>
           <div class="row-actions">
-            <button type="button" class="pill-btn" disabled={pipelineBusy} onclick={() => void inspectPipeline()}>
-              {pipelineBusy ? "Working…" : "Inspect pipeline"}
-            </button>
-            <button type="button" class="pill-btn accent" disabled={pipelineBusy} onclick={() => void negotiate()}>
-              Negotiate output
-            </button>
+            {#if fluidTheme}
+              <FluidGlassButton
+                label={pipelineBusy ? "Working…" : "Inspect pipeline"}
+                material="clear"
+                size="sm"
+                className="parity-fluid-btn"
+                disabled={pipelineBusy}
+                onClick={() => void inspectPipeline()}
+              />
+              <FluidGlassButton
+                label="Negotiate output"
+                material="clear"
+                size="sm"
+                className="parity-fluid-btn"
+                disabled={pipelineBusy}
+                onClick={() => void negotiate()}
+              />
+            {:else}
+              <button type="button" class="pill-btn" disabled={pipelineBusy} onclick={() => void inspectPipeline()}>
+                {pipelineBusy ? "Working…" : "Inspect pipeline"}
+              </button>
+              <button type="button" class="pill-btn accent" disabled={pipelineBusy} onclick={() => void negotiate()}>
+                Negotiate output
+              </button>
+            {/if}
           </div>
         </div>
         {#if pipelineError}
@@ -761,25 +837,51 @@
           </div>
           {@render dropdown("parity-eq-preset", "EQ preset", strVal("eq_preset") || "flat", eqPresetOptions, (value) => applyPreset(value), !dspCaps.eq)}
         </div>
-        <div class="eq-grid" role="group" aria-label="10-band equalizer">
-          {#each EQ_BANDS as band, i (band)}
-            <div class="eq-band">
-              <span class="eq-value">{((s?.eq_gains as number[] | undefined)?.[i] ?? 0) > 0 ? "+" : ""}{((s?.eq_gains as number[] | undefined)?.[i] ?? 0)} dB</span>
-              <input
-                type="range"
-                class="range vertical"
-                aria-label={`${band} Hz gain`}
-                min="-12"
-                max="12"
-                step="0.5"
-                value={(s?.eq_gains as number[] | undefined)?.[i] ?? 0}
-                disabled={!dspCaps.eq}
-                onchange={(e) => setEqBand(i, inputNumber(e, 0))}
-              />
-              <span class="eq-freq">{band >= 1000 ? `${band / 1000}k` : band}</span>
-            </div>
-          {/each}
-        </div>
+        {#if fluidTheme}
+          <div class="eq-fluid-grid" role="group" aria-label="10-band equalizer">
+            {#each EQ_BANDS as band, i (band)}
+              {@const gain = eqGain(i)}
+              <div class="eq-fluid-band">
+                <div class="eq-fluid-head">
+                  <span class="eq-fluid-freq">{band >= 1000 ? `${band / 1000}k` : band} Hz</span>
+                  <span class="eq-fluid-value">{gain > 0 ? "+" : ""}{gain.toFixed(1)} dB</span>
+                </div>
+                <div class="fluid-slider-row parity-fluid-slider eq-fluid-slider">
+                  <FluidSlider
+                    value={gain}
+                    min={-12}
+                    max={12}
+                    step={0.5}
+                    size="sm"
+                    ariaLabel={`${band} Hz gain`}
+                    disabled={!dspCaps.eq}
+                    onChange={(value) => queueEqBand(i, value)}
+                  />
+                </div>
+              </div>
+            {/each}
+          </div>
+        {:else}
+          <div class="eq-grid" role="group" aria-label="10-band equalizer">
+            {#each EQ_BANDS as band, i (band)}
+              <div class="eq-band">
+                <span class="eq-value">{((s?.eq_gains as number[] | undefined)?.[i] ?? 0) > 0 ? "+" : ""}{((s?.eq_gains as number[] | undefined)?.[i] ?? 0)} dB</span>
+                <input
+                  type="range"
+                  class="range vertical"
+                  aria-label={`${band} Hz gain`}
+                  min="-12"
+                  max="12"
+                  step="0.5"
+                  value={(s?.eq_gains as number[] | undefined)?.[i] ?? 0}
+                  disabled={!dspCaps.eq}
+                  onchange={(e) => setEqBand(i, inputNumber(e, 0))}
+                />
+                <span class="eq-freq">{band >= 1000 ? `${band / 1000}k` : band}</span>
+              </div>
+            {/each}
+          </div>
+        {/if}
         {@render sliderRow("tone_pad_x", "Tone pad · tilt", "Low ↔ high frequency tilt", -5, 5, 0.1, (v) => `${v > 0 ? "+" : ""}${v.toFixed(1)}`, !dspCaps.eq)}
         {@render sliderRow("tone_pad_y", "Tone pad · mid", "Midrange emphasis", -5, 5, 0.1, (v) => `${v > 0 ? "+" : ""}${v.toFixed(1)}`, !dspCaps.eq)}
         {@render selectRow("tone_pad_bandwidth", "Tone pad width", "Broad tilt or focused midrange curve.", [
@@ -845,7 +947,11 @@
             <span class="label">Provider order</span>
             <span class="hint">Enabled providers are tried in this order. Syllable-sync preference can promote word-timed results.</span>
           </div>
-          <button type="button" class="pill-btn" onclick={() => void refreshProviders()}>Refresh</button>
+          {#if fluidTheme}
+            <FluidGlassButton label="Refresh" icon="sync" iconPosition="start" material="clear" size="sm" className="parity-fluid-btn" onClick={() => void refreshProviders()} />
+          {:else}
+            <button type="button" class="pill-btn" onclick={() => void refreshProviders()}>Refresh</button>
+          {/if}
         </div>
         {#if providersError}
           <div class="row"><div class="body"><span class="hint danger-text">{providersError}</span></div></div>
@@ -861,8 +967,13 @@
               </span>
             </div>
             <div class="row-actions">
-              <button type="button" class="pill-btn" disabled={i === 0} onclick={() => moveProvider(id, -1)} aria-label={`Move ${id} up`}>↑</button>
-              <button type="button" class="pill-btn" disabled={i === orderedProviders.length - 1} onclick={() => moveProvider(id, 1)} aria-label={`Move ${id} down`}>↓</button>
+              {#if fluidTheme}
+                <FluidGlassButton label="↑" material="clear" size="sm" className="parity-fluid-icon" disabled={i === 0} ariaLabel={`Move ${id} up`} onClick={() => moveProvider(id, -1)} />
+                <FluidGlassButton label="↓" material="clear" size="sm" className="parity-fluid-icon" disabled={i === orderedProviders.length - 1} ariaLabel={`Move ${id} down`} onClick={() => moveProvider(id, 1)} />
+              {:else}
+                <button type="button" class="pill-btn" disabled={i === 0} onclick={() => moveProvider(id, -1)} aria-label={`Move ${id} up`}>↑</button>
+                <button type="button" class="pill-btn" disabled={i === orderedProviders.length - 1} onclick={() => moveProvider(id, 1)} aria-label={`Move ${id} down`}>↓</button>
+              {/if}
               {#if fluidTheme}
                 <FluidSwitch
                   checked={enabled}
@@ -917,7 +1028,11 @@
             <span class="label">Proxy preview</span>
             <span class="hint">{proxyPreview ? proxyPreview.url : "Check that the current proxy configuration is valid."}</span>
           </div>
-          <button type="button" class="pill-btn" onclick={() => void checkProxy()}>Validate</button>
+          {#if fluidTheme}
+            <FluidGlassButton label="Validate" material="clear" size="sm" className="parity-fluid-btn" onClick={() => void checkProxy()} />
+          {:else}
+            <button type="button" class="pill-btn" onclick={() => void checkProxy()}>Validate</button>
+          {/if}
         </div>
       </div>
     </section>
@@ -969,7 +1084,11 @@
                   <span class="knob"></span>
                 </button>
               {/if}
-              <button type="button" class="pill-btn danger" onclick={() => removeAddon(i)}>Remove</button>
+              {#if fluidTheme}
+                <FluidGlassButton label="Remove" material="clear" size="sm" className="parity-fluid-btn" onClick={() => removeAddon(i)} />
+              {:else}
+                <button type="button" class="pill-btn danger" onclick={() => removeAddon(i)}>Remove</button>
+              {/if}
             </div>
           </div>
         {/each}
@@ -983,7 +1102,11 @@
               {@render dropdown("new-addon-quality", "New addon quality", newAddon.quality, qualityOptions, (value) => { newAddon.quality = value; })}
             </div>
           </div>
-          <button type="button" class="pill-btn accent" onclick={() => void addAddon()}>Add</button>
+          {#if fluidTheme}
+            <FluidGlassButton label="Add" material="clear" size="sm" className="parity-fluid-btn" onClick={() => void addAddon()} />
+          {:else}
+            <button type="button" class="pill-btn accent" onclick={() => void addAddon()}>Add</button>
+          {/if}
         </div>
       </div>
     </section>
@@ -996,7 +1119,11 @@
             <span class="label">Source registry</span>
             <span class="hint">{sources.length} configured sources</span>
           </div>
-          <button type="button" class="pill-btn" onclick={() => void refreshSources()}>Refresh</button>
+          {#if fluidTheme}
+            <FluidGlassButton label="Refresh" icon="sync" iconPosition="start" material="clear" size="sm" className="parity-fluid-btn" onClick={() => void refreshSources()} />
+          {:else}
+            <button type="button" class="pill-btn" onclick={() => void refreshSources()}>Refresh</button>
+          {/if}
         </div>
         {#each sources as source (source.id)}
           <div class="row">
@@ -1067,11 +1194,17 @@
             <span class="hint">{outbox.length} queued {outbox.length === 1 ? "entry" : "entries"}</span>
           </div>
           <div class="row-actions">
-            <button type="button" class="pill-btn" onclick={() => void refreshOutbox()}>Reload</button>
-            <button type="button" class="pill-btn accent" disabled={outboxBusy} onclick={() => void flushOutbox()}>
-              {outboxBusy ? "Working…" : "Flush now"}
-            </button>
-            <button type="button" class="pill-btn danger" disabled={outboxBusy} onclick={() => void clearOutbox()}>Clear all</button>
+            {#if fluidTheme}
+              <FluidGlassButton label="Reload" icon="sync" iconPosition="start" material="clear" size="sm" className="parity-fluid-btn" onClick={() => void refreshOutbox()} />
+              <FluidGlassButton label={outboxBusy ? "Working…" : "Flush now"} material="clear" size="sm" className="parity-fluid-btn" disabled={outboxBusy} onClick={() => void flushOutbox()} />
+              <FluidGlassButton label="Clear all" material="clear" size="sm" className="parity-fluid-btn" disabled={outboxBusy} onClick={() => void clearOutbox()} />
+            {:else}
+              <button type="button" class="pill-btn" onclick={() => void refreshOutbox()}>Reload</button>
+              <button type="button" class="pill-btn accent" disabled={outboxBusy} onclick={() => void flushOutbox()}>
+                {outboxBusy ? "Working…" : "Flush now"}
+              </button>
+              <button type="button" class="pill-btn danger" disabled={outboxBusy} onclick={() => void clearOutbox()}>Clear all</button>
+            {/if}
           </div>
         </div>
         {#each outbox as entry (entry.id)}
@@ -1083,7 +1216,11 @@
                 {entry.last_error ? ` · ${entry.last_error}` : ""}
               </span>
             </div>
-            <button type="button" class="pill-btn" onclick={() => void clearOutbox(entry.provider)}>Clear {entry.provider}</button>
+            {#if fluidTheme}
+              <FluidGlassButton label={`Clear ${entry.provider}`} material="clear" size="sm" className="parity-fluid-btn" onClick={() => void clearOutbox(entry.provider)} />
+            {:else}
+              <button type="button" class="pill-btn" onclick={() => void clearOutbox(entry.provider)}>Clear {entry.provider}</button>
+            {/if}
           </div>
         {/each}
       </div>
@@ -1105,7 +1242,11 @@
             <span class="label">Presence payload preview</span>
             <span class="hint">Build the JSON IPC payload for the current Discord options.</span>
           </div>
-          <button type="button" class="pill-btn accent" onclick={() => void previewDiscordPresence()}>Build preview</button>
+          {#if fluidTheme}
+            <FluidGlassButton label="Build preview" material="clear" size="sm" className="parity-fluid-btn" onClick={() => void previewDiscordPresence()} />
+          {:else}
+            <button type="button" class="pill-btn accent" onclick={() => void previewDiscordPresence()}>Build preview</button>
+          {/if}
         </div>
       </div>
     </section>
@@ -1135,6 +1276,7 @@
               successLabel="Exported"
               size="sm"
               material="clear"
+              className="parity-fluid-btn"
               onAction={() => doExportBackup()}
             />
           {:else}
@@ -1153,6 +1295,7 @@
               successLabel="Exported"
               size="sm"
               material="clear"
+              className="parity-fluid-btn"
               onAction={() => doExportSettings()}
             />
           {:else}
@@ -1172,6 +1315,7 @@
               iconPosition="start"
               size="sm"
               material="clear"
+              className="parity-fluid-btn"
               disabled={importing}
               onClick={() => backupInput?.click()}
             />
@@ -1194,6 +1338,7 @@
               iconPosition="start"
               size="sm"
               material="clear"
+              className="parity-fluid-btn"
               disabled={importing}
               onClick={() => settingsInput?.click()}
             />
@@ -1704,4 +1849,80 @@
   .eq-grid input:disabled {
     opacity: 0.42;
     cursor: not-allowed;
-  }</style>
+  }
+  /* Fluid glass controls in settings: thicker, roomier, centered content. */
+  .parity :global(.settings-fluid-btn),
+  .parity :global(.parity-fluid-btn) {
+    min-height: 46px;
+    padding-inline: 22px !important;
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    justify-content: center;
+    gap: 8px;
+  }
+  .parity :global(.settings-fluid-btn .divine-glass-label),
+  .parity :global(.parity-fluid-btn .divine-glass-label) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .parity :global(.settings-fluid-btn svg),
+  .parity :global(.parity-fluid-btn svg) {
+    width: 17px;
+    height: 17px;
+  }
+  .parity :global(.settings-fluid-icon),
+  .parity :global(.parity-fluid-icon) {
+    min-height: 40px;
+    min-width: 40px;
+    padding: 0 !important;
+    justify-content: center;
+  }
+  .parity :global(.settings-fluid-compact) {
+    min-height: 36px;
+    padding-inline: 14px !important;
+    font-size: 13px;
+  }
+  .parity :global(.si-fluid-close) {
+    min-height: 38px;
+    min-width: 38px;
+    padding: 0 !important;
+  }
+
+  .eq-fluid-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+    gap: 10px 22px;
+    padding: 12px 14px 8px;
+  }
+  .eq-fluid-band {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .eq-fluid-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .eq-fluid-freq {
+    font-size: 13px;
+    font-weight: 750;
+    color: var(--text, #f2f2ee);
+  }
+  .eq-fluid-value {
+    font-size: 12px;
+    font-weight: 650;
+    color: var(--text-2, #8c8c87);
+    font-variant-numeric: tabular-nums;
+  }
+  .eq-fluid-slider {
+    margin: 0 !important;
+  }
+  .eq-fluid-slider :global(.fluid-range-slider) {
+    max-width: none;
+  }
+</style>

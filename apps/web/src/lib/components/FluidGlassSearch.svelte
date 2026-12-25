@@ -16,6 +16,7 @@
     blur,
     arrive = false,
     className = "",
+    plain = false,
   }: {
     layers: FluidGlassSearchBridgeLayer[];
     label: string;
@@ -30,6 +31,7 @@
     blur?: number;
     arrive?: boolean;
     className?: string;
+    plain?: boolean;
   } = $props();
 
   let mode = $state<"light" | "dark">("dark");
@@ -50,6 +52,6 @@
 {#key mode}
   <ReactIsland
     component={FluidGlassSearchBridge}
-    props={{ layers, label, placeholder, onAction, onQueryChange, defaultLayer, empty, limit, material, tint, blur, arrive, className }}
+    props={{ layers, label, placeholder, onAction, onQueryChange, defaultLayer, empty, limit, material, tint, blur, arrive, className, plain }}
   />
 {/key}

@@ -74,7 +74,7 @@ const TINT = 0.26
  * over Divine's dark surfaces: a light neutral tint at low opacity so what is behind stays
  * visible instead of being painted black, and a wide frost that keeps the backdrop soft.
  */
-const CARD = { tint: 0.3, darkTint: 0.28, dark: [0.05, 0.055, 0.065] as Rgb, blur: 22, frostMix: 0.82, frostEdge: 1.15, saturation: 1.5, bendCurve: 12, bendDepth: 0.7 }
+const CARD = { tint: 0.3, darkTint: 0.72, dark: [0.015, 0.017, 0.02] as Rgb, blur: 18, frostMix: 0.84, frostEdge: 1.15, saturation: 1.35, bendCurve: 12, bendDepth: 0.7 }
 /** Under a control painted in its own colour, the surface's tint covers this much. */
 const FILLED = 0.92
 /** How far a control's face fades out over the surface coming out of it (CSS px). */

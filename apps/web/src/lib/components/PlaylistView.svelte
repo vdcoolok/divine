@@ -2091,6 +2091,14 @@
     box-shadow: var(--shadow-up, 0 10px 24px rgba(0, 0, 0, 0.45));
   }
 
+  .pl-actions :global(.pl-fluid-play) {
+    min-width: 132px;
+    background: var(--primary, var(--foreground, #f2f2ee)) !important;
+    color: var(--primary-foreground, var(--background, #0a0a0a)) !important;
+    border-color: transparent !important;
+    box-shadow: var(--shadow-up, 0 10px 24px rgba(0, 0, 0, 0.45));
+  }
+
   .action-btn:active {
     transform: scale(0.95);
   }

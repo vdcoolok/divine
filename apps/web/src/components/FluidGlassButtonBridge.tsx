@@ -1,4 +1,4 @@
-import { GlassButton, type GlassButtonSize } from "./liquid-glass";
+import { GlassButton, type GlassButtonSize, type GlassSurface } from "./liquid-glass";
 import { fluidIcon } from "./FluidGlassIcons";
 
 export type FluidGlassButtonBridgeProps = {
@@ -7,6 +7,7 @@ export type FluidGlassButtonBridgeProps = {
   icon?: string;
   iconPosition?: "start" | "end";
   material?: "clear" | "tinted";
+  surface?: GlassSurface;
   size?: GlassButtonSize;
   pull?: boolean;
   tint?: number;
@@ -22,6 +23,7 @@ export default function FluidGlassButtonBridge({
   icon,
   iconPosition = "end",
   material = "clear",
+  surface,
   size = "md",
   pull = true,
   tint,
@@ -33,6 +35,7 @@ export default function FluidGlassButtonBridge({
   return (
     <GlassButton
       material={material}
+      surface={surface}
       size={size}
       pull={pull}
       tint={tint}

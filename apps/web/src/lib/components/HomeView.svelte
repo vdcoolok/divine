@@ -182,6 +182,41 @@
     })),
   );
   const visibleOffline = $derived(offlineTracks.slice(0, 8));
+  const recentSlides = $derived(recent.map((track) => ({
+    id: track.id,
+    title: track.title,
+    subtitle: track.artist || "Unknown artist",
+    thumbnail: track.thumbnail,
+    active: activeTrackId === track.id,
+    playing: activeTrackId === track.id && isPlaying,
+  })));
+  const featuredSlides = $derived(featured.map((track) => ({
+    id: track.id,
+    title: track.title,
+    subtitle: track.artist || "Unknown artist",
+    meta: track.duration_ms ? formatTime(track.duration_ms) : undefined,
+    thumbnail: track.thumbnail,
+    active: activeTrackId === track.id,
+    playing: activeTrackId === track.id && isPlaying,
+  })));
+  const offlineSlides = $derived(visibleOffline.map((track) => ({
+    id: track.id,
+    title: track.title,
+    subtitle: track.artist || "Unknown artist",
+    thumbnail: track.thumbnail,
+    badge: "Offline",
+    active: activeTrackId === track.id,
+    playing: activeTrackId === track.id && isPlaying,
+  })));
+  const playRecentCarousel = (index: number, coverEl: HTMLElement | null) => playTrackItem(recent[index], recent, index, coverEl);
+  const openRecentArtist = (index: number) => openArtist(recent[index].artist);
+  const menuRecentCarousel = (index: number, x: number, y: number) => openTrackMenu(recent[index], x, y, { queue: recent, index });
+  const playFeaturedCarousel = (index: number, coverEl: HTMLElement | null) => playTrackItem(featured[index], featured, index, coverEl);
+  const openFeaturedArtist = (index: number) => openArtist(featured[index].artist);
+  const menuFeaturedCarousel = (index: number, x: number, y: number) => openTrackMenu(featured[index], x, y, { queue: featured, index });
+  const playOfflineCarousel = (index: number, coverEl: HTMLElement | null) => playOfflineTrack(visibleOffline[index], index, coverEl);
+  const openOfflineArtist = (index: number) => openArtist(visibleOffline[index].artist);
+  const menuOfflineCarousel = (index: number, x: number, y: number) => openTrackMenu(visibleOffline[index], x, y, { queue: offlineTracks, index });
   const offlineHasMore = $derived(offlineTracks.length > visibleOffline.length);
   const offlineAvailable = $derived(editing || completedOffline.length > 0);
   const newestPlayedId = $derived.by(() => {
@@ -1080,17 +1115,10 @@
             {#if recent.length > 0 && fluidTheme}
               <FluidGlassCarousel
                 ariaLabel="Recently played"
-                slides={recent.map((track) => ({
-                  id: track.id,
-                  title: track.title,
-                  subtitle: track.artist || "Unknown artist",
-                  thumbnail: track.thumbnail,
-                  active: activeTrackId === track.id,
-                  playing: activeTrackId === track.id && isPlaying,
-                }))}
-                onPlay={(index, coverEl) => playTrackItem(recent[index], recent, index, coverEl)}
-                onSubtitleClick={(index) => openArtist(recent[index].artist)}
-                onMenu={(index, x, y) => openTrackMenu(recent[index], x, y, { queue: recent, index })}
+                slides={recentSlides}
+                onPlay={playRecentCarousel}
+                onSubtitleClick={openRecentArtist}
+                onMenu={menuRecentCarousel}
               />
             {:else if recent.length > 0}
               <div class="recent-strip">
@@ -1154,18 +1182,10 @@
             {#if fluidTheme}
               <FluidGlassCarousel
                 ariaLabel="Featured"
-                slides={featured.map((track) => ({
-                  id: track.id,
-                  title: track.title,
-                  subtitle: track.artist || "Unknown artist",
-                  meta: track.duration_ms ? formatTime(track.duration_ms) : undefined,
-                  thumbnail: track.thumbnail,
-                  active: activeTrackId === track.id,
-                  playing: activeTrackId === track.id && isPlaying,
-                }))}
-                onPlay={(index, coverEl) => playTrackItem(featured[index], featured, index, coverEl)}
-                onSubtitleClick={(index) => openArtist(featured[index].artist)}
-                onMenu={(index, x, y) => openTrackMenu(featured[index], x, y, { queue: featured, index })}
+                slides={featuredSlides}
+                onPlay={playFeaturedCarousel}
+                onSubtitleClick={openFeaturedArtist}
+                onMenu={menuFeaturedCarousel}
               />
             {:else}
             <div class="featured-strip">
@@ -1237,18 +1257,10 @@
             {#if completedOffline.length > 0 && fluidTheme}
               <FluidGlassCarousel
                 ariaLabel="Offline songs"
-                slides={visibleOffline.map((track) => ({
-                  id: track.id,
-                  title: track.title,
-                  subtitle: track.artist || "Unknown artist",
-                  thumbnail: track.thumbnail,
-                  badge: "Offline",
-                  active: activeTrackId === track.id,
-                  playing: activeTrackId === track.id && isPlaying,
-                }))}
-                onPlay={(index, coverEl) => playOfflineTrack(visibleOffline[index], index, coverEl)}
-                onSubtitleClick={(index) => openArtist(visibleOffline[index].artist)}
-                onMenu={(index, x, y) => openTrackMenu(visibleOffline[index], x, y, { queue: offlineTracks, index })}
+                slides={offlineSlides}
+                onPlay={playOfflineCarousel}
+                onSubtitleClick={openOfflineArtist}
+                onMenu={menuOfflineCarousel}
               />
             {:else if completedOffline.length > 0}
               <div class="recent-strip offline-strip">

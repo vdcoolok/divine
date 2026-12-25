@@ -106,6 +106,8 @@ export type GlassSearchProps = {
   tempo?: GlassTempo
   /** Sizes the field: its width is yours (`w-96`, `w-full max-w-xl`). */
   className?: string
+  /** Plain field: just the input, no results, chips, droplets or growth. */
+  plain?: boolean
 }
 
 // The field is 48 px tall and so are its droplets. The engine draws four droplets at most.
@@ -255,6 +257,7 @@ export function GlassSearch({
   optics,
   tempo,
   className = '',
+  plain = false,
 }: GlassSearchProps) {
   const { gap: GAP, bodyMin: BODY_MIN, meltMs: MELT_MS } = SEARCH
   const quick = useGlassTempo(tempo) === 'quick'
@@ -271,7 +274,7 @@ export function GlassSearch({
   const [layer, setLayer] = useState<string | null>(defaultLayer)
   const chosen = layers.find((l) => l.value === layer) ?? null
   // Looking: something is typed, or one layer is chosen (it lists what it has).
-  const active = query !== '' || chosen !== null
+  const active = !plain && (query !== '' || chosen !== null)
 
   const pick = (next: string | null) => {
     revision.current++
@@ -344,7 +347,7 @@ export function GlassSearch({
   const completion = top && query && query.length < 32 && top.item.label.length > query.length && fold(top.item.label.slice(0, query.length)) === fold(query) ? top.item.label.slice(query.length) : ''
 
   const loading = waiting > 0
-  const open = active && (rows.length > 0 || !loading)
+  const open = !plain && active && (rows.length > 0 || !loading)
   // Closing, the results stay in the glass until it has shut over them: the edge cuts them, they do not fade.
   const [was, setWas] = useState(open)
   const [leaving, setLeaving] = useState(false)
@@ -379,8 +382,8 @@ export function GlassSearch({
   const [rested, setRested] = useState(false)
   // As many droplets as leave the field room to type in; fewer than two are none (the chips still name every layer).
   const fit = Math.min(DROPLETS, Math.floor((width - BODY_MIN) / (HEIGHT + GAP)))
-  const droplets = layers.length > 1 && fit > 1 ? layers.slice(0, fit) : []
-  const waitable = (focused || hovered) && !active && droplets.length > 0
+  const droplets = !plain && layers.length > 1 && fit > 1 ? layers.slice(0, fit) : []
+  const waitable = !plain && (focused || hovered) && !active && droplets.length > 0
   useEffect(() => {
     if (!waitable) {
       setRested(false)
@@ -420,6 +423,11 @@ export function GlassSearch({
     const el = host.current
     const inside = clip.current
     if (!el || !inside) return
+    if (plain) {
+      el.style.height = inside.style.height = `${HEIGHT}px`
+      el.dispatchEvent(new Event('glass-measure'))
+      return
+    }
     const spring = tall.current
     const land = () => {
       spring.x = goal
@@ -465,7 +473,7 @@ export function GlassSearch({
     }
     raf = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(raf)
-  }, [goal, open, time])
+  }, [goal, open, time, plain])
 
   // The placeholder is the field's own text (not the input's), so one too long for the field can
   // flow through it: measured against the room the text has, which narrows as the droplets come out.
@@ -620,6 +628,21 @@ export function GlassSearch({
                 </span>
               )}
             </div>
+            {plain && query && (
+              <button
+                type="button"
+                aria-label="Clear search"
+                onClick={() => {
+                  type('')
+                  controller.focus()
+                }}
+                className="grid size-7 shrink-0 cursor-pointer place-items-center rounded-full bg-current/10 outline-none hover:bg-current/15"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="size-3.5">
+                  <path d="M6 6l12 12M18 6L6 18" />
+                </svg>
+              </button>
+            )}
             {/* The best match's icon, at the field's end once the field has it back. */}
             {open && top && !melting && (
               <span key={top.key} aria-hidden className="grid size-6 shrink-0 place-items-center [&_svg]:size-5">
@@ -627,7 +650,7 @@ export function GlassSearch({
               </span>
             )}
           </div>
-          <div ref={body}>
+          {!plain && <div ref={body}>
             {/* The line under the field goes with the last letter: it fades, it does not wait for the glass to shut. */}
             {(open || leaving) && <div aria-hidden className={`mx-4 h-px bg-current/10 transition-opacity duration-200 ease-out ${open ? 'opacity-100' : 'opacity-0'}`} />}
             {(open || leaving) && shown.chips.length > 1 && (
@@ -669,7 +692,7 @@ export function GlassSearch({
             {open && !loading && rows.length === 0 && (
               <CommandEmpty className="px-4 py-6 text-center text-sm opacity-60">{empty}</CommandEmpty>
             )}
-          </div>
+          </div>}
         </div>
         {/* The layers, as droplets at the field's end. The glass draws them (they are the host's
             `data-glass-drop` children) and tells each button where its droplet is: the button

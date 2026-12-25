@@ -11,6 +11,7 @@ export type FluidRangeSliderBridgeProps = {
   theme?: "light" | "dark";
   color?: string;
   size?: "sm" | "md" | "lg" | "xl";
+  disabled?: boolean;
 };
 
 export default function FluidRangeSliderBridge({
@@ -23,6 +24,7 @@ export default function FluidRangeSliderBridge({
   theme = "dark",
   color,
   size = "md",
+  disabled = false,
 }: FluidRangeSliderBridgeProps) {
   const hostRef = useRef<HTMLDivElement>(null);
 
@@ -35,10 +37,10 @@ export default function FluidRangeSliderBridge({
   });
 
   return (
-    <div ref={hostRef} className="fluid-range-slider w-full">
+    <div ref={hostRef} className={`fluid-range-slider w-full${disabled ? " fluid-range-slider-disabled" : ""}`} aria-disabled={disabled || undefined}>
       <RangeSlider
         value={value}
-        onChange={onChange}
+        onChange={(next) => { if (!disabled) onChange(next); }}
         min={min}
         max={max}
         step={step}

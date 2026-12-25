@@ -77,7 +77,7 @@
   const DOCK_BLUR_FALLBACK_CSS = 8;
   const DOCK_BLUR_BLEED = 16;
   const REFRESH_MIN_MS = 100;
-  const CONTENT_REFRESH_DEBOUNCE_MS = 300;
+  const CONTENT_REFRESH_DEBOUNCE_MS = 200;
   const CONTENT_REFRESH_MAX_WAIT_MS = 1200;
   const TAB_SWITCH_COOLDOWN_MS = 220;
   const BACKDROP_FALLBACK =
@@ -105,12 +105,10 @@
     painted: number;
   } | null = null;
   let foregroundCache: {
-    epoch: number;
-    version: number;
-    dark: boolean;
-    rect: GlassRect;
+    key: string;
     canvas: HTMLCanvasElement;
   } | null = null;
+  let lastRefreshCost = 0;
   const targetPaintKeys = new WeakMap<HTMLCanvasElement, string>();
   let pillTexture: BackdropTexture | null = null;
   let pillBaseCanvas: HTMLCanvasElement | null = null;
@@ -1318,24 +1316,23 @@
     cache: NonNullable<typeof backdropCache>,
     darkInk: boolean,
   ): HTMLCanvasElement | null {
-    if (
-      foregroundCache &&
-      foregroundCache.epoch === cache.epoch &&
-      foregroundCache.version === backdropVersion &&
-      foregroundCache.dark === darkInk &&
-      foregroundCache.rect === cache.rect
-    ) {
-      return foregroundCache.canvas;
-    }
+    const key = [
+      Math.round(cache.rect.x),
+      Math.round(cache.rect.y),
+      Math.round(cache.rect.width),
+      Math.round(cache.rect.height),
+      cache.dockPrepared.width,
+      cache.dockPrepared.height,
+      darkInk ? "1" : "0",
+      bubbleDark ? "1" : "0",
+      labels ? "1" : "0",
+      ds.toFixed(2),
+      ms.toFixed(2),
+    ].join("|");
+    if (foregroundCache && foregroundCache.key === key) return foregroundCache.canvas;
     const canvas = captureDockForeground(cache.rect, cache.dockPrepared.width, cache.dockPrepared.height, darkInk);
     if (!canvas) return null;
-    foregroundCache = {
-      epoch: cache.epoch,
-      version: backdropVersion,
-      dark: darkInk,
-      rect: cache.rect,
-      canvas,
-    };
+    foregroundCache = { key, canvas };
     return canvas;
   }
 
@@ -1466,14 +1463,19 @@
   function runGlassRefresh(): void {
     refreshTimer = 0;
     refreshDueAt = 0;
-    lastRefreshAt = performance.now();
+    const started = performance.now();
+    lastRefreshAt = started;
     refreshGlassSurfaces();
+    lastRefreshCost = performance.now() - started;
   }
 
   function scheduleGlassRefresh(delay = 0, force = false): void {
     if (typeof window === "undefined") return;
     const now = performance.now();
-    const minWait = force ? 0 : Math.max(0, REFRESH_MIN_MS - (now - lastRefreshAt));
+    const minInterval = BACKDROP_FALLBACK
+      ? Math.max(33, Math.min(90, lastRefreshCost * 4 + 12))
+      : REFRESH_MIN_MS;
+    const minWait = force ? 0 : Math.max(0, minInterval - (now - lastRefreshAt));
     const due = now + Math.max(delay, minWait);
     if (refreshTimer) {
       if (due >= refreshDueAt - 1) return;
@@ -1490,8 +1492,10 @@
       refreshTimer = 0;
       refreshDueAt = 0;
     }
-    lastRefreshAt = performance.now();
+    const started = performance.now();
+    lastRefreshAt = started;
     refreshGlassSurfaces();
+    lastRefreshCost = performance.now() - started;
   }
 
   function clearRouteRefreshTimers(): void {
@@ -1504,8 +1508,9 @@
     clearRouteRefreshTimers();
     invalidateBackdropCache();
     routeChangedAt = performance.now();
-    // The content MutationObserver already refreshes once the new view has settled;
-    // keep a slow fallback for routes that produce no DOM churn, off the switch frame.
+    // Snapshot the new view right away so the dock/mini-player blur never stays on
+    // the previous page; the content observer repaints again once the view settles.
+    scheduleGlassRefresh(0, true);
     routeRefreshTimers.push(
       window.setTimeout(() => {
         if (!glassWasVisible || !glassRenderer || glassRenderer.isDestroyed) return;
@@ -1930,6 +1935,7 @@
   class="apple-dock"
   role="navigation"
   aria-label="Dock"
+  class:backdrop-fallback={BACKDROP_FALLBACK}
   class:landscape={isLandscape}
   class:hidden
   class:reduce-blur={reduceBlur}
@@ -2373,6 +2379,14 @@
     position: relative;
     width: 100%;
     touch-action: pan-y;
+  }
+
+  /* The canvas underlay on WebKitGTK already carries the blurred page snapshot;
+     a second CSS backdrop-filter is redundant and expensive to composite per frame. */
+  .apple-dock.backdrop-fallback .glass,
+  .apple-dock.backdrop-fallback .pill-flat {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 
   .dock-blur-canvas {

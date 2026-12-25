@@ -23,6 +23,7 @@ export type FluidGlassSearchBridgeProps = {
   blur?: number;
   arrive?: boolean;
   className?: string;
+  plain?: boolean;
 };
 
 function mapItem(item: NonNullable<FluidGlassSearchBridgeLayer["items"]>[number]): GlassSearchItem {
@@ -50,6 +51,7 @@ export default function FluidGlassSearchBridge({
   blur,
   arrive = false,
   className = "",
+  plain = false,
 }: FluidGlassSearchBridgeProps) {
   const mapped: GlassSearchLayer[] = layers.map((layer) => ({
     value: layer.value,
@@ -74,6 +76,7 @@ export default function FluidGlassSearchBridge({
         tint={tint}
         blur={blur}
         arrive={arrive}
+        plain={plain}
         tempo="quick"
         onQueryChange={onQueryChange}
         onAction={(item, layer) =>

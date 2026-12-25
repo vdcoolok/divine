@@ -1,3 +1,7 @@
+<script module lang="ts">
+  const savedSettingsView: { tab: string; subTabs: Record<string, string> } = { tab: "appearance", subTabs: {} };
+</script>
+
 <script lang="ts">
   import { untrack } from "svelte";
   import { appState, onStateChange, setAuthStatus, setLoginError, setShowMiniPlayer } from "../state.ts";
@@ -69,7 +73,7 @@
     { id: "about", label: "About", icon: "info", description: "App version, updates, and setting resets." },
     { id: "logs", label: "Logs", icon: "terminal", description: "Playback diagnostics and captured application logs." },
   ];
-  let activeTab = $state<TabId>("appearance");
+  let activeTab = $state<TabId>((savedSettingsView.tab as TabId) || "appearance");
 
   type SubTab = { id: string; label: string };
   const subTabs: Record<TabId, SubTab[]> = {
@@ -134,17 +138,19 @@
     ],
   };
   const parityTabs: TabId[] = ["audio", "lyrics", "network", "integrations", "system"];
-  let activeSubTabs = $state<Partial<Record<TabId, string>>>({});
+  let activeSubTabs = $state<Partial<Record<TabId, string>>>({ ...savedSettingsView.subTabs });
   const activeSubTabList = $derived(subTabs[activeTab] ?? []);
   const activeSubTab = $derived(activeSubTabs[activeTab] ?? activeSubTabList[0]?.id ?? "");
   const isParityTab = $derived(parityTabs.includes(activeTab));
 
   function selectTab(id: TabId) {
     activeTab = id;
+    savedSettingsView.tab = id;
   }
 
   function selectSubTab(id: string) {
     activeSubTabs = { ...activeSubTabs, [activeTab]: id };
+    savedSettingsView.subTabs[activeTab] = id;
   }
 
   function handleSubTabKey(e: KeyboardEvent) {
@@ -1741,15 +1747,29 @@
                     </div>
                     <div class="slider-meta">
                       <span class="value-chip">{prefs.lyricScale.portrait.toFixed(1)}×</span>
-                      <button
-                        type="button"
-                        class="mini-btn"
-                        disabled={prefs.lyricScale.portrait === 1}
-                        aria-label="Reset portrait lyric size to 1.0"
-                        onclick={() => resetLyricScale("portrait")}
-                      >
-                        Reset
-                      </button>
+                      {#if fluidTheme}
+                        <FluidGlassButton
+                          label="Reset"
+                          icon="sync"
+                          iconPosition="start"
+                          material="clear"
+                          size="sm"
+                          className="settings-fluid-compact"
+                          disabled={prefs.lyricScale.portrait === 1}
+                          ariaLabel="Reset portrait lyric size to 1.0"
+                          onClick={() => resetLyricScale("portrait")}
+                        />
+                      {:else}
+                        <button
+                          type="button"
+                          class="mini-btn"
+                          disabled={prefs.lyricScale.portrait === 1}
+                          aria-label="Reset portrait lyric size to 1.0"
+                          onclick={() => resetLyricScale("portrait")}
+                        >
+                          Reset
+                        </button>
+                      {/if}
                     </div>
                   </div>
                   {#if fluidTheme}
@@ -1787,15 +1807,29 @@
                     </div>
                     <div class="slider-meta">
                       <span class="value-chip">{prefs.lyricScale.landscape.toFixed(1)}×</span>
-                      <button
-                        type="button"
-                        class="mini-btn"
-                        disabled={prefs.lyricScale.landscape === 1}
-                        aria-label="Reset landscape lyric size to 1.0"
-                        onclick={() => resetLyricScale("landscape")}
-                      >
-                        Reset
-                      </button>
+                      {#if fluidTheme}
+                        <FluidGlassButton
+                          label="Reset"
+                          icon="sync"
+                          iconPosition="start"
+                          material="clear"
+                          size="sm"
+                          className="settings-fluid-compact"
+                          disabled={prefs.lyricScale.landscape === 1}
+                          ariaLabel="Reset landscape lyric size to 1.0"
+                          onClick={() => resetLyricScale("landscape")}
+                        />
+                      {:else}
+                        <button
+                          type="button"
+                          class="mini-btn"
+                          disabled={prefs.lyricScale.landscape === 1}
+                          aria-label="Reset landscape lyric size to 1.0"
+                          onclick={() => resetLyricScale("landscape")}
+                        >
+                          Reset
+                        </button>
+                      {/if}
                     </div>
                   </div>
                   {#if fluidTheme}
@@ -1948,24 +1982,45 @@
                       <span class="hint">{visible ? "Visible on Home" : "Hidden from Home"}</span>
                     </div>
                     <div class="row-actions">
-                      <button
-                        type="button"
-                        class="mini-btn icon-btn"
-                        disabled={index === 0}
-                        aria-label="Move {sectionLabels[section]} up"
-                        onclick={() => moveHomeSection(section, -1)}
-                      >
-                        <span aria-hidden="true">↑</span>
-                      </button>
-                      <button
-                        type="button"
-                        class="mini-btn icon-btn"
-                        disabled={index === prefs.home.sectionOrder.length - 1}
-                        aria-label="Move {sectionLabels[section]} down"
-                        onclick={() => moveHomeSection(section, 1)}
-                      >
-                        <span aria-hidden="true">↓</span>
-                      </button>
+                      {#if fluidTheme}
+                        <FluidGlassButton
+                          label="↑"
+                          material="clear"
+                          size="sm"
+                          className="settings-fluid-icon"
+                          disabled={index === 0}
+                          ariaLabel={`Move ${sectionLabels[section]} up`}
+                          onClick={() => moveHomeSection(section, -1)}
+                        />
+                        <FluidGlassButton
+                          label="↓"
+                          material="clear"
+                          size="sm"
+                          className="settings-fluid-icon"
+                          disabled={index === prefs.home.sectionOrder.length - 1}
+                          ariaLabel={`Move ${sectionLabels[section]} down`}
+                          onClick={() => moveHomeSection(section, 1)}
+                        />
+                      {:else}
+                        <button
+                          type="button"
+                          class="mini-btn icon-btn"
+                          disabled={index === 0}
+                          aria-label="Move {sectionLabels[section]} up"
+                          onclick={() => moveHomeSection(section, -1)}
+                        >
+                          <span aria-hidden="true">↑</span>
+                        </button>
+                        <button
+                          type="button"
+                          class="mini-btn icon-btn"
+                          disabled={index === prefs.home.sectionOrder.length - 1}
+                          aria-label="Move {sectionLabels[section]} down"
+                          onclick={() => moveHomeSection(section, 1)}
+                        >
+                          <span aria-hidden="true">↓</span>
+                        </button>
+                      {/if}
                       {#if theme === "fluid"}
                         <FluidSwitch checked={visible} onChange={() => toggleHomeSection(section)} labelledBy={`home-sec-${section}`} />
                       {:else}
@@ -2113,15 +2168,29 @@
                     <span class="hint">Remove every pinned playlist from your library</span>
                   </div>
                   <span class="value-chip">{prefs.library.pinnedPlaylistIds.length}</span>
-                  <button
-                    type="button"
-                    class="pill-btn danger"
-                    disabled={prefs.library.pinnedPlaylistIds.length === 0}
-                    aria-label="Clear all pinned playlists"
-                    onclick={clearPinnedPlaylists}
-                  >
-                    Clear All
-                  </button>
+                  {#if fluidTheme}
+                    <FluidGlassButton
+                      label="Clear All"
+                      icon="trash"
+                      iconPosition="start"
+                      material="clear"
+                      size="sm"
+                      className="settings-fluid-btn"
+                      disabled={prefs.library.pinnedPlaylistIds.length === 0}
+                      ariaLabel="Clear all pinned playlists"
+                      onClick={clearPinnedPlaylists}
+                    />
+                  {:else}
+                    <button
+                      type="button"
+                      class="pill-btn danger"
+                      disabled={prefs.library.pinnedPlaylistIds.length === 0}
+                      aria-label="Clear all pinned playlists"
+                      onclick={clearPinnedPlaylists}
+                    >
+                      Clear All
+                    </button>
+                  {/if}
                 </div>
               </div>
             </section>
@@ -2134,9 +2203,21 @@
                     <span class="label">Reset Customization</span>
                     <span class="hint">Restore lyric, player, home, and library preferences</span>
                   </div>
-                  <button type="button" class="pill-btn danger" onclick={resetCustomization}>
-                    Reset Customization
-                  </button>
+                  {#if fluidTheme}
+                    <FluidGlassButton
+                      label="Reset Customization"
+                      icon="sync"
+                      iconPosition="start"
+                      material="clear"
+                      size="sm"
+                      className="settings-fluid-btn"
+                      onClick={resetCustomization}
+                    />
+                  {:else}
+                    <button type="button" class="pill-btn danger" onclick={resetCustomization}>
+                      Reset Customization
+                    </button>
+                  {/if}
                 </div>
               </div>
             </section>
@@ -2184,14 +2265,27 @@
                     </div>
                     <span class="value-chip">{defaultVolume}%</span>
                   </div>
-                  <input
-                    type="range" min="0" max="100" step="5"
-                    aria-label="Default volume percent"
-                    bind:value={defaultVolume}
-                    onchange={() => save("defaultVolume", Number(defaultVolume))}
-                    class="range-input"
-                    style="--fill:{defaultVolume}%"
-                  />
+                  {#if fluidTheme}
+                    <div class="fluid-slider-row">
+                      <FluidSlider
+                        value={defaultVolume}
+                        min={0}
+                        max={100}
+                        step={5}
+                        ariaLabel="Default volume percent"
+                        onChange={(value) => { defaultVolume = value; void save("defaultVolume", value); }}
+                      />
+                    </div>
+                  {:else}
+                    <input
+                      type="range" min="0" max="100" step="5"
+                      aria-label="Default volume percent"
+                      bind:value={defaultVolume}
+                      onchange={() => save("defaultVolume", Number(defaultVolume))}
+                      class="range-input"
+                      style="--fill:{defaultVolume}%"
+                    />
+                  {/if}
                 </div>
               </div>
             </section>
@@ -2234,27 +2328,56 @@
                   </div>
                   {#if spotifyConnected}
                     <div class="service-actions">
-                      <button type="button" class="pill-btn accent" onclick={openSpotifyImport}>
-                        Playlists
-                      </button>
-                      <button
-                        type="button"
-                        class="pill-btn danger"
-                        disabled={authBusy === "spotify-out"}
-                        onclick={() => disconnect("spotify")}
-                      >
-                        {authBusy === "spotify-out" ? "Working…" : "Disconnect"}
-                      </button>
+                      {#if fluidTheme}
+                        <FluidGlassButton
+                          label="Playlists"
+                          material="clear"
+                          size="sm"
+                          className="settings-fluid-btn"
+                          onClick={openSpotifyImport}
+                        />
+                        <FluidGlassButton
+                          label={authBusy === "spotify-out" ? "Working…" : "Disconnect"}
+                          material="clear"
+                          size="sm"
+                          className="settings-fluid-btn"
+                          disabled={authBusy === "spotify-out"}
+                          onClick={() => void disconnect("spotify")}
+                        />
+                      {:else}
+                        <button type="button" class="pill-btn accent" onclick={openSpotifyImport}>
+                          Playlists
+                        </button>
+                        <button
+                          type="button"
+                          class="pill-btn danger"
+                          disabled={authBusy === "spotify-out"}
+                          onclick={() => disconnect("spotify")}
+                        >
+                          {authBusy === "spotify-out" ? "Working…" : "Disconnect"}
+                        </button>
+                      {/if}
                     </div>
                   {:else}
-                    <button
-                      type="button"
-                      class="pill-btn accent"
-                      disabled={authBusy === "spotify"}
-                      onclick={() => connect("spotify")}
-                    >
-                      Connect
-                    </button>
+                    {#if fluidTheme}
+                      <FluidGlassButton
+                        label="Connect"
+                        material="clear"
+                        size="sm"
+                        className="settings-fluid-btn"
+                        disabled={authBusy === "spotify"}
+                        onClick={() => void connect("spotify")}
+                      />
+                    {:else}
+                      <button
+                        type="button"
+                        class="pill-btn accent"
+                        disabled={authBusy === "spotify"}
+                        onclick={() => connect("spotify")}
+                      >
+                        Connect
+                      </button>
+                    {/if}
                   {/if}
                 </div>
 
@@ -2274,23 +2397,45 @@
                     </span>
                   </div>
                   {#if youtubeMusicConnected}
-                    <button
-                      type="button"
-                      class="pill-btn danger"
-                      disabled={authBusy === "google-out"}
-                      onclick={() => disconnect("google")}
-                    >
-                      {authBusy === "google-out" ? "Working…" : "Disconnect"}
-                    </button>
+                    {#if fluidTheme}
+                      <FluidGlassButton
+                        label={authBusy === "google-out" ? "Working…" : "Disconnect"}
+                        material="clear"
+                        size="sm"
+                        className="settings-fluid-btn"
+                        disabled={authBusy === "google-out"}
+                        onClick={() => void disconnect("google")}
+                      />
+                    {:else}
+                      <button
+                        type="button"
+                        class="pill-btn danger"
+                        disabled={authBusy === "google-out"}
+                        onclick={() => disconnect("google")}
+                      >
+                        {authBusy === "google-out" ? "Working…" : "Disconnect"}
+                      </button>
+                    {/if}
                   {:else}
-                    <button
-                      type="button"
-                      class="pill-btn accent"
-                      disabled={authBusy === "google"}
-                      onclick={() => connect("google")}
-                    >
-                      Connect
-                    </button>
+                    {#if fluidTheme}
+                      <FluidGlassButton
+                        label="Connect"
+                        material="clear"
+                        size="sm"
+                        className="settings-fluid-btn"
+                        disabled={authBusy === "google"}
+                        onClick={() => void connect("google")}
+                      />
+                    {:else}
+                      <button
+                        type="button"
+                        class="pill-btn accent"
+                        disabled={authBusy === "google"}
+                        onclick={() => connect("google")}
+                      >
+                        Connect
+                      </button>
+                    {/if}
                   {/if}
                 </div>
               </div>
@@ -2359,9 +2504,23 @@
                       {/if}
                     </span>
                   </div>
-                  <button type="button" class="pill-btn accent" disabled={syncing} onclick={runSync}>
-                    {syncing ? "Syncing…" : "Sync Now"}
-                  </button>
+                  {#if fluidTheme}
+                    <FluidGlassActionButton
+                      label="Sync Now"
+                      pendingLabel="Syncing"
+                      successLabel="Synced"
+                      icon="sync"
+                      size="sm"
+                      material="clear"
+                      className="settings-fluid-btn"
+                      disabled={syncing}
+                      onAction={() => runSync()}
+                    />
+                  {:else}
+                    <button type="button" class="pill-btn accent" disabled={syncing} onclick={runSync}>
+                      {syncing ? "Syncing…" : "Sync Now"}
+                    </button>
+                  {/if}
                 </div>
               </div>
             </section>
@@ -2464,14 +2623,25 @@
                               <span style="width:{Math.max(2, Math.min(100, prog.percent))}%"></span>
                             </div>
                           </div>
-                          <button
-                            type="button"
-                            class="mini-btn"
-                            disabled={cancellingId === entry.track_id}
-                            onclick={() => cancelDownloadEntry(entry.track_id)}
-                          >
-                            {cancellingId === entry.track_id ? "…" : "Cancel"}
-                          </button>
+                          {#if fluidTheme}
+                            <FluidGlassButton
+                              label={cancellingId === entry.track_id ? "…" : "Cancel"}
+                              material="clear"
+                              size="sm"
+                              className="settings-fluid-compact"
+                              disabled={cancellingId === entry.track_id}
+                              onClick={() => void cancelDownloadEntry(entry.track_id)}
+                            />
+                          {:else}
+                            <button
+                              type="button"
+                              class="mini-btn"
+                              disabled={cancellingId === entry.track_id}
+                              onclick={() => cancelDownloadEntry(entry.track_id)}
+                            >
+                              {cancellingId === entry.track_id ? "…" : "Cancel"}
+                            </button>
+                          {/if}
                         </div>
                       {/each}
                     </div>
@@ -2639,32 +2809,70 @@
                   </div>
 
                   <div class="update-actions">
-                    {#if hasUpdate}
-                      <button
-                        class="update-btn accent"
-                        type="button"
-                        disabled={updateBusy || checkingUpdate}
-                        onclick={() => void acceptUpdate()}
-                      >
-                        {updatePrimaryLabel}
-                      </button>
-                      <button
-                        class="update-btn"
-                        type="button"
-                        disabled={updateBusy || checkingUpdate || !updaterAvailable}
-                        onclick={() => void checkForUpdates()}
-                      >
-                        Check again
-                      </button>
+                    {#if fluidTheme}
+                      {#if hasUpdate}
+                        <FluidGlassActionButton
+                          label={updatePrimaryLabel}
+                          pendingLabel="Updating"
+                          icon="download"
+                          size="sm"
+                          material="clear"
+                          className="settings-fluid-btn"
+                          disabled={updateBusy || checkingUpdate}
+                          onAction={() => acceptUpdate()}
+                        />
+                        <FluidGlassActionButton
+                          label="Check again"
+                          pendingLabel="Checking"
+                          successLabel="Checked"
+                          icon="sync"
+                          size="sm"
+                          material="clear"
+                          className="settings-fluid-btn"
+                          disabled={updateBusy || checkingUpdate || !updaterAvailable}
+                          onAction={() => checkForUpdates()}
+                        />
+                      {:else}
+                        <FluidGlassActionButton
+                          label={checkingUpdate ? "Checking…" : "Check for updates"}
+                          pendingLabel="Checking"
+                          successLabel="Checked"
+                          icon="sync"
+                          size="sm"
+                          material="clear"
+                          className="settings-fluid-btn"
+                          disabled={checkingUpdate || updateBusy || !updaterAvailable}
+                          onAction={() => checkForUpdates()}
+                        />
+                      {/if}
                     {:else}
-                      <button
-                        class="update-btn"
-                        type="button"
-                        disabled={checkingUpdate || updateBusy || !updaterAvailable}
-                        onclick={() => void checkForUpdates()}
-                      >
-                        {checkingUpdate ? "Checking…" : "Check for updates"}
-                      </button>
+                      {#if hasUpdate}
+                        <button
+                          class="update-btn accent"
+                          type="button"
+                          disabled={updateBusy || checkingUpdate}
+                          onclick={() => void acceptUpdate()}
+                        >
+                          {updatePrimaryLabel}
+                        </button>
+                        <button
+                          class="update-btn"
+                          type="button"
+                          disabled={updateBusy || checkingUpdate || !updaterAvailable}
+                          onclick={() => void checkForUpdates()}
+                        >
+                          Check again
+                        </button>
+                      {:else}
+                        <button
+                          class="update-btn"
+                          type="button"
+                          disabled={checkingUpdate || updateBusy || !updaterAvailable}
+                          onclick={() => void checkForUpdates()}
+                        >
+                          {checkingUpdate ? "Checking…" : "Check for updates"}
+                        </button>
+                      {/if}
                     {/if}
                   </div>
                 </div>
@@ -2762,9 +2970,21 @@
               {spotifyAccountName ? spotifyAccountName + " · " : ""}Pick what lands in your Divine library.
             </span>
           </div>
-          <button type="button" class="si-close" aria-label="Close" disabled={spotifyImportRunning} onclick={closeSpotifyImport}>
-            <Icon name="close" size={18} />
-          </button>
+          {#if fluidTheme}
+            <FluidGlassButton
+              label="✕"
+              material="clear"
+              size="sm"
+              className="settings-fluid-icon si-fluid-close"
+              disabled={spotifyImportRunning}
+              ariaLabel="Close"
+              onClick={closeSpotifyImport}
+            />
+          {:else}
+            <button type="button" class="si-close" aria-label="Close" disabled={spotifyImportRunning} onclick={closeSpotifyImport}>
+              <Icon name="close" size={18} />
+            </button>
+          {/if}
         </div>
 
         {#if spotifyImportRunning || (spotifyImportFinished && spotifyImportTotal > 0)}
@@ -2797,18 +3017,37 @@
         {:else if spotifyImportError}
           <div class="si-state">
             <span>{spotifyImportError}</span>
-            <button type="button" class="pill-btn accent" onclick={() => loadSpotifyPlaylists()}>Try again</button>
+            {#if fluidTheme}
+              <FluidGlassButton label="Try again" material="clear" size="sm" className="settings-fluid-btn" onClick={() => void loadSpotifyPlaylists()} />
+            {:else}
+              <button type="button" class="pill-btn accent" onclick={() => loadSpotifyPlaylists()}>Try again</button>
+            {/if}
           </div>
         {:else if spotifyImportItems.length === 0}
           <div class="si-state">
             <span>No playlists found on this Spotify account.</span>
-            <button type="button" class="pill-btn accent" onclick={() => loadSpotifyPlaylists()}>Refresh</button>
+            {#if fluidTheme}
+              <FluidGlassButton label="Refresh" icon="sync" iconPosition="start" material="clear" size="sm" className="settings-fluid-btn" onClick={() => void loadSpotifyPlaylists()} />
+            {:else}
+              <button type="button" class="pill-btn accent" onclick={() => loadSpotifyPlaylists()}>Refresh</button>
+            {/if}
           </div>
         {:else}
           <div class="si-toolbar">
-            <button type="button" class="si-select-all" onclick={toggleAllSpotifyPlaylists} disabled={spotifyImportRunning}>
-              {spotifySelected.length === spotifyImportItems.length ? "Deselect all" : "Select all"}
-            </button>
+            {#if fluidTheme}
+              <FluidGlassButton
+                label={spotifySelected.length === spotifyImportItems.length ? "Deselect all" : "Select all"}
+                material="clear"
+                size="sm"
+                className="settings-fluid-btn"
+                disabled={spotifyImportRunning}
+                onClick={toggleAllSpotifyPlaylists}
+              />
+            {:else}
+              <button type="button" class="si-select-all" onclick={toggleAllSpotifyPlaylists} disabled={spotifyImportRunning}>
+                {spotifySelected.length === spotifyImportItems.length ? "Deselect all" : "Select all"}
+              </button>
+            {/if}
             <span class="si-selected-count">{spotifySelected.length} selected</span>
           </div>
           <div class="si-list">
@@ -2860,21 +3099,50 @@
             <span class="si-footer-note">
               {spotifyImportCompleted} of {spotifyImportTotal} playlists imported.
             </span>
-            <button type="button" class="pill-btn accent" onclick={closeSpotifyImport}>Done</button>
+            {#if fluidTheme}
+              <FluidGlassButton label="Done" material="clear" size="sm" className="settings-fluid-btn" onClick={closeSpotifyImport} />
+            {:else}
+              <button type="button" class="pill-btn accent" onclick={closeSpotifyImport}>Done</button>
+            {/if}
           {:else}
-            <button type="button" class="pill-btn" disabled={spotifyImportRunning} onclick={closeSpotifyImport}>Skip</button>
-            <button
-              type="button"
-              class="pill-btn accent"
-              disabled={spotifyImportLoading || spotifyImportRunning || spotifySelected.length === 0}
-              onclick={runSpotifyImport}
-            >
-              {spotifyImportRunning
-                ? `Importing ${spotifyImportCompleted}/${spotifyImportTotal}…`
-                : spotifySelected.length > 0
-                  ? `Import ${spotifySelected.length} ${spotifySelected.length === 1 ? "playlist" : "playlists"}`
-                  : "Import playlists"}
-            </button>
+            {#if fluidTheme}
+              <FluidGlassButton
+                label="Skip"
+                material="clear"
+                size="sm"
+                className="settings-fluid-btn"
+                disabled={spotifyImportRunning}
+                onClick={closeSpotifyImport}
+              />
+              <FluidGlassActionButton
+                label={spotifyImportRunning
+                  ? `Importing ${spotifyImportCompleted}/${spotifyImportTotal}…`
+                  : spotifySelected.length > 0
+                    ? `Import ${spotifySelected.length} ${spotifySelected.length === 1 ? "playlist" : "playlists"}`
+                    : "Import playlists"}
+                pendingLabel="Importing"
+                icon="upload"
+                size="sm"
+                material="clear"
+                className="settings-fluid-btn"
+                disabled={spotifyImportLoading || spotifyImportRunning || spotifySelected.length === 0}
+                onAction={() => runSpotifyImport()}
+              />
+            {:else}
+              <button type="button" class="pill-btn" disabled={spotifyImportRunning} onclick={closeSpotifyImport}>Skip</button>
+              <button
+                type="button"
+                class="pill-btn accent"
+                disabled={spotifyImportLoading || spotifyImportRunning || spotifySelected.length === 0}
+                onclick={runSpotifyImport}
+              >
+                {spotifyImportRunning
+                  ? `Importing ${spotifyImportCompleted}/${spotifyImportTotal}…`
+                  : spotifySelected.length > 0
+                    ? `Import ${spotifySelected.length} ${spotifySelected.length === 1 ? "playlist" : "playlists"}`
+                    : "Import playlists"}
+              </button>
+            {/if}
           {/if}
         </div>
       </div>
@@ -5849,5 +6117,45 @@
   :global(:root[data-theme="fluid"]) .settings-tab.active .tab-desc {
     color: inherit;
     opacity: 0.72;
+  }
+
+  /* Fluid glass controls in settings: thicker, roomier, centered content. */
+  .settings-view :global(.settings-fluid-btn),
+  .settings-view :global(.parity-fluid-btn) {
+    min-height: 46px;
+    padding-inline: 22px !important;
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    justify-content: center;
+    gap: 8px;
+  }
+  .settings-view :global(.settings-fluid-btn .divine-glass-label),
+  .settings-view :global(.parity-fluid-btn .divine-glass-label) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .settings-view :global(.settings-fluid-btn svg),
+  .settings-view :global(.parity-fluid-btn svg) {
+    width: 17px;
+    height: 17px;
+  }
+  .settings-view :global(.settings-fluid-icon),
+  .settings-view :global(.parity-fluid-icon) {
+    min-height: 40px;
+    min-width: 40px;
+    padding: 0 !important;
+    justify-content: center;
+  }
+  .settings-view :global(.settings-fluid-compact) {
+    min-height: 36px;
+    padding-inline: 14px !important;
+    font-size: 13px;
+  }
+  .settings-view :global(.si-fluid-close) {
+    min-height: 38px;
+    min-width: 38px;
+    padding: 0 !important;
   }
 </style>

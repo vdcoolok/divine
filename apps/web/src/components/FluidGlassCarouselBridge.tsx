@@ -1,3 +1,4 @@
+import { memo } from "react";
 import {
   GlassCarousel,
   GlassCarouselControls,
@@ -30,7 +31,7 @@ export type FluidGlassCarouselBridgeProps = {
   className?: string;
 };
 
-export default function FluidGlassCarouselBridge({
+function FluidGlassCarouselBridge({
   slides,
   ariaLabel,
   onPlay,
@@ -124,3 +125,6 @@ export default function FluidGlassCarouselBridge({
     </GlassCarousel>
   );
 }
+
+
+export default memo(FluidGlassCarouselBridge);

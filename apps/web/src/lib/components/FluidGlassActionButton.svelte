@@ -12,6 +12,9 @@
     resetAfter = 1600,
     size = "md",
     material = "clear",
+    surface = undefined,
+    icon = undefined,
+    tint = undefined,
     className = "",
     disabled = false,
   }: {
@@ -24,6 +27,9 @@
     resetAfter?: number;
     size?: "sm" | "md" | "lg";
     material?: "clear" | "tinted";
+    surface?: "liquid" | "frosted" | "hybrid";
+    icon?: string;
+    tint?: number;
     className?: string;
     disabled?: boolean;
   } = $props();
@@ -46,6 +52,6 @@
 {#key mode}
   <ReactIsland
     component={FluidGlassActionButtonBridge}
-    props={{ label, onAction, onError, pendingLabel, successLabel, errorLabel, resetAfter, size, material, className, disabled }}
+    props={{ label, onAction, onError, pendingLabel, successLabel, errorLabel, resetAfter, size, material, surface, icon, tint, className, disabled }}
   />
 {/key}

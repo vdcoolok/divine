@@ -8,6 +8,7 @@
     icon,
     iconPosition = "end",
     material = "clear",
+    surface = undefined,
     size = "md",
     pull = true,
     tint,
@@ -21,6 +22,7 @@
     icon?: string;
     iconPosition?: "start" | "end";
     material?: "clear" | "tinted";
+    surface?: "liquid" | "frosted" | "hybrid";
     size?: "sm" | "md" | "lg" | "xl";
     pull?: boolean;
     tint?: number;
@@ -48,6 +50,6 @@
 {#key mode}
   <ReactIsland
     component={FluidGlassButtonBridge}
-    props={{ label, onClick, icon, iconPosition, material, size, pull, tint, disabled, type, className, ariaLabel }}
+    props={{ label, onClick, icon, iconPosition, material, surface, size, pull, tint, disabled, type, className, ariaLabel }}
   />
 {/key}

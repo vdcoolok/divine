@@ -919,7 +919,10 @@ export function GlassLayer({
           surface = [s[0], s[1], s[2]]
           if (clear) {
             const o = tuneRef.current.optics
-            const luminance = 0.2126 * surface[0] + 0.7152 * surface[1] + 0.0722 * surface[2]
+            const root = document.documentElement
+            const themed = root.dataset.themeMode
+            const themeDark = themed === 'dark' || (themed !== 'light' && (root.dataset.theme === 'dark' || root.classList.contains('dark') || root.style.colorScheme === 'dark' || getComputedStyle(root).colorScheme.includes('dark')))
+            const luminance = themeDark ? 0 : 1
             // Yours first; on a dark page, the dark glass's own colour before plain black.
             const custom = o?.tintColor || getComputedStyle(host).getPropertyValue('--glass-tint').trim() || (luminance > 0.5 ? '' : (o?.dark?.tintColor ?? ''))
             const t = custom ? engine.resolveColor(custom) : null
@@ -933,7 +936,7 @@ export function GlassLayer({
             const as = adaptive ? `${kind}:${darkGlass}` : ''
             if (as !== adaptingAs) {
               adaptingAs = as
-              adapting = as ? createAdapting(kind === 'clear', darkGlass) : null
+              adapting = as ? createAdapting(kind === 'clear', darkGlass, themed !== undefined) : null
               // (It reads the page anew, from a new picture of it.)
               if (as) page.stale = true
               readAt = 0

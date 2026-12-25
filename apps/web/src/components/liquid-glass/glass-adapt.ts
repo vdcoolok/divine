@@ -94,17 +94,18 @@ const toneOver = (levels: GlassLevels, was: 'light' | 'dark') =>
   was === 'light' ? (levels.luma < 0.6 || levels.contrast > 0.32 ? 'dark' : 'light') : levels.luma > 0.7 && levels.contrast < 0.22 ? 'light' : 'dark'
 
 /** One glass's answer to its page: it is told what it reads, steps on the engine's frame, and changes a face. */
-export function createAdapting(clear: boolean, dark: boolean) {
+export function createAdapting(clear: boolean, dark: boolean, pinTone = false) {
   let target: GlassLevels | null = null
   let shown: GlassLevels | null = null
   let tone: 'light' | 'dark' = dark ? 'dark' : 'light'
   let labels = dark ? 1 : 0
   let calling = 0
+  const wantedTone = (levels: GlassLevels): 'light' | 'dark' => (pinTone ? (dark ? 'dark' : 'light') : toneOver(levels, tone))
   const matters = (next: GlassLevels) => {
     if (!target) return true
     if (!clear) return (Object.keys(next) as (keyof GlassLevels)[]).some((key) => Math.abs(next[key] - target![key]) > STEP.reading)
     const [now, then] = [clearLook(target), clearLook(next)]
-    return toneOver(next, tone) !== toneOver(target, tone) || Math.abs(then.dim - now.dim) >= STEP.dim || Math.abs(then.frost - now.frost) >= STEP.frost
+    return wantedTone(next) !== wantedTone(target) || Math.abs(then.dim - now.dim) >= STEP.dim || Math.abs(then.frost - now.frost) >= STEP.frost
   }
   return {
     /** Takes a reading; whether the glass has something to do about it. */
@@ -127,7 +128,7 @@ export function createAdapting(clear: boolean, dark: boolean) {
         shown = moving ? next : target
       }
       if (clear) {
-        const wanted = toneOver(target, tone)
+        const wanted = wantedTone(target)
         calling = wanted === tone ? 0 : calling + dt
         // (The first reading decides at once: nothing was shown before it.)
         if (wanted !== tone && (first || still || calling >= SETTLE.hold)) {
