@@ -117,9 +117,14 @@ fn spotify_payload(window: &WebviewWindow) -> Option<Value> {
     }))
 }
 
+// Window creation and `cookies_for_url` marshal onto the main thread and wait.
+// A synchronous command runs inside the IPC handler itself, which on Windows is
+// the WebView2 UI thread, so blocking there freezes the window (it paints white).
+// Keep these commands async so Tauri runs them on its worker pool instead.
 #[tauri::command]
-pub fn open_provider_login(provider: String, app: AppHandle) -> Result<(), String> {
+pub async fn open_provider_login(provider: String, app: AppHandle) -> Result<(), String> {
     let url = provider_url(&provider)?;
+    crate::logging::push("info", "auth", format!("Opening {provider} sign-in window"));
     if let Some(existing) = app.get_webview_window(AUTH_WINDOW) {
         let _ = existing.close();
     }
@@ -128,12 +133,19 @@ pub fn open_provider_login(provider: String, app: AppHandle) -> Result<(), Strin
         .inner_size(520.0, 760.0);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder.center();
-    builder.build().map_err(|e| e.to_string())?;
+    builder.build().map_err(|e| {
+        crate::logging::push(
+            "error",
+            "auth",
+            format!("Could not open {provider} sign-in window: {e}"),
+        );
+        e.to_string()
+    })?;
     Ok(())
 }
 
 #[tauri::command]
-pub fn poll_provider_login(provider: String, app: AppHandle) -> Result<ProviderLoginPoll, String> {
+pub async fn poll_provider_login(provider: String, app: AppHandle) -> Result<ProviderLoginPoll, String> {
     let Some(window) = app.get_webview_window(AUTH_WINDOW) else {
         return Ok(ProviderLoginPoll {
             payload: None,
@@ -146,6 +158,7 @@ pub fn poll_provider_login(provider: String, app: AppHandle) -> Result<ProviderL
         _ => return Err(format!("unknown sign-in provider: {provider}")),
     };
     if let Some(payload) = payload {
+        crate::logging::push("info", "auth", format!("{provider} sign-in cookies captured"));
         let _ = window.close();
         return Ok(ProviderLoginPoll {
             payload: Some(payload),

@@ -209,6 +209,7 @@
   let dockMode = $state("bar");
   let dockMerged = $state(false);
   let glassLowQuality = $state(false);
+  let glassQuick = $state(false);
   let isMobile = $state(
     typeof window !== "undefined" &&
       (window.innerWidth < 1000 ||
@@ -633,6 +634,7 @@
         : "bar";
     dockMerged = dockMode === "bar" && !!s.dock_merged;
     glassLowQuality = !!s.glass_low_quality;
+    glassQuick = !!s.glass_quick;
     bgBlur = s.bg_blur || "medium";
     reducedMotionLocal = !!s.reduced_motion;
     showLyrics = !!s.show_lyrics;
@@ -1483,6 +1485,12 @@
                     {@render switchRow("glass-low-quality", "Low quality glass", "Lighter dock glass for low-end phones", glassLowQuality, (next) => {
                       glassLowQuality = next;
                       void save("glass_low_quality", next);
+                    })}
+                  {/if}
+                  {#if dockMode === "liquid_glass" || fluidTheme}
+                    {@render switchRow("glass-quick", "Quick glass transitions", "Faster Fluid menu, selector and list animations", glassQuick, (next) => {
+                      glassQuick = next;
+                      void save("glass_quick", next);
                     })}
                   {/if}
                 </div>

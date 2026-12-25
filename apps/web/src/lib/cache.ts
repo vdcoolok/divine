@@ -55,16 +55,19 @@ function clearTransientCaches() {
   } catch {}
 }
 
-function writeJson(key: string, value: unknown) {
+function writeJson(key: string, value: unknown): boolean {
   const serialized = JSON.stringify(value);
   try {
     window.localStorage.setItem(key, serialized);
-    return;
+    return true;
   } catch {}
   clearTransientCaches();
   try {
     window.localStorage.setItem(key, serialized);
-  } catch {}
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // Local file covers are base64 JPEG data URLs; keeping them on every track in
@@ -88,8 +91,8 @@ export function readLibraryCache(): LibraryCache | null {
   return data;
 }
 
-export function writeLibraryCache(data: Omit<LibraryCache, "savedAt">) {
-  writeJson(LIBRARY_KEY, {
+function buildLibraryCachePayload(data: Omit<LibraryCache, "savedAt">): LibraryCache {
+  return {
     ...data,
     tracks: compactTracks(data.tracks),
     artists: data.artists.map((artist) =>
@@ -107,7 +110,67 @@ export function writeLibraryCache(data: Omit<LibraryCache, "savedAt">) {
         : album,
     ),
     savedAt: Date.now(),
-  });
+  };
+}
+
+// A full library snapshot can exceed WebKitGTK's localStorage quota. Hashing
+// counts and boundary ids is cheap and lets us skip serializing/catching the
+// same oversized payload again on every route remount.
+function librarySignature(data: Omit<LibraryCache, "savedAt">): string {
+  const tracks = data.tracks;
+  const playlists = data.playlists;
+  const artists = data.artists;
+  const albums = data.albums;
+  return [
+    tracks.length,
+    playlists.length,
+    artists.length,
+    albums.length,
+    data.likedIds.length,
+    tracks[0]?.id ?? "",
+    tracks[tracks.length - 1]?.id ?? "",
+    playlists[0]?.id ?? "",
+    albums[albums.length - 1]?.id ?? "",
+  ].join(":");
+}
+
+let failedLibraryCacheSig = "";
+
+export function writeLibraryCache(data: Omit<LibraryCache, "savedAt">): boolean {
+  const sig = librarySignature(data);
+  if (sig === failedLibraryCacheSig) return false;
+  const ok = writeJson(LIBRARY_KEY, buildLibraryCachePayload(data));
+  failedLibraryCacheSig = ok ? "" : sig;
+  return ok;
+}
+
+let pendingLibraryCache: Omit<LibraryCache, "savedAt"> | null = null;
+let pendingLibraryCacheTimer: number | null = null;
+
+function flushLibraryCache() {
+  pendingLibraryCacheTimer = null;
+  const data = pendingLibraryCache;
+  pendingLibraryCache = null;
+  if (data) writeLibraryCache(data);
+}
+
+// Route switches reload the library; serialize and persist the snapshot after the
+// frame has settled so the first paint of the new view is not blocked by JSON work.
+export function scheduleLibraryCacheWrite(data: Omit<LibraryCache, "savedAt">) {
+  if (librarySignature(data) === failedLibraryCacheSig) return;
+  pendingLibraryCache = data;
+  if (pendingLibraryCacheTimer !== null) window.clearTimeout(pendingLibraryCacheTimer);
+  const idle = (window as Window & {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+  }).requestIdleCallback;
+  if (typeof idle === "function") {
+    pendingLibraryCacheTimer = idle(() => {
+      pendingLibraryCacheTimer = null;
+      flushLibraryCache();
+    }, { timeout: 2000 }) as unknown as number;
+  } else {
+    pendingLibraryCacheTimer = window.setTimeout(flushLibraryCache, 1200);
+  }
 }
 
 export function readHomeCache(): HomeCache | null {

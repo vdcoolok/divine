@@ -3651,6 +3651,10 @@ function createEngine(): GlassEngine | null {
     /** A picture of the surroundings was asked for on this frame (`around`), and other glass waits for the next frame to ask for its own. */
     let walked = false
     let waiting = false
+    const frameStart = performance.now()
+    const DRAW_BUDGET = 1.5
+    let dirtyDrawn = 0
+    let deferred = false
     let regroup = meltsChanged
     meltsChanged = false
     for (const v of views) {
@@ -3684,6 +3688,11 @@ function createEngine(): GlassEngine | null {
           if (a) walked = fading = a.due = true
         }
       }
+      const stillDirty = !(moving || glowing || again || relight || fading)
+      if (v.dirty && stillDirty && dirtyDrawn > 0 && performance.now() - frameStart > DRAW_BUDGET) {
+        deferred = true
+        continue
+      }
       if (moving || glowing || v.dirty || again || relight || fading) {
         // Nothing but that fade: the page's picture is not read again for it.
         const kept = !(moving || glowing || v.dirty || again || relight)
@@ -3693,7 +3702,10 @@ function createEngine(): GlassEngine | null {
         // Only the light moved: the layers are as they were, so they are not painted again.
         const lightOnly = !(moving || glowing || refresh || again)
         if (melts) due.push({ v, refresh, repaint: moving || refresh || again, kept, lightOnly })
-        else draw(v, refresh, moving || refresh || again, undefined, kept, lightOnly)
+        else {
+          draw(v, refresh, moving || refresh || again, undefined, kept, lightOnly)
+          if (moving || glowing || refresh || again) dirtyDrawn++
+        }
       }
     }
     if (melting && (due.length || regroup)) {
@@ -3733,7 +3745,7 @@ function createEngine(): GlassEngine | null {
     }
     // A fade of the surroundings asks for the next frame and for nothing else: it is no motion on
     // the page, and no picture waits for it to end.
-    if (turning.size || waiting) wake()
+    if (turning.size || waiting || deferred) wake()
   }
   const wake = () => {
     if (!raf && !dead) raf = requestAnimationFrame(frame)

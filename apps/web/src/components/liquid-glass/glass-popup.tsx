@@ -178,7 +178,6 @@ const CSS = `
 ${TEMPO_CSS}
 ${[...RIDE, '--glass-list-lit'].map((name) => `@property ${name}{syntax:'*';inherits:false}`).join('\n')}
 [data-glass-popup]{isolation:isolate;overflow:visible!important;background:transparent}
-[data-glass-popup]:not([data-glass-off])>canvas{filter:var(--glass-motion-filter,none)}
 [data-glass-popup][data-glass-off]{background:rgb(255 255 255 / .58);border:1px solid rgb(0 0 0 / .1);-webkit-backdrop-filter:blur(24px) saturate(1.4);backdrop-filter:blur(24px) saturate(1.4)}
 :is(.dark,[data-theme=dark],[data-theme-mode=dark],[data-theme=fluid][data-theme-mode=dark]) [data-glass-popup][data-glass-off]{background:rgb(18 19 22 / .52);border-color:rgb(255 255 255 / .14)}
 [data-glass-popup]:not([data-glass-off]) :is([role=listbox],[role=menu],[data-glass-list]){opacity:var(--glass-out,0)}
@@ -188,7 +187,7 @@ ${[...RIDE, '--glass-list-lit'].map((name) => `@property ${name}{syntax:'*';inhe
 [data-glass-popup][data-glass-off] :is([role=listbox],[role=menu],[data-glass-list]){transition:opacity .16s ease}
 [data-glass-popup][data-glass-off]:is([data-starting-style],[data-ending-style]) :is([role=listbox],[role=menu],[data-glass-list]){opacity:0}
 [data-glass-anchor]>:not(canvas){translate:0 var(--glass-sway-y,0px);scale:var(--glass-sway-sx,1) var(--glass-sway-sy,1);filter:var(--glass-lit,none)}
-[data-glass-popup]:not([data-glass-off]) :is([role=listbox],[role=menu],[data-glass-list]){translate:var(--glass-ride-x,0px) var(--glass-ride-y,0px);scale:var(--glass-zoom,1);clip-path:var(--glass-clip,none);filter:var(--glass-list-lit,) var(--glass-soft,) var(--glass-motion-content,)}
+[data-glass-popup]:not([data-glass-off]) :is([role=listbox],[role=menu],[data-glass-list]){translate:var(--glass-ride-x,0px) var(--glass-ride-y,0px);scale:var(--glass-zoom,1);clip-path:var(--glass-clip,none);filter:var(--glass-list-lit,) var(--glass-soft,)}
 [data-glass-anchor][data-glass-morphing]>:not(canvas){filter:var(--glass-lit,) blur(var(--glass-label-blur,0px)) opacity(var(--glass-label,1))}
 [data-glass-hold]{position:absolute;width:0;height:0;opacity:1;pointer-events:none}
 [data-glass-card-shadow]{position:absolute;inset:0;z-index:-2;border-radius:inherit;pointer-events:none;opacity:0;box-shadow:0 20px 48px oklch(0 0 0 / .105),0 3px 10px oklch(0 0 0 / .045)}
@@ -351,11 +350,6 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
   /** The glass reads as light (dark text on it, a black hairline) or dark. */
   let lightTone = true
   let panelRadius = 24
-  let panelW = 0
-  let panelH = 0
-  let motionBlur = 0
-  let motionOn = false
-  let motionPrev: [number, number, number, number] | null = null
 
   const isOpen = () => !!content && content.hasAttribute('data-open') && !content.hasAttribute('data-ending-style')
   // The closing popup leaves the moment the glass is back inside the trigger.
@@ -432,38 +426,6 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
     if (last[name] === value) return
     last[name] = value
     el.style.setProperty(name, value)
-  }
-  const stepMotion = (dt: number, movingNow: boolean) => {
-    if (!content) return
-    const cur: [number, number, number, number] = [open.x, edgeA.x, edgeX.x, recoil.x]
-    let speed = 0
-    if (motionPrev && dt > 0 && movingNow) {
-      const dOpen = Math.abs(cur[0] - motionPrev[0])
-      const dEdgeA = Math.abs(cur[1] - motionPrev[1])
-      const dEdgeX = Math.abs(cur[2] - motionPrev[2])
-      const dRecoil = Math.abs(cur[3] - motionPrev[3])
-      const travel = grows ? dEdgeA * panelH + dEdgeX * panelW : dOpen * (panelH * 0.85 + panelW * 0.2) + dRecoil * 60
-      speed = travel / dt
-    }
-    motionPrev = cur
-    const target = Math.min(1.8, Math.max(0, (speed - 80) * 0.0026))
-    motionBlur = motionBlur + (target - motionBlur) * Math.min(1, dt * 30)
-    if (Math.abs(target - motionBlur) < 0.03) motionBlur = target
-    if (!movingNow) motionBlur = 0
-    if (motionBlur > 0.06) {
-      write(content, '--glass-motion-filter', `blur(${motionBlur.toFixed(2)}px)`)
-      write(content, '--glass-motion-content', `blur(${(motionBlur * 0.45).toFixed(2)}px)`)
-      motionOn = true
-    } else if (motionOn) {
-      content.style.removeProperty('--glass-motion-filter')
-      content.style.removeProperty('--glass-motion-content')
-      const last = written.get(content)
-      if (last) {
-        delete last['--glass-motion-filter']
-        delete last['--glass-motion-content']
-      }
-      motionOn = false
-    }
   }
   let listEl: HTMLElement | null = null
   const listOf = () => (listEl?.isConnected && content?.contains(listEl) ? listEl : (listEl = content?.querySelector<HTMLElement>(LIST) ?? null))
@@ -615,10 +577,6 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
     const sk = lerp(1, Math.min(PRESS_SCALE, maxScale()), clamp(swPress.x, -0.12, 1.15))
     const grow = a.height * HOVER_GROW
     const c = panelRect()
-    if (c) {
-      panelW = c.width
-      panelH = c.height
-    }
     const b = clamp(bridge.x, 0, 1.1)
     // The jolt in steps of 1/128 (a fortieth of a pixel on the glass): its long, slow tail
     // gives the same frame many times over, and the engine draws a frame once.
@@ -1363,7 +1321,6 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
         wasOpen = now
         // The popup first: the control's swell reads where it has got to.
         const morphing = advance(dt, snap)
-        stepMotion(dt, !snap && morphing)
         return stepSwell(dt, snap) || morphing
       },
       lens: (refresh) => {
@@ -1549,13 +1506,6 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
       for (const name of ['--glass-sway-y', '--glass-sway-sx', '--glass-sway-sy', '--glass-label', '--glass-label-blur', '--glass-lit']) el.style.removeProperty(name)
       delete el.dataset.glassAnchor
       delete el.dataset.glassMorphing
-      if (content) {
-        content.style.removeProperty('--glass-motion-filter')
-        content.style.removeProperty('--glass-motion-content')
-      }
-      motionOn = false
-      motionBlur = 0
-      motionPrev = null
       setLabel('')
       pressed = hovered = false
       e.remove(view)
@@ -1721,11 +1671,6 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
       ro.disconnect()
       io.disconnect()
       delete el.dataset.glassTone
-      el.style.removeProperty('--glass-motion-filter')
-      el.style.removeProperty('--glass-motion-content')
-      motionOn = false
-      motionBlur = 0
-      motionPrev = null
       panelView = null
       clearTimeout(page.timer)
       panelPage = null

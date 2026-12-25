@@ -6,6 +6,7 @@
   import { loadSettings, settingsStore } from "./lib/settings.svelte.ts";
   import { initDownloads } from "./lib/downloads.svelte.ts";
   import { applyTheme } from "./lib/theme.ts";
+  import { getGlassEngine, setGlassTempo } from "./components/liquid-glass/engine.ts";
   import { setPrewarmHook, warmPlayerStage, syncPlayerStage, syncStageViewport, closePlayer, isPlayerClosing, onPlayerClosed, reopenPlayer } from "./lib/transition.ts";
 
   import HomeView from "./lib/components/HomeView.svelte";
@@ -33,7 +34,11 @@
   let bootChecked = $state(appState.route !== "/login");
   let playerMounted = $state(false);
   let playerUp = $state(false);
+  let loginSplash = $state(false);
+  let loginSplashLeaving = $state(false);
+  let loginSplashSeq = 0;
   let contentEl = $state<HTMLElement | null>(null);
+  const LOGIN_SPLASH_MESSAGE = "Logged in successfully, enjoy music in the highest quality available :D!";
   const dockMode = $derived(
     settingsStore.value?.dock_mode === "liquid_glass" || settingsStore.value?.dock_mode === "bitchord"
       ? "liquid_glass"
@@ -299,7 +304,7 @@
         }
         setAuthStatus(status);
         setLoginError("");
-        navigate("/home");
+        await runLoginSplash();
       } catch (e: any) {
         console.error("Divine: login failed", e);
         const message = typeof e === "string" ? e : e?.message ?? "Sign-in failed. Please try again.";
@@ -328,6 +333,24 @@
     const onChange = () => applyTheme(settingsStore.value);
     media.addEventListener("change", onChange);
     return () => media.removeEventListener("change", onChange);
+  });
+
+  $effect(() => {
+    setGlassTempo(settingsStore.value?.glass_quick === true ? "quick" : "default");
+  });
+
+  let glassEngineWarmed = false;
+  $effect(() => {
+    if (!bootChecked || glassEngineWarmed) return;
+    if (settingsStore.value?.theme !== "fluid") return;
+    glassEngineWarmed = true;
+    const warm = () => {
+      const engine = getGlassEngine();
+      engine?.prepare();
+    };
+    const idle = (window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
+    if (typeof idle === "function") idle(warm, { timeout: 1200 });
+    else setTimeout(warm, 200);
   });
 
   $effect(() => {
@@ -370,6 +393,24 @@
     }).catch(() => {});
     return () => { alive = false; };
   });
+
+  async function runLoginSplash() {
+    const seq = ++loginSplashSeq;
+    const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+    loginSplashLeaving = false;
+    loginSplash = true;
+    // Let the success backdrop and loading bar read before HomeView mounts behind it.
+    await sleep(1050);
+    if (seq !== loginSplashSeq) return;
+    navigate("/home");
+    await sleep(420);
+    if (seq !== loginSplashSeq) return;
+    loginSplashLeaving = true;
+    await sleep(720);
+    if (seq !== loginSplashSeq) return;
+    loginSplash = false;
+    loginSplashLeaving = false;
+  }
 
   function navigate(path: string) {
     setRoute(path);
@@ -446,6 +487,28 @@
     <Dock {route} {playerUp} onReopen={reopenPlayer} />
     <TrackContextMenu />
   {/if}
+  {/if}
+
+  {#if loginSplash}
+    <div
+      class="login-splash"
+      class:login-splash-leaving={loginSplashLeaving}
+      role="status"
+      aria-live="polite"
+    >
+      <div class="login-splash-backdrop" aria-hidden="true">
+        <div class="login-splash-dots"></div>
+        <div class="login-splash-glow"></div>
+      </div>
+      <div class="login-splash-center">
+        <div class="login-splash-mark" aria-hidden="true">
+          <span class="login-splash-ring"></span>
+          <img src="/cherub.png" alt="" draggable="false" />
+        </div>
+        <p class="login-splash-copy">{LOGIN_SPLASH_MESSAGE}</p>
+        <div class="login-splash-bar" aria-hidden="true"><span></span></div>
+      </div>
+    </div>
   {/if}
 
 </div>
@@ -1079,5 +1142,180 @@
   :global(:root[data-theme="pop"] h1),
   :global(:root[data-theme="pop"] h2){
     font-weight: 800;
+  }
+
+  .login-splash {
+    position: fixed;
+    inset: 0;
+    z-index: 900;
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    background: var(--bg, #0a0a0a);
+    color: var(--text, #f2f2ee);
+    pointer-events: auto;
+  }
+
+  .login-splash-leaving {
+    pointer-events: none;
+    animation: login-splash-sweep 680ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+  }
+
+  .login-splash-backdrop {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+
+  .login-splash-dots {
+    position: absolute;
+    inset: 0;
+    background-image: radial-gradient(var(--chrome-fill-strong, rgba(255, 255, 255, 0.08)) 1px, transparent 1.3px);
+    background-size: 20px 20px;
+    mask-image: radial-gradient(ellipse 80% 60% at 50% 46%, #000 20%, transparent 78%);
+    -webkit-mask-image: radial-gradient(ellipse 80% 60% at 50% 46%, #000 20%, transparent 78%);
+  }
+
+  .login-splash-glow {
+    position: absolute;
+    left: 50%;
+    top: -18%;
+    width: 140%;
+    height: 76%;
+    transform: translateX(-50%);
+    background: radial-gradient(
+      ellipse at 50% 42%,
+      rgba(255, 69, 58, 0.22),
+      rgba(255, 69, 58, 0.07) 42%,
+      transparent 70%
+    );
+  }
+
+  .login-splash-center {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 18px;
+    width: min(640px, calc(100vw - 56px));
+    text-align: center;
+  }
+
+  .login-splash-mark {
+    position: relative;
+    width: 132px;
+    height: 132px;
+    display: grid;
+    place-items: center;
+  }
+
+  .login-splash-ring {
+    position: absolute;
+    inset: 1%;
+    border-radius: 50%;
+    border: 1px dashed rgba(255, 69, 58, 0.38);
+    animation: login-splash-spin 28s linear infinite;
+  }
+
+  .login-splash-mark img {
+    position: relative;
+    z-index: 1;
+    width: 82%;
+    height: auto;
+    user-select: none;
+    -webkit-user-drag: none;
+    filter:
+      drop-shadow(0 12px 24px rgba(255, 69, 58, 0.3))
+      drop-shadow(0 2px 0 rgba(0, 0, 0, 0.55));
+  }
+
+  .login-splash-copy {
+    margin: 0;
+    max-width: 600px;
+    font-size: clamp(19px, 2.5vw, 26px);
+    font-weight: 800;
+    line-height: 1.25;
+    letter-spacing: -0.01em;
+    color: var(--text, #f2f2ee);
+    animation: login-splash-rise 520ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+  }
+
+  .login-splash-bar {
+    position: relative;
+    width: min(320px, 64vw);
+    height: 4px;
+    margin-top: 2px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: rgba(255, 255, 255, 0.09);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.04);
+  }
+
+  .login-splash-bar span {
+    position: absolute;
+    inset: 0 auto 0 0;
+    display: block;
+    width: 100%;
+    border-radius: inherit;
+    background: linear-gradient(90deg, var(--accent-red, #ff453a), #ff8b82 55%, var(--accent, #f2f2ee));
+    transform-origin: left center;
+    animation: login-splash-load 1080ms cubic-bezier(0.22, 0.8, 0.24, 1) both;
+  }
+
+  .login-splash-leaving .login-splash-center {
+    animation: login-splash-content 560ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+  }
+
+  .login-splash-leaving .login-splash-bar {
+    opacity: 0;
+    transition: opacity 180ms ease;
+  }
+
+  @keyframes login-splash-load {
+    0% { transform: scaleX(0.02); }
+    38% { transform: scaleX(0.46); }
+    72% { transform: scaleX(0.82); }
+    100% { transform: scaleX(1); }
+  }
+
+  @keyframes login-splash-rise {
+    from { opacity: 0; transform: translateY(12px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  @keyframes login-splash-spin {
+    to { transform: rotate(360deg); }
+  }
+
+  @keyframes login-splash-content {
+    from { opacity: 1; transform: translateY(0) scale(1); }
+    to { opacity: 0; transform: translateY(-18px) scale(0.985); }
+  }
+
+  @keyframes login-splash-sweep {
+    0% {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+      clip-path: inset(0 0 0 0);
+    }
+    55% {
+      opacity: 0.94;
+    }
+    100% {
+      opacity: 0;
+      transform: translateY(-4%) scale(1.012);
+      clip-path: inset(0 0 100% 0);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .login-splash-leaving,
+    .login-splash-copy,
+    .login-splash-bar span,
+    .login-splash-ring,
+    .login-splash-leaving .login-splash-center {
+      animation-duration: 1ms;
+    }
   }
 </style>

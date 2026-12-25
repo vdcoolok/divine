@@ -6,16 +6,25 @@
   let { component, props = {} }: { component: ComponentType<any>; props?: Record<string, unknown> } = $props()
   let host: HTMLDivElement
   let root: Root | undefined
+  let mounted = false
 
   onMount(() => {
     root = createRoot(host)
     root.render(createElement(component, { ...props }))
-    return () => root?.unmount()
+    mounted = true
+    return () => {
+      mounted = false
+      root?.unmount()
+      root = undefined
+    }
   })
 
   $effect(() => {
     const snapshot = { ...props }
-    if (root) root.render(createElement(component, snapshot))
+    // The first render is done in onMount; avoid scheduling the same tree twice
+    // on route entry where several React islands mount in one commit.
+    if (!mounted || !root) return
+    root.render(createElement(component, snapshot))
   })
 </script>
 

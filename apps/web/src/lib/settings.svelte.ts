@@ -61,6 +61,7 @@ const BROWSER_DEFAULTS: Partial<DivineSettings> = {
   dock_mode: "bar",
   dock_merged: false,
   glass_low_quality: false,
+  glass_quick: false,
   glass_performance: false,
   reduce_dynamic_blur: false,
   liquid_glass: false,

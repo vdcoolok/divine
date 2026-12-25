@@ -10,17 +10,14 @@
     LIQUID_GLASS_DEFAULTS,
     LiquidGlassRenderer,
     buildDockBackdrop,
-    buildLuminanceGrid,
     captureDockForeground,
     compositeDockForeground,
     prepareDockBackdrop,
     sampleDockBackdrop,
-    sampleLuminanceGrid,
     supportsWebglGlass,
     tintBubbleGlass,
     type GlassBackdropOptions,
     type GlassRect,
-    type LuminanceGrid,
   } from "../liquidGlass.ts";
   import { renderDockBackdropSnapshot, renderDockRawSnapshot, type RawBackdropSnapshot } from "../domBackdrop.ts";
   import Icon from "./Icon.svelte";
@@ -79,7 +76,9 @@
   const BUBBLE_BLUR_FALLBACK_CSS = 6.4;
   const DOCK_BLUR_FALLBACK_CSS = 8;
   const DOCK_BLUR_BLEED = 16;
-  const REFRESH_MIN_MS = 16;
+  const REFRESH_MIN_MS = 100;
+  const CONTENT_REFRESH_DEBOUNCE_MS = 300;
+  const CONTENT_REFRESH_MAX_WAIT_MS = 1200;
   const BACKDROP_FALLBACK =
     typeof navigator !== "undefined" &&
     /Linux/.test(navigator.userAgent || "") &&
@@ -95,7 +94,6 @@
   let lastGlassInteraction = 0;
   let pillTexture: BackdropTexture | null = null;
   let pillBaseCanvas: HTMLCanvasElement | null = null;
-  let pillBaseGrid: LuminanceGrid | null = null;
   let bubbleLayerBox: GlassRect | null = null;
   let lastPillContentAt = 0;
   let routeRefreshTimers: number[] = [];
@@ -925,7 +923,6 @@
       bubbleGlassReady = false;
       appliedBubbleDark = null;
       pillBaseCanvas = null;
-      pillBaseGrid = null;
       bubbleLayerBox = null;
       untrack(() => refreshPillTexture());
     } catch {
@@ -938,7 +935,6 @@
       bubbleGlassReady = false;
       appliedBubbleDark = null;
       pillBaseCanvas = null;
-      pillBaseGrid = null;
       bubbleLayerBox = null;
       if (glassRenderer === renderer) glassRenderer = null;
       renderer?.destroy();
@@ -1183,7 +1179,6 @@
       if (foreground) compositeDockForeground(tinted, foreground);
       pillBaseCanvas = base;
       bubbleLayerBox = box;
-      pillBaseGrid = buildLuminanceGrid(base, rect.width, rect.height);
       tex = { rectKey: key, canvas: tinted };
       pillTexture = tex;
     }
@@ -1303,7 +1298,6 @@
         pillTexture = { rectKey: glassRectKey(bubbleBox), canvas: texCanvas };
         pillBaseCanvas = baseCanvas;
         bubbleLayerBox = bubbleBox;
-        pillBaseGrid = buildLuminanceGrid(baseCanvas, bubbleBox.width, bubbleBox.height);
         applyBubbleRendererTone();
         renderer.setBackdrop(texCanvas);
         bubbleGlassReady = true;
@@ -1359,17 +1353,19 @@
     routeRefreshTimers = [];
   }
 
+  let routeChangedAt = 0;
   function bumpRouteRefresh(): void {
     clearRouteRefreshTimers();
-    refreshGlassNow();
-    for (const delay of [16, 60, 160, 320, 640, 1000, 1500, 2200]) {
-      routeRefreshTimers.push(
-        window.setTimeout(() => {
-          if (!glassWasVisible || !glassRenderer || glassRenderer.isDestroyed) return;
-          refreshGlassNow();
-        }, delay),
-      );
-    }
+    routeChangedAt = performance.now();
+    // The content MutationObserver already refreshes once the new view has settled;
+    // keep a slow fallback for routes that produce no DOM churn, off the switch frame.
+    routeRefreshTimers.push(
+      window.setTimeout(() => {
+        if (!glassWasVisible || !glassRenderer || glassRenderer.isDestroyed) return;
+        if (lastRefreshAt >= routeChangedAt) return;
+        scheduleGlassRefresh(0);
+      }, 500),
+    );
   }
 
   $effect(() => {
@@ -1490,8 +1486,6 @@
     const ready = glassReady;
     if (!renderer || !ready || renderer.isDestroyed) return;
     if (!glassPillEnabled || glassPerf || !webglGlass || reduceBlur) return;
-    void pillBubble;
-    void route;
     void viewportW;
     void viewportH;
     void isLandscape;
@@ -1502,7 +1496,7 @@
     void ms;
     void ws;
     void showPill;
-    untrack(() => scheduleGlassRefresh(0, true));
+    untrack(() => scheduleGlassRefresh(0));
   });
 
   $effect(() => {
@@ -1533,7 +1527,7 @@
       raf = requestAnimationFrame(() => {
         raf = 0;
         if (!glassWasVisible) return;
-        refreshGlassNow();
+        scheduleGlassRefresh(0);
       });
     };
     content.addEventListener("scroll", onScroll, { passive: true });
@@ -1545,22 +1539,22 @@
 
   $effect(() => {
     if (typeof document === "undefined") return;
-    let raf = 0;
+    let timer = 0;
     const onLoad = (e: Event) => {
       const target = e.target;
       if (!(target instanceof HTMLImageElement)) return;
       if (!(target.closest(".app") || target.classList.contains("dyn-fallback"))) return;
-      if (raf) cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(() => {
-        raf = 0;
+      if (timer) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = 0;
         if (!glassWasVisible) return;
-        refreshGlassNow();
-      });
+        scheduleGlassRefresh(0);
+      }, CONTENT_REFRESH_DEBOUNCE_MS);
     };
     document.addEventListener("load", onLoad, true);
     return () => {
       document.removeEventListener("load", onLoad, true);
-      if (raf) cancelAnimationFrame(raf);
+      if (timer) window.clearTimeout(timer);
     };
   });
 
@@ -1568,15 +1562,22 @@
     if (typeof document === "undefined" || typeof MutationObserver === "undefined") return;
     const content = document.querySelector<HTMLElement>(".content");
     if (!content) return;
-    let raf = 0;
-    const observer = new MutationObserver(() => {
-      if (!glassWasVisible || raf) return;
-      raf = requestAnimationFrame(() => {
-        raf = 0;
+    let timer = 0;
+    let firstQueuedAt = 0;
+    const queue = () => {
+      if (!glassWasVisible) return;
+      const now = performance.now();
+      if (!timer) firstQueuedAt = now;
+      else window.clearTimeout(timer);
+      const wait = now - firstQueuedAt > CONTENT_REFRESH_MAX_WAIT_MS ? 0 : CONTENT_REFRESH_DEBOUNCE_MS;
+      timer = window.setTimeout(() => {
+        timer = 0;
+        firstQueuedAt = 0;
         if (!glassWasVisible) return;
         scheduleGlassRefresh(0);
-      });
-    });
+      }, wait);
+    };
+    const observer = new MutationObserver(queue);
     observer.observe(content, {
       childList: true,
       subtree: true,
@@ -1585,7 +1586,7 @@
     });
     return () => {
       observer.disconnect();
-      if (raf) cancelAnimationFrame(raf);
+      if (timer) window.clearTimeout(timer);
     };
   });
 

@@ -13,7 +13,7 @@
   } from "../api.ts";
   import { playNow } from "../player.ts";
   import { playMiniLanding } from "../miniLanding.ts";
-  import { readLibraryCache, writeLibraryCache, writePlaylistMeta, readPlaylistMeta, rememberPlaylist, forgetPlaylist, upsertLibraryPlaylist } from "../cache.ts";
+  import { readLibraryCache, writeLibraryCache, scheduleLibraryCacheWrite, writePlaylistMeta, readPlaylistMeta, rememberPlaylist, forgetPlaylist, upsertLibraryPlaylist } from "../cache.ts";
   import {
     readPreferences,
     subscribePreferences,
@@ -88,11 +88,11 @@
   let toast = $state("");
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
 
-  let tracks = $state<DivineTrack[]>(initialCache?.tracks ?? []);
-  let playlists = $state<DivinePlaylist[]>(initialCache?.playlists ?? []);
-  let artists = $state<DivineArtist[]>(initialCache?.artists ?? []);
-  let albums = $state<DivineAlbum[]>(initialCache?.albums ?? []);
-  let likedIds = $state<string[]>(initialCache?.likedIds ?? []);
+  let tracks = $state.raw<DivineTrack[]>(initialCache?.tracks ?? []);
+  let playlists = $state.raw<DivinePlaylist[]>(initialCache?.playlists ?? []);
+  let artists = $state.raw<DivineArtist[]>(initialCache?.artists ?? []);
+  let albums = $state.raw<DivineAlbum[]>(initialCache?.albums ?? []);
+  let likedIds = $state.raw<string[]>(initialCache?.likedIds ?? []);
 
   let filter = $state<Filter>("playlist");
   let lastListFilter = $state<Exclude<Filter, "profile">>("playlist");
@@ -195,7 +195,7 @@
   const librarySongs = $derived(listening?.library.tracks ?? tracks.length);
   const libraryPlaylists = $derived(listening?.library.playlists ?? playlists.length);
 
-  const allEntries = $derived.by(() => {
+  function playlistEntries(): LibraryEntry[] {
     const out: LibraryEntry[] = [];
     if (playlists.length > 0 || tracks.length > 0 || completedOffline.length > 0) {
       const hasLiked = likedTracks.length > 0 || tracks.length > 0;
@@ -242,33 +242,49 @@
         raw: p,
       });
     }
-    for (const a of albums) {
-      out.push({
-        key: `album:${a.id}`,
-        id: a.id,
-        kind: "album",
-        title: a.title,
-        subtitle: a.artist || "Album",
-        thumb: a.thumbnail,
-        count: 0,
-        owner: a.artist || "",
-        source: a.source,
-        raw: a,
-      });
+    return out;
+  }
+
+  // Only materialize the kinds the active filter (and search) can show. Building
+  // entries for every album and artist on the default playlists view reads
+  // thousands of records that are then filtered out immediately.
+  const allEntries = $derived.by(() => {
+    if (filter === "profile") return [];
+    const wantPlaylists = filter === "playlist" || filter === "archived" || filter === "all";
+    const wantAlbums = filter === "album" || filter === "all";
+    const wantArtists = filter === "artist" || filter === "all";
+    const out: LibraryEntry[] = wantPlaylists ? playlistEntries() : [];
+    if (wantAlbums) {
+      for (const a of albums) {
+        out.push({
+          key: `album:${a.id}`,
+          id: a.id,
+          kind: "album",
+          title: a.title,
+          subtitle: a.artist || "Album",
+          thumb: a.thumbnail,
+          count: 0,
+          owner: a.artist || "",
+          source: a.source,
+          raw: a,
+        });
+      }
     }
-    for (const ar of artists) {
-      out.push({
-        key: `artist:${ar.id}`,
-        id: ar.id,
-        kind: "artist",
-        title: ar.name,
-        subtitle: "Artist",
-        thumb: ar.thumbnail,
-        count: 0,
-        owner: "",
-        source: ar.source,
-        raw: ar,
-      });
+    if (wantArtists) {
+      for (const ar of artists) {
+        out.push({
+          key: `artist:${ar.id}`,
+          id: ar.id,
+          kind: "artist",
+          title: ar.name,
+          subtitle: "Artist",
+          thumb: ar.thumbnail,
+          count: 0,
+          owner: "",
+          source: ar.source,
+          raw: ar,
+        });
+      }
     }
     return out;
   });
@@ -423,7 +439,7 @@
       if (alRes.status === "fulfilled") albums = alRes.value ?? [];
       if (likedRes.status === "fulfilled") likedIds = likedRes.value ?? [];
       if (results.some((r) => r.status === "fulfilled")) {
-        writeLibraryCache({ tracks, playlists, artists, albums, likedIds });
+        scheduleLibraryCacheWrite({ tracks, playlists, artists, albums, likedIds });
       }
       if (results.every((r) => r.status === "rejected")) {
         if (playlists.length === 0 && tracks.length === 0) {
@@ -658,7 +674,7 @@
   }
 
   function findEntry(id: string): LibraryEntry | null {
-    return allEntries.find((e) => e.kind === "playlist" && e.id === id) ?? null;
+    return playlistEntries().find((e) => e.kind === "playlist" && e.id === id) ?? null;
   }
 
   function openMenuFor(entry: LibraryEntry, clientX: number, clientY: number) {

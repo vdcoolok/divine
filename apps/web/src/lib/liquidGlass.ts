@@ -1166,15 +1166,15 @@ export function prepareDockBackdrop(
     ctx.drawImage(snapshot, 0, 0, w, h);
     ctx.filter = "none";
   } else {
-    ctx.drawImage(snapshot, 0, 0, w, h);
-    if (!boxBlurCanvas(out, sigma)) {
-      const factor = opts.lowQuality ? 2 : Math.max(1.75, Math.min(2.5, 1.15 * dpr));
-      const smallW = Math.max(2, Math.round(w / factor));
-      const smallH = Math.max(2, Math.round(h / factor));
-      const small = downsample(snapshot, smallW, smallH);
-      ctx.drawImage(small, 0, 0, w, h);
-    }
-    saturateCanvas(out, 1.5, 1.04);
+    // WebKitGTK lacks canvas filters; blur and colour-grade at reduced resolution,
+    // then upscale so the CPU cost stays a fraction of a full-size pass.
+    const factor = opts.lowQuality ? 2 : Math.max(2, Math.ceil(sigma / 2));
+    const smallW = Math.max(2, Math.round(w / factor));
+    const smallH = Math.max(2, Math.round(h / factor));
+    const small = downsample(snapshot, smallW, smallH);
+    boxBlurCanvas(small, Math.max(0.5, sigma / factor));
+    saturateCanvas(small, 1.5, 1.04);
+    ctx.drawImage(small, 0, 0, w, h);
   }
   return out;
 }

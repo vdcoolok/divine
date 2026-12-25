@@ -241,6 +241,7 @@ export interface DivineSettings {
   liquid_glass: boolean;
   glass_performance: boolean;
   glass_low_quality: boolean;
+  glass_quick: boolean;
   progressive_blur: boolean;
   full_bleed_artwork: boolean;
   portrait_cover_art: boolean;
@@ -439,7 +440,9 @@ export async function startProviderSignIn(provider: "google" | "spotify"): Promi
       if (typeof handler === "function") await handler(result.payload);
       return;
     }
-    if (result.done) return;
+    if (result.done) {
+      throw new Error("Sign-in window closed before completing. Please try again.");
+    }
   }
 }
 
