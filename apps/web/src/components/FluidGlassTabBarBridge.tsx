@@ -1,11 +1,10 @@
 import GlassTabBar from "./liquid-glass/glass-tab-bar";
-import { Icon } from "./liquid-glass/controls/Icon";
-import type { IconName } from "./liquid-glass/controls/Icon";
+import { fluidIcon } from "./FluidGlassIcons";
 
 export type FluidGlassTabBarItem = {
   value: string;
   label: string;
-  icon: IconName;
+  icon: string;
 };
 
 export type FluidGlassTabBarBridgeProps = {
@@ -24,7 +23,7 @@ export default function FluidGlassTabBarBridge({
   const mapped = items.map((item) => ({
     value: item.value,
     label: item.label,
-    icon: <Icon name={item.icon} size={22} />,
+    icon: fluidIcon(item.icon, 24, 1.8),
   }));
 
   return (

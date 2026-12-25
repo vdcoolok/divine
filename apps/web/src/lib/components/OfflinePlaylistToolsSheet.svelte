@@ -9,6 +9,9 @@
   import type { DivinePlaylist, DivineTrack, PlaylistOrderMode } from "../api.ts";
   import { COLOR_BUCKETS } from "../colorSort.ts";
   import Icon from "./Icon.svelte";
+  import FluidGlassSelect from "./FluidGlassSelect.svelte";
+  import FluidGlassTabs from "./FluidGlassTabs.svelte";
+  import { settingsStore } from "../settings.svelte.ts";
   import { rememberPlaylist } from "../cache.ts";
   import {
     OFFLINE_ORDER_OPTIONS,
@@ -62,6 +65,8 @@
     onToast: (message: string) => void;
     onOpenPlaylist: (playlistId: string) => void;
   } = $props();
+
+  const fluidTheme = $derived(settingsStore.value?.theme === "fluid");
 
   type Tab = "filters" | "playlist";
 
@@ -325,22 +330,35 @@
       </button>
     </div>
 
-    <div class="opt-tabs" role="tablist" aria-label="Offline tool sections">
-      <button
-        type="button"
-        role="tab"
-        class:active={tab === "filters"}
-        aria-selected={tab === "filters"}
-        onclick={() => selectTab("filters")}
-      >Filter &amp; sort</button>
-      <button
-        type="button"
-        role="tab"
-        class:active={tab === "playlist"}
-        aria-selected={tab === "playlist"}
-        onclick={() => selectTab("playlist")}
-      >Add to playlist</button>
-    </div>
+    {#if fluidTheme}
+      <FluidGlassTabs
+        ariaLabel="Offline tool sections"
+        value={tab}
+        size="md"
+        options={[
+          { value: "filters", label: "Filter & sort" },
+          { value: "playlist", label: "Add to playlist" },
+        ]}
+        onChange={(value) => selectTab(value as Tab)}
+      />
+    {:else}
+      <div class="opt-tabs" role="tablist" aria-label="Offline tool sections">
+        <button
+          type="button"
+          role="tab"
+          class:active={tab === "filters"}
+          aria-selected={tab === "filters"}
+          onclick={() => selectTab("filters")}
+        >Filter &amp; sort</button>
+        <button
+          type="button"
+          role="tab"
+          class:active={tab === "playlist"}
+          aria-selected={tab === "playlist"}
+          onclick={() => selectTab("playlist")}
+        >Add to playlist</button>
+      </div>
+    {/if}
 
     <div class="opt-body">
       {#if tab === "filters"}
@@ -381,12 +399,25 @@
 
         <section class="opt-section">
           <h3>Artist</h3>
-          <select class="opt-select" bind:value={artistFilter} aria-label="Filter by artist">
-            <option value="all">All artists ({rowCount})</option>
-            {#each artists as artist (artist.name)}
-              <option value={artist.name}>{artist.name} ({artist.count})</option>
-            {/each}
-          </select>
+          {#if fluidTheme}
+            <FluidGlassSelect
+              label="Filter by artist"
+              value={artistFilter}
+              width="100%"
+              options={[
+                { value: "all", label: `All artists (${rowCount})` },
+                ...artists.map((artist) => ({ value: artist.name, label: `${artist.name} (${artist.count})` })),
+              ]}
+              onChange={(value) => (artistFilter = value)}
+            />
+          {:else}
+            <select class="opt-select" bind:value={artistFilter} aria-label="Filter by artist">
+              <option value="all">All artists ({rowCount})</option>
+              {#each artists as artist (artist.name)}
+                <option value={artist.name}>{artist.name} ({artist.count})</option>
+              {/each}
+            </select>
+          {/if}
         </section>
 
         <section class="opt-section">
@@ -492,24 +523,36 @@
           {#if selectedCount === 0}
             <p class="opt-hint">Select songs on the playlist page first, then add them to a playlist here.</p>
           {/if}
-          <div class="opt-subtabs" role="tablist" aria-label="Add offline songs to a playlist">
-            <button
-              type="button"
-              role="tab"
-              class="opt-subtab"
-              class:active={playlistTab === "new"}
-              aria-selected={playlistTab === "new"}
-              onclick={() => pickPlaylistTab("new")}
-            >New playlist</button>
-            <button
-              type="button"
-              role="tab"
-              class="opt-subtab"
-              class:active={playlistTab === "existing"}
-              aria-selected={playlistTab === "existing"}
-              onclick={() => pickPlaylistTab("existing")}
-            >Existing playlist</button>
-          </div>
+          {#if fluidTheme}
+            <FluidGlassTabs
+              ariaLabel="Add offline songs to a playlist"
+              value={playlistTab}
+              options={[
+                { value: "new", label: "New playlist" },
+                { value: "existing", label: "Existing playlist" },
+              ]}
+              onChange={(value) => pickPlaylistTab(value as "new" | "existing")}
+            />
+          {:else}
+            <div class="opt-subtabs" role="tablist" aria-label="Add offline songs to a playlist">
+              <button
+                type="button"
+                role="tab"
+                class="opt-subtab"
+                class:active={playlistTab === "new"}
+                aria-selected={playlistTab === "new"}
+                onclick={() => pickPlaylistTab("new")}
+              >New playlist</button>
+              <button
+                type="button"
+                role="tab"
+                class="opt-subtab"
+                class:active={playlistTab === "existing"}
+                aria-selected={playlistTab === "existing"}
+                onclick={() => pickPlaylistTab("existing")}
+              >Existing playlist</button>
+            </div>
+          {/if}
         </section>
 
         {#if playlistTab === "new"}
@@ -558,20 +601,35 @@
           <section class="opt-section">
             <label class="opt-field">
               <span>Playlist</span>
-              <select
-                class="opt-select"
-                bind:value={existingPlaylistId}
-                disabled={playlistsLoading || playlists.length === 0}
-                aria-label="Choose playlist"
-              >
-                {#if playlists.length === 0}
-                  <option value="">{playlistsLoading ? "Loading playlists…" : "No playlists yet"}</option>
-                {:else}
-                  {#each playlists as playlist (playlist.id)}
-                    <option value={playlist.id}>{playlist.name} ({playlist.track_count ?? 0})</option>
-                  {/each}
-                {/if}
-              </select>
+              {#if fluidTheme}
+                <FluidGlassSelect
+                  label="Choose playlist"
+                  value={existingPlaylistId}
+                  placeholder={playlistsLoading ? "Loading playlists…" : "Choose a playlist"}
+                  disabled={playlistsLoading || playlists.length === 0}
+                  width="100%"
+                  options={playlists.map((playlist) => ({
+                    value: playlist.id,
+                    label: `${playlist.name} (${playlist.track_count ?? 0})`,
+                  }))}
+                  onChange={(value) => (existingPlaylistId = value)}
+                />
+              {:else}
+                <select
+                  class="opt-select"
+                  bind:value={existingPlaylistId}
+                  disabled={playlistsLoading || playlists.length === 0}
+                  aria-label="Choose playlist"
+                >
+                  {#if playlists.length === 0}
+                    <option value="">{playlistsLoading ? "Loading playlists…" : "No playlists yet"}</option>
+                  {:else}
+                    {#each playlists as playlist (playlist.id)}
+                      <option value={playlist.id}>{playlist.name} ({playlist.track_count ?? 0})</option>
+                    {/each}
+                  {/if}
+                </select>
+              {/if}
             </label>
             <div class="opt-row-actions">
               <button

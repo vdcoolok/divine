@@ -120,7 +120,7 @@
   let glassReady = $state(false);
   let glassFailed = $state(false);
   let bubbleGlassReady = $state(false);
-  let bubbleDark = $state(glassThemeMode() === "light");
+  let bubbleDark = $state(glassThemeMode() === "dark");
   let appliedBubbleDark: boolean | null = null;
   const webglGlass = supportsWebglGlass();
 
@@ -1234,13 +1234,8 @@
     renderer.setBackdrop(canvas);
   }
 
-  function updateBubbleToneFromCache(): void {
-    const grid = pillBaseGrid;
-    if (!grid) return;
-    const rect = pillRectInLayer();
-    if (!rect) return;
-    const tone = sampleLuminanceGrid(grid, rect.x, rect.y, rect.width, rect.height);
-    const nextDark = bubbleDark ? tone > 0.28 : tone > 0.42;
+  function syncBubbleTheme(): void {
+    const nextDark = glassThemeMode() === "dark";
     if (nextDark === bubbleDark) return;
     bubbleDark = nextDark;
     applyBubbleRendererTone();
@@ -1254,7 +1249,6 @@
     const bubbleBox: GlassRect | null = bubbleRect ? rectFromElement(bubbleRect) : null;
     const dockBlur = dockBlurCss();
     const dockTargets = collectDockBlurTargets(dockBlur);
-    let bubbleTone: number | null = null;
     let bubbleOpts = backdropOpts(false, bubbleBlurCss());
 
     let union: GlassRect | null = null;
@@ -1278,27 +1272,10 @@
       let texCanvas: HTMLCanvasElement | null = null;
       let baseCanvas: HTMLCanvasElement | null = null;
       let painted = 0;
-      let cropped: HTMLCanvasElement | null = null;
       if (raw) {
-        cropped = cropRawSnapshot(raw, bubbleBox);
+        const cropped = cropRawSnapshot(raw, bubbleBox);
         if (cropped) {
-          const grid = buildLuminanceGrid(cropped, bubbleBox.width, bubbleBox.height);
-          if (grid) {
-            const pillRect = pillRectInLayer();
-            const sample = pillRect ?? {
-              x: 0,
-              y: 0,
-              width: bubbleBox.width,
-              height: bubbleBox.height,
-            };
-            bubbleTone = sampleLuminanceGrid(grid, sample.x, sample.y, sample.width, sample.height);
-          }
-          const tone = bubbleTone ?? 0;
-          const brightFactor = clamp((tone - 0.24) / 0.3, 0, 1);
-          const nextDark = bubbleDark ? tone > 0.28 : tone > 0.42;
-          if (nextDark !== bubbleDark) bubbleDark = nextDark;
-          const blur = bubbleBlurCss() * (1 - brightFactor * 0.6);
-          bubbleOpts = backdropOpts(false, blur);
+          bubbleOpts = backdropOpts(false, bubbleBlurCss());
           const prepared = prepareDockBackdrop(cropped, bubbleOpts);
           if (prepared) {
             baseCanvas = prepared;
@@ -1452,10 +1429,17 @@
     let queued = false;
     const applyThemeChange = () => {
       queued = false;
+      const nextDark = glassThemeMode() === "dark";
+      const themeChanged = nextDark !== bubbleDark;
+      if (themeChanged) bubbleDark = nextDark;
       const renderer = glassRenderer;
+      if (themeChanged) {
+        applyBubbleRendererTone();
+        recolorBubbleInk();
+      }
       if (!renderer || renderer.isDestroyed || !glassWasVisible) return;
       const key = glassSceneKey();
-      if (key === renderedGlassSceneKey) return;
+      if (key === renderedGlassSceneKey && !themeChanged) return;
       renderedGlassSceneKey = key;
       untrack(() => refreshGlassNow());
     };
@@ -1498,7 +1482,7 @@
     void baseH;
     void liveW;
     void liveH;
-    untrack(() => updateBubbleToneFromCache());
+    untrack(() => syncBubbleTheme());
   });
 
   $effect(() => {

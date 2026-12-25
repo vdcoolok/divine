@@ -20,7 +20,8 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: https: ws: wss:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost http: https: ws: wss:; media-src 'self' blob: data: https: http:; img-src 'self' data: blob: https: http:;"
+      "csp": "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: https: ws: wss:; style-src 'self' 'unsafe-inline' data: https:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost http: https: ws: wss:; media-src 'self' blob: data: https: http:; img-src 'self' data: blob: https: http:;",
+      "dangerousDisableAssetCspModification": ["style-src"]
     }
   },
   "bundle": {

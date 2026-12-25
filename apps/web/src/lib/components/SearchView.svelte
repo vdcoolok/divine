@@ -6,6 +6,8 @@
   import { playMiniLanding } from "../miniLanding.ts";
   import { trackMenuAction } from "../trackMenu.svelte.ts";
   import Icon from "./Icon.svelte";
+  import FluidGlassTabs from "./FluidGlassTabs.svelte";
+  import { settingsStore } from "../settings.svelte.ts";
 
   const RECENT_KEY = "divine.search.recent";
   const MAX_RECENT = 8;
@@ -32,6 +34,7 @@
   let artists = $state<DivineArtist[]>([]);
   let mono = $state<MonochromeCatalog>({ tracks: [], artists: [], releases: [] });
   type ProviderFilter = "all" | "monochrome" | "youtube_music";
+  const fluidTheme = $derived(settingsStore.value?.theme === "fluid");
   let provider = $state<ProviderFilter>("all");
   let loading = $state(false);
   let error = $state("");
@@ -310,18 +313,27 @@
   </form>
 
   {#if hasSearched || loading}
-    <div class="provider-tabs" role="tablist" aria-label="Search provider">
-      {#each providerTabs as tab (tab.id)}
-        <button
-          type="button"
-          role="tab"
-          class="provider-tab"
-          class:active={provider === tab.id}
-          aria-selected={provider === tab.id}
-          onclick={() => { provider = tab.id; }}
-        >{tab.label}</button>
-      {/each}
-    </div>
+    {#if fluidTheme}
+      <FluidGlassTabs
+        ariaLabel="Search provider"
+        value={provider}
+        options={providerTabs.map((tab) => ({ value: tab.id, label: tab.label }))}
+        onChange={(value) => { provider = value as ProviderFilter; }}
+      />
+    {:else}
+      <div class="provider-tabs" role="tablist" aria-label="Search provider">
+        {#each providerTabs as tab (tab.id)}
+          <button
+            type="button"
+            role="tab"
+            class="provider-tab"
+            class:active={provider === tab.id}
+            aria-selected={provider === tab.id}
+            onclick={() => { provider = tab.id; }}
+          >{tab.label}</button>
+        {/each}
+      </div>
+    {/if}
   {/if}
 
   {#if !hasSearched && !loading}

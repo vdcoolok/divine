@@ -790,6 +790,7 @@ export function applyTheme(settings?: ThemeSettings | null) {
   const rootEl = document.documentElement;
   const root = rootEl.style;
   const surfaceTheme = normalizeSurfaceTheme(settings?.theme);
+  const previousLook = `${rootEl.dataset.themeMode}|${rootEl.dataset.theme}|${rootEl.dataset.colorPalette}|${rootEl.dataset.materialAccent}|${rootEl.dataset.popTheme}`;
 
   let resolved = resolveThemeMode(settings?.theme_mode, settings?.theme);
   let palette: ThemePalette;
@@ -1020,6 +1021,9 @@ export function applyTheme(settings?: ThemeSettings | null) {
   root.setProperty("--pop-fill", extras.popFill);
   root.setProperty("--pop-pattern", extras.popPattern);
   root.setProperty("--material-glass-rgb", surfaceTheme === "material" ? materialRgb(palette.surface) : "26,26,26");
+  const nextLook = `${effectiveMode}|${surfaceTheme}|${paletteId}|${materialAccent}|${popTheme}`;
+  const switchingLook = previousLook !== nextLook;
+  if (switchingLook) rootEl.dataset.themeSwitching = "on";
   rootEl.dataset.themeMode = effectiveMode;
   rootEl.dataset.theme = surfaceTheme;
   rootEl.dataset.playerTheme = "default";
@@ -1033,6 +1037,11 @@ export function applyTheme(settings?: ThemeSettings | null) {
   rootEl.dataset.bgBlur = settings?.bg_blur || "medium";
   rootEl.dataset.compact = settings?.compact_mode ? "on" : "off";
   rootEl.style.colorScheme = effectiveMode;
+  if (switchingLook) {
+    // Commit the new palette in one style pass so glass surface probes never sample a mid-transition colour.
+    void rootEl.offsetWidth;
+    delete rootEl.dataset.themeSwitching;
+  }
   if (settings && typeof localStorage !== "undefined") {
     try {
       localStorage.setItem(

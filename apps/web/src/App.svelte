@@ -766,6 +766,13 @@
     animation-duration: 0ms !important;
   }
 
+  :global(:root[data-theme-switching="on"]),
+  :global(:root[data-theme-switching="on"] *),
+  :global(:root[data-theme-switching="on"] *::before),
+  :global(:root[data-theme-switching="on"] *::after) {
+    transition: none !important;
+  }
+
   :global(:root[data-bg-blur="off"]) { --bg-blur-scale: 0; }
   :global(:root[data-bg-blur="light"]) { --bg-blur-scale: 0.55; }
   :global(:root[data-bg-blur="medium"]) { --bg-blur-scale: 1; }

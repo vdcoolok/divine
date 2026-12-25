@@ -12,6 +12,8 @@
   import type { DivinePlaylist, DivineTrack, PlaylistOrderMode } from "../api.ts";
   import { bucketForHue, COLOR_BUCKETS, hueDistance, mapThumbnailHues } from "../colorSort.ts";
   import Icon from "./Icon.svelte";
+  import FluidGlassTabs from "./FluidGlassTabs.svelte";
+  import { settingsStore } from "../settings.svelte.ts";
   import { rememberPlaylist } from "../cache.ts";
 
   let {
@@ -29,6 +31,8 @@
     onReload: () => void;
     onToast: (message: string) => void;
   } = $props();
+
+  const fluidTheme = $derived(settingsStore.value?.theme === "fluid");
 
   type Tab = "organize" | "clone" | "merge" | "details";
 
@@ -494,21 +498,35 @@
       </button>
     </div>
 
-    <div class="pt-tabs" role="tablist" aria-label="Playlist tool sections">
-      <input
-        bind:this={coverInput}
-        type="file"
-        accept="image/*"
-        class="pt-file-input"
-        tabindex="-1"
-        aria-hidden="true"
-        onchange={(e) => void handleCoverFile(e.currentTarget.files?.[0])}
+    {#if fluidTheme}
+      <FluidGlassTabs
+        ariaLabel="Playlist tool sections"
+        value={tab}
+        options={[
+          { value: "organize", label: "Organize" },
+          { value: "clone", label: "Clone" },
+          { value: "merge", label: "Merge" },
+          { value: "details", label: "Details" },
+        ]}
+        onChange={(value) => void selectTab(value as Tab)}
       />
-      <button type="button" role="tab" class:active={tab === "organize"} aria-selected={tab === "organize"} onclick={() => void selectTab("organize")}>Organize</button>
-      <button type="button" role="tab" class:active={tab === "clone"} aria-selected={tab === "clone"} onclick={() => void selectTab("clone")}>Clone</button>
-      <button type="button" role="tab" class:active={tab === "merge"} aria-selected={tab === "merge"} onclick={() => void selectTab("merge")}>Merge</button>
-      <button type="button" role="tab" class:active={tab === "details"} aria-selected={tab === "details"} onclick={() => void selectTab("details")}>Details</button>
-    </div>
+    {:else}
+      <div class="pt-tabs" role="tablist" aria-label="Playlist tool sections">
+        <input
+          bind:this={coverInput}
+          type="file"
+          accept="image/*"
+          class="pt-file-input"
+          tabindex="-1"
+          aria-hidden="true"
+          onchange={(e) => void handleCoverFile(e.currentTarget.files?.[0])}
+        />
+        <button type="button" role="tab" class:active={tab === "organize"} aria-selected={tab === "organize"} onclick={() => void selectTab("organize")}>Organize</button>
+        <button type="button" role="tab" class:active={tab === "clone"} aria-selected={tab === "clone"} onclick={() => void selectTab("clone")}>Clone</button>
+        <button type="button" role="tab" class:active={tab === "merge"} aria-selected={tab === "merge"} onclick={() => void selectTab("merge")}>Merge</button>
+        <button type="button" role="tab" class:active={tab === "details"} aria-selected={tab === "details"} onclick={() => void selectTab("details")}>Details</button>
+      </div>
+    {/if}
 
     <div class="pt-body">
       {#if tab === "organize"}

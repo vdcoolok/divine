@@ -28,6 +28,7 @@
   } from "../cache.ts";
   import Icon from "./Icon.svelte";
   import FluidSwitch from "./FluidSwitch.svelte";
+  import FluidGlassSelect from "./FluidGlassSelect.svelte";
   import ProfileOverlay from "./ProfileOverlay.svelte";
   import { startPlaylistIntro } from "../playlistIntro.svelte.ts";
   import UpdateNotice from "./UpdateNotice.svelte";
@@ -1602,16 +1603,29 @@
 
         <div class="props-field">
           <span class="props-label">Row placement</span>
-          <select
-            class="props-select"
-            value={info.row.id}
-            aria-label={`Row for ${sectionLabels[sectionId]}`}
-            onchange={(event) => moveSectionToRow(sectionId, event.currentTarget.value)}
-          >
-            {#each homePrefs.rows as row, index (row.id)}
-              <option value={row.id}>Row {index + 1} · {row.sections.length} {row.sections.length === 1 ? "section" : "sections"}</option>
-            {/each}
-          </select>
+          {#if fluidTheme}
+            <FluidGlassSelect
+              label={`Row for ${sectionLabels[sectionId]}`}
+              value={info.row.id}
+              width="100%"
+              options={homePrefs.rows.map((row, index) => ({
+                value: row.id,
+                label: `Row ${index + 1} · ${row.sections.length} ${row.sections.length === 1 ? "section" : "sections"}`,
+              }))}
+              onChange={(value) => moveSectionToRow(sectionId, value)}
+            />
+          {:else}
+            <select
+              class="props-select"
+              value={info.row.id}
+              aria-label={`Row for ${sectionLabels[sectionId]}`}
+              onchange={(event) => moveSectionToRow(sectionId, event.currentTarget.value)}
+            >
+              {#each homePrefs.rows as row, index (row.id)}
+                <option value={row.id}>Row {index + 1} · {row.sections.length} {row.sections.length === 1 ? "section" : "sections"}</option>
+              {/each}
+            </select>
+          {/if}
         </div>
 
         <div class="props-field">
@@ -1812,24 +1826,42 @@
         {#if rowInfo.others.length > 0}
           <div class="props-field">
             <span class="props-label">Merge into another row</span>
-            <select
-              class="props-select"
-              value=""
-              aria-label={`Merge Row ${rowInfo.index + 1} into another row`}
-              onchange={(event) => {
-                const targetRowId = event.currentTarget.value;
-                if (!targetRowId) return;
-                mergeRows(rowInfo.row.id, targetRowId);
-                closeProps();
-              }}
-            >
-              <option value="">Choose a row…</option>
-              {#each rowInfo.others as entry (entry.row.id)}
-                <option value={entry.row.id}>
-                  Row {entry.index + 1} · {entry.row.sections.length} {entry.row.sections.length === 1 ? "section" : "sections"}
-                </option>
-              {/each}
-            </select>
+            {#if fluidTheme}
+              <FluidGlassSelect
+                label={`Merge Row ${rowInfo.index + 1} into another row`}
+                value=""
+                placeholder="Choose a row…"
+                width="100%"
+                options={rowInfo.others.map((entry) => ({
+                  value: entry.row.id,
+                  label: `Row ${entry.index + 1} · ${entry.row.sections.length} ${entry.row.sections.length === 1 ? "section" : "sections"}`,
+                }))}
+                onChange={(targetRowId) => {
+                  if (!targetRowId) return;
+                  mergeRows(rowInfo.row.id, targetRowId);
+                  closeProps();
+                }}
+              />
+            {:else}
+              <select
+                class="props-select"
+                value=""
+                aria-label={`Merge Row ${rowInfo.index + 1} into another row`}
+                onchange={(event) => {
+                  const targetRowId = event.currentTarget.value;
+                  if (!targetRowId) return;
+                  mergeRows(rowInfo.row.id, targetRowId);
+                  closeProps();
+                }}
+              >
+                <option value="">Choose a row…</option>
+                {#each rowInfo.others as entry (entry.row.id)}
+                  <option value={entry.row.id}>
+                    Row {entry.index + 1} · {entry.row.sections.length} {entry.row.sections.length === 1 ? "section" : "sections"}
+                  </option>
+                {/each}
+              </select>
+            {/if}
           </div>
         {/if}
 

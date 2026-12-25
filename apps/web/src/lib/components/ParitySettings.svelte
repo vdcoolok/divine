@@ -29,6 +29,7 @@
   import { dropdownState, toggleDropdown } from "../settingDropdown.svelte.ts";
   import Icon from "./Icon.svelte";
   import FluidSwitch from "./FluidSwitch.svelte";
+  import FluidGlassSelect from "./FluidGlassSelect.svelte";
 
   let { tab, subTab = "" }: { tab: string; subTab?: string } = $props();
 
@@ -516,20 +517,31 @@
 
 {#snippet dropdown(id: string, label: string, current: string, options: { value: string; label: string }[], onPick: (value: string) => void, disabled = false)}
   {@const currentLabel = options.find((option) => option.value === current)?.label ?? current}
-  <button
-    type="button"
-    class="field dropdown-trigger"
-    aria-haspopup="listbox"
-    aria-expanded={dropdownState.current?.id === id}
-    aria-label={label}
-    disabled={disabled}
-    onclick={(event) => {
-      toggleDropdown(id, event.currentTarget, { label, current, options, onPick });
-    }}
-  >
-    <span>{currentLabel}</span>
-    <Icon name="chevron-down" size={15} strokeWidth={2.4} />
-  </button>
+  {#if fluidTheme}
+    <FluidGlassSelect
+      label={label}
+      value={current}
+      options={options}
+      onChange={onPick}
+      {disabled}
+      width="min(220px, 52vw)"
+    />
+  {:else}
+    <button
+      type="button"
+      class="field dropdown-trigger"
+      aria-haspopup="listbox"
+      aria-expanded={dropdownState.current?.id === id}
+      aria-label={label}
+      disabled={disabled}
+      onclick={(event) => {
+        toggleDropdown(id, event.currentTarget, { label, current, options, onPick });
+      }}
+    >
+      <span>{currentLabel}</span>
+      <Icon name="chevron-down" size={15} strokeWidth={2.4} />
+    </button>
+  {/if}
 {/snippet}
 
 {#snippet toggle(key: string, label: string, hint: string, disabled = false)}

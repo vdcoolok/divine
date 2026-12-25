@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import Icon from "./Icon.svelte";
+  import FluidGlassTabs from "./FluidGlassTabs.svelte";
   import type { DivineTrack, DownloadEntry, DownloadStatus } from "../api.ts";
   import {
     downloadState,
@@ -40,6 +41,7 @@
     return QUALITY_OPTIONS.some((option) => option.value === value) ? (value as string) : fallback;
   }
 
+  const fluidTheme = $derived(settingsStore.value?.theme === "fluid");
   const hasMonochrome = $derived(tracks.some((track) => track.source === "monochrome"));
   let quality = $state(
     normalizeQuality(settingsStore.value?.download_quality, hasMonochrome ? LOSSLESS_QUALITY : HIGH_QUALITY),
@@ -390,38 +392,59 @@
     <div class="dlm-controls">
       <div class="dlm-control-block">
         <span class="dlm-control-label">Quality</span>
-        <div class="dlm-segmented" role="group" aria-label="Download quality">
-          {#each QUALITY_OPTIONS as option (option.value)}
-            <button
-              type="button"
-              class="dlm-segment"
-              class:active={quality === option.value}
-              aria-pressed={quality === option.value}
-              onclick={() => void pickQuality(option.value)}
-            >
-              <span>{option.short}</span>
-              <small>{option.detail}</small>
-            </button>
-          {/each}
-        </div>
+        {#if fluidTheme}
+          <FluidGlassTabs
+            ariaLabel="Download quality"
+            value={quality}
+            options={QUALITY_OPTIONS.map((option) => ({ value: option.value, label: option.short }))}
+            onChange={(value) => void pickQuality(value)}
+          />
+        {:else}
+          <div class="dlm-segmented" role="group" aria-label="Download quality">
+            {#each QUALITY_OPTIONS as option (option.value)}
+              <button
+                type="button"
+                class="dlm-segment"
+                class:active={quality === option.value}
+                aria-pressed={quality === option.value}
+                onclick={() => void pickQuality(option.value)}
+              >
+                <span>{option.short}</span>
+                <small>{option.detail}</small>
+              </button>
+            {/each}
+          </div>
+        {/if}
       </div>
       <div class="dlm-control-block dlm-filters-block">
         <span class="dlm-control-label">Show</span>
-        <div class="dlm-filters" role="tablist" aria-label="Filter tracks">
-          {#each filterOptions as option (option.id)}
-            <button
-              type="button"
-              role="tab"
-              class="dlm-filter"
-              class:active={filter === option.id}
-              aria-selected={filter === option.id}
-              onclick={() => { filter = option.id; }}
-            >
-              {option.label}
-              <span class="dlm-filter-count">{option.count}</span>
-            </button>
-          {/each}
-        </div>
+        {#if fluidTheme}
+          <FluidGlassTabs
+            ariaLabel="Filter tracks"
+            value={filter}
+            options={filterOptions.map((option) => ({
+              value: option.id,
+              label: `${option.label} ${option.count}`,
+            }))}
+            onChange={(value) => { filter = value as FilterId; }}
+          />
+        {:else}
+          <div class="dlm-filters" role="tablist" aria-label="Filter tracks">
+            {#each filterOptions as option (option.id)}
+              <button
+                type="button"
+                role="tab"
+                class="dlm-filter"
+                class:active={filter === option.id}
+                aria-selected={filter === option.id}
+                onclick={() => { filter = option.id; }}
+              >
+                {option.label}
+                <span class="dlm-filter-count">{option.count}</span>
+              </button>
+            {/each}
+          </div>
+        {/if}
       </div>
     </div>
 

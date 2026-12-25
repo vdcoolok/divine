@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import Icon from "./Icon.svelte";
+  import FluidGlassTabs from "./FluidGlassTabs.svelte";
+  import FluidGlassSelect from "./FluidGlassSelect.svelte";
   import {
     getPlaylistTracksPage,
     type DivinePlaylist,
@@ -32,6 +34,8 @@
   } from "../downloadExport.ts";
 
   let { playlistId = "" } = $props();
+
+  const fluidTheme = $derived(settingsStore.value?.theme === "fluid");
 
   type FilterId = "all" | "missing" | "active" | "paused" | "offline" | "failed";
   type SortId = "playlist" | "status" | "title" | "artist" | "duration";
@@ -530,21 +534,33 @@
     >
       <span style="width:{overallPercent}%"></span>
     </div>
-    <div class="dl-filters" role="group" aria-label="Filter tracks">
-      {#each filterOptions as option (option.id)}
-        <button
-          type="button"
-          class="dl-filter tone-{option.tone}"
-          class:active={filter === option.id}
-          aria-pressed={filter === option.id}
-          onclick={() => { filter = option.id; }}
-        >
-          <i class="dl-dot"></i>
-          <span class="dl-filter-label">{option.label}</span>
-          <span class="dl-filter-count">{option.count}</span>
-        </button>
-      {/each}
-    </div>
+    {#if fluidTheme}
+      <FluidGlassTabs
+        ariaLabel="Filter tracks"
+        value={filter}
+        options={filterOptions.map((option) => ({
+          value: option.id,
+          label: `${option.label} ${option.count}`,
+        }))}
+        onChange={(value) => { filter = value as FilterId; }}
+      />
+    {:else}
+      <div class="dl-filters" role="group" aria-label="Filter tracks">
+        {#each filterOptions as option (option.id)}
+          <button
+            type="button"
+            class="dl-filter tone-{option.tone}"
+            class:active={filter === option.id}
+            aria-pressed={filter === option.id}
+            onclick={() => { filter = option.id; }}
+          >
+            <i class="dl-dot"></i>
+            <span class="dl-filter-label">{option.label}</span>
+            <span class="dl-filter-count">{option.count}</span>
+          </button>
+        {/each}
+      </div>
+    {/if}
   </section>
 
   <section class="dl-controls" aria-label="Download controls">
@@ -554,20 +570,29 @@
           <span class="dl-label">Download quality</span>
           <span class="dl-quality-detail" title={qualityTitle}>{qualityDetail}</span>
         </div>
-        <div class="dl-segmented" role="group" aria-label="Download quality">
-          {#each QUALITY_OPTIONS as option (option.value)}
-            <button
-              type="button"
-              class="dl-segment"
-              class:active={quality === option.value}
-              aria-pressed={quality === option.value}
-              title={option.value === LOSSLESS_QUALITY ? qualityTitle : option.value}
-              onclick={() => void pickQuality(option.value)}
-            >
-              {option.short}
-            </button>
-          {/each}
-        </div>
+        {#if fluidTheme}
+          <FluidGlassTabs
+            ariaLabel="Download quality"
+            value={quality}
+            options={QUALITY_OPTIONS.map((option) => ({ value: option.value, label: option.short }))}
+            onChange={(value) => void pickQuality(value)}
+          />
+        {:else}
+          <div class="dl-segmented" role="group" aria-label="Download quality">
+            {#each QUALITY_OPTIONS as option (option.value)}
+              <button
+                type="button"
+                class="dl-segment"
+                class:active={quality === option.value}
+                aria-pressed={quality === option.value}
+                title={option.value === LOSSLESS_QUALITY ? qualityTitle : option.value}
+                onclick={() => void pickQuality(option.value)}
+              >
+                {option.short}
+              </button>
+            {/each}
+          </div>
+        {/if}
       </div>
       <div class="dl-cta">
         <button
@@ -615,15 +640,27 @@
         {/if}
       </label>
 
-      <label class="dl-sort">
-        <span class="dl-sr">Sort tracks</span>
-        <select bind:value={sort} aria-label="Sort tracks">
-          {#each SORT_OPTIONS as option (option.value)}
-            <option value={option.value}>{option.label}</option>
-          {/each}
-        </select>
-        <Icon name="chevron-down" size={14} />
-      </label>
+      {#if fluidTheme}
+        <div class="dl-sort">
+          <FluidGlassSelect
+            label="Sort tracks"
+            value={sort}
+            options={SORT_OPTIONS.map((option) => ({ value: option.value, label: option.label }))}
+            onChange={(value) => (sort = value as SortId)}
+            width="170px"
+          />
+        </div>
+      {:else}
+        <label class="dl-sort">
+          <span class="dl-sr">Sort tracks</span>
+          <select bind:value={sort} aria-label="Sort tracks">
+            {#each SORT_OPTIONS as option (option.value)}
+              <option value={option.value}>{option.label}</option>
+            {/each}
+          </select>
+          <Icon name="chevron-down" size={14} />
+        </label>
+      {/if}
 
       {#if showTransport}
         <div class="dl-transport" role="group" aria-label="Queue controls">

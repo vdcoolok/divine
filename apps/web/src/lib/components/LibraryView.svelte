@@ -21,6 +21,8 @@
     type LibraryPrefs,
   } from "../preferences.ts";
   import Icon from "./Icon.svelte";
+  import FluidGlassTabs from "./FluidGlassTabs.svelte";
+  import { settingsStore } from "../settings.svelte.ts";
   import ProfileOverlay from "./ProfileOverlay.svelte";
   import { startPlaylistIntro } from "../playlistIntro.svelte.ts";
   import { downloadState, refreshDownloads, removeTrackDownload } from "../downloads.svelte.ts";
@@ -48,6 +50,8 @@
     source: string;
     raw: DivinePlaylist | DivineAlbum | DivineArtist | null;
   }
+
+  const fluidTheme = $derived(settingsStore.value?.theme === "fluid");
 
   const LAYOUT_ORDER: Layout[] = ["list", "columns", "covers2", "covers3"];
   const VIEW_ORDER: ViewMode[] = ["custom", "az", "album", "artist"];
@@ -1162,23 +1166,36 @@
 {/snippet}
 
 {#snippet segmented()}
-  <div class="segment" role="tablist" aria-label="Library section">
-    <span class="segment-thumb" style="transform: translateX({sectionIndex * 100}%)" aria-hidden="true"></span>
-    {#each ["Profile", "Playlists"] as option, i (option)}
-      <button
-        bind:this={segmentEls[i]}
-        class="segment-option"
-        class:active={sectionIndex === i}
-        role="tab"
-        aria-selected={sectionIndex === i}
-        tabindex={sectionIndex === i ? 0 : -1}
-        onclick={() => showSection(i)}
-        onkeydown={(e) => handleSegmentKey(e, i)}
-      >
-        {option}
-      </button>
-    {/each}
-  </div>
+  {#if fluidTheme}
+    <FluidGlassTabs
+      ariaLabel="Library section"
+      value={filter === "profile" ? "profile" : "playlists"}
+      size="md"
+      options={[
+        { value: "profile", label: "Profile" },
+        { value: "playlists", label: "Playlists" },
+      ]}
+      onChange={(value) => showSection(value === "profile" ? 0 : 1)}
+    />
+  {:else}
+    <div class="segment" role="tablist" aria-label="Library section">
+      <span class="segment-thumb" style="transform: translateX({sectionIndex * 100}%)" aria-hidden="true"></span>
+      {#each ["Profile", "Playlists"] as option, i (option)}
+        <button
+          bind:this={segmentEls[i]}
+          class="segment-option"
+          class:active={sectionIndex === i}
+          role="tab"
+          aria-selected={sectionIndex === i}
+          tabindex={sectionIndex === i ? 0 : -1}
+          onclick={() => showSection(i)}
+          onkeydown={(e) => handleSegmentKey(e, i)}
+        >
+          {option}
+        </button>
+      {/each}
+    </div>
+  {/if}
 {/snippet}
 
 {#snippet controls()}
@@ -1649,12 +1666,26 @@
       <div class="sheet" role="dialog" aria-modal="true" aria-label="Add playlist">
         <div class="sheet-handle" aria-hidden="true"></div>
         <div class="sheet-title">Add playlist</div>
-        <div class="import-tabs" role="tablist" aria-label="Playlist source">
-          <button type="button" role="tab" class:active={importTab === "link"} aria-selected={importTab === "link"} onclick={() => { importTab = "link"; importError = ""; }}>Link</button>
-          <button type="button" role="tab" class:active={importTab === "empty"} aria-selected={importTab === "empty"} onclick={() => { importTab = "empty"; importError = ""; }}>Empty</button>
-          <button type="button" role="tab" class:active={importTab === "m3u"} aria-selected={importTab === "m3u"} onclick={() => { importTab = "m3u"; importError = ""; }}>.m3u file</button>
-          <button type="button" role="tab" class:active={importTab === "local"} aria-selected={importTab === "local"} onclick={() => { importTab = "local"; importError = ""; }}>Local files</button>
-        </div>
+        {#if fluidTheme}
+          <FluidGlassTabs
+            ariaLabel="Playlist source"
+            value={importTab}
+            options={[
+              { value: "link", label: "Link" },
+              { value: "empty", label: "Empty" },
+              { value: "m3u", label: ".m3u file" },
+              { value: "local", label: "Local files" },
+            ]}
+            onChange={(value) => { importTab = value as typeof importTab; importError = ""; }}
+          />
+        {:else}
+          <div class="import-tabs" role="tablist" aria-label="Playlist source">
+            <button type="button" role="tab" class:active={importTab === "link"} aria-selected={importTab === "link"} onclick={() => { importTab = "link"; importError = ""; }}>Link</button>
+            <button type="button" role="tab" class:active={importTab === "empty"} aria-selected={importTab === "empty"} onclick={() => { importTab = "empty"; importError = ""; }}>Empty</button>
+            <button type="button" role="tab" class:active={importTab === "m3u"} aria-selected={importTab === "m3u"} onclick={() => { importTab = "m3u"; importError = ""; }}>.m3u file</button>
+            <button type="button" role="tab" class:active={importTab === "local"} aria-selected={importTab === "local"} onclick={() => { importTab = "local"; importError = ""; }}>Local files</button>
+          </div>
+        {/if}
 
         {#if importTab === "link"}
           <p class="sheet-hint">Paste a Spotify or YouTube Music playlist link.</p>

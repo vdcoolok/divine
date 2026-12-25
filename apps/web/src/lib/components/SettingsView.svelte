@@ -35,6 +35,8 @@
   import FluidSwitch from "./FluidSwitch.svelte";
   import FluidSlider from "./FluidSlider.svelte";
   import FluidGlassTabBar from "./FluidGlassTabBar.svelte";
+  import FluidGlassTabs from "./FluidGlassTabs.svelte";
+  import FluidGlassSelect from "./FluidGlassSelect.svelte";
   import LogsPanel from "./LogsPanel.svelte";
   import ParitySettings from "./ParitySettings.svelte";
   import { closeDropdown, dropdownState, toggleDropdown } from "../settingDropdown.svelte.ts";
@@ -1099,47 +1101,66 @@
 
 <div class="settings-view" class:reduced={reducedClass}>
   {#snippet segmented(ariaLabel: string, current: string, options: SegmentedOption[], onPick: (value: string) => void)}
-    <div class="segmented" role="group" aria-label={ariaLabel}>
-      {#each options as option (option.value)}
-        <button
-          type="button"
-          class="segment"
-          class:active={current === option.value}
-          aria-pressed={current === option.value}
-          onclick={() => onPick(option.value)}
-        >
-          {option.label}
-        </button>
-      {/each}
-    </div>
+    {#if fluidTheme}
+      <FluidGlassTabs
+        {ariaLabel}
+        value={current}
+        options={options.map((option) => ({ value: option.value, label: option.label }))}
+        onChange={onPick}
+      />
+    {:else}
+      <div class="segmented" role="group" aria-label={ariaLabel}>
+        {#each options as option (option.value)}
+          <button
+            type="button"
+            class="segment"
+            class:active={current === option.value}
+            aria-pressed={current === option.value}
+            onclick={() => onPick(option.value)}
+          >
+            {option.label}
+          </button>
+        {/each}
+      </div>
+    {/if}
   {/snippet}
 
   {#snippet dropdown(id: string, ariaLabel: string, current: string, options: SegmentedOption[], onPick: (value: string) => void)}
     {@const currentOption = options.find((option) => option.value === current)}
     {@const currentLabel = currentOption?.label ?? current}
-    <button
-      type="button"
-      class="dropdown-trigger"
-      aria-haspopup="listbox"
-      aria-expanded={dropdownState.current?.id === id}
-      aria-label={ariaLabel}
-      onclick={(e) => {
-        toggleDropdown(id, e.currentTarget, {
-          label: ariaLabel,
-          current,
-          options,
-          onPick,
-        });
-      }}
-    >
-      <span class="dropdown-value">
-        {#if currentOption?.swatch}
-          <span class="palette-swatch" style="background:{currentOption.swatch}"></span>
-        {/if}
-        <span>{currentLabel}</span>
-      </span>
-      <Icon name="chevron-down" size={15} strokeWidth={2.4} />
-    </button>
+    {#if fluidTheme}
+      <FluidGlassSelect
+        label={ariaLabel}
+        value={current}
+        options={options.map((option) => ({ value: option.value, label: option.label, swatch: option.swatch }))}
+        onChange={onPick}
+        width="min(220px, 52vw)"
+      />
+    {:else}
+      <button
+        type="button"
+        class="dropdown-trigger"
+        aria-haspopup="listbox"
+        aria-expanded={dropdownState.current?.id === id}
+        aria-label={ariaLabel}
+        onclick={(e) => {
+          toggleDropdown(id, e.currentTarget, {
+            label: ariaLabel,
+            current,
+            options,
+            onPick,
+          });
+        }}
+      >
+        <span class="dropdown-value">
+          {#if currentOption?.swatch}
+            <span class="palette-swatch" style="background:{currentOption.swatch}"></span>
+          {/if}
+          <span>{currentLabel}</span>
+        </span>
+        <Icon name="chevron-down" size={15} strokeWidth={2.4} />
+      </button>
+    {/if}
   {/snippet}
 
   {#snippet switchRow(id: string, label: string, hint: string, checked: boolean, onToggle: (next: boolean) => void)}
@@ -1245,30 +1266,40 @@
           tabindex="0"
         >
           <div class="sub-tabs-wrap">
-            <div
-              class="sub-tabs"
-              role="tablist"
-              tabindex="-1"
-              aria-label="{activeTabMeta.label} sections"
-              use:horizontalWheel
-              onkeydown={handleSubTabKey}
-            >
-              {#each activeSubTabList as sub (sub.id)}
-                <button
-                  type="button"
-                  class="sub-tab"
-                  class:active={activeSubTab === sub.id}
-                  id="subtab-{activeTab}-{sub.id}"
-                  role="tab"
-                  aria-selected={activeSubTab === sub.id}
-                  aria-controls="subpanel-{activeTab}-{sub.id}"
-                  tabindex={activeSubTab === sub.id ? 0 : -1}
-                  onclick={() => selectSubTab(sub.id)}
-                >
-                  {sub.label}
-                </button>
-              {/each}
-            </div>
+            {#if fluidTheme}
+              <FluidGlassTabs
+                ariaLabel="{activeTabMeta.label} sections"
+                value={activeSubTab}
+                options={activeSubTabList.map((sub) => ({ value: sub.id, label: sub.label }))}
+                onChange={(value) => selectSubTab(value)}
+                size="md"
+              />
+            {:else}
+              <div
+                class="sub-tabs"
+                role="tablist"
+                tabindex="-1"
+                aria-label="{activeTabMeta.label} sections"
+                use:horizontalWheel
+                onkeydown={handleSubTabKey}
+              >
+                {#each activeSubTabList as sub (sub.id)}
+                  <button
+                    type="button"
+                    class="sub-tab"
+                    class:active={activeSubTab === sub.id}
+                    id="subtab-{activeTab}-{sub.id}"
+                    role="tab"
+                    aria-selected={activeSubTab === sub.id}
+                    aria-controls="subpanel-{activeTab}-{sub.id}"
+                    tabindex={activeSubTab === sub.id ? 0 : -1}
+                    onclick={() => selectSubTab(sub.id)}
+                  >
+                    {sub.label}
+                  </button>
+                {/each}
+              </div>
+            {/if}
           </div>
 
           <div
@@ -1419,7 +1450,7 @@
                         items={dockModeOptions.map((option) => ({
                           value: option.value,
                           label: option.label,
-                          icon: option.value === "apple" ? "sparkle" : option.value === "liquid_glass" ? "moon" : option.value === "divine" ? "sun" : "settings",
+                          icon: option.value === "apple" ? "apple" : option.value === "liquid_glass" ? "droplets" : option.value === "divine" ? "sparkles" : "panel-bottom",
                         }))}
                         onChange={(value) => {
                           dockMode = value;

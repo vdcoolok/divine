@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import Icon from "./Icon.svelte";
+  import FluidGlassTabs from "./FluidGlassTabs.svelte";
+  import FluidGlassSelect from "./FluidGlassSelect.svelte";
   import { rememberPlaylist } from "../cache.ts";
   import {
     artistDetailKey,
@@ -80,6 +82,8 @@
   function normalizeQuality(value: string | null | undefined, fallback = HIGH_QUALITY): string {
     return QUALITY_OPTIONS.some((option) => option.value === value) ? (value as string) : fallback;
   }
+
+  const fluidTheme = $derived(settingsStore.value?.theme === "fluid");
 
   const decodedName = $derived.by(() => {
     try {
@@ -835,20 +839,29 @@
           <span class="dl-label">Download quality</span>
           <span class="dl-quality-detail" title={qualityTitle}>{qualityDetail}</span>
         </div>
-        <div class="dl-segmented" role="group" aria-label="Download quality">
-          {#each QUALITY_OPTIONS as option (option.value)}
-            <button
-              type="button"
-              class="dl-segment"
-              class:active={quality === option.value}
-              aria-pressed={quality === option.value}
-              title={option.value === LOSSLESS_QUALITY ? qualityTitle : option.value}
-              onclick={() => void pickQuality(option.value)}
-            >
-              {option.short}
-            </button>
-          {/each}
-        </div>
+        {#if fluidTheme}
+          <FluidGlassTabs
+            ariaLabel="Download quality"
+            value={quality}
+            options={QUALITY_OPTIONS.map((option) => ({ value: option.value, label: option.short }))}
+            onChange={(value) => void pickQuality(value)}
+          />
+        {:else}
+          <div class="dl-segmented" role="group" aria-label="Download quality">
+            {#each QUALITY_OPTIONS as option (option.value)}
+              <button
+                type="button"
+                class="dl-segment"
+                class:active={quality === option.value}
+                aria-pressed={quality === option.value}
+                title={option.value === LOSSLESS_QUALITY ? qualityTitle : option.value}
+                onclick={() => void pickQuality(option.value)}
+              >
+                {option.short}
+              </button>
+            {/each}
+          </div>
+        {/if}
       </div>
       <div class="dl-cta">
         <button
@@ -897,27 +910,54 @@
       </label>
 
       {#if albums.length > 1}
+        {#if fluidTheme}
+          <div class="dl-sort">
+            <FluidGlassSelect
+              label="Filter by album"
+              value={albumFilter}
+              options={[
+                { value: "all", label: `All albums (${rows.length})` },
+                ...albums.map((album) => ({ value: album.name, label: `${album.name} (${album.count})` })),
+              ]}
+              onChange={(value) => (albumFilter = value)}
+              width="190px"
+            />
+          </div>
+        {:else}
+          <label class="dl-sort">
+            <span class="dl-sr">Filter by album</span>
+            <select bind:value={albumFilter} aria-label="Filter by album">
+              <option value="all">All albums ({rows.length})</option>
+              {#each albums as album (album.name)}
+                <option value={album.name}>{album.name} ({album.count})</option>
+              {/each}
+            </select>
+            <Icon name="chevron-down" size={14} />
+          </label>
+        {/if}
+      {/if}
+
+      {#if fluidTheme}
+        <div class="dl-sort">
+          <FluidGlassSelect
+            label="Sort tracks"
+            value={sortMode}
+            options={SORT_OPTIONS.map((option) => ({ value: option.value, label: option.label }))}
+            onChange={(value) => changeSort(value)}
+            width="170px"
+          />
+        </div>
+      {:else}
         <label class="dl-sort">
-          <span class="dl-sr">Filter by album</span>
-          <select bind:value={albumFilter} aria-label="Filter by album">
-            <option value="all">All albums ({rows.length})</option>
-            {#each albums as album (album.name)}
-              <option value={album.name}>{album.name} ({album.count})</option>
+          <span class="dl-sr">Sort tracks</span>
+          <select value={sortMode} onchange={(event) => changeSort(event.currentTarget.value)} aria-label="Sort tracks">
+            {#each SORT_OPTIONS as option (option.value)}
+              <option value={option.value}>{option.label}</option>
             {/each}
           </select>
           <Icon name="chevron-down" size={14} />
         </label>
       {/if}
-
-      <label class="dl-sort">
-        <span class="dl-sr">Sort tracks</span>
-        <select value={sortMode} onchange={(event) => changeSort(event.currentTarget.value)} aria-label="Sort tracks">
-          {#each SORT_OPTIONS as option (option.value)}
-            <option value={option.value}>{option.label}</option>
-          {/each}
-        </select>
-        <Icon name="chevron-down" size={14} />
-      </label>
 
       <div class="dl-transport" role="group" aria-label="Order controls">
         <button
@@ -1283,28 +1323,44 @@
           {selectedCount > 0 ? `${selectedCount} selected` : "Select songs above to add them to a playlist"}
         </p>
       </div>
-      <div class="dl-segmented" role="tablist" aria-label="Playlist target">
-        <button
-          type="button"
-          role="tab"
-          class="dl-segment"
-          class:active={playlistTab === "new"}
-          aria-selected={playlistTab === "new"}
-          onclick={() => { playlistTab = "new"; }}
-        >
-          New playlist
-        </button>
-        <button
-          type="button"
-          role="tab"
-          class="dl-segment"
-          class:active={playlistTab === "existing"}
-          aria-selected={playlistTab === "existing"}
-          onclick={() => { playlistTab = "existing"; void loadPlaylists(); }}
-        >
-          Existing playlist
-        </button>
-      </div>
+      {#if fluidTheme}
+        <FluidGlassTabs
+          ariaLabel="Playlist target"
+          value={playlistTab}
+          size="md"
+          options={[
+            { value: "new", label: "New playlist" },
+            { value: "existing", label: "Existing playlist" },
+          ]}
+          onChange={(value) => {
+            playlistTab = value as "new" | "existing";
+            if (value === "existing") void loadPlaylists();
+          }}
+        />
+      {:else}
+        <div class="dl-segmented" role="tablist" aria-label="Playlist target">
+          <button
+            type="button"
+            role="tab"
+            class="dl-segment"
+            class:active={playlistTab === "new"}
+            aria-selected={playlistTab === "new"}
+            onclick={() => { playlistTab = "new"; }}
+          >
+            New playlist
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="dl-segment"
+            class:active={playlistTab === "existing"}
+            aria-selected={playlistTab === "existing"}
+            onclick={() => { playlistTab = "existing"; void loadPlaylists(); }}
+          >
+            Existing playlist
+          </button>
+        </div>
+      {/if}
     </div>
     {#if playlistTab === "new"}
       <div class="dl-playlist-form">
@@ -1348,15 +1404,30 @@
       <div class="dl-playlist-form">
         <label class="dl-field dl-field-grow">
           <span class="dl-label">Playlist</span>
-          <select class="dl-input" bind:value={existingPlaylistId} disabled={playlistsLoading || playlists.length === 0}>
-            {#if playlists.length === 0}
-              <option value="">{playlistsLoading ? "Loading playlists..." : "No playlists yet"}</option>
-            {:else}
-              {#each playlists as playlist (playlist.id)}
-                <option value={playlist.id}>{playlist.name} ({playlist.track_count ?? 0})</option>
-              {/each}
-            {/if}
-          </select>
+          {#if fluidTheme}
+            <FluidGlassSelect
+              label="Playlist"
+              value={existingPlaylistId}
+              placeholder={playlistsLoading ? "Loading playlists..." : "Choose a playlist"}
+              disabled={playlistsLoading || playlists.length === 0}
+              width="100%"
+              options={playlists.map((playlist) => ({
+                value: playlist.id,
+                label: `${playlist.name} (${playlist.track_count ?? 0})`,
+              }))}
+              onChange={(value) => (existingPlaylistId = value)}
+            />
+          {:else}
+            <select class="dl-input" bind:value={existingPlaylistId} disabled={playlistsLoading || playlists.length === 0}>
+              {#if playlists.length === 0}
+                <option value="">{playlistsLoading ? "Loading playlists..." : "No playlists yet"}</option>
+              {:else}
+                {#each playlists as playlist (playlist.id)}
+                  <option value={playlist.id}>{playlist.name} ({playlist.track_count ?? 0})</option>
+                {/each}
+              {/if}
+            </select>
+          {/if}
         </label>
         <button
           type="button"
