@@ -23,19 +23,30 @@
   } = $props();
 
   let mode = $state<"light" | "dark">("dark");
+  let resolvedColor = $state("#ff453a");
 
   $effect(() => {
     const read = () => {
-      mode = document.documentElement.dataset.themeMode === "light" ? "light" : "dark";
+      const root = document.documentElement;
+      mode = root.dataset.themeMode === "light" ? "light" : "dark";
+      if (color) {
+        resolvedColor = color;
+        return;
+      }
+      const cs = getComputedStyle(root);
+      resolvedColor = cs.getPropertyValue("--accent-red").trim() || cs.getPropertyValue("--accent").trim() || "#ff453a";
     };
     read();
     const observer = new MutationObserver(read);
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme-mode"] });
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme-mode", "data-theme", "data-color-palette", "data-material-accent", "data-pop-theme"],
+    });
     return () => observer.disconnect();
   });
 </script>
 
 <ReactIsland
   component={FluidSwitchBridge}
-  props={{ checked, onChange, disabled, label, labelledBy, size, color, title, theme: mode }}
+  props={{ checked, onChange, disabled, label, labelledBy, size, color: resolvedColor, title, theme: mode }}
 />

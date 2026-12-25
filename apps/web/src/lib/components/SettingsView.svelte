@@ -33,6 +33,8 @@
   } from "../downloads.svelte.ts";
   import Icon from "./Icon.svelte";
   import FluidSwitch from "./FluidSwitch.svelte";
+  import FluidSlider from "./FluidSlider.svelte";
+  import FluidGlassTabBar from "./FluidGlassTabBar.svelte";
   import LogsPanel from "./LogsPanel.svelte";
   import ParitySettings from "./ParitySettings.svelte";
   import { closeDropdown, dropdownState, toggleDropdown } from "../settingDropdown.svelte.ts";
@@ -1088,6 +1090,7 @@
   }
 
   const reducedClass = $derived(reducedMotionLocal);
+  const fluidTheme = $derived(theme === "fluid");
   const dspCaps = $derived(audioDspCapabilities());
   const lastSyncLabel = $derived(lastSync || syncState?.last_sync || "");
   const connectedCount = $derived((spotifyConnected ? 1 : 0) + (youtubeMusicConnected ? 1 : 0));
@@ -1290,7 +1293,7 @@
                       void save("theme", value);
                     })}
                   </div>
-                  {#if theme === "dot"}
+                  {#if theme === "dot" || theme === "fluid"}
                   <div class="row">
                     <div class="body">
                       <span class="label">Color palette</span>
@@ -1307,17 +1310,6 @@
                       <span class="hint">Follow the system, or force dark or light</span>
                     </div>
                     {@render dropdown("theme-mode", "Appearance mode", themeMode, themeModeOptions, (value) => {
-                      themeMode = value;
-                      void save("theme_mode", value);
-                    })}
-                  </div>
-                  {:else if theme === "fluid"}
-                  <div class="row">
-                    <div class="body">
-                      <span class="label">Appearance mode</span>
-                      <span class="hint">Follow the system, or force dark or light</span>
-                    </div>
-                    {@render dropdown("fluid-theme-mode", "Appearance mode", themeMode, themeModeOptions, (value) => {
                       themeMode = value;
                       void save("theme_mode", value);
                     })}
@@ -1420,12 +1412,30 @@
                       <span class="label">Dock style</span>
                       <span class="hint">Choose the dock layout</span>
                     </div>
-                    {@render segmented("Dock style", dockMode, dockModeOptions, (value) => {
-                      dockMode = value;
-                      if (value !== "bar") dockMerged = false;
-                      void save("dock_mode", value);
-                      if (value !== "bar") void save("dock_merged", false);
-                    })}
+                    {#if fluidTheme}
+                      <FluidGlassTabBar
+                        ariaLabel="Dock style"
+                        value={dockMode}
+                        items={dockModeOptions.map((option) => ({
+                          value: option.value,
+                          label: option.label,
+                          icon: option.value === "apple" ? "sparkle" : option.value === "liquid_glass" ? "moon" : option.value === "divine" ? "sun" : "settings",
+                        }))}
+                        onChange={(value) => {
+                          dockMode = value;
+                          if (value !== "bar") dockMerged = false;
+                          void save("dock_mode", value);
+                          if (value !== "bar") void save("dock_merged", false);
+                        }}
+                      />
+                    {:else}
+                      {@render segmented("Dock style", dockMode, dockModeOptions, (value) => {
+                        dockMode = value;
+                        if (value !== "bar") dockMerged = false;
+                        void save("dock_mode", value);
+                        if (value !== "bar") void save("dock_merged", false);
+                      })}
+                    {/if}
                   </div>
                   {#if dockMode !== "divine"}
                     {@render switchRow("dock-labels", "Dock labels", "Show tab labels on the dock", prefs.dock.labels, (next) => patchDock({ labels: next }))}
@@ -1460,6 +1470,19 @@
                         <span class="value-chip">{Math.round(prefs.dock.size * 100)}%</span>
                       </div>
                     </div>
+                    {#if fluidTheme}
+                      <div class="fluid-slider-row">
+                        <FluidSlider
+                          value={prefs.dock.size}
+                          min={0.8}
+                          max={1.2}
+                          step={0.05}
+                          ariaLabel="Dock size"
+                          onChange={(value) => patchDock({ size: value })}
+/>
+                      </div>
+
+                    {:else}
                     <input
                       type="range"
                       min="0.8"
@@ -1471,6 +1494,7 @@
                       class="range-input"
                       style="--fill:{fillPercent(prefs.dock.size, 0.8, 1.2)}%"
                     />
+{/if}
                   </div>
                   <div class="row slider-row">
                     <div class="body row">
@@ -1482,6 +1506,19 @@
                         <span class="value-chip">{Math.round(prefs.dock.miniSize * 100)}%</span>
                       </div>
                     </div>
+                    {#if fluidTheme}
+                      <div class="fluid-slider-row">
+                        <FluidSlider
+                          value={prefs.dock.miniSize}
+                          min={0.8}
+                          max={1.3}
+                          step={0.05}
+                          ariaLabel="Mini player size"
+                          onChange={(value) => patchDock({ miniSize: value })}
+/>
+                      </div>
+
+                    {:else}
                     <input
                       type="range"
                       min="0.8"
@@ -1493,6 +1530,7 @@
                       class="range-input"
                       style="--fill:{fillPercent(prefs.dock.miniSize, 0.8, 1.3)}%"
                     />
+{/if}
                   </div>
                   <div class="row slider-row">
                     <div class="body row">
@@ -1504,6 +1542,19 @@
                         <span class="value-chip">{Math.round(prefs.dock.width * 100)}%</span>
                       </div>
                     </div>
+                    {#if fluidTheme}
+                      <div class="fluid-slider-row">
+                        <FluidSlider
+                          value={prefs.dock.width}
+                          min={0.75}
+                          max={1.2}
+                          step={0.05}
+                          ariaLabel="Dock width"
+                          onChange={(value) => patchDock({ width: value })}
+/>
+                      </div>
+
+                    {:else}
                     <input
                       type="range"
                       min="0.75"
@@ -1515,6 +1566,7 @@
                       class="range-input"
                       style="--fill:{fillPercent(prefs.dock.width, 0.75, 1.2)}%"
                     />
+{/if}
                   </div>
                 </div>
               </section>
@@ -1657,6 +1709,19 @@
                       </button>
                     </div>
                   </div>
+                  {#if fluidTheme}
+                      <div class="fluid-slider-row">
+                        <FluidSlider
+                        value={prefs.lyricScale.portrait}
+                        min={0.7}
+                        max={2}
+                        step={0.1}
+                        ariaLabel="Portrait lyric size"
+                        onChange={(value) => setLyricScale("portrait", value)}
+/>
+                    </div>
+
+                  {:else}
                   <input
                     type="range"
                     min="0.7"
@@ -1668,6 +1733,7 @@
                     class="range-input"
                     style="--fill:{fillPercent(prefs.lyricScale.portrait, 0.7, 2)}%"
                   />
+{/if}
                 </div>
 
                 <div class="row slider-row">
@@ -1689,6 +1755,19 @@
                       </button>
                     </div>
                   </div>
+                  {#if fluidTheme}
+                      <div class="fluid-slider-row">
+                        <FluidSlider
+                        value={prefs.lyricScale.landscape}
+                        min={0.7}
+                        max={2}
+                        step={0.1}
+                        ariaLabel="Landscape lyric size"
+                        onChange={(value) => setLyricScale("landscape", value)}
+/>
+                    </div>
+
+                  {:else}
                   <input
                     type="range"
                     min="0.7"
@@ -1700,6 +1779,7 @@
                     class="range-input"
                     style="--fill:{fillPercent(prefs.lyricScale.landscape, 0.7, 2)}%"
                   />
+{/if}
                 </div>
               </div>
             </section>
@@ -1746,6 +1826,19 @@
                       <span class="value-chip">{Math.round(prefs.player.backgroundOpacity * 100)}%</span>
                     </div>
                   </div>
+                  {#if fluidTheme}
+                      <div class="fluid-slider-row">
+                        <FluidSlider
+                        value={prefs.player.backgroundOpacity}
+                        min={0.3}
+                        max={1}
+                        step={0.01}
+                        ariaLabel="Player background opacity"
+                        onChange={(value) => patchPlayer({ backgroundOpacity: value })}
+/>
+                    </div>
+
+                  {:else}
                   <input
                     type="range"
                     min="0.3"
@@ -1757,6 +1850,7 @@
                     class="range-input"
                     style="--fill:{fillPercent(prefs.player.backgroundOpacity, 0.3, 1)}%"
                   />
+{/if}
                 </div>
 
                 <div class="row slider-row">
@@ -1769,6 +1863,19 @@
                       <span class="value-chip">{prefs.player.lyricLineGap.toFixed(2)}×</span>
                     </div>
                   </div>
+                  {#if fluidTheme}
+                      <div class="fluid-slider-row">
+                        <FluidSlider
+                        value={prefs.player.lyricLineGap}
+                        min={0.8}
+                        max={1.4}
+                        step={0.05}
+                        ariaLabel="Lyric line gap"
+                        onChange={(value) => patchPlayer({ lyricLineGap: value })}
+/>
+                    </div>
+
+                  {:else}
                   <input
                     type="range"
                     min="0.8"
@@ -1780,6 +1887,7 @@
                     class="range-input"
                     style="--fill:{fillPercent(prefs.player.lyricLineGap, 0.8, 1.4)}%"
                   />
+{/if}
                 </div>
 
                 {@render switchRow("lbl-spin", "Spin Disc", "Rotate album art while playing", prefs.player.spinDisc, (next) => patchPlayer({ spinDisc: next }))}
@@ -1857,6 +1965,19 @@
                       <span class="value-chip">{prefs.home.columns} {prefs.home.columns === 1 ? "col" : "cols"}</span>
                     </div>
                   </div>
+                  {#if fluidTheme}
+                      <div class="fluid-slider-row">
+                        <FluidSlider
+                        value={prefs.home.columns}
+                        min={1}
+                        max={4}
+                        step={1}
+                        ariaLabel="Home playlist columns"
+                        onChange={(value) => patchHome({ columns: value })}
+/>
+                    </div>
+
+                  {:else}
                   <input
                     type="range"
                     min="1"
@@ -1868,6 +1989,7 @@
                     class="range-input"
                     style="--fill:{fillPercent(prefs.home.columns, 1, 4)}%"
                   />
+{/if}
                 </div>
 
                 <div class="row">
@@ -1904,6 +2026,19 @@
                       <span class="value-chip">{prefs.library.cardScale.toFixed(2)}×</span>
                     </div>
                   </div>
+                  {#if fluidTheme}
+                      <div class="fluid-slider-row">
+                        <FluidSlider
+                        value={prefs.library.cardScale}
+                        min={0.85}
+                        max={1.25}
+                        step={0.05}
+                        ariaLabel="Library card scale"
+                        onChange={(value) => patchLibrary({ cardScale: value })}
+/>
+                    </div>
+
+                  {:else}
                   <input
                     type="range"
                     min="0.85"
@@ -1915,6 +2050,7 @@
                     class="range-input"
                     style="--fill:{fillPercent(prefs.library.cardScale, 0.85, 1.25)}%"
                   />
+{/if}
                 </div>
 
                 <div class="row">
@@ -3787,6 +3923,23 @@
   }
 
   /* Range */
+  .fluid-slider-row {
+    width: 100%;
+    margin: 8px 0 6px;
+  }
+
+  .fluid-slider-row :global(.fluid-range-slider) {
+    max-width: none;
+  }
+
+  .fluid-tab-bar-host {
+    flex-shrink: 0;
+  }
+
+  .fluid-tab-bar-host :global(.fluid-glass-tab-bar) {
+    max-width: 100%;
+  }
+
   .range-input {
     -webkit-appearance: none;
     appearance: none;

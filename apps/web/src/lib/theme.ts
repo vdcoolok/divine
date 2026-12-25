@@ -157,12 +157,55 @@ const DOT_LIGHT = {
 };
 
 export const COLOR_PALETTES = [
+  { id: "divine", label: "Divine", color: "#F2F2EE" },
   { id: "soft-pink", label: "Soft Pink", color: "#F8C8DC" },
   { id: "soft-lavender", label: "Soft Lavender", color: "#E6D6F8" },
   { id: "soft-mint", label: "Soft Mint", color: "#CDEFE0" },
   { id: "soft-peach", label: "Soft Peach", color: "#FDE0CF" },
   { id: "soft-sky", label: "Soft Sky", color: "#D4EAF8" },
-  { id: "divine", label: "Divine", color: "#F2F2EE" },
+  { id: "rose", label: "Rose", color: "#FF8FA3" },
+  { id: "coral", label: "Coral", color: "#FF7F6E" },
+  { id: "red", label: "Red", color: "#EF4444" },
+  { id: "crimson", label: "Crimson", color: "#DC143C" },
+  { id: "rust", label: "Rust", color: "#C65D3B" },
+  { id: "orange", label: "Orange", color: "#FF9F43" },
+  { id: "amber", label: "Amber", color: "#FFB020" },
+  { id: "gold", label: "Gold", color: "#E6B422" },
+  { id: "yellow", label: "Yellow", color: "#FDE047" },
+  { id: "lemon", label: "Lemon", color: "#FFF3A3" },
+  { id: "lime", label: "Lime", color: "#A3E635" },
+  { id: "green", label: "Green", color: "#22C55E" },
+  { id: "emerald", label: "Emerald", color: "#10B981" },
+  { id: "forest", label: "Forest", color: "#4F7942" },
+  { id: "sage", label: "Sage", color: "#A3B18A" },
+  { id: "olive", label: "Olive", color: "#9CA65A" },
+  { id: "mint", label: "Mint", color: "#B8F2D8" },
+  { id: "teal", label: "Teal", color: "#14B8A6" },
+  { id: "turquoise", label: "Turquoise", color: "#2DD4BF" },
+  { id: "cyan", label: "Cyan", color: "#22D3EE" },
+  { id: "ice", label: "Ice", color: "#CFFAFE" },
+  { id: "sky", label: "Sky", color: "#38BDF8" },
+  { id: "azure", label: "Azure", color: "#3B82F6" },
+  { id: "blue", label: "Blue", color: "#2563EB" },
+  { id: "ocean", label: "Ocean", color: "#3A7CA5" },
+  { id: "indigo", label: "Indigo", color: "#6366F1" },
+  { id: "periwinkle", label: "Periwinkle", color: "#C3D0FF" },
+  { id: "violet", label: "Violet", color: "#8B5CF6" },
+  { id: "purple", label: "Purple", color: "#A855F7" },
+  { id: "orchid", label: "Orchid", color: "#E5B8F4" },
+  { id: "magenta", label: "Magenta", color: "#D946EF" },
+  { id: "fuchsia", label: "Fuchsia", color: "#E879F9" },
+  { id: "plum", label: "Plum", color: "#B05C9E" },
+  { id: "peach", label: "Peach", color: "#FFCBA4" },
+  { id: "apricot", label: "Apricot", color: "#FBCEB1" },
+  { id: "rose-gold", label: "Rose Gold", color: "#E8B4A0" },
+  { id: "sand", label: "Sand", color: "#E7D7B8" },
+  { id: "latte", label: "Latte", color: "#D9B99B" },
+  { id: "cocoa", label: "Cocoa", color: "#A67C52" },
+  { id: "tan", label: "Tan", color: "#D2B48C" },
+  { id: "slate", label: "Slate", color: "#708090" },
+  { id: "graphite", label: "Graphite", color: "#6B7280" },
+  { id: "steel", label: "Steel", color: "#9CA3AF" },
 ] as const;
 
 export type ColorPaletteId = (typeof COLOR_PALETTES)[number]["id"];
@@ -400,9 +443,30 @@ export const ACCENTS: Record<string, { dark: AccentShade; light: AccentShade }> 
   yellow: { dark: { accent: "#FACC15", onAccent: "#000000" }, light: { accent: "#A16207", onAccent: "#FFFFFF" } },
   teal: { dark: { accent: "#2DD4BF", onAccent: "#000000" }, light: { accent: "#0F8A7E", onAccent: "#FFFFFF" } },
   mono: { dark: { accent: "#F2F2F2", onAccent: "#000000" }, light: { accent: "#161616", onAccent: "#FFFFFF" } },
+  lime: { dark: { accent: "#A3E635", onAccent: "#000000" }, light: { accent: "#4D7C0F", onAccent: "#FFFFFF" } },
+  emerald: { dark: { accent: "#34D399", onAccent: "#000000" }, light: { accent: "#047857", onAccent: "#FFFFFF" } },
+  cyan: { dark: { accent: "#22D3EE", onAccent: "#000000" }, light: { accent: "#0E7490", onAccent: "#FFFFFF" } },
+  sky: { dark: { accent: "#38BDF8", onAccent: "#000000" }, light: { accent: "#0369A1", onAccent: "#FFFFFF" } },
+  indigo: { dark: { accent: "#818CF8", onAccent: "#000000" }, light: { accent: "#4338CA", onAccent: "#FFFFFF" } },
+  violet: { dark: { accent: "#C4B5FD", onAccent: "#000000" }, light: { accent: "#6D28D9", onAccent: "#FFFFFF" } },
+  magenta: { dark: { accent: "#F0ABFC", onAccent: "#000000" }, light: { accent: "#A21CAF", onAccent: "#FFFFFF" } },
+  rose: { dark: { accent: "#FDA4AF", onAccent: "#000000" }, light: { accent: "#BE123C", onAccent: "#FFFFFF" } },
+  coral: { dark: { accent: "#FF8A7A", onAccent: "#000000" }, light: { accent: "#C2412D", onAccent: "#FFFFFF" } },
+  amber: { dark: { accent: "#FBBF24", onAccent: "#000000" }, light: { accent: "#B45309", onAccent: "#FFFFFF" } },
+  gold: { dark: { accent: "#EAB308", onAccent: "#000000" }, light: { accent: "#854D0E", onAccent: "#FFFFFF" } },
+  limegreen: { dark: { accent: "#84CC16", onAccent: "#000000" }, light: { accent: "#3F6212", onAccent: "#FFFFFF" } },
+  turquoise: { dark: { accent: "#5EEAD4", onAccent: "#000000" }, light: { accent: "#0F766E", onAccent: "#FFFFFF" } },
+  azure: { dark: { accent: "#60A5FA", onAccent: "#000000" }, light: { accent: "#1D4ED8", onAccent: "#FFFFFF" } },
+  plum: { dark: { accent: "#D8B4FE", onAccent: "#000000" }, light: { accent: "#7E22CE", onAccent: "#FFFFFF" } },
+  rust: { dark: { accent: "#FB923C", onAccent: "#000000" }, light: { accent: "#9A3412", onAccent: "#FFFFFF" } },
+  cocoa: { dark: { accent: "#D6B48C", onAccent: "#000000" }, light: { accent: "#78350F", onAccent: "#FFFFFF" } },
 };
 
-export const MATERIAL_ACCENT_ORDER = ["green", "blue", "purple", "pink", "red", "orange", "yellow", "teal", "mono"] as const;
+export const MATERIAL_ACCENT_ORDER = [
+  "green", "blue", "purple", "pink", "red", "orange", "yellow", "teal", "mono",
+  "lime", "emerald", "cyan", "sky", "indigo", "violet", "magenta", "rose", "coral",
+  "amber", "gold", "limegreen", "turquoise", "azure", "plum", "rust", "cocoa",
+] as const;
 export type MaterialAccentId = (typeof MATERIAL_ACCENT_ORDER)[number];
 
 export const POP_ACCENTS = {
@@ -415,8 +479,15 @@ export const POP_ACCENTS = {
   mint: "#6FE3A5",
 } as const;
 
-export type PopThemeId = "paper" | "lilac" | "lemon" | "bubblegum" | "sky" | "mint" | "night" | "grape";
-export const POP_THEME_ORDER: PopThemeId[] = ["paper", "lilac", "lemon", "bubblegum", "sky", "mint", "night", "grape"];
+export type PopThemeId =
+  | "paper" | "lilac" | "lemon" | "bubblegum" | "sky" | "mint" | "night" | "grape"
+  | "rose" | "coral" | "peach" | "butter" | "lavender" | "ocean" | "forest" | "teal"
+  | "sand" | "coffee" | "midnight" | "plum" | "ember";
+export const POP_THEME_ORDER: PopThemeId[] = [
+  "paper", "lilac", "lemon", "bubblegum", "sky", "mint", "night", "grape",
+  "rose", "coral", "peach", "butter", "lavender", "ocean", "forest", "teal",
+  "sand", "coffee", "midnight", "plum", "ember",
+];
 export const POP_THEME_NAMES: Record<PopThemeId, string> = {
   paper: "Paper",
   lilac: "Lilac",
@@ -426,6 +497,19 @@ export const POP_THEME_NAMES: Record<PopThemeId, string> = {
   mint: "Mint",
   night: "Night",
   grape: "Grape",
+  rose: "Rose",
+  coral: "Coral",
+  peach: "Peach",
+  butter: "Butter",
+  lavender: "Lavender",
+  ocean: "Ocean",
+  forest: "Forest",
+  teal: "Teal",
+  sand: "Sand",
+  coffee: "Coffee",
+  midnight: "Midnight",
+  plum: "Plum",
+  ember: "Ember",
 };
 export type PopLine = "thin" | "bold" | "chunky";
 export type PopShadow = "none" | "short" | "long";
@@ -498,6 +582,19 @@ export const POP_THEMES: Record<PopThemeId, SkinColors> = {
   mint: popLight("#6FE3A5", "#174D31", POP_ACCENTS.lilac, "#4B2BA8"),
   night: popDark("#161618", "#222226", "#F4F4F0", "#A4A4A0", POP_ACCENTS.lime),
   grape: popDark("#1E1530", "#2C2145", "#F4F0FF", "#B2A6D6", POP_ACCENTS.pink),
+  rose: popLight("#FFB3C6", "#5C2033", POP_ACCENTS.coral, "#A8320F"),
+  coral: popLight("#FF8F80", "#5A1F18", POP_ACCENTS.yellow, "#111111"),
+  peach: popLight("#FFD1A9", "#5A3410", POP_ACCENTS.lilac, "#4B2BA8"),
+  butter: popLight("#FFF1A8", "#5A4A10", POP_ACCENTS.coral, "#A8320F"),
+  lavender: popLight("#D6C4FF", "#3A2A66", POP_ACCENTS.lime, "#4D6600"),
+  ocean: popLight("#8FD3F4", "#0B3A5C", POP_ACCENTS.yellow, "#111111"),
+  forest: popLight("#9ED9B4", "#14402A", POP_ACCENTS.yellow, "#111111"),
+  teal: popLight("#7FE3DC", "#0E4744", POP_ACCENTS.coral, "#A8320F"),
+  sand: popLight("#F0DFC0", "#57452A", POP_ACCENTS.coral, "#A8320F"),
+  coffee: popDark("#2A211C", "#3A2D26", "#F7EFE8", "#B8A79A", POP_ACCENTS.yellow),
+  midnight: popDark("#111827", "#1F2937", "#F0F4FF", "#A8B3CF", POP_ACCENTS.pink),
+  plum: popDark("#2B1530", "#3D2145", "#FAF0FF", "#C4A9CE", POP_ACCENTS.yellow),
+  ember: popDark("#2A1512", "#3D211C", "#FFF1EC", "#C9A69D", POP_ACCENTS.lime),
 };
 
 export const POP_DARK = POP_THEMES.night;
@@ -675,94 +772,6 @@ function normalizeSurfaceTheme(value: string | undefined): SurfaceTheme {
   return value === "material" || value === "pop" || value === "fluid" ? value : "dot";
 }
 
-const FLUID_TOKENS = {
-  light: {
-    background: "#fbfbfc",
-    foreground: "#0b0b0c",
-    muted: "#f3f3f5",
-    mutedForeground: "#66666e",
-    border: "rgba(0, 0, 0, 0.08)",
-    stage: "#ececee",
-    surface: "#ffffff",
-    brand: "#3291ff",
-    ring: "#2788f5",
-  },
-  dark: {
-    background: "#08090a",
-    foreground: "#f4f4f5",
-    muted: "#131416",
-    mutedForeground: "#8e8f98",
-    border: "rgba(255, 255, 255, 0.075)",
-    stage: "#121315",
-    surface: "#0d0e10",
-    brand: "#3291ff",
-    ring: "#3291ff",
-  },
-} as const;
-
-function buildFluidPalette(dark: boolean): ThemePalette {
-  const t = dark ? FLUID_TOKENS.dark : FLUID_TOKENS.light;
-  const colors: SkinColors = {
-    bg: t.background,
-    surface: t.surface,
-    card: t.surface,
-    text: t.foreground,
-    textSecondary: t.mutedForeground,
-    accent: t.foreground,
-    accentText: t.ring,
-    onAccent: t.background,
-    border: t.border,
-    skeleton: dark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.08)",
-    glass: t.surface,
-    glassRgb: materialRgb(t.surface),
-    glassTint: dark ? "dark" : "light",
-    switchOff: dark ? "#34353b" : "#c6c5c9",
-  };
-  const look: SkinLook = {
-    up: t.surface,
-    upShadow: dark
-      ? "inset 0 1px 0 rgba(255,255,255,0.06), 0 0 0 1px rgba(255,255,255,0.075), 0 8px 16px rgba(0,0,0,0.5)"
-      : "inset 0 1px 0 rgba(255,255,255,0.9), 0 0 0 1px rgba(0,0,0,0.06), 0 8px 16px rgba(0,0,0,0.06)",
-    dn: t.muted,
-    dnShadow: dark
-      ? "inset 0 2px 6px #000000, inset 0 -1px 0 rgba(255,255,255,0.06)"
-      : "inset 0 2px 5px rgba(0,0,0,0.09), inset 0 -1px 0 rgba(255,255,255,0.8)",
-    float: dark ? "#131416" : "#ffffff",
-    floatShadow: dark
-      ? "0 12px 26px rgba(0,0,0,0.6), 0 0 0 1px rgba(255,255,255,0.075)"
-      : "0 12px 26px rgba(0,0,0,0.12), 0 0 0 1px rgba(0,0,0,0.06)",
-    onImage: "rgba(0,0,0,0.4)",
-    well: t.stage,
-    wellShadow: dark
-      ? "inset 0 2px 6px #000000, inset 0 -1px 0 rgba(255,255,255,0.06)"
-      : "inset 0 2px 5px rgba(0,0,0,0.1), inset 0 -1px 0 rgba(255,255,255,0.8)",
-    panelDark: t.muted,
-    tint: t.muted,
-    tonal: t.muted,
-    knob: t.surface,
-    knobShadow: dark
-      ? "inset 0 1px 0 rgba(255,255,255,0.08), 0 2px 6px rgba(0,0,0,0.5)"
-      : "inset 0 1px 0 rgba(255,255,255,0.9), 0 2px 6px rgba(0,0,0,0.16)",
-  };
-  const palette = buildFlatPalette(dark ? DOT_DARK : DOT_LIGHT, colors, look, dark);
-  palette.glassShadow = look.floatShadow;
-  palette.menuShadow = look.floatShadow;
-  palette.accentHover = t.brand;
-  palette.cardGradient = `linear-gradient(160deg, ${t.surface} 0%, ${t.surface} 100%)`;
-  palette.tileGradient = `linear-gradient(160deg, ${t.surface} 0%, ${t.muted} 100%)`;
-  palette.popoverGradient = `linear-gradient(165deg, ${t.surface}, ${t.surface})`;
-  palette.skeletonGradient = dark
-    ? `linear-gradient(100deg, ${t.muted} 30%, #1b1c1f 50%, ${t.muted} 70%)`
-    : `linear-gradient(100deg, ${t.muted} 30%, #ffffff 50%, ${t.muted} 70%)`;
-  palette.vinyl1 = dark ? "#1a1b1e" : "#f4f4f6";
-  palette.vinyl2 = dark ? "#121315" : "#ececee";
-  palette.vinyl3 = dark ? "#0d0e10" : "#e2e2e6";
-  palette.vinylBg = t.stage;
-  palette.vinylRing = t.border;
-  palette.placeholderGradient = `radial-gradient(circle at 38% 30%, ${t.muted}, ${t.stage})`;
-  return palette;
-}
-
 function normalizePopTheme(value: string | undefined): PopThemeId {
   return POP_THEME_ORDER.includes(value as PopThemeId) ? (value as PopThemeId) : "paper";
 }
@@ -809,29 +818,7 @@ export function applyTheme(settings?: ThemeSettings | null) {
   let materialAccent = "green";
   let popTheme: PopThemeId = "paper";
 
-  if (surfaceTheme === "fluid") {
-    resolved = resolveThemeMode(settings?.theme_mode, "fluid");
-    const dark = resolved === "dark";
-    palette = buildFluidPalette(dark);
-    effectiveMode = resolved;
-    paletteId = selectedPalette.id;
-    extras = {
-      surfaceUp: palette.surface,
-      surfaceDn: palette.recessed,
-      surfaceFloat: palette.float,
-      surfaceTonal: palette.surface,
-      surfaceWell: palette.recessed,
-      surfaceTint: palette.surface,
-      onImage: "rgba(0,0,0,0.4)",
-      popInk: palette.border,
-      popLine: "0px",
-      popOffset: "0px",
-      popShadow: "transparent",
-      popFill: palette.surface,
-      popOn: "0",
-      popPattern: "plain",
-    };
-  } else if (surfaceTheme === "material") {
+  if (surfaceTheme === "material") {
     materialAccent = MATERIAL_ACCENT_ORDER.includes(settings?.material_accent as MaterialAccentId)
       ? (settings!.material_accent as string)
       : "green";
@@ -1009,6 +996,16 @@ export function applyTheme(settings?: ThemeSettings | null) {
   root.setProperty("--chip-bg", palette.chipBg);
   root.setProperty("--placeholder-gradient", palette.placeholderGradient);
   root.setProperty("--scrim", palette.scrim);
+  root.setProperty("--background", palette.bg);
+  root.setProperty("--foreground", palette.text);
+  root.setProperty("--muted", palette.recessed);
+  root.setProperty("--muted-foreground", palette.textSecondary);
+  root.setProperty("--faint", palette.textSecondary);
+  root.setProperty("--stage", palette.recessed);
+  root.setProperty("--code", palette.surface);
+  root.setProperty("--brand", palette.accentText);
+  root.setProperty("--ring", palette.accentText);
+  root.setProperty("--border-strong", palette.border);
   root.setProperty("--surface-up", extras.surfaceUp);
   root.setProperty("--surface-dn", extras.surfaceDn);
   root.setProperty("--surface-float", extras.surfaceFloat);

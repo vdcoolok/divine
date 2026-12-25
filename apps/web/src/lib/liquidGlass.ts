@@ -1185,13 +1185,13 @@ export function tintBubbleGlass(canvas: HTMLCanvasElement, dark: boolean): void 
   const h = Math.max(1, canvas.height);
   const g = ctx.createLinearGradient(0, 0, 0, h);
   if (dark) {
-    g.addColorStop(0, "rgba(14, 14, 22, 0.87)");
-    g.addColorStop(0.46, "rgba(10, 10, 16, 0.81)");
-    g.addColorStop(1, "rgba(6, 6, 10, 0.88)");
+    g.addColorStop(0, "rgba(14, 14, 22, 0.52)");
+    g.addColorStop(0.46, "rgba(10, 10, 16, 0.44)");
+    g.addColorStop(1, "rgba(6, 6, 10, 0.54)");
   } else {
-    g.addColorStop(0, "rgba(255, 255, 255, 0.84)");
-    g.addColorStop(0.46, "rgba(255, 253, 251, 0.74)");
-    g.addColorStop(1, "rgba(251, 251, 253, 0.82)");
+    g.addColorStop(0, "rgba(255, 255, 255, 0.44)");
+    g.addColorStop(0.46, "rgba(253, 251, 249, 0.34)");
+    g.addColorStop(1, "rgba(251, 251, 253, 0.42)");
   }
   ctx.save();
   ctx.fillStyle = g;

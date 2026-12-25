@@ -1840,7 +1840,7 @@
         class="liquid-land-dock"
         style="right:{LAND_RIGHT}px;bottom:{landDockBottom}px;width:{landThick}px;height:{landDockH}px;"
       >
-        <div class="tab-shell vertical">
+        <div class="tab-shell vertical" style="--ag-ink-rgb:{bubbleDark ? '255, 255, 255' : '0, 0, 0'};">
           {#if BACKDROP_FALLBACK}
             <canvas class="dock-blur-canvas dock-blur-tab" bind:this={tabBlurCanvas} aria-hidden="true"></canvas>
           {/if}
@@ -1956,7 +1956,7 @@
         {#if hasAccessory}
           {@render accessory(false)}
         {/if}
-        <div class="tab-shell">
+        <div class="tab-shell" style="--ag-ink-rgb:{bubbleDark ? '255, 255, 255' : '0, 0, 0'};">
           {#if BACKDROP_FALLBACK}
             <canvas class="dock-blur-canvas dock-blur-tab" bind:this={tabBlurCanvas} aria-hidden="true"></canvas>
           {/if}
@@ -2335,9 +2335,9 @@
     background:
       linear-gradient(
         180deg,
-        rgba(255, 255, 255, 0.18) 0%,
-        rgba(255, 255, 255, 0.04) 42%,
-        rgba(255, 255, 255, 0.09) 100%
+        rgba(255, 255, 255, 0.1) 0%,
+        rgba(255, 255, 255, 0.02) 42%,
+        rgba(255, 255, 255, 0.05) 100%
       ),
       var(--ag-indicator);
     box-shadow:
@@ -2356,9 +2356,9 @@
     z-index: 6;
     background: linear-gradient(
       180deg,
-      rgba(255, 255, 255, 0.16) 0%,
-      rgba(255, 255, 255, 0.02) 44%,
-      rgba(255, 255, 255, 0.07) 100%
+      rgba(255, 255, 255, 0.09) 0%,
+      rgba(255, 255, 255, 0.01) 44%,
+      rgba(255, 255, 255, 0.04) 100%
     );
     box-shadow:
       inset 0 0 0 1px rgba(255, 255, 255, 0.4),
@@ -2373,9 +2373,9 @@
   .pill-tint.dark {
     background: linear-gradient(
       180deg,
-      rgba(255, 255, 255, 0.12) 0%,
-      rgba(255, 255, 255, 0.02) 44%,
-      rgba(255, 255, 255, 0.06) 100%
+      rgba(255, 255, 255, 0.07) 0%,
+      rgba(255, 255, 255, 0.01) 44%,
+      rgba(255, 255, 255, 0.03) 100%
     );
     box-shadow:
       inset 0 0 0 1px rgba(255, 255, 255, 0.26),
