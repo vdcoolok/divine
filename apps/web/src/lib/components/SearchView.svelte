@@ -7,6 +7,7 @@
   import { trackMenuAction } from "../trackMenu.svelte.ts";
   import Icon from "./Icon.svelte";
   import FluidGlassTabs from "./FluidGlassTabs.svelte";
+  import FluidGlassSearch from "./FluidGlassSearch.svelte";
   import { settingsStore } from "../settings.svelte.ts";
 
   const RECENT_KEY = "divine.search.recent";
@@ -48,6 +49,112 @@
   let searchToken = 0;
   let debounceTimer: ReturnType<typeof setTimeout> | undefined;
   let inputEl: HTMLInputElement | null = null;
+  let searchResetEpoch = $state(0);
+
+  type GlassHit =
+    | { kind: "track"; track: DivineTrack }
+    | { kind: "artist"; artist: DivineArtist }
+    | { kind: "album"; album: DivineAlbum };
+  const glassHits = new Map<string, GlassHit>();
+
+  function glassResultItem(hit: GlassHit) {
+    if (hit.kind === "track") {
+      return {
+        value: `track:${hit.track.id}`,
+        label: hit.track.title,
+        description: `Song${hit.track.artist ? ` · ${hit.track.artist}` : ""}`,
+        icon: "music",
+      };
+    }
+    if (hit.kind === "artist") {
+      return {
+        value: `artist:${hit.artist.id || hit.artist.name}`,
+        label: hit.artist.name,
+        description: "Artist",
+        icon: "user",
+      };
+    }
+    return {
+      value: `album:${hit.album.id}`,
+      label: hit.album.title,
+      description: `Album${hit.album.artist ? ` · ${hit.album.artist}` : ""}`,
+      icon: "disc-3",
+    };
+  }
+
+  async function searchGlassLayers(q: string, signal: AbortSignal) {
+    const clean = q.trim();
+    if (clean.length < 2) return [];
+    try {
+      const [tracksRes, artistsRes, monoRes] = await Promise.allSettled([
+        searchTracks(clean, 20),
+        searchArtists(clean, 8),
+        searchMonochromeCatalog(clean, 16),
+      ]);
+      if (signal.aborted) return [];
+      const items: ReturnType<typeof glassResultItem>[] = [];
+      const seen = new Set<string>();
+      const pushHit = (hit: GlassHit) => {
+        const item = glassResultItem(hit);
+        if (seen.has(item.value)) return;
+        seen.add(item.value);
+        glassHits.set(item.value, hit);
+        items.push(item);
+      };
+      const trackList = [
+        ...(tracksRes.status === "fulfilled" ? tracksRes.value ?? [] : []),
+        ...(monoRes.status === "fulfilled" ? monoRes.value?.tracks ?? [] : []),
+      ];
+      for (const track of trackList) {
+        if (!track?.id) continue;
+        pushHit({ kind: "track", track });
+      }
+      const artistList = [
+        ...(artistsRes.status === "fulfilled" ? artistsRes.value ?? [] : []),
+        ...(monoRes.status === "fulfilled" ? monoRes.value?.artists ?? [] : []),
+      ];
+      for (const artist of artistList) {
+        if (!artist?.name) continue;
+        pushHit({ kind: "artist", artist });
+      }
+      for (const album of monoRes.status === "fulfilled" ? monoRes.value?.releases ?? [] : []) {
+        if (!album?.id) continue;
+        pushHit({ kind: "album", album });
+      }
+      return items;
+    } catch {
+      return [];
+    }
+  }
+
+  const glassLayers = [
+    {
+      value: "music",
+      label: "Music",
+      icon: "music",
+      search: searchGlassLayers,
+    },
+  ];
+
+  function handleGlassAction(item: { value: string }) {
+    const hit = glassHits.get(item.value);
+    if (!hit) return;
+    if (hit.kind === "track") {
+      const pool = allTracks.length > 0 ? allTracks : [hit.track];
+      const index = Math.max(0, pool.findIndex((track) => track.id === hit.track.id));
+      playTrack(hit.track, index);
+    } else if (hit.kind === "artist") {
+      openArtist(hit.artist.name, hit.artist.id);
+    } else {
+      openAlbum(hit.album.title, hit.album.artist || null, hit.album.id);
+    }
+  }
+
+  function handleGlassQuery(value: string) {
+    if (query === value) return;
+    query = value;
+    onInput();
+  }
 
   const suggestions = [
     { label: "Trending", q: "top songs 2026" },
@@ -230,6 +337,7 @@
   }
 
   function clear() {
+    searchResetEpoch += 1;
     query = "";
     submitted = "";
     results = [];
@@ -289,28 +397,47 @@
     </div>
   </header>
 
-  <form class="search-form" onsubmit={submit} role="search">
-    <div class="search-field">
-      <span class="search-glyph" aria-hidden="true"><Icon name="search" size={19} /></span>
-      <input
-        bind:this={inputEl}
-        type="search"
-        placeholder="Songs, artists, albums…"
-        aria-label="Search music"
-        autocomplete="off"
-        autocorrect="off"
-        spellcheck="false"
-        enterkeyhint="search"
-        bind:value={query}
-        oninput={onInput}
-      />
-      {#if query.length > 0}
-        <button type="button" class="search-clear" aria-label="Clear search" onclick={clear}>
-          <Icon name="close" size={15} />
-        </button>
-      {/if}
+  {#if fluidTheme}
+    <div class="search-form fluid-search-form" role="search">
+      {#key searchResetEpoch}
+        <FluidGlassSearch
+          label="Search music"
+          placeholder="Songs, artists, albums…"
+          layers={glassLayers}
+          empty="No results in your library"
+          limit={30}
+          material="clear"
+          tint={0.74}
+          onAction={handleGlassAction}
+          onQueryChange={handleGlassQuery}
+          className="w-full"
+        />
+      {/key}
     </div>
-  </form>
+  {:else}
+    <form class="search-form" onsubmit={submit} role="search">
+      <div class="search-field">
+        <span class="search-glyph" aria-hidden="true"><Icon name="search" size={19} /></span>
+        <input
+          bind:this={inputEl}
+          type="search"
+          placeholder="Songs, artists, albums…"
+          aria-label="Search music"
+          autocomplete="off"
+          autocorrect="off"
+          spellcheck="false"
+          enterkeyhint="search"
+          bind:value={query}
+          oninput={onInput}
+        />
+        {#if query.length > 0}
+          <button type="button" class="search-clear" aria-label="Clear search" onclick={clear}>
+            <Icon name="close" size={15} />
+          </button>
+        {/if}
+      </div>
+    </form>
+  {/if}
 
   {#if hasSearched || loading}
     {#if fluidTheme}
@@ -1310,4 +1437,16 @@
     .search-root.landscape.has-results .state-box {
       border-radius: 22px;
     }
-  }</style>
+  }
+  .fluid-search-form {
+    width: 100%;
+    max-width: 760px;
+    margin: 0 auto;
+  }
+
+  .fluid-search-form :global(.divine-glass-search),
+  .fluid-search-form :global(.divine-glass-search > *) {
+    width: 100%;
+    max-width: 100%;
+  }
+</style>

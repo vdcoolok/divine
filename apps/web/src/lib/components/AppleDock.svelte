@@ -79,6 +79,7 @@
   const REFRESH_MIN_MS = 100;
   const CONTENT_REFRESH_DEBOUNCE_MS = 300;
   const CONTENT_REFRESH_MAX_WAIT_MS = 1200;
+  const TAB_SWITCH_COOLDOWN_MS = 220;
   const BACKDROP_FALLBACK =
     typeof navigator !== "undefined" &&
     /Linux/.test(navigator.userAgent || "") &&
@@ -92,6 +93,25 @@
   let refreshDueAt = 0;
   let lastRefreshAt = 0;
   let lastGlassInteraction = 0;
+  let lastTabSwitchAt = -Infinity;
+  let backdropEpoch = 0;
+  let backdropVersion = 0;
+  let backdropCache: {
+    epoch: number;
+    key: string;
+    rect: GlassRect;
+    dockPrepared: HTMLCanvasElement;
+    bubblePrepared: HTMLCanvasElement;
+    painted: number;
+  } | null = null;
+  let foregroundCache: {
+    epoch: number;
+    version: number;
+    dark: boolean;
+    rect: GlassRect;
+    canvas: HTMLCanvasElement;
+  } | null = null;
+  const targetPaintKeys = new WeakMap<HTMLCanvasElement, string>();
   let pillTexture: BackdropTexture | null = null;
   let pillBaseCanvas: HTMLCanvasElement | null = null;
   let bubbleLayerBox: GlassRect | null = null;
@@ -491,18 +511,30 @@
     lastGlassInteraction = typeof performance !== "undefined" ? performance.now() : Date.now();
   }
 
-  function selectTab(index: number) {
-    markGlassInteraction();
+  function nowMs(): number {
+    return typeof performance !== "undefined" ? performance.now() : Date.now();
+  }
+
+  function canSwitchTab(): boolean {
+    return nowMs() - lastTabSwitchAt >= TAB_SWITCH_COOLDOWN_MS;
+  }
+
+  function selectTab(index: number): boolean {
     const tab = TABS[index];
-    if (!tab) return;
+    if (!tab) return false;
     const active = activeTabId === tab.id;
+    const now = nowMs();
+    if (!active && now - lastTabSwitchAt < TAB_SWITCH_COOLDOWN_MS) return false;
+    markGlassInteraction();
     if (active) {
       if (tab.id !== "search") scrollToTop();
     } else {
+      lastTabSwitchAt = now;
       haptic();
     }
     if (tab.id === "search") void setInline(false);
     setRoute(tab.path);
+    return true;
   }
 
   function inlineTabClick() {
@@ -516,7 +548,11 @@
       e.stopPropagation();
       return;
     }
-    if (!inline) {
+    const tab = TABS[index];
+    if (!tab) return;
+    const switching = activeTabId !== tab.id;
+    if (switching && !canSwitchTab()) return;
+    if (!inline && switching) {
       const current = vertical ? landActiveIndex : expandedIndex;
       if (current >= 0 && current !== index && pill.index !== index) pill.animateTo(index);
     }
@@ -832,8 +868,8 @@
     removeTabListeners();
     if (!wasDrag) return;
     const index = clamp(Math.round(abs), 0, TABS.length - 1);
-    pill.release(index);
-    if (index !== expandedIndex) selectTab(index);
+    const accepted = index === expandedIndex || selectTab(index);
+    pill.release(accepted ? index : expandedIndex);
     window.setTimeout(() => {
       suppressTabClick = false;
     }, 0);
@@ -1238,13 +1274,92 @@
     scheduleGlassRefresh(0);
   }
 
+  function invalidateBackdropCache(): void {
+    backdropEpoch++;
+  }
+
+  function rectContains(outer: GlassRect, inner: GlassRect, pad = 0): boolean {
+    return (
+      inner.x >= outer.x - pad &&
+      inner.y >= outer.y - pad &&
+      inner.x + inner.width <= outer.x + outer.width + pad &&
+      inner.y + inner.height <= outer.y + outer.height + pad
+    );
+  }
+
+  function cropCanvasRegion(
+    source: HTMLCanvasElement,
+    sourceRect: GlassRect,
+    rect: GlassRect,
+  ): HTMLCanvasElement | null {
+    const scaleX = source.width / sourceRect.width;
+    const scaleY = source.height / sourceRect.height;
+    if (!(scaleX > 0 && scaleY > 0)) return null;
+    const sx = (rect.x - sourceRect.x) * scaleX;
+    const sy = (rect.y - sourceRect.y) * scaleY;
+    const sw = Math.max(1, rect.width * scaleX);
+    const sh = Math.max(1, rect.height * scaleY);
+    const out = document.createElement("canvas");
+    out.width = Math.max(2, Math.round(sw));
+    out.height = Math.max(2, Math.round(sh));
+    const ctx = out.getContext("2d");
+    if (!ctx) return null;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(source, sx, sy, sw, sh, 0, 0, out.width, out.height);
+    return out;
+  }
+
+  function cropPrepared(cache: NonNullable<typeof backdropCache>, canvas: HTMLCanvasElement, rect: GlassRect): HTMLCanvasElement | null {
+    return cropCanvasRegion(canvas, cache.rect, rect);
+  }
+
+  function getCachedForeground(
+    cache: NonNullable<typeof backdropCache>,
+    darkInk: boolean,
+  ): HTMLCanvasElement | null {
+    if (
+      foregroundCache &&
+      foregroundCache.epoch === cache.epoch &&
+      foregroundCache.version === backdropVersion &&
+      foregroundCache.dark === darkInk &&
+      foregroundCache.rect === cache.rect
+    ) {
+      return foregroundCache.canvas;
+    }
+    const canvas = captureDockForeground(cache.rect, cache.dockPrepared.width, cache.dockPrepared.height, darkInk);
+    if (!canvas) return null;
+    foregroundCache = {
+      epoch: cache.epoch,
+      version: backdropVersion,
+      dark: darkInk,
+      rect: cache.rect,
+      canvas,
+    };
+    return canvas;
+  }
+
+  function paintDockTargetFromCache(
+    cache: NonNullable<typeof backdropCache>,
+    target: DockBlurTarget,
+  ): void {
+    const capRect = expandRect(target.rect, DOCK_BLUR_BLEED);
+    const key = `${Math.round(target.rect.x)},${Math.round(target.rect.y)},${Math.round(target.rect.width)},${Math.round(target.rect.height)},${target.blurCss.toFixed(2)},${backdropVersion}`;
+    if (targetPaintKeys.get(target.canvas) === key) return;
+    const cropped = cropPrepared(cache, cache.dockPrepared, capRect);
+    if (!cropped) return;
+    paintDockBlurCanvas(target.canvas, cropped);
+    targetPaintKeys.set(target.canvas, key);
+  }
+
   function refreshGlassSurfaces(): void {
     const renderer = glassRenderer;
     const bubbleRect = renderer && !renderer.isDestroyed ? glassLayerRect() : null;
     const bubbleBox: GlassRect | null = bubbleRect ? rectFromElement(bubbleRect) : null;
     const dockBlur = dockBlurCss();
+    const bubbleBlur = bubbleBlurCss();
     const dockTargets = collectDockBlurTargets(dockBlur);
-    let bubbleOpts = backdropOpts(false, bubbleBlurCss());
+    let bubbleOpts = backdropOpts(false, bubbleBlur);
 
     let union: GlassRect | null = null;
     if (bubbleBox) union = bubbleBox;
@@ -1254,12 +1369,49 @@
     }
     if (union) union = expandRect(union, 2);
 
-    let raw: RawBackdropSnapshot | null = null;
-    if (union) {
-      try {
-        raw = renderDockRawSnapshot(union, backdropOpts(false, dockBlur), onBackdropImageReady);
-      } catch {
-        raw = null;
+    const baseOpts = backdropOpts(false, dockBlur);
+    const cacheKey = union
+      ? [
+          dockBlur.toFixed(3),
+          bubbleBlur.toFixed(3),
+          lowGlass ? "1" : "0",
+          baseOpts.themeMode ?? "",
+          baseOpts.background ?? "",
+          baseOpts.accent ?? "",
+        ].join("|")
+      : "";
+
+    let cache = backdropCache;
+    if (
+      !cache ||
+      !union ||
+      cache.epoch !== backdropEpoch ||
+      cache.key !== cacheKey ||
+      !rectContains(cache.rect, union, 1)
+    ) {
+      cache = null;
+      if (union) {
+        let raw: RawBackdropSnapshot | null = null;
+        try {
+          raw = renderDockRawSnapshot(union, baseOpts, onBackdropImageReady);
+        } catch {
+          raw = null;
+        }
+        if (raw) {
+          const dockPrepared = prepareDockBackdrop(raw.canvas, baseOpts);
+          const bubblePrepared = prepareDockBackdrop(raw.canvas, backdropOpts(false, bubbleBlur));
+          cache = {
+            epoch: backdropEpoch,
+            key: cacheKey,
+            rect: raw.rect,
+            dockPrepared,
+            bubblePrepared,
+            painted: raw.painted,
+          };
+          backdropVersion++;
+          backdropCache = cache;
+          foregroundCache = null;
+        }
       }
     }
 
@@ -1267,20 +1419,17 @@
       let texCanvas: HTMLCanvasElement | null = null;
       let baseCanvas: HTMLCanvasElement | null = null;
       let painted = 0;
-      if (raw) {
-        const cropped = cropRawSnapshot(raw, bubbleBox);
-        if (cropped) {
-          bubbleOpts = backdropOpts(false, bubbleBlurCss());
-          const prepared = prepareDockBackdrop(cropped, bubbleOpts);
-          if (prepared) {
-            baseCanvas = prepared;
-            texCanvas = cloneCanvas(prepared);
-            tintBubbleGlass(texCanvas, bubbleDark);
-          }
-          painted = raw.painted;
+      if (cache) {
+        const prepared = cropPrepared(cache, cache.bubblePrepared, bubbleBox);
+        if (prepared) {
+          baseCanvas = prepared;
+          texCanvas = cloneCanvas(prepared);
+          tintBubbleGlass(texCanvas, bubbleDark);
+          painted = cache.painted;
         }
       }
       if (!texCanvas) {
+        bubbleOpts = backdropOpts(false, bubbleBlur);
         const fallback = captureBackdrop(bubbleBox, bubbleOpts);
         baseCanvas = fallback.canvas;
         texCanvas = cloneCanvas(baseCanvas);
@@ -1288,12 +1437,10 @@
         painted = fallback.painted;
       }
       if (texCanvas && baseCanvas && acceptBackdrop({ canvas: texCanvas, painted })) {
-        const foreground = captureDockForeground(
-          bubbleBox,
-          texCanvas.width,
-          texCanvas.height,
-          !bubbleDark,
-        );
+        const fullForeground = cache ? getCachedForeground(cache, !bubbleDark) : null;
+        const foreground = fullForeground && cache
+          ? cropCanvasRegion(fullForeground, cache.rect, bubbleBox)
+          : captureDockForeground(bubbleBox, texCanvas.width, texCanvas.height, !bubbleDark);
         if (foreground) compositeDockForeground(texCanvas, foreground);
         pillTexture = { rectKey: glassRectKey(bubbleBox), canvas: texCanvas };
         pillBaseCanvas = baseCanvas;
@@ -1305,14 +1452,13 @@
     }
 
     for (const target of dockTargets) {
+      if (cache) {
+        paintDockTargetFromCache(cache, target);
+        continue;
+      }
       const capRect = expandRect(target.rect, DOCK_BLUR_BLEED);
       const opts = backdropOpts(false, target.blurCss);
-      let prepared: HTMLCanvasElement | null = null;
-      if (raw) {
-        const cropped = cropRawSnapshot(raw, capRect);
-        if (cropped) prepared = prepareDockBackdrop(cropped, opts);
-      }
-      if (!prepared) prepared = captureBackdrop(capRect, opts).canvas;
+      const prepared = captureBackdrop(capRect, opts).canvas;
       paintDockBlurCanvas(target.canvas, prepared);
     }
   }
@@ -1356,6 +1502,7 @@
   let routeChangedAt = 0;
   function bumpRouteRefresh(): void {
     clearRouteRefreshTimers();
+    invalidateBackdropCache();
     routeChangedAt = performance.now();
     // The content MutationObserver already refreshes once the new view has settled;
     // keep a slow fallback for routes that produce no DOM churn, off the switch frame.
@@ -1437,6 +1584,7 @@
       const key = glassSceneKey();
       if (key === renderedGlassSceneKey && !themeChanged) return;
       renderedGlassSceneKey = key;
+      invalidateBackdropCache();
       untrack(() => refreshGlassNow());
     };
     const observer = new MutationObserver(() => {
@@ -1496,6 +1644,7 @@
     void ms;
     void ws;
     void showPill;
+    invalidateBackdropCache();
     untrack(() => scheduleGlassRefresh(0));
   });
 
@@ -1527,6 +1676,7 @@
       raf = requestAnimationFrame(() => {
         raf = 0;
         if (!glassWasVisible) return;
+        invalidateBackdropCache();
         scheduleGlassRefresh(0);
       });
     };
@@ -1548,6 +1698,7 @@
       timer = window.setTimeout(() => {
         timer = 0;
         if (!glassWasVisible) return;
+        invalidateBackdropCache();
         scheduleGlassRefresh(0);
       }, CONTENT_REFRESH_DEBOUNCE_MS);
     };
@@ -1574,6 +1725,7 @@
         timer = 0;
         firstQueuedAt = 0;
         if (!glassWasVisible) return;
+        invalidateBackdropCache();
         scheduleGlassRefresh(0);
       }, wait);
     };

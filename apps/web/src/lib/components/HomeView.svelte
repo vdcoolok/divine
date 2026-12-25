@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack, onMount } from "svelte";
   import { appState, onStateChange, setRoute, openArtist } from "../state.ts";
-  import { trackMenuAction } from "../trackMenu.svelte.ts";
+  import { trackMenuAction, openTrackMenu } from "../trackMenu.svelte.ts";
   import { browse, getPlaylists, getRecentTracks, type DivineTrack } from "../api.ts";
   import { playNow, togglePlayback } from "../player.ts";
   import { downloadState, refreshDownloads } from "../downloads.svelte.ts";
@@ -29,6 +29,7 @@
   import Icon from "./Icon.svelte";
   import FluidSwitch from "./FluidSwitch.svelte";
   import FluidGlassSelect from "./FluidGlassSelect.svelte";
+  import FluidGlassCarousel from "./FluidGlassCarousel.svelte";
   import ProfileOverlay from "./ProfileOverlay.svelte";
   import { startPlaylistIntro } from "../playlistIntro.svelte.ts";
   import UpdateNotice from "./UpdateNotice.svelte";
@@ -1076,7 +1077,22 @@
                 </button>
               {/if}
             </div>
-            {#if recent.length > 0}
+            {#if recent.length > 0 && fluidTheme}
+              <FluidGlassCarousel
+                ariaLabel="Recently played"
+                slides={recent.map((track) => ({
+                  id: track.id,
+                  title: track.title,
+                  subtitle: track.artist || "Unknown artist",
+                  thumbnail: track.thumbnail,
+                  active: activeTrackId === track.id,
+                  playing: activeTrackId === track.id && isPlaying,
+                }))}
+                onPlay={(index, coverEl) => playTrackItem(recent[index], recent, index, coverEl)}
+                onSubtitleClick={(index) => openArtist(recent[index].artist)}
+                onMenu={(index, x, y) => openTrackMenu(recent[index], x, y, { queue: recent, index })}
+              />
+            {:else if recent.length > 0}
               <div class="recent-strip">
                 {#each recent as track, i (track.id ?? i)}
                   <div
@@ -1135,6 +1151,23 @@
                 <Icon name="chevron-right" size={15} />
               </button>
             </div>
+            {#if fluidTheme}
+              <FluidGlassCarousel
+                ariaLabel="Featured"
+                slides={featured.map((track) => ({
+                  id: track.id,
+                  title: track.title,
+                  subtitle: track.artist || "Unknown artist",
+                  meta: track.duration_ms ? formatTime(track.duration_ms) : undefined,
+                  thumbnail: track.thumbnail,
+                  active: activeTrackId === track.id,
+                  playing: activeTrackId === track.id && isPlaying,
+                }))}
+                onPlay={(index, coverEl) => playTrackItem(featured[index], featured, index, coverEl)}
+                onSubtitleClick={(index) => openArtist(featured[index].artist)}
+                onMenu={(index, x, y) => openTrackMenu(featured[index], x, y, { queue: featured, index })}
+              />
+            {:else}
             <div class="featured-strip">
               {#each featured as track, i (track.id ?? i)}
                 <div
@@ -1176,6 +1209,7 @@
                 </div>
               {/each}
             </div>
+            {/if}
           </section>
           {:else if editing}
             <div class="section-placeholder">
@@ -1200,7 +1234,23 @@
                 </button>
               {/if}
             </div>
-            {#if completedOffline.length > 0}
+            {#if completedOffline.length > 0 && fluidTheme}
+              <FluidGlassCarousel
+                ariaLabel="Offline songs"
+                slides={visibleOffline.map((track) => ({
+                  id: track.id,
+                  title: track.title,
+                  subtitle: track.artist || "Unknown artist",
+                  thumbnail: track.thumbnail,
+                  badge: "Offline",
+                  active: activeTrackId === track.id,
+                  playing: activeTrackId === track.id && isPlaying,
+                }))}
+                onPlay={(index, coverEl) => playOfflineTrack(visibleOffline[index], index, coverEl)}
+                onSubtitleClick={(index) => openArtist(visibleOffline[index].artist)}
+                onMenu={(index, x, y) => openTrackMenu(visibleOffline[index], x, y, { queue: offlineTracks, index })}
+              />
+            {:else if completedOffline.length > 0}
               <div class="recent-strip offline-strip">
                 {#each visibleOffline as track, i (track.id)}
                   <div

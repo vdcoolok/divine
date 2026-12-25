@@ -20,6 +20,8 @@
   import { takePlaylistIntro, type PlaylistIntroFlight } from "../playlistIntro.svelte.ts";
   import { downloadState, refreshDownloads, removeTrackDownload } from "../downloads.svelte.ts";
   import { settingsStore, loadSettings } from "../settings.svelte.ts";
+  import FluidGlassButton from "./FluidGlassButton.svelte";
+  import FluidGlassButtonGroup from "./FluidGlassButtonGroup.svelte";
   import { COLOR_BUCKETS, bucketForHue, mapThumbnailHues } from "../colorSort.ts";
   import {
     OFFLINE_QUALITY_OPTIONS,
@@ -34,6 +36,8 @@
   import OfflinePlaylistToolsSheet from "./OfflinePlaylistToolsSheet.svelte";
 
   let { playlistId = "" } = $props();
+
+  const fluidTheme = $derived(settingsStore.value?.theme === "fluid");
 
   const initialIntro = takePlaylistIntro(playlistId);
   let introMode = $state(!!initialIntro);
@@ -842,6 +846,38 @@
       <p class="pl-desc">{meta.description}</p>
     {/if}
     <div class="pl-actions">
+      {#if fluidTheme}
+        <FluidGlassButton
+          label="Play"
+          icon="play"
+          iconPosition="start"
+          size="md"
+          material="tinted"
+          className="pl-fluid-action pl-fluid-play"
+          disabled={visibleTracks.length === 0}
+          onClick={(event) => playAll(false, event.currentTarget)}
+        />
+        <FluidGlassButton
+          label="Shuffle"
+          icon="shuffle"
+          iconPosition="start"
+          size="md"
+          className="pl-fluid-action"
+          disabled={visibleTracks.length === 0}
+          onClick={(event) => playAll(true, event.currentTarget)}
+        />
+        {#if !isOfflinePage}
+          <FluidGlassButton
+            label={activeDownloadCount > 0 ? `Download manager · ${activeDownloadCount}` : offlineCount > 0 ? `Download manager · ${offlineCount}` : "Download manager"}
+            icon="cloud-download"
+            iconPosition="start"
+            size="md"
+            className="pl-fluid-action"
+            disabled={visibleTracks.length === 0}
+            onClick={() => setRoute(`/downloads/${encodeURIComponent(playlistId)}`)}
+          />
+        {/if}
+      {:else}
       <button class="action-btn primary" onclick={(e) => playAll(false, e.currentTarget)} disabled={visibleTracks.length === 0}>
         <Icon name="play" size={18} />
         <span>Play</span>
@@ -864,6 +900,7 @@
             <span class="action-count" aria-label={`${offlineCount} offline`}>{offlineCount}</span>
           {/if}
         </button>
+      {/if}
       {/if}
       {#if refreshing}
         <span class="refresh-note" aria-live="polite">Refreshing…</span>
@@ -1312,6 +1349,24 @@
     <aside class="pl-left">
       <div class="pl-left-inner">
         <header class="pl-left-top">
+          {#if fluidTheme}
+            <FluidGlassButtonGroup
+              ariaLabel="Playlist actions"
+              size="md"
+              items={[
+                { id: "back", icon: "chevron-left", reveal: "Back", ariaLabel: "Back" },
+                { id: "tools", icon: "sliders", reveal: "Tools", ariaLabel: "Playlist tools" },
+                { id: "add", icon: "plus", reveal: "Add", ariaLabel: isOfflinePage ? "Add offline songs to playlist" : "Add songs to playlist" },
+                { id: "refresh", icon: "sync", reveal: "Refresh", ariaLabel: "Refresh playlist" },
+              ]}
+              onSelect={(id) => {
+                if (id === "back") goBack();
+                else if (id === "tools") openTools();
+                else if (id === "add") openAddAction();
+                else if (id === "refresh") refresh();
+              }}
+            />
+          {:else}
           <button class="icon-round" aria-label="Back" onclick={goBack}>
             <Icon name="chevron-left" size={22} />
           </button>
@@ -1339,6 +1394,7 @@
           >
             <Icon name="sync" size={19} />
           </button>
+          {/if}
         </header>
         {@render coverBlock()}
         {@render infoBlock()}
@@ -1352,13 +1408,33 @@
   {:else}
     <div class="pl-portrait">
       <header class="pl-top">
+        {#if fluidTheme}
+          <FluidGlassButtonGroup
+            ariaLabel="Playlist actions"
+            size="md"
+            items={[
+              { id: "back", icon: "chevron-left", reveal: "Back", ariaLabel: "Back" },
+              { id: "tools", icon: "sliders", reveal: "Tools", ariaLabel: "Playlist tools" },
+              { id: "add", icon: "plus", reveal: "Add", ariaLabel: isOfflinePage ? "Add offline songs to playlist" : "Add songs to playlist" },
+              { id: "refresh", icon: "sync", reveal: "Refresh", ariaLabel: "Refresh playlist" },
+            ]}
+            onSelect={(id) => {
+              if (id === "back") goBack();
+              else if (id === "tools") openTools();
+              else if (id === "add") openAddAction();
+              else if (id === "refresh") refresh();
+            }}
+          />
+        {:else}
         <button class="icon-round" aria-label="Back" onclick={goBack}>
           <Icon name="chevron-left" size={22} />
         </button>
+        {/if}
         <div class="pl-top-copy">
           <span class="eyebrow">Playlist</span>
           <span class="pl-top-title">{meta?.name ?? "Playlist"}</span>
         </div>
+        {#if !fluidTheme}
         <button
           class="icon-round"
           aria-label="Playlist tools"
@@ -1383,6 +1459,7 @@
         >
           <Icon name="sync" size={19} />
         </button>
+        {/if}
       </header>
       <section class="pl-hero">
         {@render coverBlock()}

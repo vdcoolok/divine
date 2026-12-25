@@ -37,6 +37,9 @@
   import FluidGlassTabBar from "./FluidGlassTabBar.svelte";
   import FluidGlassTabs from "./FluidGlassTabs.svelte";
   import FluidGlassSelect from "./FluidGlassSelect.svelte";
+  import FluidGlassButton from "./FluidGlassButton.svelte";
+  import FluidGlassActionButton from "./FluidGlassActionButton.svelte";
+  import FluidGlassDialog from "./FluidGlassDialog.svelte";
   import LogsPanel from "./LogsPanel.svelte";
   import ParitySettings from "./ParitySettings.svelte";
   import { closeDropdown, dropdownState, toggleDropdown } from "../settingDropdown.svelte.ts";
@@ -278,6 +281,7 @@
   let refreshingStorage = $state(false);
   let clearingDownloads = $state(false);
   let confirmClearDownloads = $state(false);
+  let confirmResetAll = $state(false);
   let cancellingId = $state("");
   let storageError = $state("");
   let storageNote = $state("");
@@ -2479,25 +2483,15 @@
                     <span class="label">Clear Downloads</span>
                     <span class="hint">Remove every offline track from this device</span>
                   </div>
-                  {#if confirmClearDownloads}
-                    <div class="row-actions">
-                      <button
-                        type="button"
-                        class="mini-btn"
-                        disabled={clearingDownloads}
-                        onclick={() => { confirmClearDownloads = false; }}
-                      >
-                        Keep
-                      </button>
-                      <button
-                        type="button"
-                        class="pill-btn danger-solid"
-                        disabled={clearingDownloads}
-                        onclick={clearDownloadsNow}
-                      >
-                        {clearingDownloads ? "Clearing…" : "Confirm Clear"}
-                      </button>
-                    </div>
+                  {#if fluidTheme}
+                    <FluidGlassButton
+                      label="Clear Downloads"
+                      material="clear"
+                      size="sm"
+                      tint={0.76}
+                      disabled={clearingDownloads || (downloadCount === 0 && activeDownloads === 0)}
+                      onClick={() => { confirmClearDownloads = true; }}
+                    />
                   {:else}
                     <button
                       type="button"
@@ -2525,9 +2519,21 @@
                     </span>
                   </div>
                   <span class="value-chip">{storage ? formatBytes(storage.bytes) : "—"}</span>
-                  <button type="button" class="pill-btn" disabled={clearing} onclick={clearCacheNow}>
-                    {clearing ? "Clearing…" : "Clear Cache"}
-                  </button>
+                  {#if fluidTheme}
+                    <FluidGlassActionButton
+                      label="Clear Cache"
+                      pendingLabel="Clearing"
+                      successLabel="Cleared"
+                      size="sm"
+                      material="clear"
+                      disabled={clearing}
+                      onAction={() => clearCacheNow()}
+                    />
+                  {:else}
+                    <button type="button" class="pill-btn" disabled={clearing} onclick={clearCacheNow}>
+                      {clearing ? "Clearing…" : "Clear Cache"}
+                    </button>
+                  {/if}
                 </div>
 
                 <div class="row">
@@ -2535,14 +2541,26 @@
                     <span class="label">Refresh Storage</span>
                     <span class="hint">Reload cache and offline download totals</span>
                   </div>
-                  <button
-                    type="button"
-                    class="pill-btn"
-                    disabled={refreshingStorage}
-                    onclick={refreshStorage}
-                  >
-                    {refreshingStorage ? "Refreshing…" : "Refresh"}
-                  </button>
+                  {#if fluidTheme}
+                    <FluidGlassActionButton
+                      label="Refresh"
+                      pendingLabel="Refreshing"
+                      successLabel="Refreshed"
+                      size="sm"
+                      material="clear"
+                      disabled={refreshingStorage}
+                      onAction={() => refreshStorage()}
+                    />
+                  {:else}
+                    <button
+                      type="button"
+                      class="pill-btn"
+                      disabled={refreshingStorage}
+                      onclick={refreshStorage}
+                    >
+                      {refreshingStorage ? "Refreshing…" : "Refresh"}
+                    </button>
+                  {/if}
                 </div>
               </div>
             </section>
@@ -2573,9 +2591,20 @@
                     <span class="label">Reset Settings</span>
                     <span class="hint">Restore all settings to defaults</span>
                   </div>
-                  <button type="button" class="pill-btn danger" disabled={resetting} onclick={resetAll}>
-                    {resetting ? "Resetting…" : "Reset All"}
-                  </button>
+                  {#if fluidTheme}
+                    <FluidGlassButton
+                      label="Reset All"
+                      material="clear"
+                      size="sm"
+                      tint={0.76}
+                      disabled={resetting}
+                      onClick={() => { confirmResetAll = true; }}
+                    />
+                  {:else}
+                    <button type="button" class="pill-btn danger" disabled={resetting} onclick={resetAll}>
+                      {resetting ? "Resetting…" : "Reset All"}
+                    </button>
+                  {/if}
                 </div>
               </div>
             </section>
@@ -2893,6 +2922,33 @@
         </button>
       {/each}
     </div>
+  {/if}
+
+  {#if fluidTheme}
+    <FluidGlassDialog
+      open={confirmClearDownloads}
+      title="Clear downloads?"
+      description="Every offline track will be removed from this device. This cannot be undone."
+      confirmLabel={clearingDownloads ? "Clearing…" : "Clear downloads"}
+      cancelLabel="Keep"
+      destructive
+      onResult={(confirmed) => {
+        confirmClearDownloads = false;
+        if (confirmed) void clearDownloadsNow();
+      }}
+    />
+    <FluidGlassDialog
+      open={confirmResetAll}
+      title="Reset all settings?"
+      description="Every preference returns to its default. Your library, logins and downloads stay as they are."
+      confirmLabel={resetting ? "Resetting…" : "Reset All"}
+      cancelLabel="Cancel"
+      destructive
+      onResult={(confirmed) => {
+        confirmResetAll = false;
+        if (confirmed) void resetAll();
+      }}
+    />
   {/if}
 </div>
 

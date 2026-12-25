@@ -30,6 +30,8 @@
   import Icon from "./Icon.svelte";
   import FluidSwitch from "./FluidSwitch.svelte";
   import FluidGlassSelect from "./FluidGlassSelect.svelte";
+  import FluidGlassButton from "./FluidGlassButton.svelte";
+  import FluidGlassActionButton from "./FluidGlassActionButton.svelte";
 
   let { tab, subTab = "" }: { tab: string; subTab?: string } = $props();
 
@@ -379,6 +381,8 @@
   let systemNote = $state("");
   let systemError = $state("");
   let importing = $state(false);
+  let backupInput = $state<HTMLInputElement | null>(null);
+  let settingsInput = $state<HTMLInputElement | null>(null);
 
   function downloadJson(filename: string, data: unknown) {
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
@@ -400,6 +404,7 @@
       systemNote = "Backup exported. Secrets stay on this device.";
     } catch (e: any) {
       systemError = typeof e === "string" ? e : e?.message ?? "Could not export backup.";
+      throw e;
     }
   }
 
@@ -411,6 +416,7 @@
       systemNote = "Settings exported.";
     } catch (e: any) {
       systemError = typeof e === "string" ? e : e?.message ?? "Could not export settings.";
+      throw e;
     }
   }
 
@@ -1122,28 +1128,80 @@
             <span class="label">Export backup</span>
             <span class="hint">Settings plus listening stats as JSON. Tokens and passwords are stripped.</span>
           </div>
-          <button type="button" class="pill-btn accent" onclick={() => void doExportBackup()}>Export backup</button>
+          {#if fluidTheme}
+            <FluidGlassActionButton
+              label="Export backup"
+              pendingLabel="Exporting"
+              successLabel="Exported"
+              size="sm"
+              material="clear"
+              onAction={() => doExportBackup()}
+            />
+          {:else}
+            <button type="button" class="pill-btn accent" onclick={() => void doExportBackup()}>Export backup</button>
+          {/if}
         </div>
         <div class="row">
           <div class="body">
             <span class="label">Export settings only</span>
             <span class="hint">Settings JSON without stats or secrets.</span>
           </div>
-          <button type="button" class="pill-btn" onclick={() => void doExportSettings()}>Export settings</button>
+          {#if fluidTheme}
+            <FluidGlassActionButton
+              label="Export settings"
+              pendingLabel="Exporting"
+              successLabel="Exported"
+              size="sm"
+              material="clear"
+              onAction={() => doExportSettings()}
+            />
+          {:else}
+            <button type="button" class="pill-btn" onclick={() => void doExportSettings()}>Export settings</button>
+          {/if}
         </div>
         <div class="row">
           <div class="body">
             <span class="label">Import backup</span>
             <span class="hint">Apply a Divine backup file; local secrets are preserved.</span>
           </div>
-          <input type="file" accept="application/json,.json" disabled={importing} aria-label="Import backup file" onchange={(e) => void handleImport(e, false)} />
+          <input bind:this={backupInput} type="file" accept="application/json,.json" hidden aria-label="Import backup file" onchange={(e) => void handleImport(e, false)} />
+          {#if fluidTheme}
+            <FluidGlassButton
+              label={importing ? "Importing…" : "Import backup"}
+              icon="upload"
+              iconPosition="start"
+              size="sm"
+              material="clear"
+              disabled={importing}
+              onClick={() => backupInput?.click()}
+            />
+          {:else}
+            <button type="button" class="pill-btn" disabled={importing} onclick={() => backupInput?.click()}>
+              {importing ? "Importing…" : "Import backup"}
+            </button>
+          {/if}
         </div>
         <div class="row">
           <div class="body">
             <span class="label">Import settings only</span>
             <span class="hint">Apply a settings-only file; local secrets are preserved.</span>
           </div>
-          <input type="file" accept="application/json,.json" disabled={importing} aria-label="Import settings file" onchange={(e) => void handleImport(e, true)} />
+          <input bind:this={settingsInput} type="file" accept="application/json,.json" hidden aria-label="Import settings file" onchange={(e) => void handleImport(e, true)} />
+          {#if fluidTheme}
+            <FluidGlassButton
+              label={importing ? "Importing…" : "Import settings"}
+              icon="upload"
+              iconPosition="start"
+              size="sm"
+              material="clear"
+              disabled={importing}
+              onClick={() => settingsInput?.click()}
+            />
+          {:else}
+            <button type="button" class="pill-btn" disabled={importing} onclick={() => settingsInput?.click()}>
+              {importing ? "Importing…" : "Import settings"}
+            </button>
+          {/if}
         </div>
       </div>
     </section>
