@@ -8,7 +8,7 @@
     onPlay,
     onMenu,
     onSubtitleClick,
-    orientation = "vertical",
+    orientation = "horizontal",
     height,
     slideSize,
     className = "",

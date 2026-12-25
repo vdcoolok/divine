@@ -96,7 +96,7 @@
 
 import { drawDom } from './dom-snapshot'
 import { clamp, getGlassEngine, surfaceColorOf } from './engine'
-import { GATHER, leanPage, warmLean, type PageLean } from './glass-gather'
+import { GATHER, gatherReady, leanPage, warmLean, type PageLean } from './glass-gather'
 import { COVER_ZONE, defaultStyle, duration, lightStyle, makeParticles, newFront, particleAt, rimLumps, waveFront, type Palette, type Rect, type RGB, type WaveStyle, type WaveType } from './glass-wave-model'
 import { WaveRenderer, type DotBuffer } from './glass-wave-renderer'
 
@@ -545,7 +545,7 @@ function rename(marked: Set<Element>) {
 //     or the right it is the same wave in a mirror: the pictures are taken mirrored and the canvas
 //     is turned over.
 
-type Wave = { canvas: HTMLCanvasElement; renderer: WaveRenderer; pictures: [HTMLCanvasElement, HTMLCanvasElement]; cut: [CSSStyleRule, CSSStyleRule] | null }
+type Wave = { canvas: HTMLCanvasElement; renderer: WaveRenderer; pictures: [HTMLCanvasElement, HTMLCanvasElement]; cut: [CSSStyleRule, CSSStyleRule] | null; primed?: boolean }
 let wave: Wave | null | undefined
 
 /** The screen the wave was tuned on: a point is as many CSS px as this screen is larger. */
@@ -1071,6 +1071,14 @@ let playing = false
 /** Whether a sweep can play here and now: not on a hidden page, not under reduced motion, and with view transitions. */
 const canSweep = () => typeof document !== 'undefined' && !document.hidden && typeof document.startViewTransition === 'function' && !matchMedia('(prefers-reduced-motion: reduce)').matches
 
+/** Starts the sweep's shaders compiling and linking ahead of the app's first frame, so the boot prewarm finds them already on their way. */
+export function prewarmSweep() {
+  if (typeof window === 'undefined') return
+  if (!canSweep() || !getGlassEngine()) return
+  gatherReady()
+  if (SWEEP.look === 'wave') waveOf()
+}
+
 /**
  * The page's lean towards a point, around what was pressed. That one is left as it is, live, and
  * is not in the picture of the page either: nothing of it is read (the page is read further out
@@ -1575,6 +1583,31 @@ export function sweepFrom(pressed: Element, from: SweepFrom = SWEEP.from): Pick<
   return { at, keep: control.closest('[data-sweep-keep]') ?? control, under, span: Math.min(innerWidth, innerHeight, reach), above: over, from }
 }
 
+/** A single unseen frame of the wave, once its shaders are ready: a driver would otherwise put the last of that work on the first frame of the first sweep. Returns false while the programs are still linking. */
+function primeWave(w: Wave): boolean {
+  if (w.primed) return true
+  if (w.renderer.lost) {
+    w.primed = true
+    return true
+  }
+  if (!w.renderer.ready) return false
+  w.primed = true
+  const style = defaultStyle('center')
+  style.palette = paletteOf(null, SWEEP.palette)
+  const front = newFront()
+  w.renderer.prime(front, style, rimLumps(0, 1, 1, 0, 0), null, { floor: 0, gain: 0, round: true, same: true, light: false, release: 0 })
+  return true
+}
+
+export type WarmSweepOptions = {
+  /** What is left live while the page leans, as `sweepPage` takes `keep`. `null` leaves nothing live; default: the control. */
+  keep?: Element | null
+  /** Run the steps one after another in tasks instead of waiting for idle periods: for a sweep that is about to start. */
+  urgent?: boolean
+  /** Called once every step is done (shaders linked, pipelines primed, the lean's picture taken), or when there is nothing to warm here. */
+  onReady?: () => void
+}
+
 /**
  * What a sweep makes the first time it plays, made ahead of it while the page is idle: the lean's
  * context, program and first picture of the page, and the wave's four programs (the band's one,
@@ -1585,39 +1618,85 @@ export function sweepFrom(pressed: Element, from: SweepFrom = SWEEP.from): Pick<
  * One step per idle period, so a press is never kept waiting for more than one. Returns what
  * stops it. `pullPage` calls it, `SWEEP.warm` ms after it is called itself (0: never).
  */
-export function warmSweep(control?: Element, from: SweepFrom = SWEEP.from): () => void {
+export function warmSweep(control?: Element, from: SweepFrom = SWEEP.from, options: WarmSweepOptions = {}): () => void {
   if (typeof window === 'undefined') return () => {}
   let timer = 0
   let idle = 0
   let stopped = false
+  let ready = false
+  const readyNow = () => {
+    if (ready || stopped) return
+    ready = true
+    options.onReady?.()
+  }
   /** The first picture may lack the page's icons, which it is the first to ask for: it is made once more when they are there. */
   let again = true
-  const lean = () => {
-    if (!control?.isConnected) return
-    const { at, keep, span, above } = sweepFrom(control, from)
+  let leanTries = 0
+  /** Whether the field's shader has linked too: a picture alone is not enough for the lean's first frame. */
+  const leanWait = (): boolean => {
+    if (gatherReady()) return false
+    leanTries += 1
+    if (leanTries > 120) return false
+    steps.unshift(leanWait)
+    timer = window.setTimeout(next, 24)
+    return true
+  }
+  const lean = (): boolean => {
+    if (!control?.isConnected) return true
+    const { at, keep: controlKeep, span, above } = sweepFrom(control, from)
+    const keep = options.keep === null ? undefined : (options.keep ?? controlKeep)
     warmLean(at, { span: span ?? Math.min(innerWidth, innerHeight), keep, soft: roomOf(keep), above, skip: keep && ((element) => element === keep) }, () => {
       if (!again || stopped) return
       again = false
       steps.push(lean)
       later()
     })
+    return leanWait()
   }
-  const steps: (() => void)[] = [
-    lean,
-    () => void (SWEEP.look === 'wave' && waveOf() ? null : bandOf()),
-  ]
+  let tries = 0
+  // Resolves true once the step has run (or rescheduled itself), false when the page is too busy to warm now.
+  const wave = (): boolean => {
+    if (SWEEP.look !== 'wave') {
+      bandOf()
+      return true
+    }
+    const w = waveOf()
+    if (!w) {
+      bandOf()
+      return true
+    }
+    if (primeWave(w)) return true
+    // Still linking off the main thread: ask again shortly instead of leaving it unprimed.
+    tries += 1
+    if (tries > 120) return true
+    steps.unshift(wave)
+    timer = window.setTimeout(next, 24)
+    return true
+  }
+  const steps: (() => boolean | void)[] = [lean, wave]
   const next = () => {
     if (stopped) return
     // (Not under a sweep, a lean or a hidden page: those have, or need, what this would make.)
-    const step = !playing && !pulled && canSweep() && getGlassEngine() ? steps.shift() : undefined
-    if (!step) return
+    if (!canSweep() || !getGlassEngine()) {
+      readyNow()
+      return
+    }
+    if (playing || pulled) return
+    const step = steps.shift()
+    if (!step) {
+      readyNow()
+      return
+    }
+    let scheduled = false
     try {
-      step()
+      scheduled = step() === true
     } catch {}
-    if (steps.length) later()
+    if (steps.length && !scheduled) later()
+    else if (!steps.length) readyNow()
   }
   const later = () => {
-    if (typeof requestIdleCallback === 'function') idle = requestIdleCallback(next, { timeout: 2000 })
+    if (options.urgent) timer = window.setTimeout(next, 0)
+    else if (typeof requestIdleCallback === 'function') idle = requestIdleCallback(next, { timeout: 2000 })
     else timer = window.setTimeout(next, 120)
   }
   later()

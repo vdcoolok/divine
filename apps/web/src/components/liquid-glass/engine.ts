@@ -2153,8 +2153,9 @@ function createEngine(): GlassEngine | null {
   }
   /** A program of the glass, and what is kept of it: where its uniforms are and what they hold. */
   type Drawing = { program: WebGLProgram; at: Map<string, WebGLUniformLocation | null>; held: Map<string, [number, number, number, number]>; frostPassAt: WebGLUniformLocation | null; frostPassHeld: number }
-  type Linked = { program: WebGLProgram; shaders: WebGLShader[]; ready?: Drawing; failed?: boolean }
+  type Linked = { program: WebGLProgram; shaders: WebGLShader[]; ready?: Drawing; failed?: boolean; at?: number }
   const parallel = gl.getExtension('KHR_parallel_shader_compile') as { COMPLETION_STATUS_KHR: number } | null
+  const UNSYNCED_WAIT = 120
   const vs = compile(gl.VERTEX_SHADER, VERTEX)
   if (!vs) return null
   const link = (src: string): Linked | null => {
@@ -2165,7 +2166,7 @@ function createEngine(): GlassEngine | null {
     gl.attachShader(program, shader)
     gl.bindAttribLocation(program, 0, 'a')
     gl.linkProgram(program)
-    return { program, shaders: [vs, shader] }
+    return { program, shaders: [vs, shader], at: performance.now() }
   }
   const attr = 0
   gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer())
@@ -2494,7 +2495,13 @@ function createEngine(): GlassEngine | null {
     if (!p) return null
     if (p.ready) return p.ready
     if (p.failed) return null
-    if (parallel && gl.getProgramParameter(p.program, parallel.COMPLETION_STATUS_KHR) !== true) {
+    if (parallel) {
+      if (gl.getProgramParameter(p.program, parallel.COMPLETION_STATUS_KHR) !== true) {
+        later()
+        return undefined
+      }
+    } else if (performance.now() - (p.at ?? 0) < UNSYNCED_WAIT) {
+      // Without the extension a status query waits for the driver: leave it alone for a moment first.
       later()
       return undefined
     }

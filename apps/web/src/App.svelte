@@ -1,18 +1,18 @@
 <script lang="ts">
   import { flushSync, tick, untrack } from "svelte";
-  import { appState, setRoute, goBack, hasRememberedGuest, onStateChange, setLandscape, setAuthStatus, setLoginError, setLikedTrackIds, setShowMiniPlayer, setReducedMotion, setRouteChangeHook, syncRouteFromHistory, isLandscapeViewport } from "./lib/state.ts";
+  import { appState, setRoute, goBack, hasRememberedGuest, isStartupRoot, onStateChange, setLandscape, setAuthStatus, setLoginError, setLikedTrackIds, setShowMiniPlayer, setReducedMotion, setRouteChangeHook, syncRouteFromHistory, isLandscapeViewport } from "./lib/state.ts";
   import { getSettings, getAuthStatus, completeGoogleLogin, completeSpotifyLogin, getLikedTracks, syncProviders } from "./lib/api.ts";
   import { initPlayer, setVolumeLevel, applyAudioSettings } from "./lib/player.ts";
   import { warmMonochromeSession } from "./lib/monochromeSession.svelte.ts";
   import { loadSettings, settingsStore } from "./lib/settings.svelte.ts";
   import { initDownloads } from "./lib/downloads.svelte.ts";
   import { applyTheme } from "./lib/theme.ts";
-  import { getGlassEngine, setGlassTempo } from "./components/liquid-glass/engine.ts";
+  import { setGlassTempo } from "./components/liquid-glass/engine.ts";
   import { setPrewarmHook, warmPlayerStage, syncPlayerStage, syncStageViewport, closePlayer, isPlayerClosing, onPlayerClosed, reopenPlayer } from "./lib/transition.ts";
 
   import HomeView from "./lib/components/HomeView.svelte";
   import FluidGlassLoadingCard from "./lib/components/FluidGlassLoadingCard.svelte";
-  import { sweepFrom, sweepPage } from "./components/liquid-glass/glass-sweep";
+  import { sweepFrom, sweepPage, warmSweep } from "./components/liquid-glass/glass-sweep";
   import LibraryView from "./lib/components/LibraryView.svelte";
   import SearchView from "./lib/components/SearchView.svelte";
   import PlaylistView from "./lib/components/PlaylistView.svelte";
@@ -34,7 +34,9 @@
   let loginError = $state(appState.loginError);
   let reducedMotion = $state(appState.reducedMotion);
   let isLandscape = $state(appState.isLandscape);
-  let bootChecked = $state(true);
+  const startupRoot = isStartupRoot();
+  const startupGate = startupRoot && appState.route === "/login";
+  let bootChecked = $state(!startupGate);
   const startsAtHome =
     appState.route !== "/login" &&
     appState.route !== "/search" &&
@@ -45,17 +47,26 @@
     !appState.route.startsWith("/album/") &&
     !appState.route.startsWith("/downloads/") &&
     !appState.route.startsWith("/playlist/");
-  let bootVisible = $state(startsAtHome);
+  let bootVisible = $state(startsAtHome || startupGate);
   let bootLoaded = $state(false);
   let bootLeaving = $state(false);
   let bootOrigin = $state({ x: "50%", y: "50%" });
   let bootCardEl: HTMLElement | null = $state(null);
   let bootSweepStarted = false;
+  // An explicit `/login` visit that finds a connected account is redirected straight to Home:
+  // that is not a cold startup, so Home mounts without replaying the boot overlay.
+  let skipBootOnHome = false;
   let homeReady = $state(false);
+  let bootWarmReady = $state(false);
+  let bootWarmToken = 0;
   let bootShownAt = typeof performance !== "undefined" ? performance.now() : 0;
+  let bootLoadedAt = 0;
+  let bootLeaveTimer = 0;
   const BOOT_MIN_MS = 560;
-  const BOOT_LOADED_MS = 440;
+  const BOOT_LOADED_MS = 560;
+  const BOOT_WARM_MAX_MS = 2600;
   const BOOT_MAX_MS = 7500;
+  const AUTH_TIMEOUT_MS = 4500;
   const BOOT_SWEEP_COLORS = ["#4b0b12", "#ff453a", "#ff8b7d", "#fff1e8"] as const;
   let playerMounted = $state(false);
   let playerUp = $state(false);
@@ -132,20 +143,32 @@
   let homeMounted = $state(startsAtHome);
 
   function showBoot() {
+    const continuing = bootVisible && !bootLeaving;
+    clearTimeout(bootLeaveTimer);
+    bootLeaveTimer = 0;
     bootVisible = true;
     bootLoaded = false;
+    bootWarmReady = false;
     bootLeaving = false;
     bootSweepStarted = false;
-    bootShownAt = performance.now();
+    bootLoadedAt = 0;
+    if (!continuing) bootShownAt = performance.now();
   }
 
   $effect(() => {
     if (!homeRoute || homeMounted) return;
     homeMounted = true;
+    if (skipBootOnHome) {
+      skipBootOnHome = false;
+      bootChecked = true;
+      return;
+    }
     if (!loginSplash) showBoot();
   });
 
   function leaveBoot() {
+    if (!bootVisible || bootLeaving) return;
+    clearTimeout(bootLeaveTimer);
     const still = reducedMotion || (typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches);
     if (still) {
       bootVisible = false;
@@ -153,7 +176,8 @@
       return;
     }
     bootLeaving = true;
-    window.setTimeout(() => {
+    bootLeaveTimer = window.setTimeout(() => {
+      bootLeaveTimer = 0;
       bootVisible = false;
       bootLeaving = false;
     }, 640);
@@ -162,6 +186,9 @@
   function sweepBoot() {
     if (!bootVisible || bootSweepStarted) return;
     bootSweepStarted = true;
+    bootWarmToken += 1;
+    clearTimeout(bootLeaveTimer);
+    bootLeaveTimer = 0;
     const card = bootCardEl;
     if (card && route !== "/login") {
       const box = card.getBoundingClientRect();
@@ -195,14 +222,18 @@
     if (!bootVisible || bootLoaded || !homeReady) return;
     const wait = Math.max(0, BOOT_MIN_MS - (performance.now() - bootShownAt));
     const timer = setTimeout(() => {
-      if (bootVisible) bootLoaded = true;
+      if (bootVisible) {
+        bootLoadedAt = performance.now();
+        bootLoaded = true;
+      }
     }, wait);
     return () => clearTimeout(timer);
   });
 
   $effect(() => {
-    if (!bootVisible || !bootLoaded) return;
-    const timer = setTimeout(sweepBoot, BOOT_LOADED_MS);
+    if (!bootVisible || !bootLoaded || !bootWarmReady || !bootLoadedAt) return;
+    const wait = Math.max(0, BOOT_LOADED_MS - (performance.now() - bootLoadedAt));
+    const timer = setTimeout(sweepBoot, wait);
     return () => clearTimeout(timer);
   });
 
@@ -213,6 +244,62 @@
     const wait = Math.max(0, BOOT_MAX_MS - (performance.now() - bootShownAt));
     const timer = setTimeout(sweepBoot, wait);
     return () => clearTimeout(timer);
+  });
+
+  // Warm everything the boot sweep will need while the loading card is still on screen:
+  // the gather field/program, the wave's shaders and the page picture it will lean. The
+  // steps run in tasks rather than waiting for idle: the sweep has a fixed clock.
+  $effect(() => {
+    const card = bootCardEl;
+    if (!bootVisible || !card) return;
+    const stop = warmSweep(card, "center", { keep: null, urgent: true });
+    return () => stop();
+  });
+
+  // Once the card has settled on Loaded (its ring, check and bar transitions are over), take
+  // one last picture of the settled page and make sure every shader and pipeline the sweep needs
+  // is ready. The sweep waits for this, so its first frame never pays for a shader or a picture.
+  $effect(() => {
+    const card = bootCardEl;
+    if (!bootVisible || !bootLoaded || !card) return;
+    const token = ++bootWarmToken;
+    bootWarmReady = false;
+    let stop = () => {};
+    let poll = 0;
+    let fallback = 0;
+    const begin = () => {
+      if (!bootVisible || bootSweepStarted || token !== bootWarmToken) return;
+      const ready = () => {
+        if (token === bootWarmToken && bootVisible && !bootSweepStarted) bootWarmReady = true;
+      };
+      stop = warmSweep(card, "center", { keep: null, urgent: true, onReady: ready });
+      // A driver that takes unusually long must not hold the loading card forever.
+      fallback = window.setTimeout(ready, BOOT_WARM_MAX_MS);
+    };
+    const wait = window.setTimeout(() => {
+      let tries = 0;
+      const check = () => {
+        if (!bootVisible || bootSweepStarted || token !== bootWarmToken) return;
+        const moving = document.getAnimations().some((animation) => {
+          if (animation.playState !== "running") return false;
+          const target = (animation.effect as KeyframeEffect | null)?.target;
+          return !!target && card.contains(target);
+        });
+        if (moving && tries < 12) {
+          tries += 1;
+          poll = window.setTimeout(check, 16);
+          return;
+        }
+        begin();
+      };
+      check();
+    }, 260);
+    return () => {
+      clearTimeout(wait);
+      clearTimeout(poll);
+      clearTimeout(fallback);
+      stop();
+    };
   });
 
   $effect(() => {
@@ -383,23 +470,33 @@
 
   $effect(() => {
     let alive = true;
-    const done = (status?: any) => {
-      if (!alive) return;
+    let settled = false;
+    let applied = false;
+    const settle = () => {
+      if (!alive || settled) return;
+      settled = true;
+      if (startupGate && appState.route === "/login") leaveBoot();
+      bootChecked = true;
+    };
+    const apply = (status?: any) => {
+      if (!alive || applied) return;
+      applied = true;
       if (status) {
         setAuthStatus(status);
         const connected = status.google_connected || status.spotify_connected;
         if (connected && appState.route === "/login") {
+          skipBootOnHome = true;
           navigate("/home");
         }
       }
-      bootChecked = true;
+      settle();
     };
     getAuthStatus()
-      .then((status) => done(status))
-      .catch(() => done());
-    const timer = setTimeout(() => {
-      if (alive) bootChecked = true;
-    }, 1200);
+      .then((status) => apply(status))
+      .catch(() => apply());
+    // A backend that stays quiet must not hold the loading card forever: reveal LoginView, and
+    // still take a late status if one arrives.
+    const timer = setTimeout(settle, AUTH_TIMEOUT_MS);
     return () => {
       alive = false;
       clearTimeout(timer);
@@ -461,14 +558,6 @@
 
   $effect(() => {
     setGlassTempo(settingsStore.value?.glass_quick === true ? "quick" : "default");
-  });
-
-  let glassEngineWarmed = false;
-  $effect(() => {
-    if (!bootChecked || glassEngineWarmed || route === "/login") return;
-    glassEngineWarmed = true;
-    const engine = getGlassEngine();
-    engine?.prepare();
   });
 
   $effect(() => {

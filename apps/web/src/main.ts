@@ -5,9 +5,18 @@ import { mount } from "svelte";
 import App from "./App.svelte";
 import { installLogging } from "./lib/logger.ts";
 import { applyTheme } from "./lib/theme.ts";
+import { getGlassEngine } from "./components/liquid-glass/engine.ts";
+import { prewarmSweep } from "./components/liquid-glass/glass-sweep.ts";
 import "./fluid.css";
 
 installLogging();
+// Start the glass engine's and the boot sweep's shaders compiling before the first view
+// mounts: the boot card, the home screen and the sweep then find their programs already
+// compiling (or linked) instead of paying for them on the first frame they draw.
+try {
+  getGlassEngine()?.prepare();
+  prewarmSweep();
+} catch {}
 
 try {
   const cached = JSON.parse(localStorage.getItem("divine.theme.cache") || "null");

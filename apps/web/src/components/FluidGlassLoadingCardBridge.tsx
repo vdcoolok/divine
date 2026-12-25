@@ -12,6 +12,7 @@ export default function FluidGlassLoadingCardBridge({
   return (
     <GlassCard
       surface="clear"
+      adaptive={false}
       className="home-loading-card rounded-[32px]"
       aria-live="polite"
       aria-label={done ? "Loaded" : "Loading your music"}

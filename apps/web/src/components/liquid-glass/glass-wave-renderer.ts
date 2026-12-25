@@ -435,30 +435,42 @@ void main() {
   outColor = vec4(mix(vec3(1.0), vec3(0.05), uLight) * a * cov, a * cov);
 }`
 
-function compile(gl: WebGL2RenderingContext, type: number, src: string) {
+type WaveProgram = {
+  p: WebGLProgram
+  shaders: WebGLShader[]
+  loc: (name: string) => WebGLUniformLocation | null
+  /** When it was sent to link: without the parallel-compile extension, status is asked only after the driver has had a moment to work. */
+  at: number
+  ready: boolean
+  failed: boolean
+}
+
+/** How long a program is left alone before its status is asked where the browser cannot report progress without waiting (ms). */
+const UNSYNCED_WAIT = 120
+
+function compileShader(gl: WebGL2RenderingContext, type: number, src: string) {
   const sh = gl.createShader(type)!
   gl.shaderSource(sh, src)
   gl.compileShader(sh)
-  if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
-    throw new Error(`${type === gl.VERTEX_SHADER ? 'vertex' : 'fragment'} shader: ${gl.isContextLost() ? 'context lost' : gl.getShaderInfoLog(sh)}`)
-  }
   return sh
 }
 
-function program(gl: WebGL2RenderingContext, vs: string, fs: string) {
+/** Starts a program compiling and linking without asking for either status: a driver may do both off the main thread, and `WaveRenderer.ensure` asks for them when a frame needs them. */
+function startProgram(gl: WebGL2RenderingContext, vs: string, fs: string): WaveProgram {
   const p = gl.createProgram()!
-  gl.attachShader(p, compile(gl, gl.VERTEX_SHADER, vs))
-  gl.attachShader(p, compile(gl, gl.FRAGMENT_SHADER, fs))
+  const vsh = compileShader(gl, gl.VERTEX_SHADER, vs)
+  const fsh = compileShader(gl, gl.FRAGMENT_SHADER, fs)
+  gl.attachShader(p, vsh)
+  gl.attachShader(p, fsh)
   gl.bindAttribLocation(p, 0, 'aPos')
   gl.bindAttribLocation(p, 0, 'aDot')
   gl.linkProgram(p)
-  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) || 'link')
   const cache = new Map<string, WebGLUniformLocation | null>()
   const loc = (name: string) => {
     if (!cache.has(name)) cache.set(name, gl.getUniformLocation(p, name))
     return cache.get(name)!
   }
-  return { p, loc }
+  return { p, shaders: [vsh, fsh], loc, at: performance.now(), ready: false, failed: false }
 }
 
 interface Target {
@@ -533,10 +545,13 @@ export class WaveRenderer {
   private gl: WebGL2RenderingContext
   private quad: WebGLBuffer
   private dots: WebGLBuffer
-  private main: ReturnType<typeof program>
-  private blur: ReturnType<typeof program>
-  private copy: ReturnType<typeof program>
-  private dot: ReturnType<typeof program>
+  private main: WaveProgram
+  private blur: WaveProgram
+  private copy: WaveProgram
+  private dot: WaveProgram
+  private programs: WaveProgram[] = []
+  private parallel: { COMPLETION_STATUS_KHR: number } | null = null
+  private broken = false
   private screens: Record<ScreenSlot, Screen | null> = { content: null, revealed: null }
   private blank: WebGLTexture | null = null
   private sizePt = { w: 1, h: 1 }
@@ -568,13 +583,15 @@ export class WaveRenderer {
     this.gl = gl as WebGL2RenderingContext
     if (!gl) {
       this.quad = this.dots = null as unknown as WebGLBuffer
-      this.main = this.blur = this.copy = this.dot = null as unknown as ReturnType<typeof program>
+      this.main = this.blur = this.copy = this.dot = null as unknown as WaveProgram
       return
     }
-    this.main = program(gl, VERT, MAIN_FRAG)
-    this.blur = program(gl, VERT, BLUR_FRAG)
-    this.copy = program(gl, VERT, COPY_FRAG)
-    this.dot = program(gl, DOT_VERT, DOT_FRAG)
+    this.parallel = gl.getExtension('KHR_parallel_shader_compile') as { COMPLETION_STATUS_KHR: number } | null
+    this.main = startProgram(gl, VERT, MAIN_FRAG)
+    this.blur = startProgram(gl, VERT, BLUR_FRAG)
+    this.copy = startProgram(gl, VERT, COPY_FRAG)
+    this.dot = startProgram(gl, DOT_VERT, DOT_FRAG)
+    this.programs = [this.main, this.blur, this.copy, this.dot]
     this.quad = gl.createBuffer()!
     gl.bindBuffer(gl.ARRAY_BUFFER, this.quad)
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW)
@@ -584,7 +601,58 @@ export class WaveRenderer {
   /** True once the browser has taken the context away; make a new renderer
       on the canvas when `webglcontextrestored` fires. */
   get lost(): boolean {
-    return !this.ok || this.gl.isContextLost()
+    return !this.ok || this.broken || this.gl.isContextLost()
+  }
+
+  /** 0 while a program is still compiling or linking, 1 once ready, 2 when it failed. */
+  private stateOf(prog: WaveProgram, block: boolean): 0 | 1 | 2 {
+    if (prog.ready) return 1
+    if (prog.failed) return 2
+    const gl = this.gl
+    if (this.parallel) {
+      if (gl.getProgramParameter(prog.p, this.parallel.COMPLETION_STATUS_KHR) !== true) {
+        if (!block) return 0
+        // Asking for LINK_STATUS now waits for the driver rather than spinning on the extension.
+      }
+    } else if (!block && performance.now() - prog.at < UNSYNCED_WAIT) {
+      // Without the extension a status query waits for the driver, so a non-blocking check leaves it alone for a moment first.
+      return 0
+    }
+    if (!gl.getProgramParameter(prog.p, gl.LINK_STATUS)) {
+      prog.failed = true
+      this.broken = true
+      for (const sh of prog.shaders) {
+        if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+          console.warn('[liquid-glass] wave shader failed to compile', gl.getShaderInfoLog(sh))
+        }
+      }
+      console.warn('[liquid-glass] wave program failed to link', gl.getProgramInfoLog(prog.p))
+      return 2
+    }
+    prog.ready = true
+    return 1
+  }
+
+  /** False while the wave's programs are still compiling; calling a draw waits for them instead. */
+  get ready(): boolean {
+    if (!this.ok || this.broken) return false
+    let ready = true
+    for (const prog of this.programs) {
+      const state = this.stateOf(prog, false)
+      if (state === 2) return false
+      if (state === 0) ready = false
+    }
+    return ready
+  }
+
+  /** Makes sure the four programs have linked before a draw. Off the main thread when the driver can; otherwise the first caller waits once. */
+  private ensure(): boolean {
+    if (!this.ok || this.broken) return false
+    if (this.programs.every((prog) => prog.ready)) return true
+    for (const prog of this.programs) {
+      if (this.stateOf(prog, true) !== 1) return false
+    }
+    return true
   }
 
   /** The largest picture a screen can hold, per side, in pixels. */
@@ -627,7 +695,7 @@ export class WaveRenderer {
     this.gl.deleteFramebuffer(t.fb)
   }
 
-  private quadDraw(prog: ReturnType<typeof program>) {
+  private quadDraw(prog: WaveProgram) {
     const gl = this.gl
     gl.useProgram(prog.p)
     gl.bindBuffer(gl.ARRAY_BUFFER, this.quad)
@@ -702,7 +770,7 @@ export class WaveRenderer {
       screen too and the wave carries one into the other. Called again while
       a screen changes: the textures are refilled in place. */
   setScreen(source: TexImageSource, widthPt: number, heightPt: number, blurPt: number, which: ScreenSlot = 'content') {
-    if (!this.ok) return
+    if (!this.ensure()) return
     const gl = this.gl
     const { w, h } = pixelSize(source)
     this.sizePt.w = widthPt
@@ -767,7 +835,7 @@ export class WaveRenderer {
 
   /** Remakes a screen's blurred copies from its sharp one, after patches. */
   reblur(which: ScreenSlot) {
-    if (!this.ok) return
+    if (!this.ensure()) return
     const s = this.screens[which]
     if (!s) return
     s.near = this.blurred(s.sharp, s.w, s.h, NEAR, s.near)
@@ -776,7 +844,8 @@ export class WaveRenderer {
 
   /** Remake the far copies when the style's blur radius moves. */
   setBlur(blurPt: number) {
-    if (!this.ok || blurPt === this.farBlur) return
+    if (blurPt === this.farBlur) return
+    if (!this.ensure()) return
     this.farBlur = blurPt
     for (const s of [this.screens.content, this.screens.revealed]) {
       if (s) s.far = this.blurred(s.sharp, s.w, s.h, Math.max(blurPt, NEAR), s.far)
@@ -812,7 +881,7 @@ export class WaveRenderer {
       Without a content screen an opaque renderer has nothing to draw; one
       over a page draws the colour, the rim and the dots alone. */
   render(front: Front | null, style: WaveStyle, lumps: Float32Array, dots: DotBuffer | null, options: FrameOptions = {}) {
-    if (!this.ok) return
+    if (!this.ensure()) return
     const content = this.screens.content
     if (!content && !this.alpha) return
     if (!front && this.alpha) {
@@ -940,11 +1009,55 @@ export class WaveRenderer {
       the first frame of the first wave. Call it with the screens in, at
       rest: the canvas is left clear. */
   prime(front: Front, style: WaveStyle, lumps: Float32Array, dots: DotBuffer | null, options: FrameOptions = {}) {
-    if (!this.ok) return
+    if (!this.ok || this.broken) return
     const gl = this.gl
     gl.enable(gl.SCISSOR_TEST)
     gl.scissor(0, 0, 1, 1)
     this.render(front, style, lumps, dots, options)
+    // Draw one pixel with the other three programs too: a driver puts off compiling a
+    // program's pipeline until its first draw, and that would land in the sweep's first turn.
+    if (this.programs.every((prog) => prog.ready)) {
+      const blank = this.blankTexture()
+      const small = this.target(1, 1)
+      const tmp = this.target(1, 1)
+      gl.viewport(0, 0, 1, 1)
+      gl.bindFramebuffer(gl.FRAMEBUFFER, small.fb)
+      gl.activeTexture(gl.TEXTURE0)
+      gl.bindTexture(gl.TEXTURE_2D, blank)
+      gl.useProgram(this.copy.p)
+      gl.uniform1i(this.copy.loc('uTex'), 0)
+      gl.uniform1f(this.copy.loc('uLod'), 0)
+      this.quadDraw(this.copy)
+      gl.useProgram(this.blur.p)
+      gl.uniform1i(this.blur.loc('uTex'), 0)
+      gl.uniform1f(this.blur.loc('uSigma'), 1)
+      gl.bindFramebuffer(gl.FRAMEBUFFER, tmp.fb)
+      gl.bindTexture(gl.TEXTURE_2D, small.tex)
+      gl.uniform2f(this.blur.loc('uStep'), 1, 0)
+      this.quadDraw(this.blur)
+      gl.bindFramebuffer(gl.FRAMEBUFFER, small.fb)
+      gl.bindTexture(gl.TEXTURE_2D, tmp.tex)
+      gl.uniform2f(this.blur.loc('uStep'), 0, 1)
+      this.quadDraw(this.blur)
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+      this.drop(small)
+      this.drop(tmp)
+      const d = this.dot
+      gl.enable(gl.BLEND)
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+      gl.useProgram(d.p)
+      gl.uniform2f(d.loc('uSize'), this.sizePt.w, this.sizePt.h)
+      gl.uniform1f(d.loc('uScale'), Math.max(1, (this.canvas.width || 1) / Math.max(1, this.sizePt.w)))
+      gl.uniform1f(d.loc('uLight'), 0)
+      gl.uniform1f(d.loc('uPoint'), 8)
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.dots)
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0.5, 0.5, 1.5]), gl.DYNAMIC_DRAW)
+      this.dotsSize = 3
+      gl.enableVertexAttribArray(0)
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0)
+      gl.drawArrays(gl.POINTS, 0, 1)
+      gl.disable(gl.BLEND)
+    }
     gl.disable(gl.SCISSOR_TEST)
     this.clear()
   }

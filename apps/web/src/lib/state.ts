@@ -175,6 +175,13 @@ export function rememberGuest(on: boolean) {
   } catch {}
 }
 
+/** True for the app's launch URL (`/` or `/index.html`), not an explicit route such as `/login`. */
+export function isStartupRoot(): boolean {
+  if (typeof window === "undefined") return false;
+  const raw = (window.location.pathname || "").replace(/\/+$/, "");
+  return raw === "" || raw === "/index.html";
+}
+
 function initialRoute(): string {
   if (typeof window === "undefined") return "/login";
   const path = normalizePath(window.location.pathname);

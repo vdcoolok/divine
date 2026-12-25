@@ -226,9 +226,102 @@ type Field = {
   th: number
   picture: HTMLCanvasElement
   ctx: CanvasRenderingContext2D
+  /** The shader program, starting in the background until it is first drawn with. */
+  program: WebGLProgram
+  shaders: [WebGLShader, WebGLShader]
+  parallel: { COMPLETION_STATUS_KHR: number } | null
+  /** When it was sent to link. */
+  linkedAt: number
+  linked: boolean
+  failed: boolean
+}
+
+/** How long a program is left alone before its status is asked where the browser cannot report progress without waiting (ms). */
+const UNSYNCED_WAIT = 120
+
+/** Draws one hidden pixel with the field's program once its picture is there, so its pipeline is compiled before a lean needs it. */
+function warmFieldDraw(f: Field) {
+  if (!f.linked || !f.tex || !f.canvas.width || !f.canvas.height) return
+  const gl = f.gl
+  // (A canvas WebKit has not laid into the document may not get a backing to draw into.)
+  const detached = !f.canvas.isConnected
+  if (detached) document.body.appendChild(f.canvas)
+  gl.useProgram(f.program)
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+  gl.viewport(0, 0, f.canvas.width, f.canvas.height)
+  gl.activeTexture(gl.TEXTURE0)
+  gl.bindTexture(gl.TEXTURE_2D, f.tex)
+  gl.uniform1i(f.at.uPage, 0)
+  gl.uniform2f(f.at.uRes, 128, 128)
+  gl.uniform1f(f.at.uDpr, 1)
+  gl.uniform2f(f.at.uO, 64, 64)
+  gl.uniform1f(f.at.uSpan, 420)
+  gl.uniform1f(f.at.uReach, 483)
+  gl.uniform1f(f.at.uScale, 0.7)
+  gl.uniform1f(f.at.uGather, 0.5)
+  gl.uniform1f(f.at.uHaze, 0.5)
+  gl.uniform1f(f.at.uFront, 0)
+  gl.uniform1f(f.at.uWidth, 120)
+  gl.uniform1f(f.at.uRing, 0)
+  gl.uniform2f(f.at.uLean, 0.45, 0.45)
+  gl.uniform4f(f.at.uWave, 24, 12, 6, 30)
+  gl.uniform1f(f.at.uSplit, 2)
+  gl.uniform4f(f.at.uKeep, 0, 0, 0, 0)
+  gl.uniform1f(f.at.uKeepR, 0)
+  gl.uniform1f(f.at.uKeepSoft, 0)
+  gl.enable(gl.SCISSOR_TEST)
+  gl.scissor(0, 0, 1, 1)
+  gl.clearColor(0, 0, 0, 0)
+  gl.clear(gl.COLOR_BUFFER_BIT)
+  gl.drawArrays(gl.TRIANGLES, 0, 3)
+  gl.disable(gl.SCISSOR_TEST)
+  gl.clear(gl.COLOR_BUFFER_BIT)
+  if (detached) f.canvas.remove()
 }
 
 let field: Field | null | undefined
+
+/** Resolves the field's shader: non-blocking while it compiles (parallel compile), waiting only when a draw asks for it before it is ready. */
+function checkField(f: Field, block: boolean): boolean {
+  if (f.linked) return true
+  if (f.failed) return false
+  const gl = f.gl
+  if (f.parallel) {
+    if (gl.getProgramParameter(f.program, f.parallel.COMPLETION_STATUS_KHR) !== true) {
+      if (!block) return false
+    }
+  } else if (!block && performance.now() - f.linkedAt < UNSYNCED_WAIT) {
+    // Without the extension a status query waits for the driver, so a non-blocking check leaves it alone for a moment first.
+    return false
+  }
+  if (!gl.getProgramParameter(f.program, gl.LINK_STATUS)) {
+    f.failed = true
+    for (const s of f.shaders) if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.warn('[liquid-glass] gather shader failed to compile', gl.getShaderInfoLog(s))
+    console.warn('[liquid-glass] gather program failed to link', gl.getProgramInfoLog(f.program))
+    return false
+  }
+  gl.useProgram(f.program)
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer())
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW)
+  const attr = gl.getAttribLocation(f.program, 'aPos')
+  gl.enableVertexAttribArray(attr)
+  gl.vertexAttribPointer(attr, 2, gl.FLOAT, false, 0, 0)
+  f.at.uPage = gl.getUniformLocation(f.program, 'uPage')
+  gl.uniform1i(f.at.uPage, 0)
+  for (const name of ['uRes', 'uDpr', 'uO', 'uSpan', 'uReach', 'uScale', 'uGather', 'uHaze', 'uFront', 'uWidth', 'uRing', 'uLean', 'uWave', 'uSplit', 'uKeep', 'uKeepR', 'uKeepSoft']) f.at[name] = gl.getUniformLocation(f.program, name)
+  f.linked = true
+  if (f.tex) warmFieldDraw(f)
+  return true
+}
+
+/** Watches a program linking in the background, so the first draw finds it ready. */
+function pollField(f: Field) {
+  if (f.linked || f.failed) return
+  window.setTimeout(() => {
+    if (f.linked || f.failed || field !== f) return
+    if (!checkField(f, false)) pollField(f)
+  }, 32)
+}
 
 /** The one field of the page: its canvas, its context and its program, made on the first gather. `null`: no WebGL2. */
 function fieldOf(): Field | null {
@@ -253,31 +346,35 @@ function fieldOf(): Field | null {
   gl.attachShader(program, vs)
   gl.attachShader(program, fs)
   gl.linkProgram(program)
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-    for (const s of [vs, fs]) if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.warn('[liquid-glass] gather shader failed to compile', gl.getShaderInfoLog(s))
-    return null
-  }
-  gl.useProgram(program)
-  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer())
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW)
-  const attr = gl.getAttribLocation(program, 'aPos')
-  gl.enableVertexAttribArray(attr)
-  gl.vertexAttribPointer(attr, 2, gl.FLOAT, false, 0, 0)
-  gl.uniform1i(gl.getUniformLocation(program, 'uPage'), 0)
-  const at: Field['at'] = {}
-  for (const name of ['uRes', 'uDpr', 'uO', 'uSpan', 'uReach', 'uScale', 'uGather', 'uHaze', 'uFront', 'uWidth', 'uRing', 'uLean', 'uWave', 'uSplit', 'uKeep', 'uKeepR', 'uKeepSoft']) at[name] = gl.getUniformLocation(program, name)
   // Over the page and under everything that opens over it; it takes no press, and no glass pictures it.
   canvas.setAttribute('aria-hidden', 'true')
   canvas.setAttribute('data-glass-skip', '')
   canvas.setAttribute('data-glass-gather', '')
   canvas.style.cssText = 'position:fixed;z-index:2147482999;pointer-events:none;margin:0'
+  const made: Field = {
+    canvas,
+    gl,
+    at: {},
+    tex: null,
+    tw: 0,
+    th: 0,
+    picture,
+    ctx,
+    program,
+    shaders: [vs, fs],
+    parallel: gl.getExtension('KHR_parallel_shader_compile') as { COMPLETION_STATUS_KHR: number } | null,
+    linkedAt: performance.now(),
+    linked: false,
+    failed: false,
+  }
   // A context the GPU took back draws nothing, and gets no second try.
   canvas.addEventListener('webglcontextlost', () => {
     running?.end()
     field = null
   })
-  field = { canvas, gl, at, tex: null, tw: 0, th: 0, picture, ctx }
-  return field
+  field = made
+  pollField(made)
+  return made
 }
 
 /**
@@ -367,6 +464,13 @@ function play(
   const f = fieldOf()
   if (!engine || !f) return null
   const { canvas, gl, at, picture, ctx } = f
+  if (warm) {
+    checkField(f, false)
+    if (f.linked) gl.useProgram(f.program)
+  } else {
+    if (!checkField(f, true)) return null
+    gl.useProgram(f.program)
+  }
 
   const span = Math.max(120, options.span ?? GATHER.span)
   const reach = span * GATHER.reach
@@ -444,46 +548,51 @@ function play(
     f.th = picture.height
   } else gl.bindTexture(gl.TEXTURE_2D, f.tex)
   if (!ready) take()
+  if (warm && f.linked) warmFieldDraw(f)
   // A page that plays by itself (an animation, a video, a canvas) has no picture that lasts.
   if (warm && !stale && !moving() && ![...document.querySelectorAll('video, canvas')].some((el) => el !== canvas && !options.keep?.contains(el) && !el.closest('[data-glass-skip]'))) keepAhead(key, options.keep, skip)
   let takenAt = performance.now()
 
   const scale = clamp(span / 600, 0.25, 1)
   const width = (0.5 * reach) / Math.sqrt(GATHER.tight)
-  gl.uniform2f(at.uRes, w, h)
-  gl.uniform1f(at.uDpr, dpr)
-  gl.uniform2f(at.uO, point.x - left, point.y - top)
-  gl.uniform1f(at.uSpan, span)
-  gl.uniform1f(at.uReach, reach)
-  gl.uniform1f(at.uScale, scale)
-  gl.uniform1f(at.uWidth, width)
   // (Kept as they were sent: what the field can show is worked out from them, see `shownWithin`.)
   const pull = GATHER.pull
   const fades = GATHER.falloff * span
   const hazePx = (options.haze ?? GATHER.haze) * scale
-  gl.uniform2f(at.uLean, pull, GATHER.falloff)
-  gl.uniform4f(at.uWave, options.haze ?? GATHER.haze, GATHER.crest, GATHER.trough, GATHER.wake)
-  gl.uniform1f(at.uSplit, GATHER.split)
-  // What is left as it is, is followed for as long as the picture is taken: a button that was
-  // pressed changes its size as its label does (GlassActionButton), and the page must not cover it.
-  const keepRadius = options.keep ? parseFloat(getComputedStyle(options.keep).borderTopLeftRadius) || 0 : 0
-  const keepSoft = Math.max(0, options.soft ?? 0)
-  let keptAt = ''
-  const keepWhere = () => {
-    const kept = options.keep?.getBoundingClientRect()
-    const where = kept ? `${kept.left},${kept.top},${kept.width},${kept.height}` : ''
-    if (!kept || where === keptAt) return
-    keptAt = where
-    gl.uniform4f(at.uKeep, kept.left + kept.width / 2 - left, kept.top + kept.height / 2 - top, kept.width / 2, kept.height / 2)
-    gl.uniform1f(at.uKeepR, Math.min(kept.width / 2, kept.height / 2, keepRadius))
-    // Its room is as much smaller as it is drawn smaller (a slide that goes in with the page).
-    const drawn = options.keep instanceof HTMLElement && options.keep.offsetWidth ? kept.width / options.keep.offsetWidth : 1
-    gl.uniform1f(at.uKeepSoft, keepSoft * drawn)
+  // A warm only takes and keeps its picture: it never draws, so its program may still be linking.
+  let keepWhere: () => void = () => {}
+  if (!warm) {
+    gl.uniform2f(at.uRes, w, h)
+    gl.uniform1f(at.uDpr, dpr)
+    gl.uniform2f(at.uO, point.x - left, point.y - top)
+    gl.uniform1f(at.uSpan, span)
+    gl.uniform1f(at.uReach, reach)
+    gl.uniform1f(at.uScale, scale)
+    gl.uniform1f(at.uWidth, width)
+    gl.uniform2f(at.uLean, pull, GATHER.falloff)
+    gl.uniform4f(at.uWave, options.haze ?? GATHER.haze, GATHER.crest, GATHER.trough, GATHER.wake)
+    gl.uniform1f(at.uSplit, GATHER.split)
+    // What is left as it is, is followed for as long as the picture is taken: a button that was
+    // pressed changes its size as its label does (GlassActionButton), and the page must not cover it.
+    const keepRadius = options.keep ? parseFloat(getComputedStyle(options.keep).borderTopLeftRadius) || 0 : 0
+    const keepSoft = Math.max(0, options.soft ?? 0)
+    let keptAt = ''
+    keepWhere = () => {
+      const kept = options.keep?.getBoundingClientRect()
+      const where = kept ? `${kept.left},${kept.top},${kept.width},${kept.height}` : ''
+      if (!kept || where === keptAt) return
+      keptAt = where
+      gl.uniform4f(at.uKeep, kept.left + kept.width / 2 - left, kept.top + kept.height / 2 - top, kept.width / 2, kept.height / 2)
+      gl.uniform1f(at.uKeepR, Math.min(kept.width / 2, kept.height / 2, keepRadius))
+      // Its room is as much smaller as it is drawn smaller (a slide that goes in with the page).
+      const drawn = options.keep instanceof HTMLElement && options.keep.offsetWidth ? kept.width / options.keep.offsetWidth : 1
+      gl.uniform1f(at.uKeepSoft, keepSoft * drawn)
+    }
+    gl.uniform4f(at.uKeep, 0, 0, 0, 0)
+    gl.uniform1f(at.uKeepR, 0)
+    gl.uniform1f(at.uKeepSoft, 0)
+    keepWhere()
   }
-  gl.uniform4f(at.uKeep, 0, 0, 0, 0)
-  gl.uniform1f(at.uKeepR, 0)
-  gl.uniform1f(at.uKeepSoft, 0)
-  keepWhere()
 
   // On the clock, not on the engine's count of frames (which never takes a frame for longer than
   // a thirtieth of a second): what arrives is timed by CSS, and the two keep step on a slow frame.
@@ -567,6 +676,15 @@ function play(
   document.body.appendChild(canvas)
   release = engine.drive(step)
   return { end, canvas }
+}
+
+/** Whether the gather field's shader is linked (and its first draw warmed) yet, asked without waiting for the driver. */
+export function gatherReady(): boolean {
+  if (typeof window === 'undefined') return true
+  if (!getGlassEngine()) return true
+  const f = fieldOf()
+  if (!f) return true
+  return checkField(f, false)
 }
 
 /** Whether the page can be gathered here and now: not under reduced motion, not on a hidden page, and with WebGL2. */
