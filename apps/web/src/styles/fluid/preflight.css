@@ -1,0 +1,137 @@
+/* Tailwind v4 preflight, scoped to the Fluid motion surface theme so the other
+   Divine surface themes keep their own base styles. */
+@layer base {
+  :root[data-theme='fluid'],
+  :root[data-theme='fluid'] *,
+  :root[data-theme='fluid'] *::before,
+  :root[data-theme='fluid'] *::after,
+  :root[data-theme='fluid'] *::backdrop,
+  :root[data-theme='fluid'] *::file-selector-button {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    border: 0 solid;
+  }
+
+  :root[data-theme='fluid'] h1,
+  :root[data-theme='fluid'] h2,
+  :root[data-theme='fluid'] h3,
+  :root[data-theme='fluid'] h4,
+  :root[data-theme='fluid'] h5,
+  :root[data-theme='fluid'] h6 {
+    font-size: inherit;
+    font-weight: inherit;
+  }
+
+  :root[data-theme='fluid'] a {
+    color: inherit;
+    -webkit-text-decoration: inherit;
+    text-decoration: inherit;
+  }
+
+  :root[data-theme='fluid'] b,
+  :root[data-theme='fluid'] strong {
+    font-weight: bolder;
+  }
+
+  :root[data-theme='fluid'] code,
+  :root[data-theme='fluid'] kbd,
+  :root[data-theme='fluid'] samp,
+  :root[data-theme='fluid'] pre {
+    font-family: var(--font-mono);
+    font-size: 1em;
+  }
+
+  :root[data-theme='fluid'] small {
+    font-size: 80%;
+  }
+
+  :root[data-theme='fluid'] sub,
+  :root[data-theme='fluid'] sup {
+    font-size: 75%;
+    line-height: 0;
+    position: relative;
+    vertical-align: baseline;
+  }
+  :root[data-theme='fluid'] sub {
+    bottom: -0.25em;
+  }
+  :root[data-theme='fluid'] sup {
+    top: -0.5em;
+  }
+
+  :root[data-theme='fluid'] table {
+    text-indent: 0;
+    border-color: inherit;
+    border-collapse: collapse;
+  }
+
+  :root[data-theme='fluid'] ol,
+  :root[data-theme='fluid'] ul,
+  :root[data-theme='fluid'] menu {
+    list-style: none;
+  }
+
+  :root[data-theme='fluid'] img,
+  :root[data-theme='fluid'] svg,
+  :root[data-theme='fluid'] video,
+  :root[data-theme='fluid'] canvas,
+  :root[data-theme='fluid'] audio,
+  :root[data-theme='fluid'] iframe,
+  :root[data-theme='fluid'] embed,
+  :root[data-theme='fluid'] object {
+    display: block;
+    vertical-align: middle;
+  }
+
+  :root[data-theme='fluid'] img,
+  :root[data-theme='fluid'] video {
+    max-width: 100%;
+    height: auto;
+  }
+
+  :root[data-theme='fluid'] button,
+  :root[data-theme='fluid'] input,
+  :root[data-theme='fluid'] select,
+  :root[data-theme='fluid'] optgroup,
+  :root[data-theme='fluid'] textarea,
+  :root[data-theme='fluid'] *::file-selector-button {
+    font: inherit;
+    font-feature-settings: inherit;
+    font-variation-settings: inherit;
+    letter-spacing: inherit;
+    color: inherit;
+    border-radius: 0;
+    background-color: transparent;
+    opacity: 1;
+  }
+
+  :root[data-theme='fluid'] ::placeholder {
+    opacity: 1;
+  }
+
+  @supports (not (-webkit-appearance: -apple-pay-button)) or (contain-intrinsic-size: 1px) {
+    :root[data-theme='fluid'] ::placeholder {
+      color: color-mix(in oklab, currentcolor 50%, transparent);
+    }
+  }
+
+  :root[data-theme='fluid'] textarea {
+    resize: vertical;
+  }
+
+  :root[data-theme='fluid'] button,
+  :root[data-theme='fluid'] input:where([type='button'], [type='reset'], [type='submit']),
+  :root[data-theme='fluid'] *::file-selector-button {
+    appearance: button;
+  }
+
+  :root[data-theme='fluid'] ::-webkit-inner-spin-button,
+  :root[data-theme='fluid'] ::-webkit-outer-spin-button {
+    height: auto;
+  }
+
+  :root[data-theme='fluid'] [hidden]:where(:not([hidden='until-found'])) {
+    display: none !important;
+  }
+}

@@ -1,0 +1,14 @@
+@layer theme, base, components, utilities;
+@import 'tailwindcss/theme.css' layer(theme);
+@import 'tailwindcss/utilities.css' layer(utilities);
+@import './styles/fluid/preflight.css';
+@import './styles/fluid/tokens.css';
+@import './styles/fluid/utilities.css';
+
+@source './components/liquid-glass';
+
+/* Unlayered so it wins over App.svelte's global focus reset. */
+:root[data-theme='fluid'] :focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}

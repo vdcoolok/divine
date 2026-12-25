@@ -1,0 +1,172 @@
+
+/* `dark:` follows the Fluid scope wrapper ([data-theme='dark']) or Divine's color mode. */
+@custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *, [data-theme-mode=dark], [data-theme-mode=dark] *));
+
+@theme {
+  --font-sans: 'Geist', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  /* Display: page titles and landing headings only. One weight (400), so never pair with font-semibold. */
+  --font-display: 'Cal Sans', 'Geist', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+
+  /* Type scale: one size per role, in rem so the reader's font size still applies. Tailwind's
+     own sizes (text-sm…) stay untouched: the demos use them and must match users' projects.
+     Display sizes on the landing page are one-offs. Register new names in src/lib/utils.ts. */
+  --text-micro: 0.6875rem; /* 11px: badges, mono tags */
+  --text-micro--line-height: 1.5;
+  --text-caption: 0.75rem; /* 12px: captions, eyebrows, meta */
+  --text-caption--line-height: 1.5;
+  --text-ui: 0.8125rem; /* 13px: controls, navigation, tables, code */
+  --text-ui--line-height: 1.5;
+  --text-body-sm: 0.875rem; /* 14px: short secondary text */
+  --text-body-sm--line-height: 1.5;
+  --text-body: 0.9375rem; /* 15px: running text */
+  --text-body--line-height: 1.7;
+  --text-lead: 1.0625rem; /* 17px: page descriptions */
+  --text-lead--line-height: 1.6;
+  --text-title: 1.375rem; /* 22px: section headings */
+  --text-title--line-height: 1.25;
+
+  /* Motion. Enter/exit: --ease-out. On-screen moves: --ease-in-out. Sliding highlights: --ease-drawer. */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-css: cubic-bezier(0.25, 0.1, 0.25, 1);
+}
+
+/* Site tokens. The glass reads its surface from the nearest opaque background, so
+   previews just sit on --stage. Every text token clears 4.5:1 on the surfaces it is used on. */
+:root[data-theme='fluid'] {
+  /* Height of the band above the header (site/gaza-band.tsx; on the landing page only). */
+  --band: 2.25rem;
+  --background: #fbfbfc;
+  --foreground: #0b0b0c;
+  --muted: #f3f3f5;
+  --muted-foreground: #66666e;
+  /* Tertiary text: 4.5:1 on every surface but the stage. */
+  --faint: #6e6e75;
+  --border: rgba(0, 0, 0, 0.08);
+  --border-strong: rgba(0, 0, 0, 0.14);
+  --stage: #ececee;
+  --code: #f6f6f7;
+  --surface: #ffffff;
+
+  /* The brand blue: text selection. Focus rings use --ring (3:1 on every surface). */
+  --brand: #3291ff;
+  --ring: #2788f5;
+
+  /* The frame: rails and dividers, and the rivets where they meet. */
+  --rail: rgba(10, 20, 40, 0.075);
+  --node: rgba(10, 20, 40, 0.2);
+
+  --kind-new: #007044;
+  --kind-improved: #1b5bcc;
+  --kind-fixed: #954f00;
+  --kind-removed: #b4234a;
+
+  --tok-keyword: #b4237e;
+  --tok-string: #0a7d55;
+  --tok-tag: #2463d6;
+  --tok-attr: #8a4f00;
+  --tok-comment: #707078;
+
+  /* shadcn/ui roles (src/components/ui), pointed at the site tokens. `accent` is shadcn's
+     hover surface, not a hue; the brand blue is --brand. */
+  --card: var(--surface);
+  --card-foreground: var(--foreground);
+  --popover: var(--background);
+  --popover-foreground: var(--foreground);
+  --primary: var(--foreground);
+  --primary-foreground: var(--background);
+  --secondary: var(--muted);
+  --secondary-foreground: var(--foreground);
+  --accent: var(--muted);
+  --accent-foreground: var(--foreground);
+  --destructive: var(--kind-removed);
+  --input: var(--border-strong);
+
+  interpolate-size: allow-keywords;
+}
+
+:root[data-theme='fluid'][data-theme-mode='dark'] {
+  --background: #08090a;
+  --foreground: #f4f4f5;
+  --muted: #131416;
+  --muted-foreground: #8e8f98;
+  --faint: #7c7d85;
+  --border: rgba(255, 255, 255, 0.075);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --stage: #121315;
+  --code: #0d0e10;
+  --surface: #0d0e10;
+
+  --ring: #3291ff;
+
+  --rail: rgba(220, 230, 255, 0.08);
+  --node: rgba(220, 230, 255, 0.24);
+
+  --kind-new: #4fd6a0;
+  --kind-improved: #7cb0ff;
+  --kind-fixed: #f2c27b;
+  --kind-removed: #f58aa6;
+
+  --tok-keyword: #f37ac2;
+  --tok-string: #6fd3a3;
+  --tok-tag: #7cb0ff;
+  --tok-attr: #f2c27b;
+  --tok-comment: #7b7b85;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-faint: var(--faint);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-stage: var(--stage);
+  --color-code: var(--code);
+  --color-surface: var(--surface);
+  --color-rail: var(--rail);
+  --color-brand: var(--brand);
+  --color-ring: var(--ring);
+  --color-kind-new: var(--kind-new);
+  --color-kind-improved: var(--kind-improved);
+  --color-kind-fixed: var(--kind-fixed);
+  --color-kind-removed: var(--kind-removed);
+
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-input: var(--input);
+}
+
+@layer base {
+  :root[data-theme='fluid'] {
+    --glass-surface: var(--stage);
+  }
+  :root[data-theme='fluid'] ::selection {
+    background: color-mix(in srgb, var(--brand) 25%, transparent);
+  }
+  :root[data-theme='fluid'] :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  :root[data-theme='fluid'] button,
+  :root[data-theme='fluid'] a,
+  :root[data-theme='fluid'] summary,
+  :root[data-theme='fluid'] [role='button'],
+  :root[data-theme='fluid'] [role='slider'],
+  :root[data-theme='fluid'] [role='switch'],
+  :root[data-theme='fluid'] [role='tab'] {
+    -webkit-tap-highlight-color: transparent;
+  }
+}

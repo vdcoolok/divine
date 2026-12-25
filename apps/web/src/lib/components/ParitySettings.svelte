@@ -28,10 +28,12 @@
   import { audioDspCapabilities } from "../player.ts";
   import { dropdownState, toggleDropdown } from "../settingDropdown.svelte.ts";
   import Icon from "./Icon.svelte";
+  import FluidSwitch from "./FluidSwitch.svelte";
 
   let { tab, subTab = "" }: { tab: string; subTab?: string } = $props();
 
   const s = $derived(settingsStore.value);
+  const fluidTheme = $derived(settingsStore.value?.theme === "fluid");
   const dspCaps = $derived(audioDspCapabilities());
   let note = $state("");
   let error = $state("");
@@ -536,18 +538,27 @@
       <span class="label">{label}</span>
       <span class="hint">{hint}</span>
     </div>
-    <button
-      type="button"
-      class="switch"
-      class:on={boolVal(key)}
-      role="switch"
-      aria-checked={boolVal(key)}
-      aria-label={label}
-      disabled={disabled}
-      onclick={() => save(key, !boolVal(key))}
-    >
-      <span class="knob"></span>
-    </button>
+    {#if fluidTheme}
+      <FluidSwitch
+        checked={boolVal(key)}
+        onChange={(next) => void save(key, next)}
+        label={label}
+        disabled={disabled}
+      />
+    {:else}
+      <button
+        type="button"
+        class="switch"
+        class:on={boolVal(key)}
+        role="switch"
+        aria-checked={boolVal(key)}
+        aria-label={label}
+        disabled={disabled}
+        onclick={() => save(key, !boolVal(key))}
+      >
+        <span class="knob"></span>
+      </button>
+    {/if}
   </div>
 {/snippet}
 
@@ -834,17 +845,25 @@
             <div class="row-actions">
               <button type="button" class="pill-btn" disabled={i === 0} onclick={() => moveProvider(id, -1)} aria-label={`Move ${id} up`}>↑</button>
               <button type="button" class="pill-btn" disabled={i === orderedProviders.length - 1} onclick={() => moveProvider(id, 1)} aria-label={`Move ${id} down`}>↓</button>
-              <button
-                type="button"
-                class="switch"
-                class:on={enabled}
-                role="switch"
-                aria-checked={enabled}
-                aria-label={`Enable ${id}`}
-                onclick={() => toggleLyricsSource(id)}
-              >
-                <span class="knob"></span>
-              </button>
+              {#if fluidTheme}
+                <FluidSwitch
+                  checked={enabled}
+                  onChange={() => toggleLyricsSource(id)}
+                  label={`Enable ${id}`}
+                />
+              {:else}
+                <button
+                  type="button"
+                  class="switch"
+                  class:on={enabled}
+                  role="switch"
+                  aria-checked={enabled}
+                  aria-label={`Enable ${id}`}
+                  onclick={() => toggleLyricsSource(id)}
+                >
+                  <span class="knob"></span>
+                </button>
+              {/if}
             </div>
           </div>
         {/each}
@@ -921,9 +940,17 @@
               </div>
             </div>
             <div class="row-actions">
-              <button type="button" class="switch" class:on={addon.enabled} role="switch" aria-checked={addon.enabled} aria-label={`Enable ${addon.id}`} onclick={() => updateAddon(i, { enabled: !addon.enabled })}>
-                <span class="knob"></span>
-              </button>
+              {#if fluidTheme}
+                <FluidSwitch
+                  checked={addon.enabled}
+                  onChange={(next) => updateAddon(i, { enabled: next })}
+                  label={`Enable ${addon.id}`}
+                />
+              {:else}
+                <button type="button" class="switch" class:on={addon.enabled} role="switch" aria-checked={addon.enabled} aria-label={`Enable ${addon.id}`} onclick={() => updateAddon(i, { enabled: !addon.enabled })}>
+                  <span class="knob"></span>
+                </button>
+              {/if}
               <button type="button" class="pill-btn danger" onclick={() => removeAddon(i)}>Remove</button>
             </div>
           </div>

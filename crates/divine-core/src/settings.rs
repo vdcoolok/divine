@@ -695,7 +695,7 @@ impl Settings {
         pick_enum(&mut self.download_sort, &["title_asc", "title_desc", "date_added", "date_modified"], "title_asc");
         pick_enum(&mut self.download_view, &["list", "grid"], "list");
 
-        pick_enum(&mut self.theme, &["dot", "material", "pop"], "dot");
+        pick_enum(&mut self.theme, &["dot", "material", "pop", "fluid"], "dot");
         pick_enum(&mut self.theme_mode, &["system", "light", "dark"], "system");
         pick_enum(
             &mut self.color_palette,

@@ -29,6 +29,7 @@
   import type { DivineTrack } from "../api.ts";
   import type { Lyrics, LyricBackground, LyricLine, LyricWord } from "../lyrics.ts";
   import Icon from "./Icon.svelte";
+  import FluidSwitch from "./FluidSwitch.svelte";
   import DynamicBackground from "./DynamicBackground.svelte";
   import QualityBadge from "./QualityBadge.svelte";
   import LyricRowView from "./LyricRowView.svelte";
@@ -60,6 +61,7 @@
   let prefs: DivinePreferences = $state(readPreferences());
   const playerPrefs = $derived(prefs.player);
   const discScale = $derived(playerDiscScale(playerPrefs.discSize));
+  const fluidTheme = $derived(settingsStore.value?.theme === "fluid");
 
   $effect(() => {
     return subscribePreferences((next) => {
@@ -2954,17 +2956,25 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
               <span class="lo-toggle-title" id="lbl-word-by-word">Word-by-word lyrics</span>
               <span class="lo-toggle-hint">Highlights each timed word as it is sung. Word-by-word highlighting may be inaccurate for some songs.</span>
             </div>
-            <button
-              type="button"
-              class="lo-switch"
-              class:on={wordByWord}
-              role="switch"
-              aria-checked={wordByWord}
-              aria-labelledby="lbl-word-by-word"
-              onclick={() => setWordByWord(!wordByWord)}
-            >
-              <span class="lo-switch-knob"></span>
-            </button>
+            {#if fluidTheme}
+              <FluidSwitch
+                checked={wordByWord}
+                onChange={(next) => setWordByWord(next)}
+                labelledBy="lbl-word-by-word"
+              />
+            {:else}
+              <button
+                type="button"
+                class="lo-switch"
+                class:on={wordByWord}
+                role="switch"
+                aria-checked={wordByWord}
+                aria-labelledby="lbl-word-by-word"
+                onclick={() => setWordByWord(!wordByWord)}
+              >
+                <span class="lo-switch-knob"></span>
+              </button>
+            {/if}
           </div>
         </div>
 

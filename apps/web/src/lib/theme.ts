@@ -383,7 +383,7 @@ export interface ThemeSettings {
   pop_pattern?: string;
 }
 
-export type SurfaceTheme = "dot" | "material" | "pop";
+export type SurfaceTheme = "dot" | "material" | "pop" | "fluid";
 
 export interface AccentShade {
   accent: string;
@@ -672,7 +672,95 @@ function darken(hex: string, amount: number): string {
 }
 
 function normalizeSurfaceTheme(value: string | undefined): SurfaceTheme {
-  return value === "material" || value === "pop" ? value : "dot";
+  return value === "material" || value === "pop" || value === "fluid" ? value : "dot";
+}
+
+const FLUID_TOKENS = {
+  light: {
+    background: "#fbfbfc",
+    foreground: "#0b0b0c",
+    muted: "#f3f3f5",
+    mutedForeground: "#66666e",
+    border: "rgba(0, 0, 0, 0.08)",
+    stage: "#ececee",
+    surface: "#ffffff",
+    brand: "#3291ff",
+    ring: "#2788f5",
+  },
+  dark: {
+    background: "#08090a",
+    foreground: "#f4f4f5",
+    muted: "#131416",
+    mutedForeground: "#8e8f98",
+    border: "rgba(255, 255, 255, 0.075)",
+    stage: "#121315",
+    surface: "#0d0e10",
+    brand: "#3291ff",
+    ring: "#3291ff",
+  },
+} as const;
+
+function buildFluidPalette(dark: boolean): ThemePalette {
+  const t = dark ? FLUID_TOKENS.dark : FLUID_TOKENS.light;
+  const colors: SkinColors = {
+    bg: t.background,
+    surface: t.surface,
+    card: t.surface,
+    text: t.foreground,
+    textSecondary: t.mutedForeground,
+    accent: t.foreground,
+    accentText: t.ring,
+    onAccent: t.background,
+    border: t.border,
+    skeleton: dark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.08)",
+    glass: t.surface,
+    glassRgb: materialRgb(t.surface),
+    glassTint: dark ? "dark" : "light",
+    switchOff: dark ? "#34353b" : "#c6c5c9",
+  };
+  const look: SkinLook = {
+    up: t.surface,
+    upShadow: dark
+      ? "inset 0 1px 0 rgba(255,255,255,0.06), 0 0 0 1px rgba(255,255,255,0.075), 0 8px 16px rgba(0,0,0,0.5)"
+      : "inset 0 1px 0 rgba(255,255,255,0.9), 0 0 0 1px rgba(0,0,0,0.06), 0 8px 16px rgba(0,0,0,0.06)",
+    dn: t.muted,
+    dnShadow: dark
+      ? "inset 0 2px 6px #000000, inset 0 -1px 0 rgba(255,255,255,0.06)"
+      : "inset 0 2px 5px rgba(0,0,0,0.09), inset 0 -1px 0 rgba(255,255,255,0.8)",
+    float: dark ? "#131416" : "#ffffff",
+    floatShadow: dark
+      ? "0 12px 26px rgba(0,0,0,0.6), 0 0 0 1px rgba(255,255,255,0.075)"
+      : "0 12px 26px rgba(0,0,0,0.12), 0 0 0 1px rgba(0,0,0,0.06)",
+    onImage: "rgba(0,0,0,0.4)",
+    well: t.stage,
+    wellShadow: dark
+      ? "inset 0 2px 6px #000000, inset 0 -1px 0 rgba(255,255,255,0.06)"
+      : "inset 0 2px 5px rgba(0,0,0,0.1), inset 0 -1px 0 rgba(255,255,255,0.8)",
+    panelDark: t.muted,
+    tint: t.muted,
+    tonal: t.muted,
+    knob: t.surface,
+    knobShadow: dark
+      ? "inset 0 1px 0 rgba(255,255,255,0.08), 0 2px 6px rgba(0,0,0,0.5)"
+      : "inset 0 1px 0 rgba(255,255,255,0.9), 0 2px 6px rgba(0,0,0,0.16)",
+  };
+  const palette = buildFlatPalette(dark ? DOT_DARK : DOT_LIGHT, colors, look, dark);
+  palette.glassShadow = look.floatShadow;
+  palette.menuShadow = look.floatShadow;
+  palette.accentHover = t.brand;
+  palette.cardGradient = `linear-gradient(160deg, ${t.surface} 0%, ${t.surface} 100%)`;
+  palette.tileGradient = `linear-gradient(160deg, ${t.surface} 0%, ${t.muted} 100%)`;
+  palette.popoverGradient = `linear-gradient(165deg, ${t.surface}, ${t.surface})`;
+  palette.skeletonGradient = dark
+    ? `linear-gradient(100deg, ${t.muted} 30%, #1b1c1f 50%, ${t.muted} 70%)`
+    : `linear-gradient(100deg, ${t.muted} 30%, #ffffff 50%, ${t.muted} 70%)`;
+  palette.vinyl1 = dark ? "#1a1b1e" : "#f4f4f6";
+  palette.vinyl2 = dark ? "#121315" : "#ececee";
+  palette.vinyl3 = dark ? "#0d0e10" : "#e2e2e6";
+  palette.vinylBg = t.stage;
+  palette.vinylRing = t.border;
+  palette.placeholderGradient = `radial-gradient(circle at 38% 30%, ${t.muted}, ${t.stage})`;
+  return palette;
 }
 
 function normalizePopTheme(value: string | undefined): PopThemeId {
@@ -721,7 +809,29 @@ export function applyTheme(settings?: ThemeSettings | null) {
   let materialAccent = "green";
   let popTheme: PopThemeId = "paper";
 
-  if (surfaceTheme === "material") {
+  if (surfaceTheme === "fluid") {
+    resolved = resolveThemeMode(settings?.theme_mode, "fluid");
+    const dark = resolved === "dark";
+    palette = buildFluidPalette(dark);
+    effectiveMode = resolved;
+    paletteId = selectedPalette.id;
+    extras = {
+      surfaceUp: palette.surface,
+      surfaceDn: palette.recessed,
+      surfaceFloat: palette.float,
+      surfaceTonal: palette.surface,
+      surfaceWell: palette.recessed,
+      surfaceTint: palette.surface,
+      onImage: "rgba(0,0,0,0.4)",
+      popInk: palette.border,
+      popLine: "0px",
+      popOffset: "0px",
+      popShadow: "transparent",
+      popFill: palette.surface,
+      popOn: "0",
+      popPattern: "plain",
+    };
+  } else if (surfaceTheme === "material") {
     materialAccent = MATERIAL_ACCENT_ORDER.includes(settings?.material_accent as MaterialAccentId)
       ? (settings!.material_accent as string)
       : "green";

@@ -5,6 +5,7 @@ import { mount } from "svelte";
 import App from "./App.svelte";
 import { installLogging } from "./lib/logger.ts";
 import { applyTheme } from "./lib/theme.ts";
+import "./fluid.css";
 
 installLogging();
 

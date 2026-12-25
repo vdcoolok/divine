@@ -27,10 +27,14 @@
     lastPlayedAt,
   } from "../cache.ts";
   import Icon from "./Icon.svelte";
+  import FluidSwitch from "./FluidSwitch.svelte";
   import ProfileOverlay from "./ProfileOverlay.svelte";
   import { startPlaylistIntro } from "../playlistIntro.svelte.ts";
   import UpdateNotice from "./UpdateNotice.svelte";
   import { OFFLINE_PLAYLIST_ID } from "../offlinePlaylist.ts";
+  import { settingsStore } from "../settings.svelte.ts";
+
+  const fluidTheme = $derived(settingsStore.value?.theme === "fluid");
 
   type PropsState =
     | { kind: "section"; id: HomeSectionId }
@@ -1551,14 +1555,22 @@
       <div class="props-body">
         <div class="props-toggle-row">
           <span>Visible on Home</span>
-          <button
-            type="button"
-            class="switch"
-            role="switch"
-            aria-checked={!info.hidden}
-            aria-label={`Show ${sectionLabels[sectionId]}`}
-            onclick={() => toggleSectionVisibility(sectionId)}
-          ></button>
+          {#if fluidTheme}
+            <FluidSwitch
+              checked={!info.hidden}
+              onChange={() => toggleSectionVisibility(sectionId)}
+              label={`Show ${sectionLabels[sectionId]}`}
+            />
+          {:else}
+            <button
+              type="button"
+              class="switch"
+              role="switch"
+              aria-checked={!info.hidden}
+              aria-label={`Show ${sectionLabels[sectionId]}`}
+              onclick={() => toggleSectionVisibility(sectionId)}
+            ></button>
+          {/if}
         </div>
 
         {#if info.row.sections.length > 1}
@@ -1651,14 +1663,22 @@
           </div>
           <div class="props-toggle-row">
             <span>Quick actions</span>
-            <button
-              type="button"
-              class="switch"
-              role="switch"
-              aria-checked={homePrefs.showQuickActions}
-              aria-label="Show quick actions"
-              onclick={() => setHomePref("showQuickActions", !homePrefs.showQuickActions)}
-            ></button>
+            {#if fluidTheme}
+              <FluidSwitch
+                checked={homePrefs.showQuickActions}
+                onChange={(next) => setHomePref("showQuickActions", next)}
+                label="Show quick actions"
+              />
+            {:else}
+              <button
+                type="button"
+                class="switch"
+                role="switch"
+                aria-checked={homePrefs.showQuickActions}
+                aria-label="Show quick actions"
+                onclick={() => setHomePref("showQuickActions", !homePrefs.showQuickActions)}
+              ></button>
+            {/if}
           </div>
         {:else if sectionId === "playlists"}
           <div class="props-field">
@@ -1724,14 +1744,22 @@
           </div>
           <div class="props-toggle-row">
             <span>Round album art</span>
-            <button
-              type="button"
-              class="switch"
-              role="switch"
-              aria-checked={homePrefs.roundArt}
-              aria-label="Round album art"
-              onclick={() => setHomePref("roundArt", !homePrefs.roundArt)}
-            ></button>
+            {#if fluidTheme}
+              <FluidSwitch
+                checked={homePrefs.roundArt}
+                onChange={(next) => setHomePref("roundArt", next)}
+                label="Round album art"
+              />
+            {:else}
+              <button
+                type="button"
+                class="switch"
+                role="switch"
+                aria-checked={homePrefs.roundArt}
+                aria-label="Round album art"
+                onclick={() => setHomePref("roundArt", !homePrefs.roundArt)}
+              ></button>
+            {/if}
           </div>
         {/if}
       </div>

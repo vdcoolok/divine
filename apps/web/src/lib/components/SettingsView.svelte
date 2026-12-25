@@ -32,6 +32,7 @@
     clearAllDownloads,
   } from "../downloads.svelte.ts";
   import Icon from "./Icon.svelte";
+  import FluidSwitch from "./FluidSwitch.svelte";
   import LogsPanel from "./LogsPanel.svelte";
   import ParitySettings from "./ParitySettings.svelte";
   import { closeDropdown, dropdownState, toggleDropdown } from "../settingDropdown.svelte.ts";
@@ -438,6 +439,7 @@
     { value: "dot", label: "Divine" },
     { value: "material", label: "Material 3 Expressive" },
     { value: "pop", label: "Pop" },
+    { value: "fluid", label: "Fluid motion" },
   ];
   const materialModeOptions: SegmentedOption[] = [
     { value: "light", label: "Light" },
@@ -607,7 +609,7 @@
 
   function applySettings(s: DivineSettings | null | undefined) {
     if (!s) return;
-    theme = s.theme === "material" || s.theme === "pop" ? s.theme : "dot";
+    theme = s.theme === "material" || s.theme === "pop" || s.theme === "fluid" ? s.theme : "dot";
     themeMode = s.theme_mode || "system";
     colorPalette = s.color_palette || "divine";
     playerTheme = "default";
@@ -1143,17 +1145,21 @@
         <span class="label" id={id}>{label}</span>
         <span class="hint">{hint}</span>
       </div>
-      <button
-        type="button"
-        class="switch"
-        class:on={checked}
-        role="switch"
-        aria-checked={checked}
-        aria-labelledby={id}
-        onclick={() => onToggle(!checked)}
-      >
-        <span class="knob"></span>
-      </button>
+      {#if theme === "fluid"}
+        <FluidSwitch {checked} onChange={onToggle} labelledBy={id} />
+      {:else}
+        <button
+          type="button"
+          class="switch"
+          class:on={checked}
+          role="switch"
+          aria-checked={checked}
+          aria-labelledby={id}
+          onclick={() => onToggle(!checked)}
+        >
+          <span class="knob"></span>
+        </button>
+      {/if}
     </div>
   {/snippet}
 
@@ -1301,6 +1307,17 @@
                       <span class="hint">Follow the system, or force dark or light</span>
                     </div>
                     {@render dropdown("theme-mode", "Appearance mode", themeMode, themeModeOptions, (value) => {
+                      themeMode = value;
+                      void save("theme_mode", value);
+                    })}
+                  </div>
+                  {:else if theme === "fluid"}
+                  <div class="row">
+                    <div class="body">
+                      <span class="label">Appearance mode</span>
+                      <span class="hint">Follow the system, or force dark or light</span>
+                    </div>
+                    {@render dropdown("fluid-theme-mode", "Appearance mode", themeMode, themeModeOptions, (value) => {
                       themeMode = value;
                       void save("theme_mode", value);
                     })}
@@ -1527,17 +1544,21 @@
                       <span class="label" id="lbl-reduced">Reduced Motion</span>
                       <span class="hint">Disable animations for better performance</span>
                     </div>
-                    <button
-                      type="button"
-                      class="switch"
-                      class:on={reducedMotionLocal}
-                      role="switch"
-                      aria-checked={reducedMotionLocal}
-                      aria-labelledby="lbl-reduced"
-                      onclick={() => setReducedMotion(!reducedMotionLocal)}
-                    >
-                      <span class="knob"></span>
-                    </button>
+                    {#if theme === "fluid"}
+                      <FluidSwitch checked={reducedMotionLocal} onChange={(next) => setReducedMotion(next)} labelledBy="lbl-reduced" />
+                    {:else}
+                      <button
+                        type="button"
+                        class="switch"
+                        class:on={reducedMotionLocal}
+                        role="switch"
+                        aria-checked={reducedMotionLocal}
+                        aria-labelledby="lbl-reduced"
+                        onclick={() => setReducedMotion(!reducedMotionLocal)}
+                      >
+                        <span class="knob"></span>
+                      </button>
+                    {/if}
                   </div>
 
                   <div class="row">
@@ -1545,17 +1566,21 @@
                       <span class="label" id="lbl-lyrics">Show Lyrics Panel</span>
                       <span class="hint">Display lyrics in the player</span>
                     </div>
-                    <button
-                      type="button"
-                      class="switch"
-                      class:on={showLyrics}
-                      role="switch"
-                      aria-checked={showLyrics}
-                      aria-labelledby="lbl-lyrics"
-                      onclick={() => setLyricsSetting(!showLyrics)}
-                    >
-                      <span class="knob"></span>
-                    </button>
+                    {#if theme === "fluid"}
+                      <FluidSwitch checked={showLyrics} onChange={(next) => setLyricsSetting(next)} labelledBy="lbl-lyrics" />
+                    {:else}
+                      <button
+                        type="button"
+                        class="switch"
+                        class:on={showLyrics}
+                        role="switch"
+                        aria-checked={showLyrics}
+                        aria-labelledby="lbl-lyrics"
+                        onclick={() => setLyricsSetting(!showLyrics)}
+                      >
+                        <span class="knob"></span>
+                      </button>
+                    {/if}
                   </div>
 
                   <div class="row">
@@ -1563,17 +1588,21 @@
                       <span class="label" id="lbl-mini">Mini Player</span>
                       <span class="hint">Show compact player pill</span>
                     </div>
-                    <button
-                      type="button"
-                      class="switch"
-                      class:on={showMiniPlayer}
-                      role="switch"
-                      aria-checked={showMiniPlayer}
-                      aria-labelledby="lbl-mini"
-                      onclick={() => setMiniSetting(!showMiniPlayer)}
-                    >
-                      <span class="knob"></span>
-                    </button>
+                    {#if theme === "fluid"}
+                      <FluidSwitch checked={showMiniPlayer} onChange={(next) => setMiniSetting(next)} labelledBy="lbl-mini" />
+                    {:else}
+                      <button
+                        type="button"
+                        class="switch"
+                        class:on={showMiniPlayer}
+                        role="switch"
+                        aria-checked={showMiniPlayer}
+                        aria-labelledby="lbl-mini"
+                        onclick={() => setMiniSetting(!showMiniPlayer)}
+                      >
+                        <span class="knob"></span>
+                      </button>
+                    {/if}
                   </div>
 
                   <div class="row">
@@ -1581,17 +1610,21 @@
                       <span class="label" id="lbl-compact">Compact Mode</span>
                       <span class="hint">Denser list layouts</span>
                     </div>
-                    <button
-                      type="button"
-                      class="switch"
-                      class:on={compactMode}
-                      role="switch"
-                      aria-checked={compactMode}
-                      aria-labelledby="lbl-compact"
-                      onclick={() => { compactMode = !compactMode; void save("compactMode", compactMode); }}
-                    >
-                      <span class="knob"></span>
-                    </button>
+                    {#if theme === "fluid"}
+                      <FluidSwitch checked={compactMode} onChange={(next) => { compactMode = next; void save("compactMode", next); }} labelledBy="lbl-compact" />
+                    {:else}
+                      <button
+                        type="button"
+                        class="switch"
+                        class:on={compactMode}
+                        role="switch"
+                        aria-checked={compactMode}
+                        aria-labelledby="lbl-compact"
+                        onclick={() => { compactMode = !compactMode; void save("compactMode", compactMode); }}
+                      >
+                        <span class="knob"></span>
+                      </button>
+                    {/if}
                   </div>
                 </div>
               </section>
@@ -1782,17 +1815,21 @@
                       >
                         <span aria-hidden="true">↓</span>
                       </button>
-                      <button
-                        type="button"
-                        class="switch"
-                        class:on={visible}
-                        role="switch"
-                        aria-checked={visible}
-                        aria-labelledby="home-sec-{section}"
-                        onclick={() => toggleHomeSection(section)}
-                      >
-                        <span class="knob"></span>
-                      </button>
+                      {#if theme === "fluid"}
+                        <FluidSwitch checked={visible} onChange={() => toggleHomeSection(section)} labelledBy={`home-sec-${section}`} />
+                      {:else}
+                        <button
+                          type="button"
+                          class="switch"
+                          class:on={visible}
+                          role="switch"
+                          aria-checked={visible}
+                          aria-labelledby="home-sec-{section}"
+                          onclick={() => toggleHomeSection(section)}
+                        >
+                          <span class="knob"></span>
+                        </button>
+                      {/if}
                     </div>
                   </div>
                 {/each}
@@ -1935,19 +1972,29 @@
                     <span class="label" id="lbl-norm">Volume Normalization</span>
                     <span class="hint">Compress loudness peaks so quiet and loud tracks sit closer together</span>
                   </div>
-                  <button
-                    type="button"
-                    class="switch"
-                    class:on={normalizeVolume}
-                    role="switch"
-                    aria-checked={normalizeVolume}
-                    aria-labelledby="lbl-norm"
-                    disabled={!dspCaps.normalize}
-                    title={dspCaps.normalize ? undefined : dspCaps.detail}
-                    onclick={() => { normalizeVolume = !normalizeVolume; void save("normalizeVolume", normalizeVolume); }}
-                  >
-                    <span class="knob"></span>
-                  </button>
+                  {#if theme === "fluid"}
+                    <FluidSwitch
+                      checked={normalizeVolume}
+                      onChange={(next) => { normalizeVolume = next; void save("normalizeVolume", next); }}
+                      labelledBy="lbl-norm"
+                      disabled={!dspCaps.normalize}
+                      title={dspCaps.normalize ? undefined : dspCaps.detail}
+                    />
+                  {:else}
+                    <button
+                      type="button"
+                      class="switch"
+                      class:on={normalizeVolume}
+                      role="switch"
+                      aria-checked={normalizeVolume}
+                      aria-labelledby="lbl-norm"
+                      disabled={!dspCaps.normalize}
+                      title={dspCaps.normalize ? undefined : dspCaps.detail}
+                      onclick={() => { normalizeVolume = !normalizeVolume; void save("normalizeVolume", normalizeVolume); }}
+                    >
+                      <span class="knob"></span>
+                    </button>
+                  {/if}
                 </div>
 
                 <div class="row slider-row">
@@ -2084,17 +2131,21 @@
                     <span class="label" id="lbl-sync">Auto Sync</span>
                     <span class="hint">Auto-sync providers every 30 minutes</span>
                   </div>
-                  <button
-                    type="button"
-                    class="switch"
-                    class:on={autoSync}
-                    role="switch"
-                    aria-checked={autoSync}
-                    aria-labelledby="lbl-sync"
-                    onclick={() => { autoSync = !autoSync; void save("autoSync", autoSync); }}
-                  >
-                    <span class="knob"></span>
-                  </button>
+                  {#if theme === "fluid"}
+                    <FluidSwitch checked={autoSync} onChange={(next) => { autoSync = next; void save("autoSync", next); }} labelledBy="lbl-sync" />
+                  {:else}
+                    <button
+                      type="button"
+                      class="switch"
+                      class:on={autoSync}
+                      role="switch"
+                      aria-checked={autoSync}
+                      aria-labelledby="lbl-sync"
+                      onclick={() => { autoSync = !autoSync; void save("autoSync", autoSync); }}
+                    >
+                      <span class="knob"></span>
+                    </button>
+                  {/if}
                 </div>
 
                 <div class="row">
@@ -2102,17 +2153,21 @@
                     <span class="label" id="lbl-import">Import Playlists</span>
                     <span class="hint">Import provider playlists into library</span>
                   </div>
-                  <button
-                    type="button"
-                    class="switch"
-                    class:on={importPlaylists}
-                    role="switch"
-                    aria-checked={importPlaylists}
-                    aria-labelledby="lbl-import"
-                    onclick={() => { importPlaylists = !importPlaylists; void save("importPlaylists", importPlaylists); }}
-                  >
-                    <span class="knob"></span>
-                  </button>
+                  {#if theme === "fluid"}
+                    <FluidSwitch checked={importPlaylists} onChange={(next) => { importPlaylists = next; void save("importPlaylists", next); }} labelledBy="lbl-import" />
+                  {:else}
+                    <button
+                      type="button"
+                      class="switch"
+                      class:on={importPlaylists}
+                      role="switch"
+                      aria-checked={importPlaylists}
+                      aria-labelledby="lbl-import"
+                      onclick={() => { importPlaylists = !importPlaylists; void save("importPlaylists", importPlaylists); }}
+                    >
+                      <span class="knob"></span>
+                    </button>
+                  {/if}
                 </div>
 
                 <div class="row">
@@ -2184,17 +2239,21 @@
                     <span class="label" id="lbl-dl">Auto Download</span>
                     <span class="hint">Download tracks for offline listening</span>
                   </div>
-                  <button
-                    type="button"
-                    class="switch"
-                    class:on={autoDownload}
-                    role="switch"
-                    aria-checked={autoDownload}
-                    aria-labelledby="lbl-dl"
-                    onclick={() => { autoDownload = !autoDownload; void save("autoDownload", autoDownload); }}
-                  >
-                    <span class="knob"></span>
-                  </button>
+                  {#if theme === "fluid"}
+                    <FluidSwitch checked={autoDownload} onChange={(next) => { autoDownload = next; void save("autoDownload", next); }} labelledBy="lbl-dl" />
+                  {:else}
+                    <button
+                      type="button"
+                      class="switch"
+                      class:on={autoDownload}
+                      role="switch"
+                      aria-checked={autoDownload}
+                      aria-labelledby="lbl-dl"
+                      onclick={() => { autoDownload = !autoDownload; void save("autoDownload", autoDownload); }}
+                    >
+                      <span class="knob"></span>
+                    </button>
+                  {/if}
                 </div>
 
                 {#if activeDownloadEntries.length > 0}
