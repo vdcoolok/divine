@@ -2510,9 +2510,10 @@
                       pendingLabel="Syncing"
                       successLabel="Synced"
                       icon="sync"
-                      size="sm"
+                      size="lg"
                       material="clear"
-                      className="settings-fluid-btn"
+                      resetAfter={2200}
+                      className="settings-action-btn"
                       disabled={syncing}
                       onAction={() => runSync()}
                     />
@@ -2694,8 +2695,10 @@
                       label="Clear Cache"
                       pendingLabel="Clearing"
                       successLabel="Cleared"
-                      size="sm"
+                      size="lg"
                       material="clear"
+                      resetAfter={2200}
+                      className="settings-action-btn"
                       disabled={clearing}
                       onAction={() => clearCacheNow()}
                     />
@@ -2716,8 +2719,10 @@
                       label="Refresh"
                       pendingLabel="Refreshing"
                       successLabel="Refreshed"
-                      size="sm"
+                      size="lg"
                       material="clear"
+                      resetAfter={2200}
+                      className="settings-action-btn"
                       disabled={refreshingStorage}
                       onAction={() => refreshStorage()}
                     />
@@ -2815,9 +2820,10 @@
                           label={updatePrimaryLabel}
                           pendingLabel="Updating"
                           icon="download"
-                          size="sm"
+                          size="lg"
                           material="clear"
-                          className="settings-fluid-btn"
+                          resetAfter={2200}
+                          className="settings-action-btn"
                           disabled={updateBusy || checkingUpdate}
                           onAction={() => acceptUpdate()}
                         />
@@ -2826,9 +2832,10 @@
                           pendingLabel="Checking"
                           successLabel="Checked"
                           icon="sync"
-                          size="sm"
+                          size="lg"
                           material="clear"
-                          className="settings-fluid-btn"
+                          resetAfter={2200}
+                          className="settings-action-btn"
                           disabled={updateBusy || checkingUpdate || !updaterAvailable}
                           onAction={() => checkForUpdates()}
                         />
@@ -2838,9 +2845,10 @@
                           pendingLabel="Checking"
                           successLabel="Checked"
                           icon="sync"
-                          size="sm"
+                          size="lg"
                           material="clear"
-                          className="settings-fluid-btn"
+                          resetAfter={2200}
+                          className="settings-action-btn"
                           disabled={checkingUpdate || updateBusy || !updaterAvailable}
                           onAction={() => checkForUpdates()}
                         />
@@ -3122,9 +3130,10 @@
                     : "Import playlists"}
                 pendingLabel="Importing"
                 icon="upload"
-                size="sm"
+                size="lg"
                 material="clear"
-                className="settings-fluid-btn"
+                resetAfter={2400}
+                className="settings-action-btn"
                 disabled={spotifyImportLoading || spotifyImportRunning || spotifySelected.length === 0}
                 onAction={() => runSpotifyImport()}
               />
@@ -6129,6 +6138,12 @@
     letter-spacing: -0.01em;
     justify-content: center;
     gap: 8px;
+  }
+  .settings-view :global(.settings-action-btn),
+  .settings-view :global(.parity-action-btn) {
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
   }
   .settings-view :global(.settings-fluid-btn .divine-glass-label),
   .settings-view :global(.parity-fluid-btn .divine-glass-label) {

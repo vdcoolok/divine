@@ -731,7 +731,7 @@
                 iconPosition="start"
                 material="clear"
                 size="sm"
-                className="parity-fluid-btn"
+                className="parity-action-btn"
                 onClick={() => void refreshDevices()}
               />
             {:else}
@@ -762,7 +762,7 @@
                 label={pipelineBusy ? "Working…" : "Inspect pipeline"}
                 material="clear"
                 size="sm"
-                className="parity-fluid-btn"
+                className="parity-action-btn"
                 disabled={pipelineBusy}
                 onClick={() => void inspectPipeline()}
               />
@@ -770,7 +770,7 @@
                 label="Negotiate output"
                 material="clear"
                 size="sm"
-                className="parity-fluid-btn"
+                className="parity-action-btn"
                 disabled={pipelineBusy}
                 onClick={() => void negotiate()}
               />
@@ -948,7 +948,7 @@
             <span class="hint">Enabled providers are tried in this order. Syllable-sync preference can promote word-timed results.</span>
           </div>
           {#if fluidTheme}
-            <FluidGlassButton label="Refresh" icon="sync" iconPosition="start" material="clear" size="sm" className="parity-fluid-btn" onClick={() => void refreshProviders()} />
+            <FluidGlassButton label="Refresh" icon="sync" iconPosition="start" material="clear" size="sm" className="parity-action-btn" onClick={() => void refreshProviders()} />
           {:else}
             <button type="button" class="pill-btn" onclick={() => void refreshProviders()}>Refresh</button>
           {/if}
@@ -1029,7 +1029,7 @@
             <span class="hint">{proxyPreview ? proxyPreview.url : "Check that the current proxy configuration is valid."}</span>
           </div>
           {#if fluidTheme}
-            <FluidGlassButton label="Validate" material="clear" size="sm" className="parity-fluid-btn" onClick={() => void checkProxy()} />
+            <FluidGlassButton label="Validate" material="clear" size="sm" className="parity-action-btn" onClick={() => void checkProxy()} />
           {:else}
             <button type="button" class="pill-btn" onclick={() => void checkProxy()}>Validate</button>
           {/if}
@@ -1085,7 +1085,7 @@
                 </button>
               {/if}
               {#if fluidTheme}
-                <FluidGlassButton label="Remove" material="clear" size="sm" className="parity-fluid-btn" onClick={() => removeAddon(i)} />
+                <FluidGlassButton label="Remove" material="clear" size="sm" className="parity-action-btn" onClick={() => removeAddon(i)} />
               {:else}
                 <button type="button" class="pill-btn danger" onclick={() => removeAddon(i)}>Remove</button>
               {/if}
@@ -1103,7 +1103,7 @@
             </div>
           </div>
           {#if fluidTheme}
-            <FluidGlassButton label="Add" material="clear" size="sm" className="parity-fluid-btn" onClick={() => void addAddon()} />
+            <FluidGlassButton label="Add" material="clear" size="sm" className="parity-action-btn" onClick={() => void addAddon()} />
           {:else}
             <button type="button" class="pill-btn accent" onclick={() => void addAddon()}>Add</button>
           {/if}
@@ -1120,7 +1120,7 @@
             <span class="hint">{sources.length} configured sources</span>
           </div>
           {#if fluidTheme}
-            <FluidGlassButton label="Refresh" icon="sync" iconPosition="start" material="clear" size="sm" className="parity-fluid-btn" onClick={() => void refreshSources()} />
+            <FluidGlassButton label="Refresh" icon="sync" iconPosition="start" material="clear" size="sm" className="parity-action-btn" onClick={() => void refreshSources()} />
           {:else}
             <button type="button" class="pill-btn" onclick={() => void refreshSources()}>Refresh</button>
           {/if}
@@ -1195,9 +1195,9 @@
           </div>
           <div class="row-actions">
             {#if fluidTheme}
-              <FluidGlassButton label="Reload" icon="sync" iconPosition="start" material="clear" size="sm" className="parity-fluid-btn" onClick={() => void refreshOutbox()} />
-              <FluidGlassButton label={outboxBusy ? "Working…" : "Flush now"} material="clear" size="sm" className="parity-fluid-btn" disabled={outboxBusy} onClick={() => void flushOutbox()} />
-              <FluidGlassButton label="Clear all" material="clear" size="sm" className="parity-fluid-btn" disabled={outboxBusy} onClick={() => void clearOutbox()} />
+              <FluidGlassButton label="Reload" icon="sync" iconPosition="start" material="clear" size="sm" className="parity-action-btn" onClick={() => void refreshOutbox()} />
+              <FluidGlassButton label={outboxBusy ? "Working…" : "Flush now"} material="clear" size="sm" className="parity-action-btn" disabled={outboxBusy} onClick={() => void flushOutbox()} />
+              <FluidGlassButton label="Clear all" material="clear" size="sm" className="parity-action-btn" disabled={outboxBusy} onClick={() => void clearOutbox()} />
             {:else}
               <button type="button" class="pill-btn" onclick={() => void refreshOutbox()}>Reload</button>
               <button type="button" class="pill-btn accent" disabled={outboxBusy} onclick={() => void flushOutbox()}>
@@ -1217,7 +1217,7 @@
               </span>
             </div>
             {#if fluidTheme}
-              <FluidGlassButton label={`Clear ${entry.provider}`} material="clear" size="sm" className="parity-fluid-btn" onClick={() => void clearOutbox(entry.provider)} />
+              <FluidGlassButton label={`Clear ${entry.provider}`} material="clear" size="sm" className="parity-action-btn" onClick={() => void clearOutbox(entry.provider)} />
             {:else}
               <button type="button" class="pill-btn" onclick={() => void clearOutbox(entry.provider)}>Clear {entry.provider}</button>
             {/if}
@@ -1243,7 +1243,7 @@
             <span class="hint">Build the JSON IPC payload for the current Discord options.</span>
           </div>
           {#if fluidTheme}
-            <FluidGlassButton label="Build preview" material="clear" size="sm" className="parity-fluid-btn" onClick={() => void previewDiscordPresence()} />
+            <FluidGlassButton label="Build preview" material="clear" size="sm" className="parity-action-btn" onClick={() => void previewDiscordPresence()} />
           {:else}
             <button type="button" class="pill-btn accent" onclick={() => void previewDiscordPresence()}>Build preview</button>
           {/if}
@@ -1274,9 +1274,10 @@
               label="Export backup"
               pendingLabel="Exporting"
               successLabel="Exported"
-              size="sm"
+              size="lg"
               material="clear"
-              className="parity-fluid-btn"
+              resetAfter={2200}
+              className="parity-action-btn"
               onAction={() => doExportBackup()}
             />
           {:else}
@@ -1293,9 +1294,10 @@
               label="Export settings"
               pendingLabel="Exporting"
               successLabel="Exported"
-              size="sm"
+              size="lg"
               material="clear"
-              className="parity-fluid-btn"
+              resetAfter={2200}
+              className="parity-action-btn"
               onAction={() => doExportSettings()}
             />
           {:else}
@@ -1315,7 +1317,7 @@
               iconPosition="start"
               size="sm"
               material="clear"
-              className="parity-fluid-btn"
+              className="parity-action-btn"
               disabled={importing}
               onClick={() => backupInput?.click()}
             />
@@ -1338,7 +1340,7 @@
               iconPosition="start"
               size="sm"
               material="clear"
-              className="parity-fluid-btn"
+              className="parity-action-btn"
               disabled={importing}
               onClick={() => settingsInput?.click()}
             />
@@ -1860,6 +1862,12 @@
     letter-spacing: -0.01em;
     justify-content: center;
     gap: 8px;
+  }
+  .parity :global(.settings-action-btn),
+  .parity :global(.parity-action-btn) {
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
   }
   .parity :global(.settings-fluid-btn .divine-glass-label),
   .parity :global(.parity-fluid-btn .divine-glass-label) {

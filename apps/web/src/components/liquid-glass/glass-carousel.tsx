@@ -277,6 +277,11 @@ const CAROUSEL_CSS = `
 [data-glass-carousel-dot]>span{width:${CAROUSEL.dot}px;transition:width ${CAROUSEL.morph},background-color 150ms ease}
 [data-glass-carousel-dot][data-selected]>span{width:${CAROUSEL.bar}px}
 [data-glass-carousel-tight] [data-glass-carousel-dot]>span{width:${CAROUSEL.small.dot}px}[data-glass-carousel-tight] [data-glass-carousel-dot][data-selected]>span{width:${CAROUSEL.small.bar}px}
+[data-glass-carousel-cramped] [data-glass-carousel-dot]>span{width:4px}[data-glass-carousel-cramped] [data-glass-carousel-dot][data-selected]>span{width:12px}
+[data-glass-carousel-controls]{flex-wrap:wrap;justify-content:center}
+[data-glass-carousel-group]{display:inline-flex;align-items:center;gap:0.5rem;flex-shrink:0}
+[data-glass-carousel-stack] [data-glass-carousel-controls]{flex-direction:column}
+[data-glass-carousel-stack] [data-glass-carousel-group]{margin-inline-start:0!important}
 [data-glass-carousel-fill]{transform:scaleX(0);transform-origin:0 50%}
 [dir=rtl] [data-glass-carousel-fill]{transform-origin:100% 50%}
 [data-glass-carousel-dot][data-selected] [data-glass-carousel-fill]{transform:scaleX(1)}
@@ -338,8 +343,8 @@ function Blur({ side, edge, blur, ref }: { side: 'left' | 'right' | 'top' | 'bot
   )
 }
 
-/** The most slides the glass at the ends draws (a uniform array's length). */
-const BENT = 16
+/** The most slides one draw hands the shader (a uniform array's length). Only the slides at the window's ends are handed over. */
+const BENT = 48
 /** The share of the glass's depth, at its inner end, over which it fades into the slides themselves. */
 const MEET = 0.4
 /** Clear room around a slide's picture among the others (device px), so one never shows in its neighbour's blur. */
@@ -491,48 +496,115 @@ o=c;}`
 type Bent = { x: number; y: number; w: number; h: number; scale: number; opacity: number }
 
 /** What the shader is handed at every draw, by name: each one's place in the program is looked up once. */
-const BEND_UNIFORMS = ['uOrigin', 'uWindow', 'uAtlas', 'uCell', 'uRatio', 'uCanvas', 'uDepth', 'uHand', 'uMeet', 'uGutter', 'uSpread', 'uBlur', 'uEdge', 'uPush', 'uReach', 'uSwell', 'uSwellReach', 'uBow', 'uSplit', 'uTurn', 'uCols', 'uCount', 'uBox', 'uLook'] as const
+const BEND_UNIFORMS = ['uPictures', 'uOrigin', 'uWindow', 'uAtlas', 'uCell', 'uRatio', 'uCanvas', 'uDepth', 'uHand', 'uMeet', 'uGutter', 'uSpread', 'uBlur', 'uEdge', 'uPush', 'uReach', 'uSwell', 'uSwellReach', 'uBow', 'uSplit', 'uTurn', 'uCols', 'uCount', 'uBox', 'uLook'] as const
 
-/** One end's program (the one that also blurs, with `soft`), and the texture the slides' pictures go to, on that end's context. */
-function buildBend(gl: WebGL2RenderingContext, soft = false) {
+type BendAt = Record<(typeof BEND_UNIFORMS)[number], WebGLUniformLocation | null>
+
+interface BendProgram {
+  program: WebGLProgram
+  at: BendAt
+  soft: boolean
+}
+
+/** One end's program (the one that also blurs, with `soft`). */
+function makeBendProgram(gl: WebGL2RenderingContext, soft: boolean): BendProgram | null {
   const program = gl.createProgram()
+  if (!program) return null
   for (const [type, source] of [
     [gl.VERTEX_SHADER, BEND_VERTEX],
     [gl.FRAGMENT_SHADER, soft ? SOFT_FRAGMENT : BEND_FRAGMENT],
   ] as const) {
     const shader = gl.createShader(type)
-    if (!shader) return null
+    if (!shader) {
+      gl.deleteProgram(program)
+      return null
+    }
     gl.shaderSource(shader, source)
     gl.compileShader(shader)
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+      gl.deleteShader(shader)
+      gl.deleteProgram(program)
+      return null
+    }
     gl.attachShader(program, shader)
     // (It goes with the program.)
     gl.deleteShader(shader)
   }
+  gl.bindAttribLocation(program, 0, 'p')
   gl.linkProgram(program)
   if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
     gl.deleteProgram(program)
     return null
   }
-  gl.useProgram(program)
+  const at = {} as BendAt
+  for (const name of BEND_UNIFORMS) at[name] = gl.getUniformLocation(program, name)
+  return { program, at, soft }
+}
+
+function setBendQuad(gl: WebGL2RenderingContext): WebGLBuffer | null {
   const buffer = gl.createBuffer()
+  if (!buffer) return null
   gl.bindBuffer(gl.ARRAY_BUFFER, buffer)
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW)
   gl.enableVertexAttribArray(0)
-  gl.bindAttribLocation(program, 0, 'p')
-  gl.vertexAttribPointer(gl.getAttribLocation(program, 'p'), 2, gl.FLOAT, false, 0, 0)
-  const texture = gl.createTexture()
-  gl.bindTexture(gl.TEXTURE_2D, texture)
-  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true)
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
-  const at = {} as Record<(typeof BEND_UNIFORMS)[number], WebGLUniformLocation | null>
-  for (const name of BEND_UNIFORMS) at[name] = gl.getUniformLocation(program, name)
-  return { program, buffer, texture, at, soft }
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0)
+  return buffer
 }
 
-/** Lets the browser hand back a context it took. (One function: adding it to a canvas again adds nothing.) */
-const handBack = (e: Event) => e.preventDefault()
+/**
+ * One WebGL2 context for every carousel's ends. A page may hold only so many contexts (a phone's
+ * limit is small, and the glass buttons, the dock and the page's own glass take their share), so
+ * the ends share one: each end is a plain 2D canvas, drawn into from this one and never lost.
+ */
+interface BendDevice {
+  canvas: HTMLCanvasElement
+  gl: WebGL2RenderingContext
+  quad: WebGLBuffer
+  programs: { hard: BendProgram | null; soft: BendProgram | null }
+  alive: boolean
+  watchers: Set<{ gone: () => void; back: () => void }>
+}
+
+let bendDevice: BendDevice | null | undefined
+
+function makeBendDevice(): BendDevice | null {
+  if (typeof document === 'undefined') return null
+  const canvas = document.createElement('canvas')
+  canvas.width = 2
+  canvas.height = 2
+  const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false })
+  if (!gl) return null
+  const quad = setBendQuad(gl)
+  if (!quad) return null
+  const device: BendDevice = {
+    canvas,
+    gl,
+    quad,
+    programs: { hard: makeBendProgram(gl, false), soft: makeBendProgram(gl, true) },
+    alive: true,
+    watchers: new Set(),
+  }
+  canvas.addEventListener('webglcontextlost', (e) => {
+    e.preventDefault()
+    device.alive = false
+    device.programs = { hard: null, soft: null }
+    for (const watcher of device.watchers) watcher.gone()
+  })
+  canvas.addEventListener('webglcontextrestored', () => {
+    const next = setBendQuad(gl)
+    device.quad = next as WebGLBuffer
+    device.programs = { hard: makeBendProgram(gl, false), soft: makeBendProgram(gl, true) }
+    device.alive = !!next
+    if (!device.alive) return
+    for (const watcher of device.watchers) watcher.back()
+  })
+  return device
+}
+
+function getBendDevice(): BendDevice | null {
+  if (bendDevice === undefined) bendDevice = makeBendDevice()
+  return bendDevice
+}
 
 /**
  * The glass on the window's two ends: the slides' pictures, and a canvas over each end that
@@ -544,35 +616,28 @@ const handBack = (e: Event) => e.preventDefault()
  * the very edge and how wide an end is, in px, or null where the page blurs the ends itself).
  */
 function createBend(frame: HTMLElement, viewport: HTMLElement, canvases: HTMLCanvasElement[], tuned: () => { bend: typeof CAROUSEL.bend | null; soft: { blur: number; edge: number } | null }, again: () => void, vertical: boolean) {
+  const device = getBendDevice()
+  if (!device) return null
   const sheet = document.createElement('canvas')
   const pen = sheet.getContext('2d')
   if (!pen) return null
-  const sides: { canvas: HTMLCanvasElement; gl: WebGL2RenderingContext; made: ReturnType<typeof buildBend>; version: number }[] = []
-  /** Gives back what an end holds. The canvases are React's: one that has left the page gives its context back too, since a page may only hold so many. One that stays (this effect only runs again: React's StrictMode, a hot update) keeps it, because a canvas whose context was given back never gets another, and the glass would be gone until the page is loaded again. */
-  const free = () => {
-    for (const { canvas, gl, made } of sides) {
-      if (made) {
-        gl.deleteProgram(made.program)
-        gl.deleteBuffer(made.buffer)
-        gl.deleteTexture(made.texture)
-      }
-      if (!canvas.isConnected) gl.getExtension('WEBGL_lose_context')?.loseContext()
+  const live = canvases.map((canvas) => {
+    const ctx = canvas.getContext('2d')
+    return ctx ? { canvas, ctx, version: -1 } : null
+  })
+  if (live.some((side) => !side)) return null
+  const sides = live as { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D; version: number }[]
+
+  let texture: WebGLTexture | null = null
+  let textureVersion = -1
+  const dropTexture = () => {
+    if (texture && device.alive) {
+      try {
+        device.gl.deleteTexture(texture)
+      } catch {}
     }
-  }
-  for (const canvas of canvases) {
-    const gl = canvas.getContext('webgl2', { premultipliedAlpha: true, antialias: false, depth: false, stencil: false })
-    if (!gl) {
-      free()
-      return null
-    }
-    canvas.addEventListener('webglcontextlost', handBack)
-    // (A context the browser has taken is waited for; a shader that does not build is no glass.)
-    const made = gl.isContextLost() ? null : buildBend(gl)
-    sides.push({ canvas, gl, made, version: -1 })
-    if (!made && !gl.isContextLost()) {
-      free()
-      return null
-    }
+    texture = null
+    textureVersion = -1
   }
 
   let ratio = 1
@@ -581,6 +646,7 @@ function createBend(frame: HTMLElement, viewport: HTMLElement, canvases: HTMLCan
   let gutter = GUTTER
   let version = 0
   let stale = true
+  let nearCut = ''
   let cut = ''
   let ready = false
   let dead = false
@@ -592,6 +658,7 @@ function createBend(frame: HTMLElement, viewport: HTMLElement, canvases: HTMLCan
   }
   /** Every slide's picture, side by side on one sheet, each at the size it has in the middle. */
   const picture = (items: HTMLElement[], room: number) => {
+    if (!items.length) return false
     const first = items[0].getBoundingClientRect()
     ratio = Math.min(2, window.devicePixelRatio || 1)
     gutter = room
@@ -632,31 +699,22 @@ function createBend(frame: HTMLElement, viewport: HTMLElement, canvases: HTMLCan
     ready = on
     frame.toggleAttribute('data-glass-carousel-bent', on)
   }
-  // A context the browser takes (a page may only hold so many, and a GPU can restart) takes the
-  // program and the pictures with it: the ends show the slides themselves until it is handed
-  // back, then everything is made and drawn again.
+  // A context the browser takes (a GPU can restart) takes the programs and the pictures with it:
+  // the ends show the slides themselves until it is handed back, then everything is made and drawn again.
   const gone = () => {
-    for (const side of sides) if (side.gl.isContextLost()) side.made = null
+    dropTexture()
     show(false)
   }
   const back = () => {
-    for (const side of sides) {
-      if (side.made || side.gl.isContextLost()) continue
-      side.made = buildBend(side.gl)
-      side.version = -1
-    }
-    // (The sheet of pictures may have gone with it.)
     stale = true
     again()
   }
-  for (const { canvas } of sides) {
-    canvas.addEventListener('webglcontextlost', gone)
-    canvas.addEventListener('webglcontextrestored', back)
-  }
+  const watcher = { gone, back }
+  device.watchers.add(watcher)
 
   const paint = (items: HTMLElement[], slides: Bent[]) => {
-    if (dead || sides.some((side) => !side.made)) return false
-    if (!items.length || items.length > BENT) return false
+    if (dead || !device.alive) return false
+    if (!items.length || items.length !== slides.length) return false
     const box = viewport.getBoundingClientRect()
     const outer = frame.getBoundingClientRect()
     const slide = slides[0]
@@ -664,12 +722,48 @@ function createBend(frame: HTMLElement, viewport: HTMLElement, canvases: HTMLCan
     const [along, across, length] = vertical ? [box.height, box.width, slide?.h] : [box.width, box.height, slide?.w]
     if (!along || !length) return false
     const { bend, soft } = tuned()
+    const program = soft ? device.programs.soft : device.programs.hard
+    if (!program) return false
+    // Only the slides near the window are pictured and handed to the shader: a row can hold any
+    // number of slides, and the glass at its ends never shows more than the few at the ends.
+    const vpStart = vertical ? box.top : box.left
+    const vpEnd = vpStart + along
+    const margin = length
+    const near: number[] = []
+    for (let i = 0; i < items.length; i++) {
+      const b = slides[i]
+      if (!b) continue
+      const start = vertical ? b.y : b.x
+      const span = vertical ? b.h : b.w
+      if (start + span >= vpStart - margin && start <= vpEnd + margin) near.push(i)
+    }
+    if (!near.length) {
+      show(false)
+      return false
+    }
+    if (near.length > BENT) {
+      const mid = vpStart + along / 2
+      const dist = (i: number) => Math.abs((vertical ? slides[i].y + slides[i].h / 2 : slides[i].x + slides[i].w / 2) - mid)
+      near.sort((a, b) => dist(a) - dist(b))
+      near.length = BENT
+      near.sort((a, b) => a - b)
+    }
+    const nearItems = near.map((i) => items[i])
+    const nearSlides = near.map((i) => slides[i])
     // Under a blur the clear room around a slide's picture is as wide as the coarsest mip the
     // blur reads is: a slide's own picture goes softly to nothing in it, and no neighbour is in it.
     const far = soft ? soft.blur * Math.sqrt((1 - 0.25 ** CAROUSEL.layers) / 0.75) * SOFT.strength : 0
     const clear = soft ? Math.min(64, Math.max(GUTTER, Math.ceil(SOFT_SPREAD * far * Math.min(2, window.devicePixelRatio || 1)))) : GUTTER
-    if (clear !== gutter) stale = true
-    if (stale && !picture(items, clear)) return false
+    if (clear !== gutter) {
+      gutter = clear
+      stale = true
+    }
+    const nextNear = `${clear}:${near.join(',')}`
+    if (nextNear !== nearCut) {
+      nearCut = nextNear
+      stale = true
+    }
+    if (stale && !picture(nearItems, clear)) return false
     // How deep the glass is: as deep as the bend asks, but never over the slide in the middle.
     const { push, reach, swell, swellReach, bow, depth: reaches, split } = bend ?? CAROUSEL.bend
     const full = Math.max(1, reach * reaches * length)
@@ -700,74 +794,92 @@ function createBend(frame: HTMLElement, viewport: HTMLElement, canvases: HTMLCan
       frame.style.setProperty('--glass-carousel-meet', `${now}px`)
       frame.style.setProperty('--glass-carousel-pad', `${tall}px`)
     }
+    const gl = device.gl
+    const { at } = program
+    const deep = Math.round(now * ratio)
+    const wide = Math.round((across + pad * 2) * ratio)
+    const [w, h] = vertical ? [wide, deep] : [deep, wide]
+    for (const side of sides) {
+      if (side.canvas.width !== w || side.canvas.height !== h) {
+        side.canvas.width = w
+        side.canvas.height = h
+        side.canvas.style.width = `${w / ratio}px`
+        side.canvas.style.height = `${h / ratio}px`
+      }
+    }
+    if (device.canvas.width < w) device.canvas.width = w
+    if (device.canvas.height < h) device.canvas.height = h
+    gl.useProgram(program.program)
+    gl.activeTexture(gl.TEXTURE0)
+    if (!texture) {
+      texture = gl.createTexture()
+      gl.bindTexture(gl.TEXTURE_2D, texture)
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+      textureVersion = -1
+    } else {
+      gl.bindTexture(gl.TEXTURE_2D, texture)
+    }
+    if (textureVersion !== version) {
+      textureVersion = version
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sheet)
+      gl.generateMipmap(gl.TEXTURE_2D)
+    }
+    gl.uniform1i(at.uPictures, 0)
+    gl.uniform2f(at.uAtlas, sheet.width, sheet.height)
+    gl.uniform2f(at.uCell, cell.w, cell.h)
+    gl.uniform1f(at.uRatio, ratio)
+    gl.uniform1f(at.uCanvas, h)
+    // (With no glass nothing is pushed, over a depth that is only there to divide by.)
+    gl.uniform1f(at.uDepth, glass ? bent : 1)
+    gl.uniform1f(at.uHand, hand)
+    gl.uniform1f(at.uMeet, now)
+    gl.uniform1f(at.uPush, glass ? push * length * by : 0)
+    gl.uniform1f(at.uReach, glass ? reach * length * by : 1)
+    gl.uniform1f(at.uSwell, glass ? swell : 0)
+    gl.uniform1f(at.uSwellReach, glass ? swellReach * length * by : 1)
+    gl.uniform1f(at.uBow, bow)
+    gl.uniform1f(at.uSplit, glass ? split : 0)
+    gl.uniform1f(at.uGutter, gutter)
+    gl.uniform1f(at.uSpread, soft ? gutter : 0)
+    gl.uniform1f(at.uBlur, soft ? soft.blur : 0)
+    gl.uniform1f(at.uEdge, Math.max(1, end))
+    gl.uniform1f(at.uCols, cols)
+    gl.uniform1i(at.uCount, nearSlides.length)
+    gl.uniform4fv(at.uBox, nearSlides.flatMap((b) => [b.x + b.w / 2 - box.left, b.y + b.h / 2 - box.top, (b.w * b.scale) / 2, (b.h * b.scale) / 2]))
+    gl.uniform2fv(at.uLook, nearSlides.flatMap((b, i) => [b.opacity, i]))
+    gl.uniform1f(at.uTurn, vertical ? 1 : 0)
+    gl.bindBuffer(gl.ARRAY_BUFFER, device.quad)
+    gl.enableVertexAttribArray(0)
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0)
+    gl.viewport(0, 0, w, h)
+    gl.enable(gl.SCISSOR_TEST)
+    gl.scissor(0, 0, w, h)
+    const srcY = device.canvas.height - h
     sides.forEach((side, n) => {
-      const { canvas, gl } = side
-      // (The blur has come or gone, a window made narrower or wider: the end's other program.)
-      if (side.made && side.made.soft !== !!soft) {
-        gl.deleteProgram(side.made.program)
-        gl.deleteBuffer(side.made.buffer)
-        gl.deleteTexture(side.made.texture)
-        side.made = buildBend(gl, !!soft)
-        side.version = -1
-      }
-      const { made } = side
-      if (!made) return
-      const { at } = made
-      const deep = Math.round(now * ratio)
-      const wide = Math.round((across + pad * 2) * ratio)
-      const [w, h] = vertical ? [wide, deep] : [deep, wide]
-      if (canvas.width !== w || canvas.height !== h) {
-        canvas.width = w
-        canvas.height = h
-        canvas.style.width = `${w / ratio}px`
-        canvas.style.height = `${h / ratio}px`
-      }
-      gl.viewport(0, 0, w, h)
       const x = n === 0 ? 0 : along - now
       const [left, top] = vertical ? [-pad, x] : [x, -pad]
-      canvas.style.left = `${box.left - outer.left + left}px`
-      canvas.style.top = `${box.top - outer.top + top}px`
-      if (side.version !== version) {
-        side.version = version
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sheet)
-        gl.generateMipmap(gl.TEXTURE_2D)
-      }
+      side.canvas.style.left = `${box.left - outer.left + left}px`
+      side.canvas.style.top = `${box.top - outer.top + top}px`
       gl.uniform2f(at.uOrigin, left, top)
       gl.uniform2f(at.uWindow, along, across)
-      gl.uniform1f(at.uTurn, vertical ? 1 : 0)
-      gl.uniform2f(at.uAtlas, sheet.width, sheet.height)
-      gl.uniform2f(at.uCell, cell.w, cell.h)
-      gl.uniform1f(at.uRatio, ratio)
-      gl.uniform1f(at.uCanvas, h)
-      // (With no glass nothing is pushed, over a depth that is only there to divide by.)
-      gl.uniform1f(at.uDepth, glass ? bent : 1)
-      gl.uniform1f(at.uHand, hand)
-      gl.uniform1f(at.uMeet, now)
-      gl.uniform1f(at.uPush, glass ? push * length * by : 0)
-      gl.uniform1f(at.uReach, glass ? reach * length * by : 1)
-      gl.uniform1f(at.uSwell, glass ? swell : 0)
-      gl.uniform1f(at.uSwellReach, glass ? swellReach * length * by : 1)
-      gl.uniform1f(at.uBow, bow)
-      gl.uniform1f(at.uSplit, glass ? split : 0)
-      gl.uniform1f(at.uGutter, gutter)
-      gl.uniform1f(at.uSpread, soft ? gutter : 0)
-      gl.uniform1f(at.uBlur, soft ? soft.blur : 0)
-      gl.uniform1f(at.uEdge, Math.max(1, end))
-      gl.uniform1f(at.uCols, cols)
-      gl.uniform1i(at.uCount, slides.length)
-      gl.uniform4fv(at.uBox, slides.flatMap((b) => [b.x + b.w / 2 - box.left, b.y + b.h / 2 - box.top, (b.w * b.scale) / 2, (b.h * b.scale) / 2]))
-      gl.uniform2fv(at.uLook, slides.flatMap((b, i) => [b.opacity, i]))
       gl.clearColor(0, 0, 0, 0)
       gl.clear(gl.COLOR_BUFFER_BIT)
       gl.drawArrays(gl.TRIANGLES, 0, 3)
+      // (The end is a plain canvas: what the one context drew is put on it, and stays there.)
+      side.ctx.clearRect(0, 0, w, h)
+      side.ctx.drawImage(device.canvas, 0, srcY, w, h, 0, 0, w, h)
     })
+    gl.disable(gl.SCISSOR_TEST)
     return true
   }
 
   return {
     /** What the slides show may have changed: picture them again at the next draw. */
     retake: () => (stale = true),
-    /** Draws the ends, or shows the slides themselves there when it cannot (no room for the glass, more slides than it draws, a context the browser took). */
+    /** Draws the ends, or shows the slides themselves there when it cannot (no room for the glass, a context the browser took). */
     draw(items: HTMLElement[], slides: Bent[]) {
       const drawn = paint(items, slides)
       show(drawn)
@@ -777,11 +889,8 @@ function createBend(frame: HTMLElement, viewport: HTMLElement, canvases: HTMLCan
       show(false)
       // (What may still call after this, a promise or a frame, finds nothing to draw with.)
       dead = true
-      for (const { canvas } of sides) {
-        canvas.removeEventListener('webglcontextlost', gone)
-        canvas.removeEventListener('webglcontextrestored', back)
-      }
-      free()
+      device.watchers.delete(watcher)
+      dropTexture()
     },
   }
 }
@@ -1049,6 +1158,14 @@ export function GlassCarouselSlides({ children, className = '', contentClassName
           touch()
         })
     }
+    // (A page can hold more carousels than fit on one screen: when one comes back into view it
+    // draws again, so no canvas is left holding a picture its browser dropped offscreen.)
+    const onScreen = typeof IntersectionObserver !== 'undefined'
+      ? new IntersectionObserver((entries) => {
+          if (entries.some((entry) => entry.isIntersecting)) touch()
+        }, { rootMargin: '120px' })
+      : null
+    onScreen?.observe(viewport)
     place()
     touch()
     redraw.current = () => {
@@ -1058,6 +1175,7 @@ export function GlassCarouselSlides({ children, className = '', contentClassName
 
     return () => {
       live = false
+      onScreen?.disconnect()
       redraw.current = null
       cancelAnimationFrame(frame)
       viewport.removeEventListener('touchstart', onFinger)
@@ -1167,13 +1285,34 @@ function Fit() {
       width = root.clientWidth
       // (At 48 px, and as wide as what is in it asks: a row that is held to the carousel's width squeezes its dots instead of saying so.)
       root.removeAttribute('data-glass-carousel-tight')
-      const [w, m] = [row.style.width, row.style.maxWidth]
+      root.removeAttribute('data-glass-carousel-cramped')
+      root.removeAttribute('data-glass-carousel-stack')
+      const groups = Array.from(row.querySelectorAll<HTMLElement>(':scope > [data-glass-carousel-group]'))
+      const [w, mw] = [row.style.width, row.style.maxWidth]
       row.style.width = 'max-content'
       row.style.maxWidth = 'none'
-      const needs = row.offsetWidth
+      // (A phone, or a slide narrower than the controls: the arrows go under the dots, and the
+      // dots get whatever width the carousel has. Where the two still do not fit side by side on
+      // a wide carousel, they stack there too rather than making every control small.)
+      const natural = row.offsetWidth
+      const groupsWide = groups.length ? Math.max(...groups.map((g) => g.offsetWidth)) : natural
+      const narrow = width > 0 && width <= 640
+      const stack = narrow || natural > width + 0.5
+      root.toggleAttribute('data-glass-carousel-stack', stack)
+      let needed = stack ? groupsWide : natural
+      if (needed > width + 0.5) {
+        root.setAttribute('data-glass-carousel-tight', '')
+        const tightNatural = row.offsetWidth
+        const tightGroups = groups.length ? Math.max(...groups.map((g) => g.offsetWidth)) : tightNatural
+        needed = stack ? tightGroups : tightNatural
+        if (needed > width + 0.5) {
+          root.setAttribute('data-glass-carousel-cramped', '')
+          const crampedGroups = groups.length ? Math.max(...groups.map((g) => g.offsetWidth)) : row.offsetWidth
+          needed = stack ? crampedGroups : row.offsetWidth
+        }
+      }
       row.style.width = w
-      row.style.maxWidth = m
-      root.toggleAttribute('data-glass-carousel-tight', needs > width + 0.5)
+      row.style.maxWidth = mw
     }
     fit()
     const sized = new ResizeObserver(() => root.clientWidth !== width && fit())
@@ -1184,6 +1323,8 @@ function Fit() {
       sized.disconnect()
       grown.disconnect()
       root.removeAttribute('data-glass-carousel-tight')
+      root.removeAttribute('data-glass-carousel-cramped')
+      root.removeAttribute('data-glass-carousel-stack')
     }
   }, [])
   return <span ref={ref} hidden />
@@ -1222,11 +1363,11 @@ export function GlassCarouselControls({ children, className = '', ...rest }: Gla
     )
   return (
     <div data-glass-carousel-controls="" className={row} {...rest}>
-      <Arrives className="flex shrink-0 items-center gap-2 @max-[340px]:gap-1">
+      <Arrives data-glass-carousel-group="" className="flex shrink-0 items-center gap-2 @max-[340px]:gap-1">
         {rotates && <GlassCarouselPlay />}
         <GlassCarouselIndicators />
       </Arrives>
-      <Arrives steps className="relative ms-auto flex shrink-0 gap-2 @max-[340px]:gap-1">
+      <Arrives steps data-glass-carousel-group="" className="relative ms-auto flex shrink-0 gap-2 @max-[340px]:gap-1">
         <GlassCarouselPrevious />
         <GlassCarouselNext />
       </Arrives>
@@ -1455,8 +1596,8 @@ export function GlassCarouselIndicators({ className = '', material = 'clear', ti
     return () => sized.disconnect()
   }, [vertical])
   // (In a vertical carousel the pill stands up: what was said of its width is said of its height.)
-  const pill = vertical ? 'w-12 flex-col py-3 [@container_(max-height:420px)_or_(max-width:340px)]:w-8 [@container_(max-height:420px)_or_(max-width:340px)]:py-2 [@container(max-height:340px)]:py-1.5' : 'h-12 px-3 [[data-glass-carousel-tight]_&]:h-8 [[data-glass-carousel-tight]_&]:px-2 @max-[340px]:px-1.5'
-  const dot = vertical ? 'w-12 py-2 [@container_(max-height:420px)_or_(max-width:340px)]:w-8 [@container_(max-height:420px)_or_(max-width:340px)]:py-1.5 [@container(max-height:340px)]:py-1' : 'h-12 px-2 [[data-glass-carousel-tight]_&]:h-8 [[data-glass-carousel-tight]_&]:px-1.5 @max-[340px]:px-1'
+  const pill = vertical ? 'w-12 flex-col py-3 [@container_(max-height:420px)_or_(max-width:340px)]:w-8 [@container_(max-height:420px)_or_(max-width:340px)]:py-2 [@container(max-height:340px)]:py-1.5' : 'h-12 px-3 [[data-glass-carousel-tight]_&]:h-8 [[data-glass-carousel-tight]_&]:px-2 [[data-glass-carousel-cramped]_&]:h-7 [[data-glass-carousel-cramped]_&]:px-1 @max-[340px]:px-1.5'
+  const dot = vertical ? 'w-12 py-2 [@container_(max-height:420px)_or_(max-width:340px)]:w-8 [@container_(max-height:420px)_or_(max-width:340px)]:py-1.5 [@container(max-height:340px)]:py-1' : 'h-12 px-2 [[data-glass-carousel-tight]_&]:h-8 [[data-glass-carousel-tight]_&]:px-1.5 [[data-glass-carousel-cramped]_&]:px-0.5 @max-[340px]:px-1'
   return (
     <CarouselIndicatorGroup ref={pillRef} data-glass-host="" aria-orientation={vertical ? 'vertical' : undefined} className={`flex shrink-0 items-center rounded-full ${pill} ${material === 'clear' ? PILL : ''} ${className}`} {...rest}>
       {(state) => (

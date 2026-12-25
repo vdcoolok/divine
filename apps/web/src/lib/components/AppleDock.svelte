@@ -135,6 +135,9 @@
   let glassRenderer: LiquidGlassRenderer | null = null;
   let glassReady = $state(false);
   let glassFailed = $state(false);
+  let glassEpoch = $state(0);
+  let glassLossTimer = 0;
+  let glassLossCount = 0;
   let bubbleGlassReady = $state(false);
   let bubbleDark = $state(glassThemeMode() === "dark");
   let appliedBubbleDark: boolean | null = null;
@@ -937,15 +940,33 @@
       return;
     }
     let renderer: LiquidGlassRenderer | null = null;
+    const epoch = glassEpoch;
     try {
       renderer = new LiquidGlassRenderer(canvas, {}, {
         onContextLost: () => {
           if (glassRenderer !== renderer) return;
           glassReady = false;
           glassFailed = true;
+          bubbleGlassReady = false;
+          pillTexture = null;
+          pillBaseCanvas = null;
+          bubbleLayerBox = null;
+          // A phone takes contexts back once WebGL is full. Move to a fresh canvas instead of
+          // sitting on the flat fallback until the dock is folded away and shown again.
+          if (glassLossTimer) window.clearTimeout(glassLossTimer);
+          const delay = Math.min(4000, 140 * 2 ** Math.min(5, glassLossCount++));
+          glassLossTimer = window.setTimeout(() => {
+            glassLossTimer = 0;
+            if (glassRenderer !== renderer) return;
+            glassEpoch++;
+          }, delay);
         },
         onContextRestored: () => {
           if (glassRenderer !== renderer) return;
+          if (glassLossTimer) {
+            window.clearTimeout(glassLossTimer);
+            glassLossTimer = 0;
+          }
           glassFailed = false;
           glassReady = true;
           untrack(() => paintPillBackdrop());
@@ -963,6 +984,15 @@
       glassRenderer = null;
       glassReady = false;
       glassFailed = true;
+      if (glassLossCount < 8) {
+        if (glassLossTimer) window.clearTimeout(glassLossTimer);
+        const delay = Math.min(4000, 140 * 2 ** glassLossCount++);
+        glassLossTimer = window.setTimeout(() => {
+          glassLossTimer = 0;
+          if (glassEpoch !== epoch || !glassCanvas) return;
+          glassEpoch++;
+        }, delay);
+      }
     }
     return () => {
       glassReady = false;
@@ -970,6 +1000,10 @@
       appliedBubbleDark = null;
       pillBaseCanvas = null;
       bubbleLayerBox = null;
+      if (glassLossTimer) {
+        window.clearTimeout(glassLossTimer);
+        glassLossTimer = 0;
+      }
       if (glassRenderer === renderer) glassRenderer = null;
       renderer?.destroy();
     };
@@ -1219,6 +1253,7 @@
     applyBubbleRendererTone();
     renderer.setBackdrop(tex.canvas);
     bubbleGlassReady = true;
+    glassLossCount = 0;
   }
 
   function refreshPillTexture(): void {
@@ -1445,6 +1480,7 @@
         applyBubbleRendererTone();
         renderer.setBackdrop(texCanvas);
         bubbleGlassReady = true;
+        glassLossCount = 0;
       }
     }
 
@@ -1846,6 +1882,7 @@
     return () => {
       if (settleTimer) window.clearTimeout(settleTimer);
       if (refreshTimer) window.clearTimeout(refreshTimer);
+      if (glassLossTimer) window.clearTimeout(glassLossTimer);
       clearRouteRefreshTimers();
       if (scrollRaf) cancelAnimationFrame(scrollRaf);
       removeTabListeners();
@@ -2027,9 +2064,11 @@
               {/each}
             </div>
             {#if showPill && !glassPerf && !reduceBlur}
-              <div class="pill-glass-layer" class:bubble={pillBubble} class:bubble-ready={bubbleGlassReady} aria-hidden="true" style="opacity:{glassLayerOpacity}">
-                <canvas class="pill-glass-canvas" bind:this={glassCanvas}></canvas>
-              </div>
+              {#key glassEpoch}
+                <div class="pill-glass-layer" class:bubble={pillBubble} class:bubble-ready={bubbleGlassReady} aria-hidden="true" style="opacity:{glassLayerOpacity}">
+                  <canvas class="pill-glass-canvas" bind:this={glassCanvas}></canvas>
+                </div>
+              {/key}
             {/if}
           </div>
         </div>
@@ -2138,9 +2177,11 @@
               {/each}
             </div>
             {#if showPill && !glassPerf && !reduceBlur}
-              <div class="pill-glass-layer" class:bubble={pillBubble} class:bubble-ready={bubbleGlassReady} aria-hidden="true" style="opacity:{glassLayerOpacity}">
-                <canvas class="pill-glass-canvas" bind:this={glassCanvas}></canvas>
-              </div>
+              {#key glassEpoch}
+                <div class="pill-glass-layer" class:bubble={pillBubble} class:bubble-ready={bubbleGlassReady} aria-hidden="true" style="opacity:{glassLayerOpacity}">
+                  <canvas class="pill-glass-canvas" bind:this={glassCanvas}></canvas>
+                </div>
+              {/key}
             {/if}
           </div>
         </div>

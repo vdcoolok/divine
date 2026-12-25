@@ -91,6 +91,34 @@
     route.startsWith("/album/") ? route.slice("/album/".length).split("?")[0] : "",
   );
 
+  const homeRoute = $derived(
+    route !== "/login" &&
+    route !== "/search" &&
+    route !== "/library" &&
+    route !== "/settings" &&
+    route !== "/player" &&
+    !artistName &&
+    !albumTitle &&
+    !artistDownloadsName &&
+    !downloadsPlaylistId &&
+    !playlistImportId &&
+    !playlistId,
+  );
+  let homeMounted = $state(
+    appState.route !== "/login" &&
+    appState.route !== "/search" &&
+    appState.route !== "/library" &&
+    appState.route !== "/settings" &&
+    appState.route !== "/player" &&
+    !appState.route.startsWith("/artist/") &&
+    !appState.route.startsWith("/album/") &&
+    !appState.route.startsWith("/downloads/") &&
+    !appState.route.startsWith("/playlist/"),
+  );
+  $effect(() => {
+    if (homeRoute) homeMounted = true;
+  });
+
   $effect(() => {
     const stop = initUpdater();
     return () => stop();
@@ -428,10 +456,13 @@
     class:content-land={isLandscape && route !== "/login" && route !== "/player"}
     class:content-land-bar={dockMode === "bar"}
   >
+    {#if homeMounted}
+      <div class="home-view-host" class:home-view-host-hidden={!homeRoute}>
+        <HomeView />
+      </div>
+    {/if}
     {#if route === "/login"}
       <LoginView externalError={loginError} onLogin={() => { navigate("/home"); }} />
-    {:else if route === "/home"}
-      <HomeView />
     {:else if route === "/search"}
       <SearchView />
     {:else if route === "/library"}
@@ -452,8 +483,6 @@
       <!-- PlayerView is kept mounted in player-host below -->
     {:else if route === "/settings"}
       <SettingsView {reducedMotion} onReducedMotionChange={(v: boolean) => { reducedMotion = v; setReducedMotion(v); }} />
-    {:else}
-      <HomeView />
     {/if}
   </main>
 
@@ -704,6 +733,10 @@
       linear-gradient(to bottom, var(--text) 1px, transparent 1px);
     background-size: 22px 22px;
     opacity: 0.09;
+  }
+
+  .home-view-host-hidden {
+    display: none;
   }
 
   .content {

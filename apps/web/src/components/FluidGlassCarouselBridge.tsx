@@ -2,10 +2,7 @@ import { memo } from "react";
 import {
   GlassCarousel,
   GlassCarouselControls,
-  GlassCarouselIndicators,
   GlassCarouselItem,
-  GlassCarouselNext,
-  GlassCarouselPrevious,
   GlassCarouselSlides,
 } from "./liquid-glass/glass-carousel";
 
@@ -117,11 +114,7 @@ function FluidGlassCarouselBridge({
           </GlassCarouselItem>
         ))}
       </GlassCarouselSlides>
-      <GlassCarouselControls>
-        <GlassCarouselIndicators />
-        <GlassCarouselPrevious />
-        <GlassCarouselNext />
-      </GlassCarouselControls>
+      <GlassCarouselControls />
     </GlassCarousel>
   );
 }

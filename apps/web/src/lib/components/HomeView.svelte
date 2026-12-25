@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack, onMount } from "svelte";
+  import { flushSync, tick, untrack, onMount } from "svelte";
   import { appState, onStateChange, setRoute, openArtist } from "../state.ts";
   import { trackMenuAction, openTrackMenu } from "../trackMenu.svelte.ts";
   import { browse, getPlaylists, getRecentTracks, type DivineTrack } from "../api.ts";
@@ -30,6 +30,8 @@
   import FluidSwitch from "./FluidSwitch.svelte";
   import FluidGlassSelect from "./FluidGlassSelect.svelte";
   import FluidGlassCarousel from "./FluidGlassCarousel.svelte";
+  import FluidGlassLoadingCard from "./FluidGlassLoadingCard.svelte";
+  import { sweepFrom, sweepPage } from "../../components/liquid-glass/glass-sweep";
   import ProfileOverlay from "./ProfileOverlay.svelte";
   import { startPlaylistIntro } from "../playlistIntro.svelte.ts";
   import UpdateNotice from "./UpdateNotice.svelte";
@@ -95,6 +97,7 @@
   let toast = $state("");
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   let homeRoot: HTMLElement | undefined = $state();
+  let loadingCardEl: HTMLElement | null = $state(null);
   let scrolled = $state(false);
   let playedVersion = $state(0);
   let profileOpen = $state(false);
@@ -421,6 +424,24 @@
     });
   }
 
+  function finishHomeLoad() {
+    if (!loading) return;
+    const card = loadingCardEl;
+    if (card) {
+      const played = sweepPage({
+        ...sweepFrom(card, "center"),
+        work: Promise.resolve(),
+        change: () => {
+          flushSync(() => {
+            loading = false;
+          });
+        },
+      });
+      if (played) return;
+    }
+    loading = false;
+  }
+
   async function loadHome(isAlive: () => boolean) {
     if (featured.length === 0 && playlists.length === 0 && recent.length === 0) loading = true;
     loadError = "";
@@ -460,7 +481,10 @@
         loadError = e?.message ?? "Could not load music right now.";
       }
     } finally {
-      if (isAlive()) loading = false;
+      if (isAlive()) {
+        if (loading && !loadingCardEl) await tick();
+        if (isAlive()) finishHomeLoad();
+      }
     }
   }
 
@@ -1463,18 +1487,9 @@
   {/if}
 
   {#if loading}
-    <div class="home-skeleton" aria-live="polite" aria-label="Loading your music">
-      <div class="sk-hero"></div>
-      <div class="sk-heading"></div>
-      <div class="sk-grid">
-        {#each Array(6) as _, i}
-          <div class="sk-tile" style="animation-delay:{i * 60}ms"><span></span><i></i></div>
-        {/each}
-      </div>
-      <div class="sk-strip">
-        {#each Array(4) as _, i}
-          <div class="sk-card" style="animation-delay:{i * 60}ms"></div>
-        {/each}
+    <div class="home-loading" aria-live="polite">
+      <div class="home-loading-card-host" bind:this={loadingCardEl}>
+        <FluidGlassLoadingCard label="Loading..." />
       </div>
     </div>
   {:else}
@@ -3656,82 +3671,51 @@
     transform: scale(0.96);
   }
 
-  /* Skeleton */
-  .home-skeleton {
-    padding-top: 6px;
-  }
-
-  .sk-hero,
-  .sk-heading,
-  .sk-tile,
-  .sk-card {
-    background: var(--skeleton-gradient);
-    background-size: 220% 100%;
-    animation: shimmer 1.25s linear infinite;
-  }
-
-  .sk-hero {
-    height: 102px;
-    border-radius: 22px;
-    margin: 8px 0 24px;
-  }
-
-  .sk-heading {
-    width: 140px;
-    height: 20px;
-    border-radius: 8px;
-    margin-bottom: 12px;
-  }
-
-  .sk-grid {
+  /* Loading card */
+  .home-loading {
+    min-height: 64dvh;
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
-    margin-bottom: 26px;
+    place-items: center;
+    padding: 24px 0 140px;
   }
 
-  .sk-tile {
-    height: 68px;
-    border-radius: 16px;
+  .home-loading-card-host {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 8px;
+    justify-content: center;
   }
 
-  .sk-tile span {
-    width: 52px;
-    height: 52px;
-    border-radius: 11px;
-    background: rgba(10, 10, 10, 0.45);
-    flex-shrink: 0;
-  }
-
-  .sk-tile i {
-    flex: 1;
-    height: 12px;
-    border-radius: 6px;
-    background: rgba(10, 10, 10, 0.4);
-  }
-
-  .sk-strip {
+  :global(.home-loading-card) {
     display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
     gap: 14px;
-    overflow: hidden;
+    min-width: 190px;
+    padding: 28px 34px;
+    border-radius: 28px;
+    color: var(--text, #f2f2ee);
+    font-family: "DivineRounded", "Nunito", -apple-system, BlinkMacSystemFont, sans-serif;
   }
 
-  .sk-card {
-    flex: 0 0 132px;
-    height: 164px;
-    border-radius: 15px;
+  :global(.home-loading-card .home-loading-spinner) {
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    border: 3px solid rgba(242, 242, 238, 0.18);
+    border-top-color: currentColor;
+    animation: home-loading-spin 0.8s linear infinite;
   }
 
-  @keyframes shimmer {
-    from {
-      background-position: 120% 0;
-    }
+  :global(.home-loading-card .home-loading-label) {
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+  }
+
+  @keyframes home-loading-spin {
     to {
-      background-position: -120% 0;
+      transform: rotate(360deg);
     }
   }
 
@@ -3838,10 +3822,7 @@
     .home-view .pl-tile,
     .home-view .recent-card,
     .home-view .featured-card,
-    .home-skeleton .sk-hero,
-    .home-skeleton .sk-heading,
-    .home-skeleton .sk-tile,
-    .home-skeleton .sk-card {
+    :global(.home-loading-card .home-loading-spinner) {
       animation: none !important;
     }
   }
