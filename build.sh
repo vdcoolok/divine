@@ -604,6 +604,12 @@ if "android.permission.REQUEST_INSTALL_PACKAGES" not in text:
         '<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
         1,
     )
+if "android.permission.POST_NOTIFICATIONS" not in text:
+    text = text.replace(
+        '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
+        '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
+        1,
+    ) if 'REQUEST_INSTALL_PACKAGES' in text else text
 if "android.permission.FOREGROUND_SERVICE" not in text:
     perms = (
         '<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n'

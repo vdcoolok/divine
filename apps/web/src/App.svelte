@@ -18,12 +18,14 @@
   import PlaylistView from "./lib/components/PlaylistView.svelte";
   import PlaylistImportView from "./lib/components/PlaylistImportView.svelte";
   import DownloadsView from "./lib/components/DownloadsView.svelte";
+  import GlobalDownloadToast from "./lib/components/GlobalDownloadToast.svelte";
   import ArtistDownloadManager from "./lib/components/ArtistDownloadManager.svelte";
   import ArtistView from "./lib/components/ArtistView.svelte";
   import AlbumView from "./lib/components/AlbumView.svelte";
   import TrackContextMenu from "./lib/components/TrackContextMenu.svelte";
   import PlayerView from "./lib/components/PlayerView.svelte";
   import SettingsView from "./lib/components/SettingsView.svelte";
+  import ListeningStatsView from "./lib/components/ListeningStatsView.svelte";
   import LoginView from "./lib/components/LoginView.svelte";
   import TutorialView from "./lib/components/TutorialView.svelte";
   import Dock from "./lib/components/Dock.svelte";
@@ -44,6 +46,7 @@
     appState.route !== "/library" &&
     appState.route !== "/settings" &&
     appState.route !== "/player" &&
+    appState.route !== "/stats" &&
     !appState.route.startsWith("/artist/") &&
     !appState.route.startsWith("/album/") &&
     !appState.route.startsWith("/downloads/") &&
@@ -136,6 +139,7 @@
     route !== "/library" &&
     route !== "/settings" &&
     route !== "/player" &&
+    route !== "/stats" &&
     !artistName &&
     !albumTitle &&
     !artistDownloadsName &&
@@ -435,6 +439,7 @@
           }
         }
         else if (atRoute === "/settings") goBack("/library");
+        else if (atRoute === "/stats") goBack("/home");
         else if (atRoute.startsWith("/downloads/artist/")) goBack("/home");
         else if (atRoute.startsWith("/artist/")) goBack("/home");
         else if (atRoute.startsWith("/album/")) goBack("/home");
@@ -705,6 +710,8 @@
       <SearchView />
     {:else if route === "/library"}
       <LibraryView />
+    {:else if route === "/stats"}
+      <ListeningStatsView />
     {:else if artistName}
       <ArtistView {artistName} {artistId} />
     {:else if albumTitle}
@@ -753,6 +760,7 @@
   {#if route !== "/login"}
     <Dock {route} {playerUp} onReopen={reopenPlayer} />
     <TrackContextMenu />
+    <GlobalDownloadToast />
   {/if}
   {/if}
 

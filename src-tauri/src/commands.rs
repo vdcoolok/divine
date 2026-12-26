@@ -1437,7 +1437,19 @@ pub async fn get_playlists(
 
         if spotify_connected {
             match sp_result.unwrap_or_else(|| Err("timed out".to_string())) {
-                Ok(pls) => {
+                Ok(mut pls) => {
+                    for playlist in &mut pls {
+                        if playlist.track_count == 0 {
+                            if let Ok(Some(cached)) = db.get_playlist(&playlist.id) {
+                                if cached.track_count > 0 {
+                                    playlist.track_count = cached.track_count;
+                                }
+                            }
+                        }
+                    }
+                    if pls.iter().any(|p| p.track_count == 0) {
+                        Spotify::new(auth.clone()).fill_missing_counts(&mut pls);
+                    }
                     dlog!("DivineRust", "get_playlists spotify ok: {}", pls.iter().map(|p| format!("{}[{}]", p.name, p.track_count)).collect::<Vec<_>>().join(", "));
                     fetched.extend(pls);
                 }

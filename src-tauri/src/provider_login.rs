@@ -6,7 +6,7 @@ use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBui
 const AUTH_WINDOW: &str = "provider-auth";
 const AUTH_WINDOW_TITLE: &str = "Sign in to Divine";
 const GOOGLE_AUTH_URL: &str =
-    "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmusic.youtube.com";
+    "https://accounts.google.com/AccountChooser?continue=https%3A%2F%2Fmusic.youtube.com";
 const SPOTIFY_AUTH_URL: &str =
     "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F";
 

@@ -23,7 +23,6 @@
   import Icon from "./Icon.svelte";
   import FluidGlassTabs from "./FluidGlassTabs.svelte";
   import { settingsStore } from "../settings.svelte.ts";
-  import ProfileOverlay from "./ProfileOverlay.svelte";
   import { startPlaylistIntro } from "../playlistIntro.svelte.ts";
   import { downloadState, refreshDownloads, removeTrackDownload } from "../downloads.svelte.ts";
   import {
@@ -112,7 +111,6 @@
   let spotifyConnected = $state(false);
   let youtubeConnected = $state(false);
 
-  let profileOpen = $state(false);
   let listening = $state<ListeningStats | null>(null);
 
   let filterOpen = $state(false);
@@ -404,13 +402,7 @@
   }
 
   function openProfile() {
-    profileOpen = true;
-    void loadListeningStats();
-  }
-
-  function closeProfile() {
-    profileOpen = false;
-    void loadListeningStats();
+    setRoute("/stats");
   }
 
   function shortSubtitle(entry: LibraryEntry) {
@@ -1926,8 +1918,6 @@
       </div>
     </div>
   {/if}
-
-  <ProfileOverlay open={profileOpen} onClose={closeProfile} />
 
   {#if toast}
     <div class="toast" role="status">{toast}</div>

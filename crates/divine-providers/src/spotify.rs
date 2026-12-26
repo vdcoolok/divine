@@ -1043,7 +1043,7 @@ impl Spotify {
         }
         Ok(ids)
     }
-    fn fill_missing_counts(&self, playlists: &mut [Playlist]) {
+    pub fn fill_missing_counts(&self, playlists: &mut [Playlist]) {
         let missing: Vec<(usize, String)> = playlists
             .iter()
             .enumerate()

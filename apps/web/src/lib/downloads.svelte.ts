@@ -44,6 +44,14 @@ export const downloadState = $state<{
   lastStorage: null,
 });
 
+// Where the download progress toast's "Open" action should land: the last download
+// manager list the user visited, falling back to Library (offline songs live there).
+export const downloadNav = $state({ lastPath: "/library" });
+
+export function rememberDownloadListPath(path: string): void {
+  if (path) downloadNav.lastPath = path;
+}
+
 let initPromise: Promise<void> | null = null;
 const entryIndex = new Map<string, DownloadEntry>();
 

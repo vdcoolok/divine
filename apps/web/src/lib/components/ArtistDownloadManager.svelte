@@ -3,6 +3,8 @@
   import Icon from "./Icon.svelte";
   import FluidGlassTabs from "./FluidGlassTabs.svelte";
   import FluidGlassSelect from "./FluidGlassSelect.svelte";
+  import FluidGlassButton from "./FluidGlassButton.svelte";
+  import FluidGlassInput from "./FluidGlassInput.svelte";
   import { rememberPlaylist } from "../cache.ts";
   import {
     artistDetailKey,
@@ -33,6 +35,7 @@
     pauseAllTrackDownloads,
     resumeAllTrackDownloads,
     stopAllTrackDownloads,
+    rememberDownloadListPath,
   } from "../downloads.svelte.ts";
   import { settingsStore, loadSettings, saveSetting } from "../settings.svelte.ts";
   import { goBack, setRoute } from "../state.ts";
@@ -387,6 +390,9 @@
   }
 
   onMount(() => {
+    rememberDownloadListPath(
+      `/downloads/artist/${encodeURIComponent(artistName)}${artistId ? `?id=${encodeURIComponent(artistId)}` : ""}`,
+    );
     if (!newPlaylistName.trim()) newPlaylistName = `${decodedName || "Artist"} Offline`;
     const stopExportListener = listenAndroidExport((outcome) => {
       if (!exporting) return;
@@ -815,21 +821,37 @@
     >
       <span style="width:{overallPercent}%"></span>
     </div>
-    <div class="dl-filters" role="group" aria-label="Filter tracks">
-      {#each filterOptions as option (option.id)}
-        <button
-          type="button"
-          class="dl-filter tone-{option.tone}"
-          class:active={filter === option.id}
-          aria-pressed={filter === option.id}
-          onclick={() => { filter = option.id; }}
-        >
-          <i class="dl-dot"></i>
-          <span class="dl-filter-label">{option.label}</span>
-          <span class="dl-filter-count">{option.count}</span>
-        </button>
-      {/each}
-    </div>
+    {#if fluidTheme}
+      <div class="dl-filters dl-filters-fluid" role="group" aria-label="Filter tracks">
+        {#each filterOptions as option (option.id)}
+          {@const active = filter === option.id}
+          <FluidGlassButton
+            label={`${option.label} ${option.count}`}
+            size="sm"
+            material={active ? "tinted" : "clear"}
+            className={`dl-glass-filter${active ? " active" : ""}`}
+            ariaPressed={active}
+            onClick={() => { filter = option.id; }}
+          />
+        {/each}
+      </div>
+    {:else}
+      <div class="dl-filters" role="group" aria-label="Filter tracks">
+        {#each filterOptions as option (option.id)}
+          <button
+            type="button"
+            class="dl-filter tone-{option.tone}"
+            class:active={filter === option.id}
+            aria-pressed={filter === option.id}
+            onclick={() => { filter = option.id; }}
+          >
+            <i class="dl-dot"></i>
+            <span class="dl-filter-label">{option.label}</span>
+            <span class="dl-filter-count">{option.count}</span>
+          </button>
+        {/each}
+      </div>
+    {/if}
   </section>
 
   <section class="dl-controls" aria-label="Download controls">
@@ -864,54 +886,100 @@
         {/if}
       </div>
       <div class="dl-cta">
-        <button
-          type="button"
-          class="dl-btn primary"
-          disabled={busy !== "" || exporting || missingTracks.length === 0}
-          onclick={() => void queueList(missingTracks)}
-        >
-          <Icon name="download" size={16} />
-          {busy === "queue" ? "Queueing..." : `Download missing${missingTracks.length ? ` (${missingTracks.length})` : ""}`}
-        </button>
-        {#if failedTracks.length > 0}
-          <button type="button" class="dl-btn" disabled={busy !== ""} onclick={() => void queueList(failedTracks)}>
-            Retry failed ({failedTracks.length})
+        {#if fluidTheme}
+          <FluidGlassButton
+            label={busy === "queue" ? "Queueing..." : `Download missing${missingTracks.length ? ` (${missingTracks.length})` : ""}`}
+            icon="download"
+            iconPosition="start"
+            size="md"
+            material="tinted"
+            className="dl-glass-primary"
+            disabled={busy !== "" || exporting || missingTracks.length === 0}
+            onClick={() => void queueList(missingTracks)}
+          />
+          {#if failedTracks.length > 0}
+            <FluidGlassButton
+              label={`Retry failed (${failedTracks.length})`}
+              size="md"
+              material="clear"
+              disabled={busy !== ""}
+              onClick={() => void queueList(failedTracks)}
+            />
+          {/if}
+          <FluidGlassButton
+            label={exporting ? "Exporting..." : `Export${exportableRows.length ? ` (${exportableRows.length})` : ""}`}
+            icon="folder"
+            iconPosition="start"
+            size="md"
+            material="clear"
+            disabled={busy !== "" || exporting || exportableRows.length === 0}
+            title={exportableRows.length === 0 ? "Download tracks first to export them" : "Export downloaded audio to a folder"}
+            onClick={() => void exportCompleted()}
+          />
+        {:else}
+          <button
+            type="button"
+            class="dl-btn primary"
+            disabled={busy !== "" || exporting || missingTracks.length === 0}
+            onclick={() => void queueList(missingTracks)}
+          >
+            <Icon name="download" size={16} />
+            {busy === "queue" ? "Queueing..." : `Download missing${missingTracks.length ? ` (${missingTracks.length})` : ""}`}
+          </button>
+          {#if failedTracks.length > 0}
+            <button type="button" class="dl-btn" disabled={busy !== ""} onclick={() => void queueList(failedTracks)}>
+              Retry failed ({failedTracks.length})
+            </button>
+          {/if}
+          <button
+            type="button"
+            class="dl-btn"
+            disabled={busy !== "" || exporting || exportableRows.length === 0}
+            title={exportableRows.length === 0 ? "Download tracks first to export them" : "Export downloaded audio to a folder"}
+            onclick={() => void exportCompleted()}
+          >
+            <Icon name="folder" size={16} />
+            {exporting ? "Exporting..." : `Export${exportableRows.length ? ` (${exportableRows.length})` : ""}`}
           </button>
         {/if}
-        <button
-          type="button"
-          class="dl-btn"
-          disabled={busy !== "" || exporting || exportableRows.length === 0}
-          title={exportableRows.length === 0 ? "Download tracks first to export them" : "Export downloaded audio to a folder"}
-          onclick={() => void exportCompleted()}
-        >
-          <Icon name="folder" size={16} />
-          {exporting ? "Exporting..." : `Export${exportableRows.length ? ` (${exportableRows.length})` : ""}`}
-        </button>
       </div>
     </div>
 
     <div class="dl-controls-secondary">
-      <label class="dl-search">
-        <Icon name="search" size={15} />
-        <span class="dl-sr">Search tracks</span>
-        <input
-          type="search"
-          placeholder="Search tracks or albums"
-          autocomplete="off"
-          spellcheck="false"
-          bind:value={query}
-        />
-        {#if query}
-          <button type="button" class="dl-search-clear" aria-label="Clear search" onclick={() => (query = "")}>
-            <Icon name="close" size={14} />
-          </button>
-        {/if}
-      </label>
+      {#if fluidTheme}
+        <div class="dl-search-fluid" role="search" aria-label="Search tracks">
+          <FluidGlassInput
+            value={query}
+            onValueChange={(value) => (query = value)}
+            label="Search tracks"
+            placeholder="Search tracks or albums"
+            icon="search"
+            size="md"
+            className="dl-search-input"
+          />
+        </div>
+      {:else}
+        <label class="dl-search">
+          <Icon name="search" size={15} />
+          <span class="dl-sr">Search tracks</span>
+          <input
+            type="search"
+            placeholder="Search tracks or albums"
+            autocomplete="off"
+            spellcheck="false"
+            bind:value={query}
+          />
+          {#if query}
+            <button type="button" class="dl-search-clear" aria-label="Clear search" onclick={() => (query = "")}>
+              <Icon name="close" size={14} />
+            </button>
+          {/if}
+        </label>
+      {/if}
 
       {#if albums.length > 1}
         {#if fluidTheme}
-          <div class="dl-sort">
+          <div class="dl-sort-fluid">
             <FluidGlassSelect
               label="Filter by album"
               value={albumFilter}
@@ -938,7 +1006,7 @@
       {/if}
 
       {#if fluidTheme}
-        <div class="dl-sort">
+        <div class="dl-sort-fluid">
           <FluidGlassSelect
             label="Sort tracks"
             value={sortMode}
@@ -959,64 +1027,128 @@
         </label>
       {/if}
 
-      <div class="dl-transport" role="group" aria-label="Order controls">
-        <button
-          type="button"
-          class="dl-chip-btn"
-          title="Shuffle order"
-          aria-label="Shuffle order"
-          onclick={cycleShuffleView}
-        >
-          <Icon name="shuffle" size={13} /> Shuffle
-        </button>
-      </div>
-
-      {#if showTransport}
-        <div class="dl-transport" role="group" aria-label="Queue controls">
+      {#if fluidTheme}
+        <div class="dl-transport" role="group" aria-label="Order controls">
+          <FluidGlassButton
+            label="Shuffle"
+            icon="shuffle"
+            iconPosition="start"
+            size="sm"
+            material="clear"
+            className="dl-glass-chip"
+            title="Shuffle order"
+            ariaLabel="Shuffle order"
+            onClick={cycleShuffleView}
+          />
+        </div>
+        {#if showTransport}
+          <div class="dl-transport" role="group" aria-label="Queue controls">
+            <FluidGlassButton
+              label="Pause all"
+              icon="pause"
+              iconPosition="start"
+              size="sm"
+              material="clear"
+              className="dl-glass-chip"
+              disabled={busy !== "" || activeCount === 0}
+              title="Pause all active downloads"
+              onClick={() => void pauseAll()}
+            />
+            <FluidGlassButton
+              label="Resume all"
+              icon="play"
+              iconPosition="start"
+              size="sm"
+              material="clear"
+              className="dl-glass-chip"
+              disabled={busy !== "" || pausedCount === 0}
+              title="Resume all paused downloads"
+              onClick={() => void resumeAll()}
+            />
+            <FluidGlassButton
+              label="Stop all"
+              icon="stop"
+              iconPosition="start"
+              size="sm"
+              material="clear"
+              className="dl-glass-chip dl-glass-chip-danger"
+              disabled={busy !== "" || stoppedCount === 0}
+              title="Stop all active and paused downloads"
+              onClick={() => void stopAll()}
+            />
+          </div>
+        {/if}
+      {:else}
+        <div class="dl-transport" role="group" aria-label="Order controls">
           <button
             type="button"
             class="dl-chip-btn"
-            disabled={busy !== "" || activeCount === 0}
-            title="Pause all active downloads"
-            onclick={() => void pauseAll()}
+            title="Shuffle order"
+            aria-label="Shuffle order"
+            onclick={cycleShuffleView}
           >
-            <Icon name="pause" size={13} /> Pause all
-          </button>
-          <button
-            type="button"
-            class="dl-chip-btn"
-            disabled={busy !== "" || pausedCount === 0}
-            title="Resume all paused downloads"
-            onclick={() => void resumeAll()}
-          >
-            <Icon name="play" size={13} /> Resume all
-          </button>
-          <button
-            type="button"
-            class="dl-chip-btn danger"
-            disabled={busy !== "" || stoppedCount === 0}
-            title="Stop all active and paused downloads"
-            onclick={() => void stopAll()}
-          >
-            <Icon name="stop" size={12} /> Stop all
+            <Icon name="shuffle" size={13} /> Shuffle
           </button>
         </div>
+        {#if showTransport}
+          <div class="dl-transport" role="group" aria-label="Queue controls">
+            <button
+              type="button"
+              class="dl-chip-btn"
+              disabled={busy !== "" || activeCount === 0}
+              title="Pause all active downloads"
+              onclick={() => void pauseAll()}
+            >
+              <Icon name="pause" size={13} /> Pause all
+            </button>
+            <button
+              type="button"
+              class="dl-chip-btn"
+              disabled={busy !== "" || pausedCount === 0}
+              title="Resume all paused downloads"
+              onclick={() => void resumeAll()}
+            >
+              <Icon name="play" size={13} /> Resume all
+            </button>
+            <button
+              type="button"
+              class="dl-chip-btn danger"
+              disabled={busy !== "" || stoppedCount === 0}
+              title="Stop all active and paused downloads"
+              onclick={() => void stopAll()}
+            >
+              <Icon name="stop" size={12} /> Stop all
+            </button>
+          </div>
+        {/if}
       {/if}
     </div>
   </section>
 
   <div class="dl-select-bar" role="group" aria-label="Track selection">
-    <button
-      type="button"
-      class="dl-chip-btn"
-      disabled={filteredRows.length === 0}
-      onclick={toggleSelectAllVisible}
-    >
-      <span class="dl-check-box" class:on={allVisibleSelected} aria-hidden="true">
-        {#if allVisibleSelected}<Icon name="check" size={11} />{/if}
-      </span>
-      {allVisibleSelected ? "Clear shown" : `Select all shown (${filteredRows.length})`}
-    </button>
+    {#if fluidTheme}
+      <FluidGlassButton
+        label={allVisibleSelected ? "Clear shown" : `Select all shown (${filteredRows.length})`}
+        size="sm"
+        material={allVisibleSelected ? "tinted" : "clear"}
+        className="dl-glass-chip"
+        ariaPressed={allVisibleSelected}
+        disabled={filteredRows.length === 0}
+        onClick={toggleSelectAllVisible}
+      />
+    {:else}
+      <button
+        type="button"
+        class="dl-chip-btn"
+        disabled={filteredRows.length === 0}
+        onclick={toggleSelectAllVisible}
+      >
+        <span class="dl-check-box" class:on={allVisibleSelected} aria-hidden="true">
+          {#if allVisibleSelected}<Icon name="check" size={11} />{/if}
+        </span>
+        {allVisibleSelected ? "Clear shown" : `Select all shown (${filteredRows.length})`}
+      </button>
+    {/if}
     <span class="dl-select-hint">
       {#if selectedCount > 0}
         {selectedCount} of {rows.length} selected
@@ -1032,23 +1164,57 @@
       {/if}
     </span>
     <div class="dl-cta">
-      <button type="button" class="dl-chip-btn" disabled={rows.length === 0} onclick={playAll}>
-        <Icon name="play" size={13} /> Play all
-      </button>
-      {#if selectedCount > 0}
-        <button type="button" class="dl-chip-btn" onclick={playSelected}>
-          <Icon name="play" size={13} /> Play selected
+      {#if fluidTheme}
+        <FluidGlassButton
+          label="Play all"
+          icon="play"
+          iconPosition="start"
+          size="sm"
+          material="clear"
+          className="dl-glass-chip"
+          disabled={rows.length === 0}
+          onClick={playAll}
+        />
+        {#if selectedCount > 0}
+          <FluidGlassButton
+            label="Play selected"
+            icon="play"
+            iconPosition="start"
+            size="sm"
+            material="clear"
+            className="dl-glass-chip"
+            onClick={playSelected}
+          />
+        {/if}
+        <FluidGlassButton
+          label={busy === "queue" ? "Queueing..." : `Download selected${downloadableSelected.length ? ` (${downloadableSelected.length})` : ""}`}
+          icon="download"
+          iconPosition="start"
+          size="sm"
+          material="tinted"
+          className="dl-glass-primary"
+          disabled={busy !== "" || downloadableSelected.length === 0}
+          onClick={() => void queueList(downloadableSelected.map((row) => row.track))}
+        />
+      {:else}
+        <button type="button" class="dl-chip-btn" disabled={rows.length === 0} onclick={playAll}>
+          <Icon name="play" size={13} /> Play all
+        </button>
+        {#if selectedCount > 0}
+          <button type="button" class="dl-chip-btn" onclick={playSelected}>
+            <Icon name="play" size={13} /> Play selected
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="dl-btn"
+          disabled={busy !== "" || downloadableSelected.length === 0}
+          onclick={() => void queueList(downloadableSelected.map((row) => row.track))}
+        >
+          <Icon name="download" size={15} />
+          {busy === "queue" ? "Queueing..." : `Download selected${downloadableSelected.length ? ` (${downloadableSelected.length})` : ""}`}
         </button>
       {/if}
-      <button
-        type="button"
-        class="dl-btn"
-        disabled={busy !== "" || downloadableSelected.length === 0}
-        onclick={() => void queueList(downloadableSelected.map((row) => row.track))}
-      >
-        <Icon name="download" size={15} />
-        {busy === "queue" ? "Queueing..." : `Download selected${downloadableSelected.length ? ` (${downloadableSelected.length})` : ""}`}
-      </button>
     </div>
   </div>
 
@@ -1059,17 +1225,38 @@
         Exported {lastExport.exported} {lastExport.exported === 1 ? "track" : "tracks"} to
         {destinationLabel(lastExport.destination)}
       </span>
-      <button type="button" class="dl-btn" onclick={() => void openLastExport()}>
-        <Icon name="folder" size={15} /> Open folder
-      </button>
-      <button
-        type="button"
-        class="dl-icon-btn"
-        aria-label="Dismiss export banner"
-        onclick={() => (lastExport = null)}
-      >
-        <Icon name="close" size={14} />
-      </button>
+      {#if fluidTheme}
+        <FluidGlassButton
+          label="Open folder"
+          icon="folder"
+          iconPosition="start"
+          size="sm"
+          material="clear"
+          className="dl-glass-chip"
+          onClick={() => void openLastExport()}
+        />
+        <FluidGlassButton
+          label=""
+          icon="close"
+          size="sm"
+          material="clear"
+          className="dl-glass-icon-btn"
+          ariaLabel="Dismiss export banner"
+          onClick={() => (lastExport = null)}
+        />
+      {:else}
+        <button type="button" class="dl-btn" onclick={() => void openLastExport()}>
+          <Icon name="folder" size={15} /> Open folder
+        </button>
+        <button
+          type="button"
+          class="dl-icon-btn"
+          aria-label="Dismiss export banner"
+          onclick={() => (lastExport = null)}
+        >
+          <Icon name="close" size={14} />
+        </button>
+      {/if}
     </div>
   {/if}
 
@@ -1099,7 +1286,17 @@
         <span class="dl-state-icon error"><Icon name="info" size={22} /></span>
         <h2>Could not load this artist</h2>
         <p>{loadError}</p>
-        <button type="button" class="dl-btn primary" onclick={() => void loadArtist()}>Try again</button>
+        {#if fluidTheme}
+          <FluidGlassButton
+            label="Try again"
+            size="md"
+            material="tinted"
+            className="dl-glass-primary"
+            onClick={() => void loadArtist()}
+          />
+        {:else}
+          <button type="button" class="dl-btn primary" onclick={() => void loadArtist()}>Try again</button>
+        {/if}
       </div>
     {:else if rows.length === 0}
       <div class="dl-state">
@@ -1112,7 +1309,16 @@
         <span class="dl-state-icon"><Icon name="filter" size={22} /></span>
         <h2>{query.trim() ? `No matches for "${query.trim()}"` : "No tracks in this view"}</h2>
         <p>Try a different search or show all of this artist's tracks.</p>
-        <button type="button" class="dl-btn" onclick={clearFilters}>Show all tracks</button>
+        {#if fluidTheme}
+          <FluidGlassButton
+            label="Show all tracks"
+            size="md"
+            material="clear"
+            onClick={clearFilters}
+          />
+        {:else}
+          <button type="button" class="dl-btn" onclick={clearFilters}>Show all tracks</button>
+        {/if}
       </div>
     {:else}
       <ul class="dl-list" role="list">
@@ -1205,6 +1411,120 @@
             </div>
 
             <div class="dl-actions">
+              {#if fluidTheme}
+                {#if row.missing}
+                  <FluidGlassButton
+                    label=""
+                    icon="download"
+                    iconPosition="start"
+                    size="sm"
+                    material="tinted"
+                    className="dl-glass-row-btn dl-glass-row-primary"
+                    ariaLabel={`Download ${row.track.title}`}
+                    title={`Download ${row.track.title}`}
+                    disabled={busy !== ""}
+                    onClick={() => void rowAction("retry", row.track)}
+                  />
+                {:else if row.active}
+                  <FluidGlassButton
+                    label=""
+                    icon="pause"
+                    size="sm"
+                    material="clear"
+                    className="dl-glass-icon-btn"
+                    ariaLabel={`Pause ${row.track.title}`}
+                    title="Pause download"
+                    disabled={busy !== ""}
+                    onClick={() => void rowAction("pause", row.track)}
+                  />
+                  <FluidGlassButton
+                    label=""
+                    icon="stop"
+                    size="sm"
+                    material="clear"
+                    className="dl-glass-icon-btn dl-glass-icon-danger"
+                    ariaLabel={`Stop ${row.track.title}`}
+                    title="Stop download"
+                    disabled={busy !== ""}
+                    onClick={() => void rowAction("cancel", row.track)}
+                  />
+                {:else if row.paused}
+                  <FluidGlassButton
+                    label=""
+                    icon="play"
+                    size="sm"
+                    material="clear"
+                    className="dl-glass-icon-btn"
+                    ariaLabel={`Resume ${row.track.title}`}
+                    title="Resume download"
+                    disabled={busy !== ""}
+                    onClick={() => void rowAction("resume", row.track)}
+                  />
+                  <FluidGlassButton
+                    label=""
+                    icon="stop"
+                    size="sm"
+                    material="clear"
+                    className="dl-glass-icon-btn dl-glass-icon-danger"
+                    ariaLabel={`Stop ${row.track.title}`}
+                    title="Stop download"
+                    disabled={busy !== ""}
+                    onClick={() => void rowAction("cancel", row.track)}
+                  />
+                {:else if row.failed}
+                  <FluidGlassButton
+                    label=""
+                    icon="download"
+                    iconPosition="start"
+                    size="sm"
+                    material="clear"
+                    className="dl-glass-row-btn"
+                    ariaLabel={`Retry ${row.track.title}`}
+                    title={`Retry ${row.track.title}`}
+                    disabled={busy !== ""}
+                    onClick={() => void rowAction("retry", row.track)}
+                  />
+                  <FluidGlassButton
+                    label=""
+                    icon="trash"
+                    size="sm"
+                    material="clear"
+                    className="dl-glass-icon-btn dl-glass-icon-danger"
+                    ariaLabel={`Remove ${row.track.title}`}
+                    title="Remove from list"
+                    disabled={busy !== ""}
+                    onClick={() => void rowAction("remove", row.track)}
+                  />
+                {:else if row.status === "completed"}
+                  <FluidGlassButton
+                    label=""
+                    icon="trash"
+                    size="sm"
+                    material="clear"
+                    className="dl-glass-icon-btn dl-glass-icon-danger"
+                    ariaLabel={`Delete download ${row.track.title}`}
+                    title="Delete download"
+                    disabled={busy !== ""}
+                    onClick={() => void rowAction("remove", row.track)}
+                  />
+                {:else if row.isLocal}
+                  <span class="dl-local-mark" title="Stored on this device" aria-label="Stored on this device">
+                    <Icon name="check" size={15} />
+                  </span>
+                {/if}
+                {#if !row.isLocal}
+                  <FluidGlassButton
+                    label=""
+                    icon="play"
+                    size="sm"
+                    material="clear"
+                    className="dl-glass-icon-btn"
+                    ariaLabel={`Play ${row.track.title}`}
+                    title={`Play ${row.track.title}`}
+                    onClick={(event) => playRow(row, event.currentTarget)}
+                  />
+                {/if}
+              {:else}
               {#if row.missing}
                 <button
                   type="button"
@@ -1308,6 +1628,7 @@
                   <Icon name="play" size={15} />
                 </button>
               {/if}
+              {/if}
             </div>
           </li>
         {/each}
@@ -1364,47 +1685,89 @@
     </div>
     {#if playlistTab === "new"}
       <div class="dl-playlist-form">
-        <label class="dl-field dl-field-grow">
-          <span class="dl-label">Name</span>
-          <input
-            class="dl-input"
-            type="text"
-            bind:value={newPlaylistName}
-            placeholder="Playlist name"
-            autocomplete="off"
-          />
-        </label>
+        {#if fluidTheme}
+          <div class="dl-field dl-field-grow">
+            <span class="dl-label">Name</span>
+            <FluidGlassInput
+              value={newPlaylistName}
+              onValueChange={(value) => (newPlaylistName = value)}
+              label="Playlist name"
+              placeholder="Playlist name"
+              icon=""
+              size="md"
+              type="text"
+              inputMode="text"
+              clearLabel="Clear name"
+            />
+          </div>
+        {:else}
+          <label class="dl-field dl-field-grow">
+            <span class="dl-label">Name</span>
+            <input
+              class="dl-input"
+              type="text"
+              bind:value={newPlaylistName}
+              placeholder="Playlist name"
+              autocomplete="off"
+            />
+          </label>
+        {/if}
         <div class="dl-field">
           <span class="dl-label">Order</span>
           <div class="dl-order-chips" role="group" aria-label="Playlist order">
             {#each ORDER_OPTIONS as option (option.value)}
-              <button
-                type="button"
-                class="dl-chip-btn"
-                class:active={newOrder === option.value}
-                aria-pressed={newOrder === option.value}
-                onclick={() => { newOrder = option.value; }}
-              >
-                {option.label}
-              </button>
+              {@const active = newOrder === option.value}
+              {#if fluidTheme}
+                <FluidGlassButton
+                  label={option.label}
+                  size="sm"
+                  material={active ? "tinted" : "clear"}
+                  className={`dl-glass-filter${active ? " active" : ""}`}
+                  ariaPressed={active}
+                  onClick={() => { newOrder = option.value; }}
+                />
+              {:else}
+                <button
+                  type="button"
+                  class="dl-chip-btn"
+                  class:active={newOrder === option.value}
+                  aria-pressed={newOrder === option.value}
+                  onclick={() => { newOrder = option.value; }}
+                >
+                  {option.label}
+                </button>
+              {/if}
             {/each}
           </div>
         </div>
-        <button
-          type="button"
-          class="dl-btn primary"
-          disabled={playlistBusy || selectedCount === 0 || !newPlaylistName.trim()}
-          onclick={() => void createPlaylistWithSelected()}
-        >
-          <Icon name="plus" size={16} />
-          {playlistBusy ? "Working..." : `Create with ${selectedCount}`}
-        </button>
+        {#if fluidTheme}
+          <FluidGlassButton
+            label={playlistBusy ? "Working..." : `Create with ${selectedCount}`}
+            icon="plus"
+            iconPosition="start"
+            size="md"
+            material="tinted"
+            className="dl-glass-primary"
+            disabled={playlistBusy || selectedCount === 0 || !newPlaylistName.trim()}
+            onClick={() => void createPlaylistWithSelected()}
+          />
+        {:else}
+          <button
+            type="button"
+            class="dl-btn primary"
+            disabled={playlistBusy || selectedCount === 0 || !newPlaylistName.trim()}
+            onclick={() => void createPlaylistWithSelected()}
+          >
+            <Icon name="plus" size={16} />
+            {playlistBusy ? "Working..." : `Create with ${selectedCount}`}
+          </button>
+        {/if}
       </div>
     {:else}
       <div class="dl-playlist-form">
-        <label class="dl-field dl-field-grow">
-          <span class="dl-label">Playlist</span>
-          {#if fluidTheme}
+        {#if fluidTheme}
+          <div class="dl-field dl-field-grow">
+            <span class="dl-label">Playlist</span>
             <FluidGlassSelect
               label="Playlist"
               value={existingPlaylistId}
@@ -1417,7 +1780,10 @@
               }))}
               onChange={(value) => (existingPlaylistId = value)}
             />
-          {:else}
+          </div>
+        {:else}
+          <label class="dl-field dl-field-grow">
+            <span class="dl-label">Playlist</span>
             <select class="dl-input" bind:value={existingPlaylistId} disabled={playlistsLoading || playlists.length === 0}>
               {#if playlists.length === 0}
                 <option value="">{playlistsLoading ? "Loading playlists..." : "No playlists yet"}</option>
@@ -1427,17 +1793,30 @@
                 {/each}
               {/if}
             </select>
-          {/if}
-        </label>
-        <button
-          type="button"
-          class="dl-btn primary"
-          disabled={playlistBusy || selectedCount === 0 || !existingPlaylistId}
-          onclick={() => void addToExistingPlaylist()}
-        >
-          <Icon name="plus" size={16} />
-          {playlistBusy ? "Working..." : `Add ${selectedCount} selected`}
-        </button>
+          </label>
+        {/if}
+        {#if fluidTheme}
+          <FluidGlassButton
+            label={playlistBusy ? "Working..." : `Add ${selectedCount} selected`}
+            icon="plus"
+            iconPosition="start"
+            size="md"
+            material="tinted"
+            className="dl-glass-primary"
+            disabled={playlistBusy || selectedCount === 0 || !existingPlaylistId}
+            onClick={() => void addToExistingPlaylist()}
+          />
+        {:else}
+          <button
+            type="button"
+            class="dl-btn primary"
+            disabled={playlistBusy || selectedCount === 0 || !existingPlaylistId}
+            onclick={() => void addToExistingPlaylist()}
+          >
+            <Icon name="plus" size={16} />
+            {playlistBusy ? "Working..." : `Add ${selectedCount} selected`}
+          </button>
+        {/if}
       </div>
     {/if}
   </section>
@@ -1480,10 +1859,29 @@
       {/if}
       <p class="dl-export-question">Open the file manager to see your files?</p>
       <div class="dl-export-actions">
-        <button type="button" class="dl-btn primary" onclick={() => void openFolderNow(exportOutcome.destination)}>
-          <Icon name="folder" size={16} /> Open file manager
-        </button>
-        <button type="button" class="dl-btn" onclick={() => { exportPromptOpen = false; }}>Done</button>
+        {#if fluidTheme}
+          <FluidGlassButton
+            label="Open file manager"
+            icon="folder"
+            iconPosition="start"
+            size="md"
+            material="tinted"
+            className="dl-glass-primary dl-glass-dialog-btn"
+            onClick={() => void openFolderNow(exportOutcome.destination)}
+          />
+          <FluidGlassButton
+            label="Done"
+            size="md"
+            material="clear"
+            className="dl-glass-dialog-btn"
+            onClick={() => { exportPromptOpen = false; }}
+          />
+        {:else}
+          <button type="button" class="dl-btn primary" onclick={() => void openFolderNow(exportOutcome.destination)}>
+            <Icon name="folder" size={16} /> Open file manager
+          </button>
+          <button type="button" class="dl-btn" onclick={() => { exportPromptOpen = false; }}>Done</button>
+        {/if}
       </div>
     </div>
   </div>
@@ -1636,6 +2034,79 @@
     gap: 6px;
     margin-top: 12px;
     flex-wrap: wrap;
+  }
+
+  .dl-filters-fluid {
+    gap: 8px;
+    align-items: center;
+  }
+
+  :global(.dl-glass-filter) {
+    height: 36px;
+    padding: 0 14px;
+    font-size: 12.5px;
+  }
+
+  :global(.dl-glass-filter.active) {
+    background: color-mix(in srgb, var(--accent-red, #ff453a) 18%, rgba(255, 255, 255, 0.06));
+    color: var(--text, #f2f2ee);
+  }
+
+  .dl-search-fluid {
+    display: flex;
+    align-items: center;
+    flex: 1 1 240px;
+    min-width: 0;
+  }
+
+  .dl-sort-fluid {
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  :global(.dl-glass-primary) {
+    background: var(--accent, #f2f2ee);
+    color: var(--on-accent, #0a0a0a);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
+  }
+
+  :global(.dl-glass-chip) {
+    height: 38px;
+    padding: 0 14px;
+    font-size: 12px;
+  }
+
+  :global(.dl-glass-chip-danger) {
+    color: var(--danger-text, #ff98a0);
+  }
+
+  :global(.dl-glass-row-btn) {
+    height: 36px;
+    padding: 0 13px;
+    gap: 6px;
+    font-size: 11.5px;
+  }
+
+  :global(.dl-glass-row-btn.dl-glass-row-primary) {
+    background: var(--accent, #f2f2ee);
+    color: var(--on-accent, #0a0a0a);
+  }
+
+  :global(.dl-glass-icon-btn) {
+    width: 36px;
+    height: 36px;
+    padding: 0;
+  }
+
+  :global(.dl-glass-icon-danger) {
+    color: var(--danger-text, #ff98a0);
+  }
+
+  :global(.dl-glass-dialog-btn) {
+    flex: 1;
   }
 
   .dl-filter {
@@ -2278,6 +2749,14 @@
       -webkit-overflow-scrolling: touch;
     }
     .dl-filters::-webkit-scrollbar { display: none; }
+    .dl-filters-fluid {
+      flex-wrap: wrap;
+      overflow: visible;
+      margin: 12px 0 0;
+      padding: 0;
+      row-gap: 8px;
+    }
+    :global(.dl-glass-filter) { height: 34px; padding: 0 12px; font-size: 11.5px; }
     .dl-filter { flex-shrink: 0; height: 31px; padding: 0 10px; font-size: 11.5px; }
     .dl-controls-primary { align-items: stretch; gap: 10px; }
     .dl-quality { width: 100%; }
@@ -2285,12 +2764,20 @@
     .dl-segment { flex: 1; padding: 0 6px; }
     .dl-cta { width: 100%; }
     .dl-cta .dl-btn { flex: 1; padding: 0 10px; font-size: 12px; height: 42px; }
+    .dl-cta :global(.dl-glass-primary), .dl-cta :global(.dl-glass-chip) { flex: 1; }
     .dl-controls-secondary { gap: 7px; }
     .dl-search { flex: 1 1 100%; height: 40px; }
+    .dl-search-fluid { flex: 1 1 100%; }
     .dl-sort { height: 36px; flex: 1 1 auto; }
     .dl-sort select { flex: 1; width: 100%; }
+    .dl-sort-fluid { flex: 1 1 100%; }
+    .dl-sort-fluid :global(.fluid-select-host) { flex: 1 1 auto; min-width: 0; --fluid-select-width: 100% !important; }
     .dl-transport { width: 100%; margin-left: 0; }
     .dl-transport .dl-chip-btn { flex: 1; justify-content: center; height: 36px; padding: 0 6px; font-size: 11px; }
+    .dl-transport :global(.dl-glass-chip) { flex: 1; height: 38px; padding: 0 8px; font-size: 11px; }
+    .dl-select-bar .dl-cta :global(.dl-glass-chip),
+    .dl-select-bar .dl-cta :global(.dl-glass-primary) { flex: 1; }
+    .dl-playlist-form :global(.dl-glass-primary) { width: 100%; }
     .dl-list-shell { padding: 4px; border-radius: 16px; }
     .dl-row {
       grid-template-columns: 46px minmax(0, 1fr) auto;
@@ -2302,6 +2789,8 @@
     .dl-track-title { font-size: 13px; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.25; }
     .dl-status { font-size: 8.5px; padding: 2px 6px; margin-top: 1px; }
     .dl-meta-line { gap: 5px; margin-top: 2px; font-size: 11.5px; }
+    .dl-album-name,
+    .dl-album-name + .dl-dot-sep { display: none; }
     .dl-progress-line { gap: 7px; margin-top: 7px; }
     .dl-progress { max-width: none; }
     .dl-progress-text { font-size: 9.5px; }

@@ -33,7 +33,6 @@
   import FluidGlassCarousel from "./FluidGlassCarousel.svelte";
   import FluidGlassLoadingCard from "./FluidGlassLoadingCard.svelte";
   import { sweepFrom, sweepPage } from "../../components/liquid-glass/glass-sweep";
-  import ProfileOverlay from "./ProfileOverlay.svelte";
   import { startPlaylistIntro } from "../playlistIntro.svelte.ts";
   import UpdateNotice from "./UpdateNotice.svelte";
   import { OFFLINE_PLAYLIST_ID } from "../offlinePlaylist.ts";
@@ -109,7 +108,6 @@
   }
   let scrolled = $state(false);
   let playedVersion = $state(0);
-  let profileOpen = $state(false);
   let editing = $state(false);
   let propsState = $state<PropsState | null>(null);
   let propsPos = $state({ x: 16, y: 16 });
@@ -1541,7 +1539,7 @@
           class="head-btn"
           aria-label="Profile"
           disabled={editing}
-          onclick={() => { if (!editing) profileOpen = true; }}
+          onclick={() => { if (!editing) setRoute("/stats"); }}
         >
           <Icon name="user" size={20} />
         </button>
@@ -2103,8 +2101,6 @@
     <div class="home-toast" role="status">{toast}</div>
   {/if}
 </div>
-
-<ProfileOverlay open={profileOpen} onClose={() => (profileOpen = false)} />
 
 <style>
   .home-view {

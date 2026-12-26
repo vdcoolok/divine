@@ -138,7 +138,15 @@ fn sync_spotify(sp: &Spotify, db: &Database, include_playlists: bool) -> Provide
         match playlists {
             Ok(Ok(playlists)) => {
                 for playlist in &playlists {
-                    let _ = db.insert_playlist(playlist);
+                    let mut playlist = playlist.clone();
+                    if playlist.track_count == 0 {
+                        if let Ok(Some(cached)) = db.get_playlist(&playlist.id) {
+                            if cached.track_count > 0 {
+                                playlist.track_count = cached.track_count;
+                            }
+                        }
+                    }
+                    let _ = db.insert_playlist(&playlist);
                 }
                 result.playlists = playlists.len() as u32;
                 refresh_spotify_playlist_tracks(sp, db, &playlists);

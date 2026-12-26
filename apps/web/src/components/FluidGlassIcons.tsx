@@ -28,6 +28,8 @@ import {
   Eye,
   EyeOff,
   Flame,
+  Folder,
+  FolderOpen,
   Grip,
   HardDrive,
   Headphones,
@@ -46,6 +48,7 @@ import {
   Music,
   Palette,
   PanelBottom,
+  Pause,
   PenLine,
   RectangleHorizontal,
   Radio,
@@ -155,6 +158,10 @@ export const FLUID_ICONS: Record<string, FluidIconComponent> = {
   upload: Upload,
   close: X,
   terminal: Terminal,
+  pause: Pause,
+  stop: Square,
+  folder: Folder,
+  "folder-open": FolderOpen,
   play: Play,
 };
 

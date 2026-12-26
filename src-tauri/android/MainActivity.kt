@@ -1,5 +1,6 @@
 package com.divine.music
 
+import android.Manifest
 import android.app.Activity
 import android.app.Dialog
 import android.content.BroadcastReceiver
@@ -63,6 +64,8 @@ class MainActivity : TauriActivity() {
   private var pendingInstallPermission = false
   private var pendingExportFiles: List<Pair<String, String>>? = null
   private val exportFolderRequestCode = 4781
+  private val notificationPermissionRequestCode = 4782
+  private var askedNotificationPermission = false
   @Volatile private var apkSha256Cache: String? = null
   private val apkDigestLock = Any()
 
@@ -303,6 +306,39 @@ class MainActivity : TauriActivity() {
         fun restartApp() {
           runOnUiThread { relaunchSelf() }
         }
+
+        @JavascriptInterface
+        fun updateDownloadNotification(
+          active: Boolean,
+          percent: Int,
+          indeterminate: Boolean,
+          title: String,
+          text: String,
+        ) {
+          runOnUiThread {
+            if (
+              active &&
+                Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                  PackageManager.PERMISSION_GRANTED &&
+                !askedNotificationPermission
+            ) {
+              askedNotificationPermission = true
+              requestPermissions(
+                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                notificationPermissionRequestCode,
+              )
+            }
+            DownloadNotifications.update(
+              this@MainActivity,
+              active,
+              percent,
+              indeterminate,
+              title,
+              text,
+            )
+          }
+        }
       },
       "DivineNative",
     )
@@ -326,6 +362,17 @@ class MainActivity : TauriActivity() {
         appWebView?.evaluateJavascript(script, null)
       } catch (_: Throwable) {
       }
+    }
+  }
+
+  override fun onRequestPermissionsResult(
+    requestCode: Int,
+    permissions: Array<out String>,
+    grantResults: IntArray,
+  ) {
+    super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    if (requestCode == notificationPermissionRequestCode) {
+      runOnUiThread { DownloadNotifications.refresh(this) }
     }
   }
 
@@ -353,6 +400,13 @@ class MainActivity : TauriActivity() {
       } catch (_: Throwable) {
       }
       val existing = HashSet<String>()
+      val parentUri =
+        try {
+          val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
+          DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId)
+        } catch (_: Throwable) {
+          treeUri
+        }
       try {
         val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, treeDocId)
@@ -401,7 +455,7 @@ class MainActivity : TauriActivity() {
               "webm" -> "audio/webm"
               else -> "application/octet-stream"
             }
-          val docUri = DocumentsContract.createDocument(resolver, treeUri, mime, displayName)
+          val docUri = DocumentsContract.createDocument(resolver, parentUri, mime, displayName)
           if (docUri == null) {
             failed.put("$rawName: could not create file")
             continue
@@ -517,6 +571,7 @@ class MainActivity : TauriActivity() {
 
   override fun onDestroy() {
     dismissAuthDialog()
+    if (isFinishing) DownloadNotifications.clear(applicationContext)
     appWebView?.let { PlaybackBridge.detach(it) }
     mainHandler.removeCallbacksAndMessages(null)
     super.onDestroy()
@@ -743,7 +798,7 @@ class MainActivity : TauriActivity() {
     googleClient = client
     web.webViewClient = client
 
-    resetAuthWebViewSession(web, clearCookies = true) {
+    resetAuthWebViewSession(web, clearCookies = false) {
       if (authDialog != null && authWebView === web) {
         web.loadUrl(startUrl?.takeIf { it.isNotBlank() } ?: DEFAULT_LOGIN_URL)
       }
@@ -984,7 +1039,7 @@ class MainActivity : TauriActivity() {
 
   companion object {
     private const val DEFAULT_LOGIN_URL =
-      "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmusic.youtube.com"
+      "https://accounts.google.com/AccountChooser?continue=https%3A%2F%2Fmusic.youtube.com"
     private const val YOUTUBE_MUSIC_PACKAGE_NAME = "com.google.android.apps.youtube.music"
     private const val LOGIN_CONTEXT_RETRY_DELAY_MS = 1_000L
     private const val LOGIN_CONTEXT_EXTRACTION_ATTEMPTS = 10
