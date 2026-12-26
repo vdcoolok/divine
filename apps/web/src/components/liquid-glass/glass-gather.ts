@@ -81,7 +81,10 @@ export const GATHER = {
  * behind it: the picture would otherwise stand still over what moves under it. A field that is
  * still is pictured once: a picture of the page is the most a frame can cost.
  */
-const RETAKE = 120
+const RETAKE = 240
+
+/** The most pixels a picture of the leaning page is taken at (a DPR 2 phone caps at 1.5, a large screen scales down). */
+const GATHER_MOST = 1_400_000
 
 const VERTEX = `#version 300 es
 in vec2 aPos;
@@ -482,7 +485,7 @@ function play(
   const w = right - left
   const h = bottom - top
   if (w < 8 || h < 8) return null
-  const dpr = Math.min(2, devicePixelRatio || 1)
+  const dpr = Math.max(0.5, Math.min(devicePixelRatio || 1, 1.5, Math.sqrt(GATHER_MOST / Math.max(1, w * h))))
 
   // The page takes over from where the last gather had it.
   const from = running?.gather ?? 0
@@ -511,7 +514,10 @@ function play(
   const moving = () =>
     document.getAnimations().some((animation) => {
       if (animation.playState !== 'running') return false
-      const target = (animation.effect as KeyframeEffect | null)?.target
+      const effect = animation.effect as KeyframeEffect | null
+      // (The sweep's own view-transition animations live on pseudo-elements of the root: not the page.)
+      if (effect?.pseudoElement) return false
+      const target = effect?.target
       if (!target) return false
       for (let el: Element | null = target; el; el = el.parentElement) if (skip(el)) return false
       const box = target.getBoundingClientRect()

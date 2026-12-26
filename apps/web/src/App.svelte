@@ -252,16 +252,6 @@
     return () => clearTimeout(timer);
   });
 
-  // Warm everything the boot sweep will need while the loading card is still on screen:
-  // the gather field/program, the wave's shaders and the page picture it will lean. The
-  // steps run in tasks rather than waiting for idle: the sweep has a fixed clock.
-  $effect(() => {
-    const card = bootCardEl;
-    if (!bootVisible || !card) return;
-    const stop = warmSweep(card, "center", { keep: null, urgent: true });
-    return () => stop();
-  });
-
   // Once the card has settled on Loaded (its ring, check and bar transitions are over), take
   // one last picture of the settled page and make sure every shader and pipeline the sweep needs
   // is ready. The sweep waits for this, so its first frame never pays for a shader or a picture.

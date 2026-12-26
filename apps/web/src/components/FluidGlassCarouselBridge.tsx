@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { memo, useCallback, useRef, useState } from "react";
 import {
   GlassCarousel,
   GlassCarouselControls,
@@ -41,6 +41,16 @@ function FluidGlassCarouselBridge({
   slideSize,
   className = "",
 }: FluidGlassCarouselBridgeProps) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [page, setPage] = useState(() => (slides.length > 1 ? 2 : 1));
+  // Home stays mounted while another tab is open (display: none). When hidden, the
+  // carousel viewport measures as zero-wide, so the pager collapses to one page and
+  // clamps itself to page 1. Keep the page controlled and ignore that hidden clamp,
+  // so switching tabs and coming back leaves every carousel where it was.
+  const handlePageChange = useCallback((next: number) => {
+    if (rootRef.current && rootRef.current.clientWidth === 0) return;
+    setPage(next);
+  }, []);
   if (slides.length === 0) return null;
   const vertical = orientation === "vertical";
   const size =
@@ -48,11 +58,13 @@ function FluidGlassCarouselBridge({
     (vertical ? "min(60cqh, 308px, calc(100cqw - 52px))" : "clamp(168px, 24cqw, 250px)");
   return (
     <GlassCarousel
+      ref={rootRef}
       aria-label={ariaLabel}
       orientation={orientation}
       height={height}
       slideSize={size}
-      defaultPage={slides.length > 1 ? 2 : 1}
+      page={page}
+      onPageChange={handlePageChange}
       className={`divine-glass-carousel ${className}`}
     >
       <GlassCarouselSlides fade bend>

@@ -573,8 +573,10 @@ function blurBackdrop(ctx: CanvasRenderingContext2D, box: Box, radius: Radius, b
   if (w < 1 || h < 1) return
   const pad = Math.ceil(blurPx * scale * 3)
   scratch ??= document.createElement('canvas')
-  scratch.width = w + 2 * pad
-  scratch.height = h + 2 * pad
+  const sw = w + 2 * pad
+  const sh = h + 2 * pad
+  if (scratch.width !== sw) scratch.width = sw
+  if (scratch.height !== sh) scratch.height = sh
   const copy = scratch.getContext('2d')
   if (!copy) return
   copy.imageSmoothingEnabled = false
@@ -638,9 +640,11 @@ function paintMasked(ctx: CanvasRenderingContext2D, box: Box, mask: Gradient, pa
   if (w < 1 || h < 1) return
   const pair = (maskScratch[maskDepth] ??= [document.createElement('canvas'), document.createElement('canvas')])
   const contexts = pair.map((canvas) => {
-    canvas.width = w
-    canvas.height = h
-    return canvas.getContext('2d')
+    if (canvas.width !== w) canvas.width = w
+    if (canvas.height !== h) canvas.height = h
+    const side = canvas.getContext('2d')
+    side?.clearRect(0, 0, w, h)
+    return side
   })
   const [before, after] = contexts
   if (!before || !after) return void paint()
@@ -836,18 +840,19 @@ export function drawDom(ctx: CanvasRenderingContext2D, root: Element, options: D
           children.push({ node, childStyle: null, layer: 1, z: 0 })
           continue
         }
-        const childStyle = getComputedStyle(node)
         // Most siblings on the way down to the region lie outside it, and nothing of such a box is
-        // painted (see `walk`): it is left out here, before its place among its siblings is worked
-        // out, which takes most of what is read of an element. Kept whatever its box: an element
-        // pinned to the viewport (it is met again at the end, and reported in `found`) and one
-        // without a box of its own (`display: contents`).
-        let rect: DOMRect | undefined
+        // painted (see `walk`): measure it first and leave it out before its computed style is read,
+        // which takes most of what is read of an element. Kept whatever its box: one without a box
+        // of its own (`display: contents`) and one pinned to the viewport (position is checked only
+        // when its box is empty, as a pinned box is still measured where it is drawn).
+        let rect: DOMRect | undefined = node.getBoundingClientRect()
+        const empty = isEmpty(rect)
+        if (!empty && !intersects(rect)) continue
+        const childStyle = getComputedStyle(node)
         const position = childStyle.position
-        if (position !== 'fixed' && position !== 'sticky' && childStyle.display !== 'contents') {
-          rect = node.getBoundingClientRect()
-          if (isEmpty(rect) || !intersects(rect)) continue
-        }
+        if (empty && position !== 'fixed' && position !== 'sticky' && childStyle.display !== 'contents') continue
+        const pinned = position === 'fixed' || position === 'sticky' || childStyle.display === 'contents'
+        if (pinned) rect = undefined
         const [layer, z] = layerOf(childStyle, inFlexOrGrid)
         children.push({ node, childStyle, layer, z, rect })
       }

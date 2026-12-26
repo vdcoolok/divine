@@ -551,7 +551,14 @@ let wave: Wave | null | undefined
 /** The screen the wave was tuned on: a point is as many CSS px as this screen is larger. */
 const PHONE = 393 * 852
 /** The most pixels a picture of the page is taken at. */
-const MOST = 9_000_000
+const MOST = 1_000_000
+/**
+ * How many pixels of the page the wave draws per CSS pixel (before the total cap): the lens
+ * blurs and bends the whole picture anyway, and a full DPR 2 or large screen is far more
+ * fragment work than the wave can draw at frame rate.
+ */
+const wavePixels = (W: number, H: number) =>
+  Math.max(0.45, Math.min(1.5, (devicePixelRatio || 1) * 0.8, Math.sqrt(MOST / Math.max(1, W * H))))
 /**
  * The wave gathers first, as his does (`anticipation`): the page is drawn towards where it will
  * leave from (what was pressed, for a ring; an edge of the screen, where light gathers and
@@ -735,7 +742,7 @@ function turnBehindWave({ point, keep, under, span, above, work, change, S, from
   const src: Rect = { x: css.x / k, y: css.y / k, w: css.w / k, h: css.h / k }
 
   // The pictures the lens reads: the viewport, as the page is in it now.
-  const bs = Math.min(2, devicePixelRatio || 1, Math.sqrt(MOST / (W * H)))
+  const bs = wavePixels(W, H)
   const PW = Math.max(1, Math.round(W * bs))
   const PH = Math.max(1, Math.round(H * bs))
   const skip = (el: Element) => el.hasAttribute('data-glass-skip') || el === keep
@@ -1616,7 +1623,7 @@ function primeWave(w: Wave): boolean {
   // most of a second in the sweep's first frame. Here it is sized once, with nothing pending.
   const W = innerWidth
   const H = innerHeight
-  const bs = Math.min(2, devicePixelRatio || 1, Math.sqrt(MOST / (W * H)))
+  const bs = wavePixels(W, H)
   const PW = Math.max(1, Math.round(W * bs))
   const PH = Math.max(1, Math.round(H * bs))
   if (w.canvas.width !== PW) w.canvas.width = PW
@@ -1675,7 +1682,8 @@ export function warmSweep(control?: Element, from: SweepFrom = SWEEP.from, optio
     const { at, keep: controlKeep, span, above } = sweepFrom(control, from)
     const keep = options.keep === null ? undefined : (options.keep ?? controlKeep)
     warmLean(at, { span: span ?? Math.min(innerWidth, innerHeight), keep, soft: roomOf(keep), above, skip: keep && ((element) => element === keep) }, () => {
-      if (!again || stopped) return
+      // Nothing waits on it once the warm is ready: a picture added after that would be taken for nothing.
+      if (!again || stopped || ready) return
       again = false
       steps.push(lean)
       later()
