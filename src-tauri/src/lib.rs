@@ -17,6 +17,8 @@ mod logging;
 mod playlist_tools;
 mod profile;
 mod provider_login;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod browser_cookies;
 mod scrobble_cmds;
 mod stream_proxy;
 mod updater;

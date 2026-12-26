@@ -1,21 +1,26 @@
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, Url};
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+use tauri::{WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 const AUTH_WINDOW: &str = "provider-auth";
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 const AUTH_WINDOW_TITLE: &str = "Sign in to Divine";
 const GOOGLE_AUTH_URL: &str =
     "https://accounts.google.com/AccountChooser?continue=https%3A%2F%2Fmusic.youtube.com";
 const SPOTIFY_AUTH_URL: &str =
     "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F";
 
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 const GOOGLE_COOKIE_URLS: [&str; 3] = [
     "https://music.youtube.com",
     "https://www.youtube.com",
     "https://youtube.com",
 ];
 
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 const SPOTIFY_COOKIE_URLS: [&str; 2] = [
     "https://open.spotify.com",
     "https://accounts.spotify.com",
@@ -39,6 +44,7 @@ fn provider_url(provider: &str) -> Result<Url, String> {
     raw.parse::<Url>().map_err(|e| e.to_string())
 }
 
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 fn collect_cookies(window: &WebviewWindow, urls: &[&str]) -> Vec<(String, String)> {
     let mut values: HashMap<String, String> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
@@ -67,8 +73,13 @@ fn collect_cookies(window: &WebviewWindow, urls: &[&str]) -> Vec<(String, String
         .collect()
 }
 
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 fn google_payload(window: &WebviewWindow) -> Option<Value> {
     let cookies = collect_cookies(window, &GOOGLE_COOKIE_URLS);
+    google_payload_from_cookies(&cookies)
+}
+
+pub(crate) fn google_payload_from_cookies(cookies: &[(String, String)]) -> Option<Value> {
     let map: HashMap<&str, &str> = cookies
         .iter()
         .map(|(name, value)| (name.as_str(), value.as_str()))
@@ -96,8 +107,13 @@ fn google_payload(window: &WebviewWindow) -> Option<Value> {
     }))
 }
 
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 fn spotify_payload(window: &WebviewWindow) -> Option<Value> {
     let cookies = collect_cookies(window, &SPOTIFY_COOKIE_URLS);
+    spotify_payload_from_cookies(&cookies)
+}
+
+pub(crate) fn spotify_payload_from_cookies(cookies: &[(String, String)]) -> Option<Value> {
     let map: HashMap<&str, &str> = cookies
         .iter()
         .map(|(name, value)| (name.as_str(), value.as_str()))
@@ -124,50 +140,95 @@ fn spotify_payload(window: &WebviewWindow) -> Option<Value> {
 #[tauri::command]
 pub async fn open_provider_login(provider: String, app: AppHandle) -> Result<(), String> {
     let url = provider_url(&provider)?;
-    crate::logging::push("info", "auth", format!("Opening {provider} sign-in window"));
     if let Some(existing) = app.get_webview_window(AUTH_WINDOW) {
         let _ = existing.close();
     }
-    let builder = WebviewWindowBuilder::new(&app, AUTH_WINDOW, WebviewUrl::External(url))
-        .title(AUTH_WINDOW_TITLE)
-        .inner_size(520.0, 760.0);
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    let builder = builder.center();
-    builder.build().map_err(|e| {
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    {
+        let _ = &app;
         crate::logging::push(
-            "error",
+            "info",
             "auth",
-            format!("Could not open {provider} sign-in window: {e}"),
+            format!("Opening {provider} sign-in in the default browser"),
         );
-        e.to_string()
-    })?;
-    Ok(())
+        return open::that_detached(url.as_str()).map_err(|e| {
+            crate::logging::push(
+                "error",
+                "auth",
+                format!("Could not open the default browser for {provider} sign-in: {e}"),
+            );
+            format!("Could not open your browser: {e}")
+        });
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        crate::logging::push("info", "auth", format!("Opening {provider} sign-in window"));
+        let builder = WebviewWindowBuilder::new(&app, AUTH_WINDOW, WebviewUrl::External(url))
+            .title(AUTH_WINDOW_TITLE)
+            .inner_size(520.0, 760.0);
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let builder = builder.center();
+        builder.build().map_err(|e| {
+            crate::logging::push(
+                "error",
+                "auth",
+                format!("Could not open {provider} sign-in window: {e}"),
+            );
+            e.to_string()
+        })?;
+        Ok(())
+    }
 }
 
 #[tauri::command]
 pub async fn poll_provider_login(provider: String, app: AppHandle) -> Result<ProviderLoginPoll, String> {
-    let Some(window) = app.get_webview_window(AUTH_WINDOW) else {
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    {
+        let _ = &app;
+        if provider != "google" && provider != "spotify" {
+            return Err(format!("unknown sign-in provider: {provider}"));
+        }
+        if let Some(payload) = crate::browser_cookies::provider_payload(&provider) {
+            crate::logging::push(
+                "info",
+                "auth",
+                format!("{provider} sign-in cookies captured from the browser"),
+            );
+            return Ok(ProviderLoginPoll {
+                payload: Some(payload),
+                done: true,
+            });
+        }
         return Ok(ProviderLoginPoll {
             payload: None,
-            done: true,
-        });
-    };
-    let payload = match provider.as_str() {
-        "google" => google_payload(&window),
-        "spotify" => spotify_payload(&window),
-        _ => return Err(format!("unknown sign-in provider: {provider}")),
-    };
-    if let Some(payload) = payload {
-        crate::logging::push("info", "auth", format!("{provider} sign-in cookies captured"));
-        let _ = window.close();
-        return Ok(ProviderLoginPoll {
-            payload: Some(payload),
-            done: true,
+            done: false,
         });
     }
-    let still_open = app.get_webview_window(AUTH_WINDOW).is_some();
-    Ok(ProviderLoginPoll {
-        payload: None,
-        done: !still_open,
-    })
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        let Some(window) = app.get_webview_window(AUTH_WINDOW) else {
+            return Ok(ProviderLoginPoll {
+                payload: None,
+                done: true,
+            });
+        };
+        let payload = match provider.as_str() {
+            "google" => google_payload(&window),
+            "spotify" => spotify_payload(&window),
+            _ => return Err(format!("unknown sign-in provider: {provider}")),
+        };
+        if let Some(payload) = payload {
+            crate::logging::push("info", "auth", format!("{provider} sign-in cookies captured"));
+            let _ = window.close();
+            return Ok(ProviderLoginPoll {
+                payload: Some(payload),
+                done: true,
+            });
+        }
+        let still_open = app.get_webview_window(AUTH_WINDOW).is_some();
+        Ok(ProviderLoginPoll {
+            payload: None,
+            done: !still_open,
+        })
+    }
 }

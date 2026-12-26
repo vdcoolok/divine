@@ -310,6 +310,11 @@ fn spotify_page(
 
     let sp = Spotify::new(auth.clone());
     let mut provider_cached = db.playlist_provider_track_count(id).unwrap_or(0);
+    if provider_cached == 0 && (done || raw_offset > 0) {
+        raw_offset = 0;
+        done = false;
+        let _ = db.set_sync_state(&key, "0");
+    }
     let mut meta = db.get_playlist(id).ok().flatten();
     let mut total: Option<u32> = meta
         .as_ref()
@@ -380,9 +385,6 @@ fn spotify_page(
                     if raw_offset >= t {
                         done = true;
                     }
-                }
-                if tracks.is_empty() && raw_count == 0 {
-                    done = true;
                 }
             }
             Err(e) => {

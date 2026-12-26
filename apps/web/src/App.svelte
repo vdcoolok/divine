@@ -19,6 +19,7 @@
   import PlaylistImportView from "./lib/components/PlaylistImportView.svelte";
   import DownloadsView from "./lib/components/DownloadsView.svelte";
   import GlobalDownloadToast from "./lib/components/GlobalDownloadToast.svelte";
+  import ProviderSignInOverlay from "./lib/components/ProviderSignInOverlay.svelte";
   import ArtistDownloadManager from "./lib/components/ArtistDownloadManager.svelte";
   import ArtistView from "./lib/components/ArtistView.svelte";
   import AlbumView from "./lib/components/AlbumView.svelte";
@@ -763,6 +764,8 @@
     <GlobalDownloadToast />
   {/if}
   {/if}
+
+  <ProviderSignInOverlay />
 
   {#if loginSplash}
     <div

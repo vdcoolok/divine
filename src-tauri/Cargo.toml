@@ -1,6 +1,6 @@
 [package]
 name = "divine"
-version = "1.156.39"
+version = "1.156.40"
 edition = "2024"
 
 [lib]
@@ -23,6 +23,21 @@ divine-providers = { path = "../crates/divine-providers" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-webpki-roots"] }
 sha2 = "0.10"
 md5 = "0.8"
+
+[target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
+dirs = "5"
+open = "5"
+rusqlite = { version = "0.33", features = ["bundled"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+aes = "0.8"
+hmac = "0.12"
+sha1 = "0.10"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+aes-gcm = "0.10"
+base64 = "0.22"
+windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

@@ -3,6 +3,13 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import {
+  beginBrowserSignIn,
+  finishBrowserSignIn,
+  hideBrowserSignIn,
+  setBrowserSignInCancel,
+  usesBrowserSignIn,
+} from "./providerSignIn.svelte.ts";
 
 export type TrackSource = "local" | "spotify" | "youtube_music" | "monochrome";
 
@@ -432,18 +439,38 @@ interface ProviderLoginPoll {
 }
 
 export async function startProviderSignIn(provider: "google" | "spotify"): Promise<void> {
-  await invoke("open_provider_login", { provider });
-  for (;;) {
-    await new Promise((resolve) => setTimeout(resolve, 700));
-    const result = await invoke<ProviderLoginPoll>("poll_provider_login", { provider });
-    if (result.payload) {
-      const handler = (window as any).__divineAuth;
-      if (typeof handler === "function") await handler(result.payload);
-      return;
+  const browserFlow = usesBrowserSignIn();
+  const run = browserFlow ? beginBrowserSignIn(provider) : 0;
+  let cancelled = false;
+  if (browserFlow) {
+    setBrowserSignInCancel(run, () => {
+      cancelled = true;
+    });
+  }
+  let overlayHidden = false;
+  try {
+    await invoke("open_provider_login", { provider });
+    for (;;) {
+      if (cancelled) return;
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      if (cancelled) return;
+      const result = await invoke<ProviderLoginPoll>("poll_provider_login", { provider });
+      if (cancelled) return;
+      if (result.payload) {
+        const handler = (window as any).__divineAuth;
+        if (browserFlow) {
+          overlayHidden = true;
+          hideBrowserSignIn(run);
+        }
+        if (typeof handler === "function") await handler(result.payload);
+        return;
+      }
+      if (result.done) {
+        throw new Error("Sign-in window closed before completing. Please try again.");
+      }
     }
-    if (result.done) {
-      throw new Error("Sign-in window closed before completing. Please try again.");
-    }
+  } finally {
+    if (browserFlow && !overlayHidden) finishBrowserSignIn(run);
   }
 }
 
