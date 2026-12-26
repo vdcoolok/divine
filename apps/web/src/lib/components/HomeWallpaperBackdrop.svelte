@@ -7,16 +7,24 @@
     imageUrl = null,
     thumbnail = null,
     tint = null,
+    playing = false,
     reducedMotion = false,
   }: {
     prefs: HomeWallpaperPrefs;
     imageUrl?: string | null;
     thumbnail?: string | null;
     tint?: string | null;
+    playing?: boolean;
     reducedMotion?: boolean;
   } = $props();
 
   const visible = $derived(prefs.enabled && (!!imageUrl || prefs.dynamic));
+  const liquidSrc = $derived.by(() => {
+    if (!prefs.dynamic) return null;
+    if (playing && thumbnail) return thumbnail;
+    return imageUrl ?? thumbnail ?? null;
+  });
+  const liquidFromTrack = $derived(prefs.dynamic && liquidSrc !== null && liquidSrc === thumbnail);
   const blurFilter = $derived(prefs.blur > 0 ? `blur(${prefs.blur}px)` : "none");
   const imageScale = $derived(prefs.scale + (prefs.blur > 0 ? Math.min(0.18, prefs.blur / 160) : 0));
 </script>
@@ -26,15 +34,15 @@
     {#if prefs.dynamic}
       <div class="hw-dynamic" style:opacity={prefs.dynamicOpacity}>
         <DynamicBackground
-          src={thumbnail}
-          tint={tint}
+          src={liquidSrc}
+          tint={liquidFromTrack ? tint : null}
           active={!reducedMotion}
           visible={true}
           {reducedMotion}
         />
       </div>
     {/if}
-    {#if imageUrl}
+    {#if imageUrl && !prefs.dynamic}
       <div class="hw-image-wrap" class:contain={prefs.fit === "contain"}>
         <img
           class="hw-image"

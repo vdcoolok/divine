@@ -106,6 +106,7 @@
 
   let {
     tab,
+    layoutAvailable,
     compact,
     homePrefs,
     fluidTheme,
@@ -127,6 +128,7 @@
     onPatchWallpaper,
   }: {
     tab: "layout" | "wallpaper";
+    layoutAvailable: boolean;
     compact: boolean;
     homePrefs: HomePrefs;
     fluidTheme: boolean;
@@ -215,23 +217,25 @@
   <div class="c-grab" aria-hidden="true"></div>
   <header class="c-head">
     <div class="c-tabs" role="tablist" aria-label="Customize Home">
+      {#if layoutAvailable}
+        <button
+          type="button"
+          role="tab"
+          class="c-tab"
+          class:active={tab === "layout"}
+          aria-selected={tab === "layout"}
+          onclick={() => onTab("layout")}
+        >
+          <Icon name="grid" size={15} />
+          <span>Layout</span>
+        </button>
+      {/if}
       <button
         type="button"
         role="tab"
         class="c-tab"
-        class:active={tab === "layout"}
-        aria-selected={tab === "layout"}
-        onclick={() => onTab("layout")}
-      >
-        <Icon name="grid" size={15} />
-        <span>Layout</span>
-      </button>
-      <button
-        type="button"
-        role="tab"
-        class="c-tab"
-        class:active={tab === "wallpaper"}
-        aria-selected={tab === "wallpaper"}
+        class:active={tab === "wallpaper" || !layoutAvailable}
+        aria-selected={tab === "wallpaper" || !layoutAvailable}
         onclick={() => onTab("wallpaper")}
       >
         <Icon name="image" size={15} />
@@ -244,7 +248,7 @@
   </header>
 
   <div class="c-body">
-    {#if tab === "layout"}
+    {#if tab === "layout" && layoutAvailable}
       <section class="c-section">
         <div class="c-section-head">
           <h3>Sections</h3>
@@ -408,7 +412,7 @@
           {@render toggle(wallpaper.enabled, "Enable Home wallpaper", (next) => onPatchWallpaper({ enabled: next }))}
         </div>
         {#if !wallpaper.enabled}
-          <p class="c-desc">Turn it on to use your own image, a liquid song-color background, or both together.</p>
+          <p class="c-desc">Turn it on to use your own image, a liquid image, or both together.</p>
           <div class="c-image-actions">
             <button
               type="button"
@@ -426,7 +430,7 @@
         {:else if !wallpaper.dynamic && !wallpaperUrl && !wallpaperBusy}
           <p class="c-warn" role="status">
             <Icon name="info" size={14} />
-            <span>{wallpaper.imageId ? "Loading your saved image…" : "Choose an image below or turn on song colors."}</span>
+            <span>{wallpaper.imageId ? "Loading your saved image…" : "Choose an image below or turn on Liquid image."}</span>
           </p>
         {/if}
       </section>
@@ -536,17 +540,17 @@
         </section>
 
         <section class="c-section">
-          <h3>Song color background</h3>
+          <h3>Liquid image</h3>
           <div class="c-row top">
             <span class="c-row-copy">
-              <span class="c-row-title">Liquid track colors</span>
-              <span class="c-row-sub">Flows with the current song's artwork, like the player</span>
+              <span class="c-row-title">Liquid image</span>
+              <span class="c-row-sub">Turns the Home picture into a smoky, flowing background like the player</span>
             </span>
-            {@render toggle(wallpaper.dynamic, "Song color background", (next) => onPatchWallpaper({ dynamic: next }))}
+            {@render toggle(wallpaper.dynamic, "Liquid image", (next) => onPatchWallpaper({ dynamic: next }))}
           </div>
           {#if wallpaper.dynamic}
             {@render slider(
-              "Song color strength",
+              "Liquid strength",
               wallpaper.dynamicOpacity,
               0.1,
               1,
@@ -555,9 +559,11 @@
               (next) => onPatchWallpaper({ dynamicOpacity: next }),
             )}
             <p class="c-desc">
-              {hasTrackArt
-                ? "Following the song on Home. Play another track to watch the colors shift."
-                : "Play a song to bring its colors to life. A soft gradient shows until then."}
+              {wallpaperUrl
+                ? "Your Home image flows like the player background. Playing a song brings its artwork to the screen."
+                : hasTrackArt
+                  ? "Following the song on Home. Play another track to watch the colors shift."
+                  : "Play a song to bring its artwork to life. A soft gradient shows until then."}
             </p>
           {/if}
         </section>

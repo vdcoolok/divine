@@ -889,17 +889,17 @@
   function toggleEditing(next?: boolean) {
     const value = next ?? !editing;
     editing = value;
+    customizeOpen = false;
     if (!value) {
       closeProps();
       clearDrag();
-      customizeOpen = false;
       resetConfirmOpen = false;
       history = [];
     }
   }
 
   function openCustomize(tab: CustomizeTab) {
-    if (!editing) return;
+    if (tab === "layout" && !editing) return;
     closeProps();
     resetConfirmOpen = false;
     customizeTab = tab;
@@ -907,7 +907,7 @@
   }
 
   function openWallpaper() {
-    if (!editing) toggleEditing(true);
+    if (editing) toggleEditing(false);
     openCustomize("wallpaper");
   }
 
@@ -1835,6 +1835,7 @@
       imageUrl={wallpaperUrl}
       thumbnail={currentTrack?.thumbnail ?? null}
       tint={currentTrack?.color ?? null}
+      playing={isPlaying}
       {reducedMotion}
     />
   {/if}
@@ -1879,7 +1880,6 @@
         </button>
         <button
           class="head-btn wallpaper-entry"
-          disabled={editing}
           aria-label="Home wallpaper"
           title="Change Home wallpaper"
           onclick={openWallpaper}
@@ -2138,9 +2138,10 @@
     </nav>
   {/if}
 
-  {#if editing && customizeOpen}
+  {#if customizeOpen}
     <HomeCustomizePanel
       tab={customizeTab}
+      layoutAvailable={editing}
       {compact}
       {homePrefs}
       {fluidTheme}
