@@ -38,6 +38,11 @@ pub struct AuthState {
     pub spotify_account_name: Option<String>,
     pub spotify_account_thumbnail: Option<String>,
     pub spotify_account_id: Option<String>,
+
+    pub apple_music_user_token: Option<String>,
+    pub apple_music_developer_token: Option<String>,
+    pub apple_music_storefront: Option<String>,
+    pub apple_music_account_name: Option<String>,
 }
 
 impl AuthState {
@@ -109,6 +114,20 @@ impl AuthState {
 
     pub fn spotify_connected(&self) -> bool {
         self.spotify_sp_dc.as_deref().map(|s| !s.is_empty()).unwrap_or(false)
+    }
+
+    pub fn apple_music_connected(&self) -> bool {
+        self.apple_music_user_token
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
+    }
+
+    pub fn clear_apple_music(&mut self) {
+        self.apple_music_user_token = None;
+        self.apple_music_developer_token = None;
+        self.apple_music_storefront = None;
+        self.apple_music_account_name = None;
     }
 
     /// Normalized view used by the YouTube client. Mirrors PlaybackAuthState.normalized().

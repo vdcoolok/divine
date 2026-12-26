@@ -463,6 +463,321 @@ export function scrollLeadMs(rows: Array<{ t: number | null; motionEndMs: number
   return Math.max(SCROLL_LEAD_MIN_MS, Math.min(SCROLL_LEAD_MAX_MS, gap));
 }
 
+export interface LyricClockReading {
+  positionMs: number;
+  sampledAtMs: number;
+  discontinuity: number;
+  isPlaying: boolean;
+}
+
+export interface LyricPlayhead {
+  subscribe(listener: (positionMs: number) => void): () => void;
+}
+
+export interface LyricWindowRow {
+  t: number | null;
+  text: string;
+  motion?: MotionLine;
+  background?: Array<{ t: number; motion?: MotionLine }>;
+}
+
+export function rowPhaseWindow(row: LyricWindowRow, gapUntilMs = 0) {
+  if (!row.text) {
+    const startMs = (row.t ?? 0) * 1000;
+    const endMs = Math.max(startMs, Number.isFinite(gapUntilMs) ? gapUntilMs : startMs);
+    return { startMs, endMs };
+  }
+  let startMs = Infinity;
+  let endMs = -Infinity;
+  if (row.motion) {
+    startMs = Math.min(startMs, row.motion.animatesFromMs);
+    endMs = Math.max(endMs, row.motion.animatesUntilMs);
+  }
+  if (row.background) {
+    for (const group of row.background) {
+      if (!group.motion) continue;
+      startMs = Math.min(startMs, group.t * 1000 - BACKING_LEAD_MS);
+      endMs = Math.max(endMs, group.motion.endMs);
+    }
+  }
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return { startMs: 0, endMs: 0 };
+  return { startMs, endMs };
+}
+
+export class LyricClock {
+  displayedMs: number;
+  private lastNowMs = NaN;
+  private lastReportMs = -Infinity;
+  private lastSampledAtMs = NaN;
+  private heldAtMs = -Infinity;
+  private heldDiscontinuity: number | null = null;
+  private lastDiscontinuity: number | null = null;
+  private jumpPending = false;
+  private anchorAtMs = NaN;
+  private anchorMs = 0;
+  private rate = 1;
+  private historyAt = new Float64Array(CLOCK_HISTORY);
+  private historyMs = new Float64Array(CLOCK_HISTORY);
+  private historySize = 0;
+  private rateSettled = false;
+  private pairLearnAtMs = NaN;
+  private suspectAtMs = NaN;
+  private suspectMs = 0;
+  private rejections = 0;
+  private glideStartMs = NaN;
+  private glideOffsetMs = 0;
+  private correctionGlide = false;
+
+  constructor(startMs: number) {
+    this.displayedMs = startMs;
+  }
+
+  restart() {
+    this.lastNowMs = NaN;
+    this.jumpPending = false;
+    this.glideStartMs = NaN;
+    this.clearSuspect();
+  }
+
+  hold(
+    positionMs: number,
+    nowMs: number,
+    discontinuity: number | null = this.lastDiscontinuity,
+    preserveDisplay = false,
+  ) {
+    this.restart();
+    if (!preserveDisplay) this.displayedMs = positionMs;
+    this.heldAtMs = nowMs;
+    this.heldDiscontinuity = discontinuity;
+  }
+
+  observe(reading: LyricClockReading, nowMs: number, active = true): number | null {
+    if (reading.isPlaying) {
+      if (active) return null;
+      this.restart();
+      this.displayedMs = reading.positionMs;
+      this.heldAtMs = -Infinity;
+      this.heldDiscontinuity = null;
+    } else {
+      const sameDiscontinuity =
+        (this.heldDiscontinuity ?? this.lastDiscontinuity) === reading.discontinuity;
+      this.hold(reading.positionMs, nowMs, reading.discontinuity, active && sameDiscontinuity);
+    }
+    return this.displayedMs;
+  }
+
+  frame(nowMs: number, reading: LyricClockReading): number {
+    const held = this.observe(reading, nowMs);
+    if (held != null) return held;
+    return this.step(nowMs, reading.positionMs, reading.sampledAtMs, reading.discontinuity);
+  }
+
+  private step(nowMs: number, reportedMs: number, sampledAtMs: number, discontinuity: number): number {
+    const firstOfRun = Number.isNaN(this.lastNowMs);
+    if (discontinuity !== this.lastDiscontinuity) {
+      if (this.lastDiscontinuity !== null && !firstOfRun) this.jumpPending = true;
+      this.lastDiscontinuity = discontinuity;
+    }
+    const isNew =
+      reportedMs !== this.lastReportMs ||
+      (!Number.isNaN(sampledAtMs) && sampledAtMs !== this.lastSampledAtMs);
+    this.lastReportMs = reportedMs;
+    this.lastSampledAtMs = sampledAtMs;
+
+    if (firstOfRun) {
+      this.lastNowMs = nowMs;
+      const resuming = this.heldDiscontinuity === discontinuity;
+      this.heldDiscontinuity = null;
+      const takenAt =
+        Number.isNaN(sampledAtMs) || sampledAtMs <= this.heldAtMs
+          ? nowMs
+          : Math.min(sampledAtMs, nowMs);
+      this.anchor(takenAt, reportedMs);
+      const target = this.targetAt(nowMs);
+      if (!resuming || target >= this.displayedMs) this.displayedMs = target;
+      return this.displayedMs;
+    }
+
+    const dt = Math.max(0, nowMs - this.lastNowMs);
+    this.lastNowMs = nowMs;
+    this.advance(nowMs, dt);
+
+    if (isNew) {
+      const takenAt = Number.isNaN(sampledAtMs) ? nowMs : Math.min(sampledAtMs, nowMs);
+      const previousTarget = this.targetAt(nowMs);
+      if (takenAt >= this.anchorAtMs || this.jumpPending) this.take(nowMs, takenAt, reportedMs);
+      if (this.correctionGlide && !Number.isNaN(this.glideStartMs) && this.targetAt(nowMs) < previousTarget) {
+        this.glideStartMs = NaN;
+      }
+    }
+    return this.displayedMs;
+  }
+
+  private take(nowMs: number, takenAt: number, reportedMs: number) {
+    if (this.jumpPending) {
+      this.jumpPending = false;
+      this.clearSuspect();
+      this.anchor(takenAt, reportedMs);
+      this.jumpTo(nowMs);
+      return;
+    }
+    const elapsed = takenAt - this.anchorAtMs;
+    if (Math.abs(reportedMs - (this.anchorMs + elapsed * this.rate)) <= this.tolerance(elapsed)) {
+      this.clearSuspect();
+      this.anchor(takenAt, reportedMs, true);
+      return;
+    }
+    const sinceSuspect = takenAt - this.suspectAtMs;
+    const agrees =
+      !Number.isNaN(this.suspectAtMs) &&
+      sinceSuspect >= 0 &&
+      Math.abs(reportedMs - (this.suspectMs + sinceSuspect * this.rate)) <= this.tolerance(sinceSuspect);
+    this.rejections++;
+    if (agrees) {
+      const firstAt = this.suspectAtMs;
+      const first = this.suspectMs;
+      this.clearSuspect();
+      this.anchor(firstAt, first);
+      this.anchor(takenAt, reportedMs, true);
+    } else if (this.rejections > CLOCK_MAX_REJECTIONS) {
+      this.clearSuspect();
+      this.anchor(takenAt, reportedMs);
+    } else {
+      this.suspectAtMs = takenAt;
+      this.suspectMs = reportedMs;
+    }
+  }
+
+  private tolerance(elapsedMs: number): number {
+    return CLOCK_OUTLIER_MS + Math.abs(elapsedMs) * (this.rateSettled ? CLOCK_RATE_SLACK : CLOCK_UNSETTLED_RATE_SLACK);
+  }
+
+  private anchor(atMs: number, positionMs: number, continues = false) {
+    this.anchorAtMs = atMs;
+    this.anchorMs = positionMs;
+    if (!continues) this.historySize = 0;
+    if (this.historySize === CLOCK_HISTORY) {
+      this.historyAt.copyWithin(0, 1, CLOCK_HISTORY);
+      this.historyMs.copyWithin(0, 1, CLOCK_HISTORY);
+      this.historySize--;
+    }
+    this.historyAt[this.historySize] = atMs;
+    this.historyMs[this.historySize] = positionMs;
+    this.historySize++;
+    this.learnRate();
+  }
+
+  private learnRate() {
+    const newest = this.historySize - 1;
+    if (newest < 1) return;
+    let oldest = 0;
+    while (oldest < newest && this.historyAt[newest] - this.historyAt[oldest] > CLOCK_RATE_WINDOW_MS) oldest++;
+    const span = this.historyAt[newest] - this.historyAt[oldest];
+    if (span >= CLOCK_MIN_RATE_SPAN_MS) {
+      this.rate = clampNumber(
+        (this.historyMs[newest] - this.historyMs[oldest]) / span,
+        CLOCK_MIN_RATE,
+        CLOCK_MAX_RATE,
+      );
+      this.rateSettled = true;
+      return;
+    }
+    if (!this.rateSettled && span >= CLOCK_MIN_PAIR_SPAN_MS) {
+      const newestAt = this.historyAt[newest];
+      if (Number.isNaN(this.pairLearnAtMs) || newestAt - this.pairLearnAtMs >= CLOCK_MIN_PAIR_SPAN_MS) {
+        this.pairLearnAtMs = newestAt;
+        const measured = clampNumber(
+          (this.historyMs[newest] - this.historyMs[oldest]) / span,
+          CLOCK_MIN_RATE,
+          CLOCK_MAX_RATE,
+        );
+        this.rate += (measured - this.rate) * CLOCK_PAIR_LEARNING;
+      }
+    }
+  }
+
+  private clearSuspect() {
+    this.suspectAtMs = NaN;
+    this.rejections = 0;
+  }
+
+  private advance(nowMs: number, dt: number) {
+    const target = this.targetAt(nowMs);
+    const step = dt * this.rate;
+    const error = target - (this.displayedMs + step);
+    if (!Number.isNaN(this.glideStartMs)) {
+      const progress = (nowMs - this.glideStartMs) / CLOCK_GLIDE_MS;
+      if (progress >= 1) {
+        this.displayedMs = target;
+        this.glideStartMs = NaN;
+      } else {
+        this.displayedMs = target + this.glideOffsetMs * (1 - clockSmoothstep(progress));
+      }
+      return;
+    }
+    if (error <= -CLOCK_LOST_MS || error >= CLOCK_LOST_MS) {
+      this.displayedMs = target;
+      return;
+    }
+    if (error >= CLOCK_GLIDE_FROM_MS) {
+      this.startGlide(nowMs - dt, this.displayedMs - (target - step), true);
+      this.displayedMs = target + this.glideOffsetMs * (1 - clockSmoothstep(dt / CLOCK_GLIDE_MS));
+      return;
+    }
+    const closing = error * (dt / (dt + CLOCK_CORRECTION_MS));
+    this.displayedMs += step + clampNumber(closing, -CLOCK_MAX_SLOW * step, CLOCK_MAX_SLEW * step);
+  }
+
+  private jumpTo(nowMs: number) {
+    const target = this.targetAt(nowMs);
+    const offset = this.displayedMs - target;
+    if (Math.abs(offset) > CLOCK_GLIDE_MAX_MS) {
+      this.displayedMs = target;
+      this.glideStartMs = NaN;
+    } else {
+      this.startGlide(nowMs, offset);
+    }
+  }
+
+  private startGlide(startMs: number, offsetMs: number, correction = false) {
+    this.glideStartMs = startMs;
+    this.glideOffsetMs = offsetMs;
+    this.correctionGlide = correction;
+  }
+
+  private targetAt(atMs: number): number {
+    return this.anchorMs + (atMs - this.anchorAtMs) * this.rate;
+  }
+}
+
+function clampNumber(value: number, min: number, max: number) {
+  return Math.max(min, Math.min(max, value));
+}
+
+function clockSmoothstep(fraction: number) {
+  const t = clampNumber(fraction, 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+const CLOCK_OUTLIER_MS = 250;
+const CLOCK_RATE_SLACK = 0.2;
+const CLOCK_UNSETTLED_RATE_SLACK = 0.75;
+const CLOCK_MAX_REJECTIONS = 2;
+const CLOCK_MIN_RATE_SPAN_MS = 900;
+const CLOCK_RATE_WINDOW_MS = 4000;
+const CLOCK_HISTORY = 1024;
+const CLOCK_MIN_PAIR_SPAN_MS = 300;
+const CLOCK_PAIR_LEARNING = 0.5;
+const CLOCK_MIN_RATE = 0.25;
+const CLOCK_MAX_RATE = 4;
+const CLOCK_CORRECTION_MS = 600;
+const CLOCK_MAX_SLEW = 0.25;
+const CLOCK_MAX_SLOW = 0.5;
+const CLOCK_GLIDE_FROM_MS = 300;
+const CLOCK_GLIDE_MS = 260;
+const CLOCK_GLIDE_MAX_MS = 2000;
+const CLOCK_LOST_MS = 3000;
+
 export function bezierEasing(x1: number, y1: number, x2: number, y2: number) {
   const cx = 3 * x1;
   const bx = 3 * (x2 - x1) - cx;

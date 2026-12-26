@@ -4,6 +4,19 @@ export type PlayerLyricWeight = "regular" | "bold";
 export type HomeSectionId = "hero" | "playlists" | "recent" | "featured" | "offline";
 export type HomeCardSize = "compact" | "cozy" | "spacious";
 export type HomePlaylistStyle = "grid" | "list";
+export type HomeWallpaperFit = "cover" | "contain";
+
+export interface HomeWallpaperPrefs {
+  enabled: boolean;
+  imageId: string | null;
+  blur: number;
+  opacity: number;
+  dim: number;
+  scale: number;
+  fit: HomeWallpaperFit;
+  dynamic: boolean;
+  dynamicOpacity: number;
+}
 
 export interface HomeSectionLayout {
   id: HomeSectionId;
@@ -44,6 +57,7 @@ export interface HomePrefs {
   heroSize: "compact" | "default" | "large";
   showQuickActions: boolean;
   roundArt: boolean;
+  wallpaper: HomeWallpaperPrefs;
 }
 
 export interface LibraryPrefs {
@@ -111,6 +125,17 @@ export const DEFAULT_PREFERENCES: DivinePreferences = {
     heroSize: "default",
     showQuickActions: true,
     roundArt: false,
+    wallpaper: {
+      enabled: false,
+      imageId: null,
+      blur: 0,
+      opacity: 0.9,
+      dim: 0.35,
+      scale: 1.04,
+      fit: "cover",
+      dynamic: false,
+      dynamicOpacity: 0.75,
+    },
   },
   library: {
     pinnedPlaylistIds: [],
@@ -278,6 +303,24 @@ function normalizePreferences(raw: unknown): DivinePreferences {
       )
     : [];
   const rows = normalizeHomeRows(home.rows, order);
+  const wallpaperRaw = home.wallpaper && typeof home.wallpaper === "object" ? home.wallpaper : {};
+  const wallpaperDefaults = DEFAULT_PREFERENCES.home.wallpaper;
+  const round2 = (value: unknown, min: number, max: number, fallback: number) =>
+    Math.round(clamp(value, min, max, fallback) * 100) / 100;
+  const wallpaper: HomeWallpaperPrefs = {
+    enabled: asBool(wallpaperRaw.enabled, wallpaperDefaults.enabled),
+    imageId:
+      typeof wallpaperRaw.imageId === "string" && wallpaperRaw.imageId.trim()
+        ? wallpaperRaw.imageId.trim().slice(0, 80)
+        : null,
+    blur: Math.round(clamp(wallpaperRaw.blur, 0, 30, wallpaperDefaults.blur) * 10) / 10,
+    opacity: round2(wallpaperRaw.opacity, 0, 1, wallpaperDefaults.opacity),
+    dim: round2(wallpaperRaw.dim, 0, 0.9, wallpaperDefaults.dim),
+    scale: round2(wallpaperRaw.scale, 1, 1.6, wallpaperDefaults.scale),
+    fit: asEnum(wallpaperRaw.fit, ["cover", "contain"] as const, wallpaperDefaults.fit),
+    dynamic: asBool(wallpaperRaw.dynamic, wallpaperDefaults.dynamic),
+    dynamicOpacity: round2(wallpaperRaw.dynamicOpacity, 0, 1, wallpaperDefaults.dynamicOpacity),
+  };
   const pinned = Array.isArray(library.pinnedPlaylistIds)
     ? Array.from(new Set(library.pinnedPlaylistIds.filter((id: unknown): id is string => typeof id === "string" && id.length > 0)))
     : [];
@@ -310,6 +353,7 @@ function normalizePreferences(raw: unknown): DivinePreferences {
       heroSize: asEnum(home.heroSize, ["compact", "default", "large"] as const, DEFAULT_PREFERENCES.home.heroSize),
       showQuickActions: asBool(home.showQuickActions, DEFAULT_PREFERENCES.home.showQuickActions),
       roundArt: asBool(home.roundArt, DEFAULT_PREFERENCES.home.roundArt),
+      wallpaper,
     },
     library: {
       pinnedPlaylistIds: pinned,

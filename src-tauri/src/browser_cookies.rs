@@ -5,7 +5,9 @@ use std::time::SystemTime;
 
 use serde_json::Value;
 
-use crate::provider_login::{google_payload_from_cookies, spotify_payload_from_cookies};
+use crate::provider_login::{
+    apple_music_payload_from_cookies, google_payload_from_cookies, spotify_payload_from_cookies,
+};
 
 static COOKIE_COPY: AtomicU64 = AtomicU64::new(0);
 
@@ -39,6 +41,7 @@ pub fn provider_payload(provider: &str) -> Option<Value> {
         let payload = match provider {
             "google" => google_payload_from_cookies(&cookies),
             "spotify" => spotify_payload_from_cookies(&cookies),
+            "apple_music" | "apple" => apple_music_payload_from_cookies(&cookies),
             _ => None,
         };
         if payload.is_some() {
@@ -179,6 +182,9 @@ fn matches_provider(host: &str, provider: &str) -> bool {
                 || host.ends_with(".youtube.com")
         }
         "spotify" => host == "spotify.com" || host.ends_with(".spotify.com"),
+        "apple_music" | "apple" => {
+            host == "apple.com" || host.ends_with(".apple.com")
+        }
         _ => false,
     }
 }

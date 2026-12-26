@@ -12,6 +12,7 @@ const GOOGLE_AUTH_URL: &str =
     "https://accounts.google.com/AccountChooser?continue=https%3A%2F%2Fmusic.youtube.com";
 const SPOTIFY_AUTH_URL: &str =
     "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F";
+const APPLE_MUSIC_AUTH_URL: &str = "https://music.apple.com/library/all-playlists";
 
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 const GOOGLE_COOKIE_URLS: [&str; 3] = [
@@ -24,6 +25,13 @@ const GOOGLE_COOKIE_URLS: [&str; 3] = [
 const SPOTIFY_COOKIE_URLS: [&str; 2] = [
     "https://open.spotify.com",
     "https://accounts.spotify.com",
+];
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+const APPLE_MUSIC_COOKIE_URLS: [&str; 3] = [
+    "https://music.apple.com",
+    "https://amp-api.music.apple.com",
+    "https://apple.com",
 ];
 
 const YOUTUBE_LOGIN_COOKIE_NAMES: [&str; 3] =
@@ -39,6 +47,7 @@ fn provider_url(provider: &str) -> Result<Url, String> {
     let raw = match provider {
         "google" => GOOGLE_AUTH_URL,
         "spotify" => SPOTIFY_AUTH_URL,
+        "apple_music" | "apple" => APPLE_MUSIC_AUTH_URL,
         _ => return Err(format!("unknown sign-in provider: {provider}")),
     };
     raw.parse::<Url>().map_err(|e| e.to_string())
@@ -133,6 +142,24 @@ pub(crate) fn spotify_payload_from_cookies(cookies: &[(String, String)]) -> Opti
     }))
 }
 
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+fn apple_music_payload(window: &WebviewWindow) -> Option<Value> {
+    let cookies = collect_cookies(window, &APPLE_MUSIC_COOKIE_URLS);
+    apple_music_payload_from_cookies(&cookies)
+}
+
+pub(crate) fn apple_music_payload_from_cookies(cookies: &[(String, String)]) -> Option<Value> {
+    let token = cookies
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("media-user-token"))
+        .map(|(_, value)| value.trim().to_string())
+        .filter(|value| value.len() >= 20)?;
+    Some(json!({
+        "provider": "apple_music",
+        "userToken": token,
+    }))
+}
+
 // Window creation and `cookies_for_url` marshal onto the main thread and wait.
 // A synchronous command runs inside the IPC handler itself, which on Windows is
 // the WebView2 UI thread, so blocking there freezes the window (it paints white).
@@ -185,7 +212,11 @@ pub async fn poll_provider_login(provider: String, app: AppHandle) -> Result<Pro
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     {
         let _ = &app;
-        if provider != "google" && provider != "spotify" {
+        if provider != "google"
+            && provider != "spotify"
+            && provider != "apple_music"
+            && provider != "apple"
+        {
             return Err(format!("unknown sign-in provider: {provider}"));
         }
         if let Some(payload) = crate::browser_cookies::provider_payload(&provider) {
@@ -215,6 +246,7 @@ pub async fn poll_provider_login(provider: String, app: AppHandle) -> Result<Pro
         let payload = match provider.as_str() {
             "google" => google_payload(&window),
             "spotify" => spotify_payload(&window),
+            "apple_music" | "apple" => apple_music_payload(&window),
             _ => return Err(format!("unknown sign-in provider: {provider}")),
         };
         if let Some(payload) = payload {

@@ -49,7 +49,8 @@ pub fn run() {
 
             let db = Database::open_at(data_dir.join("library.db"))
                 .expect("failed to open database");
-            app.manage(db);
+            app.manage(db.clone());
+            profile::kick_hydration(db, app.handle().clone());
 
             app.manage(SettingsState::open(data_dir.join("settings.json")));
             app.manage(downloads::DownloadManager::open(data_dir.join("downloads")));
@@ -83,6 +84,7 @@ pub fn run() {
             commands::get_auth_status,
             commands::complete_google_login,
             commands::complete_spotify_login,
+            commands::complete_apple_music_login,
             provider_login::open_provider_login,
             provider_login::poll_provider_login,
             commands::logout,
@@ -136,6 +138,7 @@ pub fn run() {
             commands::get_storage_info,
             commands::clear_cache,
             commands::clear_downloads,
+            commands::reset_app_data,
             downloads::get_downloads,
             downloads::queue_downloads,
             downloads::pause_download,
@@ -150,6 +153,8 @@ pub fn run() {
             downloads::open_folder,
             profile::get_listening_stats,
             profile::get_day_plays,
+            profile::record_listen,
+            profile::update_listen,
             profile::get_playlist_tracks_page,
             profile::get_radio_tracks,
             profile::get_radio_continuation,

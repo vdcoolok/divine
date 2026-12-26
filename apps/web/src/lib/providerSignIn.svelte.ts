@@ -4,7 +4,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 
-export type SignInProvider = "google" | "spotify";
+export type SignInProvider = "google" | "spotify" | "apple_music";
 
 export const browserSignIn = $state<{
   active: boolean;

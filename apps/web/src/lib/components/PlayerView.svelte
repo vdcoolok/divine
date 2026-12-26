@@ -39,13 +39,16 @@
     falloffBlur,
     gapUntil,
     lyricEase,
+    rowPhaseWindow,
     scrollLeadMs,
+    LyricClock,
     SCROLL_LEAD_MIN_MS,
     LYRIC_SETTLE_MS,
     UNSUNG_ALPHA,
     BROWSING_ALPHA,
     SKELETON_BLOCKS,
     type ActiveRowShape,
+    type LyricPlayhead,
   } from "../lyricsMotion.ts";
   import { buildLyricRows, type LyricRow } from "../lyricsView.ts";
   import {
@@ -683,7 +686,21 @@
   let lyricsLongPressed = false;
   let lyricsBoxEl: HTMLDivElement | undefined = $state();
   let landLyricsEl: HTMLDivElement | undefined = $state();
-  let lyricNowMs = $state(currentPlaybackMs());
+  let lyricSnapshotMs = $state(untrack(() => Math.max(0, currentPlaybackMs() - lyricOffsetMs)));
+  let lyricDiscontinuity = 0;
+  let lyricDisplayedMs = untrack(() => lyricSnapshotMs);
+  let lyricSnapshotKey = "";
+  const lyricListeners = new Set<(positionMs: number) => void>();
+  const lyricPlayhead: LyricPlayhead = {
+    subscribe(listener) {
+      lyricListeners.add(listener);
+      listener(lyricDisplayedMs);
+      return () => {
+        lyricListeners.delete(listener);
+      };
+    },
+  };
+  const lyricClock = new LyricClock(untrack(() => lyricSnapshotMs));
   let lyricBrowse = $state(false);
   let lyricScrollSuppress = false;
   let lyricBrowseTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1037,23 +1054,7 @@
     ),
   );
 
-  $effect(() => {
-    const enabled = (showLyrics || geo.land) && !!currentTrack;
-    if (!enabled) return;
-    lyricNowMs = currentPlaybackMs();
-    let raf = 0;
-    let lastTick = 0;
-    const tick = (ts: number) => {
-      raf = requestAnimationFrame(tick);
-      if (reducedMotion && ts - lastTick < 50) return;
-      lastTick = ts;
-      lyricNowMs = currentPlaybackMs();
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  });
-
-  const lyricPosMs = $derived(Math.max(0, lyricNowMs - lyricOffsetMs));
+  const lyricPosMs = $derived(Math.max(0, lyricSnapshotMs));
   const lyricRowShapes = $derived.by<ActiveRowShape[]>(() =>
     lyricRows.map((row) => ({
       t: row.t,
@@ -1076,6 +1077,103 @@
   });
   const focusLine = $derived(lyricLeadLine >= 0 ? lyricLeadLine : scrollLine);
 
+  function lyricStateKey(positionMs: number) {
+    const activeRows = lyricsSynced ? activeRowIndices(lyricRowShapes, positionMs) : [];
+    const scroll = activeRows.length ? activeRows[0] : -1;
+    let focus = scroll;
+    if (lyricsSynced && lyricRowShapes.length > 0) {
+      const lead = scrollLeadMs(lyricRowShapes, positionMs);
+      const rows = activeRowIndices(lyricRowShapes, positionMs + lead);
+      if (rows.length) focus = rows[0];
+    }
+    return `${activeRows.join(",")}|${scroll}|${focus}`;
+  }
+
+  function lyricPublish(positionMs: number) {
+    lyricDisplayedMs = positionMs;
+    for (const listener of lyricListeners) listener(positionMs);
+  }
+
+  function applyLyricDisplay(positionMs: number, force = false) {
+    lyricPublish(positionMs);
+    const key = lyricStateKey(positionMs);
+    if (!force && key === lyricSnapshotKey) return;
+    lyricSnapshotKey = key;
+    lyricSnapshotMs = positionMs;
+  }
+
+  function lyricTimelineMs(rawMs: number) {
+    return Math.max(0, rawMs - lyricOffsetMs);
+  }
+
+  function lyricReading(rawMs: number, nowMs: number) {
+    return {
+      positionMs: lyricTimelineMs(rawMs),
+      sampledAtMs: nowMs,
+      discontinuity: lyricDiscontinuity,
+      isPlaying,
+    };
+  }
+
+  function syncLyricClock(rawMs = currentPlaybackMs()) {
+    const now = performance.now();
+    applyLyricDisplay(lyricClock.frame(now, lyricReading(rawMs, now)));
+  }
+
+  function resetLyricClock(rawMs = currentPlaybackMs()) {
+    lyricDiscontinuity += 1;
+    const now = performance.now();
+    applyLyricDisplay(lyricClock.frame(now, lyricReading(rawMs, now)), true);
+  }
+
+  let lyricTrackKey = untrack(() => lyricsActiveId);
+  let lyricOffsetSeen = untrack(() => lyricOffsetMs);
+
+  $effect(() => {
+    const id = lyricsActiveId;
+    if (id === lyricTrackKey) return;
+    lyricTrackKey = id;
+    untrack(() => resetLyricClock(0));
+  });
+
+  $effect(() => {
+    const offset = lyricOffsetMs;
+    if (offset === lyricOffsetSeen) return;
+    lyricOffsetSeen = offset;
+    untrack(() => resetLyricClock(currentPlaybackMs()));
+  });
+
+  $effect(() => {
+    lyricRowShapes;
+    lyricsSynced;
+    untrack(() => applyLyricDisplay(lyricDisplayedMs, true));
+  });
+
+  $effect(() => {
+    const active = visible && (showLyrics || geo.land) && !!currentTrack;
+    const playing = isPlaying;
+    if (!active || playing) return;
+    untrack(() => syncLyricClock(currentPlaybackMs()));
+  });
+
+  $effect(() => {
+    const enabled = visible && (showLyrics || geo.land) && !!currentTrack && isPlaying;
+    if (!enabled) return;
+    lyricClock.restart();
+    let raf = 0;
+    let lastTick = 0;
+    const tick = (ts: number) => {
+      raf = requestAnimationFrame(tick);
+      if (reducedMotion && ts - lastTick < 50) return;
+      lastTick = ts;
+      const rawMs = currentPlaybackMs();
+      const now = performance.now();
+      applyLyricDisplay(lyricClock.frame(now, lyricReading(rawMs, now)));
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  });
+
   function lyricRowAlpha(index: number, active: boolean) {
     if (!lyricsSynced) return 0.95;
     if (active) return 1;
@@ -1090,31 +1188,12 @@
     return falloffBlur(Math.abs(offset));
   }
 
-  function lyricRowClock(index: number, row: LyricRow, active: boolean) {
+  function lyricRowClock(index: number, row: LyricRow) {
     if (!lyricsSynced) return 0;
     const pos = lyricPosMs;
-    if (!row.text) {
-      if (active) return pos;
-      const until = gapUntil(lyricRows, index, durMs);
-      return pos >= until ? until : (row.t ?? 0) * 1000;
-    }
-    if (active) return pos;
-    let start = Infinity;
-    let end = -Infinity;
-    if (row.motion) {
-      start = Math.min(start, row.motion.animatesFromMs);
-      end = Math.max(end, row.motion.animatesUntilMs);
-    }
-    if (row.background) {
-      for (const group of row.background) {
-        if (!group.motion) continue;
-        start = Math.min(start, group.t * 1000 - 250);
-        end = Math.max(end, group.motion.endMs);
-      }
-    }
-    if (!Number.isFinite(start)) return 0;
-    if (pos < start) return start - 1;
-    if (pos > end) return end + 1;
+    const window = rowPhaseWindow(row, row.text ? 0 : gapUntil(lyricRows, index, durMs));
+    if (pos < window.startMs) return window.startMs - 1;
+    if (pos > window.endMs) return window.endMs + 1;
     return pos;
   }
 
@@ -1273,8 +1352,9 @@
   function seekLyric(seconds: number | null) {
     if (seconds == null) return;
     clearLyricBrowse();
-    seekToMs(Math.max(0, seconds * 1000));
-    lyricNowMs = seconds * 1000;
+    const targetMs = Math.max(0, seconds * 1000);
+    seekToMs(targetMs);
+    resetLyricClock(targetMs);
     lyricLastFocus = -1;
     requestAnimationFrame(() => scrollToActiveLyric(true));
   }
@@ -1830,6 +1910,7 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
     scrubTouchId = null;
     scrubMs = clamped;
     seekToMs(clamped);
+    resetLyricClock(clamped);
   }
 
   function progressFromClient(clientX: number, clientY: number): number | null {
@@ -2673,7 +2754,8 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
         alphaTarget={lyricRowAlpha(i, active)}
         blurTarget={lyricRowBlur(i, active)}
         staggerPx={lyricStaggerFor(i)}
-        nowMs={lyricRowClock(i, row, active)}
+        nowMs={lyricRowClock(i, row)}
+        playhead={lyricPlayhead}
         closeDelayMs={lyricRun.durationMs}
         glowEnabled={lyricGlowOn}
         {reducedMotion}

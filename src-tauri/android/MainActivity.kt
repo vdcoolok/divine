@@ -127,6 +127,11 @@ class MainActivity : TauriActivity() {
         }
 
         @JavascriptInterface
+        fun loginAppleMusic() {
+          runOnUiThread { startAuthFlow("apple_music") }
+        }
+
+        @JavascriptInterface
         fun finishLogin() {
           runOnUiThread { dismissAuthDialog() }
         }
@@ -687,6 +692,8 @@ class MainActivity : TauriActivity() {
 
     if (provider == "google") {
       setupGoogleLogin(web, authUrl)
+    } else if (provider == "apple_music") {
+      setupAppleMusicLogin(web)
     } else {
       setupSpotifyLogin(web)
     }
@@ -867,6 +874,73 @@ class MainActivity : TauriActivity() {
     }
 
     web.loadUrl("https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F")
+  }
+
+  private fun setupAppleMusicLogin(web: WebView) {
+    var finishing = false
+
+    fun collectCookies(): String {
+      val cm = CookieManager.getInstance()
+      return mergeCookies(
+        cm.getCookie("https://music.apple.com"),
+        cm.getCookie("https://amp-api.music.apple.com"),
+        cm.getCookie("https://apple.com"),
+      )
+    }
+
+    fun submitSession() {
+      if (finishing || authDialog == null) return
+      val cookies = collectCookies()
+      var userToken = cookieValue(cookies, "media-user-token")
+      if (userToken.isEmpty()) {
+        // Cookie names are case-insensitive in some WebView builds.
+        userToken = cookieValue(cookies.lowercase(), "media-user-token")
+      }
+      if (userToken.length < 20) return
+      finishing = true
+      authPoll?.let { mainHandler.removeCallbacks(it) }
+      authPoll = null
+      try {
+        CookieManager.getInstance().flush()
+      } catch (_: Throwable) {
+      }
+      Toast.makeText(this, "Signing in…", Toast.LENGTH_SHORT).show()
+      val payload = JSONObject()
+        .put("provider", "apple_music")
+        .put("userToken", userToken)
+      sendAuthToApp(payload)
+    }
+
+    val poll = object : Runnable {
+      override fun run() {
+        if (finishing || authDialog == null) return
+        submitSession()
+        if (!finishing) mainHandler.postDelayed(this, 800)
+      }
+    }
+    authPoll = poll
+
+    web.webViewClient = object : WebViewClient() {
+      override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+        return false
+      }
+
+      @Deprecated("Deprecated in Java")
+      override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean {
+        return false
+      }
+
+      override fun onPageFinished(view: WebView, url: String?) {
+        super.onPageFinished(view, url)
+        Log.d("DivineAuth", "apple music page finished: ${hostOf(url)}")
+        if (!finishing) {
+          mainHandler.removeCallbacks(poll)
+          mainHandler.postDelayed(poll, 600)
+        }
+      }
+    }
+
+    web.loadUrl("https://music.apple.com/library/all-playlists")
   }
 
   private fun resetAuthWebViewSession(

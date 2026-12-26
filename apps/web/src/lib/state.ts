@@ -23,6 +23,7 @@ export interface AppState {
   loginError: string;
   googleConnected: boolean;
   spotifyConnected: boolean;
+  appleMusicConnected: boolean;
   youtubeMusicConnected: boolean;
   youtubeAccountName: string;
   youtubeAccountEmail: string;
@@ -30,6 +31,7 @@ export interface AppState {
   youtubeAccountThumbnail: string;
   spotifyAccountName: string;
   spotifyAccountThumbnail: string;
+  appleMusicAccountName: string;
   spotifyClientId: string;
   youtubeMusicCookies: string;
   likedTrackIds: string[];
@@ -209,6 +211,7 @@ export const appState: AppState = {
   loginError: "",
   googleConnected: false,
   spotifyConnected: false,
+  appleMusicConnected: false,
   youtubeMusicConnected: false,
   youtubeAccountName: "",
   youtubeAccountEmail: "",
@@ -216,6 +219,7 @@ export const appState: AppState = {
   youtubeAccountThumbnail: "",
   spotifyAccountName: "",
   spotifyAccountThumbnail: "",
+  appleMusicAccountName: "",
   spotifyClientId: "",
   youtubeMusicCookies: "",
   likedTrackIds: [],
@@ -443,13 +447,16 @@ export function setAuthStatus(status: AuthStatus) {
   appState.googleConnected = status.google_connected;
   appState.youtubeMusicConnected = status.google_connected;
   appState.spotifyConnected = status.spotify_connected;
+  appState.appleMusicConnected = status.apple_music_connected === true;
+  appState.appleMusicAccountName = status.apple_music_account_name ?? "";
   appState.youtubeAccountName = status.youtube_account_name ?? "";
   appState.youtubeAccountEmail = status.youtube_account_email ?? "";
   appState.youtubeAccountChannelHandle = status.youtube_account_channel_handle ?? "";
   appState.youtubeAccountThumbnail = status.youtube_account_thumbnail ?? "";
   appState.spotifyAccountName = status.spotify_account_name ?? "";
   appState.spotifyAccountThumbnail = status.spotify_account_thumbnail ?? "";
-  appState.isAuthenticated = status.google_connected || status.spotify_connected;
+  appState.isAuthenticated =
+    status.google_connected || status.spotify_connected || status.apple_music_connected === true;
   if (appState.isAuthenticated) {
     appState.loginError = "";
     rememberGuest(false);

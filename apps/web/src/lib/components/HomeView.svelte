@@ -14,7 +14,14 @@
     type HomePrefs,
     type HomeSectionId,
     type HomeRowLayout,
+    type HomeWallpaperPrefs,
   } from "../preferences.ts";
+  import {
+    loadHomeWallpaper,
+    saveHomeWallpaper,
+    clearHomeWallpaper,
+    prepareHomeWallpaper,
+  } from "../homeWallpaper.ts";
   import { openPlayer } from "../transition.ts";
   import { playMiniLanding } from "../miniLanding.ts";
   import {
@@ -33,12 +40,21 @@
   import FluidGlassCarousel from "./FluidGlassCarousel.svelte";
   import FluidGlassLoadingCard from "./FluidGlassLoadingCard.svelte";
   import { sweepFrom, sweepPage } from "../../components/liquid-glass/glass-sweep";
+  import { setRouteSwept } from "../routeSweep.ts";
   import { startPlaylistIntro } from "../playlistIntro.svelte.ts";
   import UpdateNotice from "./UpdateNotice.svelte";
+  import HomeWallpaperBackdrop from "./HomeWallpaperBackdrop.svelte";
+  import HomeCustomizePanel, {
+    applyLayoutPreset,
+    type HomeLayoutPresetId,
+  } from "./HomeCustomizePanel.svelte";
   import { OFFLINE_PLAYLIST_ID } from "../offlinePlaylist.ts";
   import { settingsStore } from "../settings.svelte.ts";
 
   const fluidTheme = $derived(settingsStore.value?.theme === "fluid");
+
+  type CustomizeTab = "layout" | "wallpaper";
+  const HISTORY_LIMIT = 30;
 
   type PropsState =
     | { kind: "section"; id: HomeSectionId }
@@ -75,10 +91,10 @@
   let { bootOverlay = false, onReady }: { bootOverlay?: boolean; onReady?: () => void } = $props();
 
   const libraryCache = readLibraryCache();
-  let desktopWide = $state(false);
+  let compact = $state(false);
   onMount(() => {
-    const query = window.matchMedia("(orientation: landscape) and (min-width: 1000px)");
-    const sync = () => { desktopWide = query.matches; };
+    const query = window.matchMedia("(max-width: 760px)");
+    const sync = () => { compact = query.matches; };
     sync();
     query.addEventListener("change", sync);
     return () => query.removeEventListener("change", sync);
@@ -111,9 +127,32 @@
   let editing = $state(false);
   let propsState = $state<PropsState | null>(null);
   let propsPos = $state({ x: 16, y: 16 });
+  let customizeOpen = $state(false);
+  let customizeTab = $state<CustomizeTab>("layout");
+  let resetConfirmOpen = $state(false);
+  let history = $state<HomePrefs[]>([]);
   let dragState = $state<DragVisual | null>(null);
   let dragSession: DragSession | null = null;
-  let dragTimer: ReturnType<typeof setTimeout> | undefined;
+  let currentRoute = $state(appState.route);
+  let reducedMotion = $state(appState.reducedMotion);
+  let wallpaperUrl = $state<string | null>(null);
+  let wallpaperBusy = $state(false);
+  let wallpaperError = $state("");
+  let wallpaperInput: HTMLInputElement | undefined = $state();
+  let wallpaperLoadSeq = 0;
+  let confirmKeepBtn: HTMLButtonElement | undefined = $state();
+
+  $effect(() => {
+    if (!resetConfirmOpen) return;
+    tick().then(() => confirmKeepBtn?.focus());
+  });
+
+  $effect(() => {
+    if (!customizeOpen) return;
+    tick().then(() => {
+      document.querySelector<HTMLElement>("[data-home-customize]")?.focus();
+    });
+  });
 
   function cloneRows(rows: HomeRowLayout[]): HomeRowLayout[] {
     return rows.map((row) => ({
@@ -128,6 +167,7 @@
       sectionOrder: [...prefs.sectionOrder],
       rows: cloneRows(prefs.rows),
       hiddenSections: [...prefs.hiddenSections],
+      wallpaper: { ...prefs.wallpaper },
     };
   }
 
@@ -229,6 +269,15 @@
   const menuOfflineCarousel = (index: number, x: number, y: number) => openTrackMenu(visibleOffline[index], x, y, { queue: offlineTracks, index });
   const offlineHasMore = $derived(offlineTracks.length > visibleOffline.length);
   const offlineAvailable = $derived(editing || completedOffline.length > 0);
+  const wallpaper = $derived(homePrefs.wallpaper);
+  const homeVisible = $derived(currentRoute === "/home");
+  const sectionLibrary = $derived(
+    (Object.keys(sectionLabels) as HomeSectionId[]).map((id) => ({
+      id,
+      label: sectionLabels[id],
+      hidden: homePrefs.hiddenSections.includes(id),
+    })),
+  );
   const newestPlayedId = $derived.by(() => {
     void playedVersion;
     for (const p of sortedPlaylists) {
@@ -281,6 +330,44 @@
   });
 
   $effect(() => {
+    const id = homePrefs.wallpaper.imageId;
+    const seq = ++wallpaperLoadSeq;
+    let alive = true;
+    if (!id) {
+      wallpaperUrl = null;
+      return;
+    }
+    loadHomeWallpaper(id)
+      .then((loaded) => {
+        if (!alive || seq !== wallpaperLoadSeq) {
+          loaded?.revoke();
+          return;
+        }
+        wallpaperError = "";
+        wallpaperUrl = loaded?.url ?? null;
+        if (!loaded) wallpaperError = "Your saved wallpaper image could not be found. Choose it again.";
+      })
+      .catch(() => {
+        if (!alive || seq !== wallpaperLoadSeq) return;
+        wallpaperUrl = null;
+        wallpaperError = "Could not load the saved wallpaper.";
+      });
+    return () => {
+      alive = false;
+    };
+  });
+
+  $effect(() => {
+    const url = wallpaperUrl;
+    if (!url) return;
+    return () => {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {}
+    };
+  });
+
+  $effect(() => {
     if (!propsState) return;
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Element | null;
@@ -294,17 +381,41 @@
 
   $effect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      if (propsState) {
-        closeProps();
+      if (event.key === "Escape") {
+        if (resetConfirmOpen) {
+          resetConfirmOpen = false;
+          return;
+        }
+        if (customizeOpen) {
+          customizeOpen = false;
+          return;
+        }
+        if (propsState) {
+          closeProps();
+          return;
+        }
+        if (dragState || dragSession) {
+          clearDrag();
+          return;
+        }
+        if (editing) toggleEditing(false);
         return;
       }
-      if (dragState || dragSession) {
-        clearDrag();
-        return;
-      }
-      if (editing) {
-        toggleEditing(false);
+      if (!editing) return;
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === "z") {
+        const target = event.target as HTMLElement | null;
+        if (
+          target &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.tagName === "SELECT" ||
+            target.isContentEditable)
+        ) {
+          return;
+        }
+        if (history.length === 0) return;
+        event.preventDefault();
+        undoHome();
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -322,6 +433,7 @@
         return;
       }
       if (event.cancelable) event.preventDefault();
+      dragPointerY = event.clientY;
       const target = resolveDropTarget(event.clientX, event.clientY, dragState);
       dragState = {
         ...dragState,
@@ -354,7 +466,7 @@
       window.removeEventListener("pointercancel", onPointerCancel);
       window.removeEventListener("touchmove", onTouchMove);
       window.removeEventListener("blur", onBlur);
-      if (dragTimer) clearTimeout(dragTimer);
+      stopAutoScroll();
     };
   });
 
@@ -365,6 +477,8 @@
       currentTrack = appState.currentTrack;
       isPlaying = appState.isPlaying;
       isAuthenticated = appState.isAuthenticated;
+      currentRoute = appState.route;
+      reducedMotion = appState.reducedMotion;
     };
     syncLocal();
     const off = onStateChange(syncLocal);
@@ -639,8 +753,13 @@
     playTrackItem(pool[pick], pool, pick);
   }
 
-  function patchHome(updater: (home: HomePrefs) => HomePrefs) {
+  function patchHome(updater: (home: HomePrefs) => HomePrefs, options: { record?: boolean } = {}) {
+    const record = options.record !== false;
+    const before = homePrefs;
     const next = updatePreferences((current) => ({ ...current, home: updater(current.home) }));
+    if (record && JSON.stringify(before) !== JSON.stringify(next.home)) {
+      history = [...history.slice(-(HISTORY_LIMIT - 1)), cloneHomePrefs(before)];
+    }
     homePrefs = cloneHomePrefs(next.home);
   }
 
@@ -650,6 +769,78 @@
       next[key] = value;
       return next;
     });
+  }
+
+  function undoHome() {
+    const previous = history[history.length - 1];
+    if (!previous) return;
+    history = history.slice(0, -1);
+    const currentImageId = homePrefs.wallpaper.imageId;
+    const restored: HomePrefs = {
+      ...cloneHomePrefs(previous),
+      wallpaper: { ...previous.wallpaper, imageId: currentImageId },
+    };
+    const next = updatePreferences((current) => ({ ...current, home: restored }));
+    homePrefs = cloneHomePrefs(next.home);
+    closeProps();
+    showToast("Undone");
+  }
+
+  function patchWallpaper(patch: Partial<HomeWallpaperPrefs>) {
+    patchHome((home) => ({ ...home, wallpaper: { ...home.wallpaper, ...patch } }), { record: false });
+  }
+
+  function pickWallpaper() {
+    if (wallpaperBusy) return;
+    wallpaperInput?.click();
+  }
+
+  async function onWallpaperFileChange(event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0] ?? null;
+    input.value = "";
+    if (!file) return;
+    wallpaperBusy = true;
+    wallpaperError = "";
+    try {
+      const blob = await prepareHomeWallpaper(file);
+      const stored = await saveHomeWallpaper(blob);
+      wallpaperUrl = stored.url;
+      wallpaperBusy = false;
+      patchWallpaper({ imageId: stored.id, enabled: true });
+      showToast("Wallpaper saved");
+    } catch (err) {
+      wallpaperBusy = false;
+      wallpaperError =
+        err instanceof Error ? err.message : typeof err === "string" ? err : "Could not use that image.";
+      showToast(wallpaperError);
+    }
+  }
+
+  async function removeWallpaper() {
+    if (wallpaperBusy) return;
+    wallpaperBusy = true;
+    wallpaperError = "";
+    try {
+      await clearHomeWallpaper();
+    } catch {}
+    wallpaperBusy = false;
+    wallpaperUrl = null;
+    patchWallpaper({ imageId: null });
+    showToast("Wallpaper image removed");
+  }
+
+  function resetWallpaperAdjustments() {
+    const defaults = DEFAULT_PREFERENCES.home.wallpaper;
+    patchWallpaper({
+      blur: defaults.blur,
+      opacity: defaults.opacity,
+      dim: defaults.dim,
+      scale: defaults.scale,
+      fit: defaults.fit,
+      dynamicOpacity: defaults.dynamicOpacity,
+    });
+    showToast("Wallpaper adjustments reset");
   }
 
   function updateRows(updater: (rows: HomeRowLayout[]) => HomeRowLayout[]) {
@@ -701,7 +892,39 @@
     if (!value) {
       closeProps();
       clearDrag();
+      customizeOpen = false;
+      resetConfirmOpen = false;
+      history = [];
     }
+  }
+
+  function openCustomize(tab: CustomizeTab) {
+    if (!editing) return;
+    closeProps();
+    resetConfirmOpen = false;
+    customizeTab = tab;
+    customizeOpen = true;
+  }
+
+  function closeCustomize() {
+    customizeOpen = false;
+  }
+
+  function openResetConfirm() {
+    if (!editing) return;
+    closeProps();
+    customizeOpen = false;
+    resetConfirmOpen = true;
+  }
+
+  function confirmResetHome() {
+    resetConfirmOpen = false;
+    resetHomeLayout();
+  }
+
+  function addRowAndToast() {
+    addRow();
+    showToast("Empty row added at the bottom.");
   }
 
   function closeProps() {
@@ -710,8 +933,8 @@
 
   function placePopover(x: number, y: number) {
     if (typeof window === "undefined") return;
-    const width = Math.min(320, window.innerWidth - 24);
-    const height = Math.min(460, window.innerHeight - 24);
+    const width = Math.min(348, window.innerWidth - 24);
+    const height = Math.min(520, window.innerHeight - 24);
     propsPos = {
       x: Math.max(12, Math.min(x, window.innerWidth - width - 12)),
       y: Math.max(12, Math.min(y, window.innerHeight - height - 12)),
@@ -722,6 +945,8 @@
     if (!editing) return;
     event.preventDefault();
     event.stopPropagation();
+    customizeOpen = false;
+    resetConfirmOpen = false;
     propsState = { kind: "section", id };
     placePopover(event.clientX, event.clientY);
   }
@@ -731,14 +956,30 @@
     event.preventDefault();
     event.stopPropagation();
     const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    customizeOpen = false;
+    resetConfirmOpen = false;
     propsState = { kind: "section", id };
-    placePopover(rect.left, rect.bottom + 8);
+    placePopover(rect.left - 24, rect.bottom + 10);
+  }
+
+  function openSectionPropsFromCell(event: MouseEvent, id: HomeSectionId) {
+    if (!editing) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const rect = (event.currentTarget as HTMLElement).closest<HTMLElement>("[data-layout-cell]")?.getBoundingClientRect();
+    customizeOpen = false;
+    resetConfirmOpen = false;
+    propsState = { kind: "section", id };
+    if (rect) placePopover(rect.right - 356, rect.top + 46);
+    else placePopover(16, 16);
   }
 
   function openRowProps(event: MouseEvent, id: string) {
     if (!editing) return;
     event.preventDefault();
     event.stopPropagation();
+    customizeOpen = false;
+    resetConfirmOpen = false;
     propsState = { kind: "row", id };
     placePopover(event.clientX, event.clientY);
   }
@@ -748,8 +989,20 @@
     event.preventDefault();
     event.stopPropagation();
     const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    customizeOpen = false;
+    resetConfirmOpen = false;
     propsState = { kind: "row", id };
-    placePopover(rect.left, rect.bottom + 8);
+    placePopover(rect.right - 348, rect.bottom + 10);
+  }
+
+  function applyPreset(presetId: HomeLayoutPresetId) {
+    patchHome((home) => applyLayoutPreset(home, presetId, nextRowId));
+    showToast("Layout preset applied");
+  }
+
+  function showAllSections() {
+    if (homePrefs.hiddenSections.length === 0) return;
+    patchHome((home) => ({ ...home, hiddenSections: [] }));
   }
 
   function moveSection(id: HomeSectionId, delta: number) {
@@ -962,13 +1215,60 @@
   function resetHomeLayout() {
     closeProps();
     clearDrag();
-    patchHome(() => cloneHomePrefs(DEFAULT_PREFERENCES.home));
+    const defaults = cloneHomePrefs(DEFAULT_PREFERENCES.home);
+    patchHome((home) => ({
+      ...defaults,
+      wallpaper: { ...defaults.wallpaper, imageId: home.wallpaper.imageId },
+    }));
+    showToast("Home reset to defaults. Undo is available.");
+  }
+
+  let dragPointerY = 0;
+  let autoScrollRaf = 0;
+
+  function stopAutoScroll() {
+    if (autoScrollRaf) {
+      cancelAnimationFrame(autoScrollRaf);
+      autoScrollRaf = 0;
+    }
+  }
+
+  function startAutoScroll() {
+    if (autoScrollRaf) return;
+    dragPointerY = dragState?.y ?? 0;
+    const step = () => {
+      autoScrollRaf = 0;
+      const current = dragState;
+      if (!current) return;
+      const scroller = homeRoot?.closest(".content") as HTMLElement | null;
+      if (scroller) {
+        const rect = scroller.getBoundingClientRect();
+        const edge = 88;
+        let delta = 0;
+        if (dragPointerY < rect.top + edge && dragPointerY > rect.top) {
+          delta = -Math.min(20, (rect.top + edge - dragPointerY) / 4 + 3);
+        } else if (dragPointerY > rect.bottom - edge && dragPointerY < rect.bottom) {
+          delta = Math.min(20, (dragPointerY - (rect.bottom - edge)) / 4 + 3);
+        }
+        if (delta !== 0) {
+          const before = scroller.scrollTop;
+          scroller.scrollTop += delta;
+          if (scroller.scrollTop !== before) {
+            const target = resolveDropTarget(current.x, current.y, current);
+            if (target !== current.target) dragState = { ...current, target };
+          }
+        }
+      }
+      autoScrollRaf = requestAnimationFrame(step);
+    };
+    autoScrollRaf = requestAnimationFrame(step);
   }
 
   function beginActiveDrag() {
     const session = dragSession;
     if (!session) return;
     propsState = null;
+    customizeOpen = false;
     dragState = {
       kind: session.kind,
       id: session.id,
@@ -977,27 +1277,33 @@
       y: session.startY,
       target: null,
     };
+    try {
+      navigator.vibrate?.(8);
+    } catch {}
+    startAutoScroll();
   }
 
   function cancelDragSession() {
-    if (dragTimer) {
-      clearTimeout(dragTimer);
-      dragTimer = undefined;
-    }
     dragSession = null;
   }
 
   function clearDrag() {
     cancelDragSession();
+    stopAutoScroll();
     dragState = null;
   }
 
-  function startDrag(
-    event: PointerEvent,
-    kind: DragKind,
-    id: string,
-    immediate = false,
-  ) {
+  function onGripKeydown(event: KeyboardEvent, kind: DragKind, id: string) {
+    if (!editing) return;
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+    event.preventDefault();
+    event.stopPropagation();
+    const delta = event.key === "ArrowUp" ? -1 : 1;
+    if (kind === "row") moveRow(id, delta);
+    else moveSection(id as HomeSectionId, delta);
+  }
+
+  function startDrag(event: PointerEvent, kind: DragKind, id: string) {
     if (!editing) return;
     if (event.pointerType === "mouse" && event.button !== 0) return;
     if (event.pointerType === "mouse") event.preventDefault();
@@ -1015,14 +1321,7 @@
       startX: event.clientX,
       startY: event.clientY,
     };
-    if (immediate || event.pointerType === "mouse") {
-      beginActiveDrag();
-    } else {
-      dragTimer = setTimeout(() => {
-        dragTimer = undefined;
-        beginActiveDrag();
-      }, 260);
-    }
+    beginActiveDrag();
   }
 
   function rowVisualRect(rowElement: HTMLElement): { top: number; height: number } {
@@ -1089,6 +1388,26 @@
 
   function sectionPosition(id: HomeSectionId): number {
     return Math.max(0, homePrefs.sectionOrder.indexOf(id));
+  }
+
+  function widthLabel(span: number): string {
+    if (span >= 12) return "Full";
+    if (span >= 6) return "Half";
+    if (span >= 4) return "Third";
+    if (span >= 3) return "Quarter";
+    return `${span}/12`;
+  }
+
+  function dragTargetLabel(target: DropTarget | null): string {
+    if (!target) return "Move over a row";
+    const rowNumber = homePrefs.rows.findIndex((row) => row.id === target.rowId) + 1;
+    if (target.kind === "row") {
+      return `${target.position === "before" ? "Above" : "Below"} Row ${rowNumber}`;
+    }
+    if (target.kind === "row-end") return `End of Row ${rowNumber}`;
+    return `${target.position === "before" ? "Before" : "After"} ${
+      sectionLabels[target.sectionId as HomeSectionId] ?? "section"
+    }`;
   }
 
   function formatTime(ms: number) {
@@ -1446,15 +1765,19 @@
     <div class="row-edit-bar">
       <button
         type="button"
-        class="row-grip"
-        aria-label={`Drag Row ${rowIndex + 1}`}
-        onpointerdown={(event) => startDrag(event, "row", row.id, true)}
+        class="edit-grip row-grip"
+        aria-label={`Drag Row ${rowIndex + 1}. Use the Up and Down arrow keys to move it.`}
+        title="Drag to move this row"
+        onpointerdown={(event) => startDrag(event, "row", row.id)}
+        onkeydown={(event) => onGripKeydown(event, "row", row.id)}
       >
-        <Icon name="reorder-three" size={16} />
+        <Icon name="reorder-three" size={18} />
       </button>
       <span class="row-edit-title">Row {rowIndex + 1}</span>
-      <span class="row-edit-count">{row.sections.length} {row.sections.length === 1 ? "section" : "sections"}</span>
-      <span class="row-edit-spacer"></span>
+      <span class="row-edit-count">
+        {row.sections.length} {row.sections.length === 1 ? "section" : "sections"}
+      </span>
+      <span class="edit-spacer"></span>
       <button
         type="button"
         class="cell-tool"
@@ -1462,7 +1785,7 @@
         disabled={rowIndex === 0}
         onclick={() => moveRow(row.id, -1)}
       >
-        <Icon name="chevron-up" size={14} />
+        <Icon name="chevron-up" size={16} />
       </button>
       <button
         type="button"
@@ -1471,17 +1794,18 @@
         disabled={rowIndex === homePrefs.rows.length - 1}
         onclick={() => moveRow(row.id, 1)}
       >
-        <Icon name="chevron-down" size={14} />
+        <Icon name="chevron-down" size={16} />
       </button>
       <button
         type="button"
         class="cell-tool"
         data-props-trigger
-        aria-label={`Row ${rowIndex + 1} properties`}
+        aria-label={`Row ${rowIndex + 1} options`}
         aria-haspopup="dialog"
+        title="Row options"
         onclick={(event) => openRowPropsFromControl(event, row.id)}
       >
-        <Icon name="sliders" size={14} />
+        <Icon name="sliders" size={15} />
       </button>
     </div>
 {/snippet}
@@ -1500,7 +1824,27 @@
   style="--home-columns: {homePrefs.columns}"
   bind:this={homeRoot}
 >
-  <header class="home-head" class:scrolled={scrolled}>
+  {#if homeVisible}
+    <HomeWallpaperBackdrop
+      prefs={wallpaper}
+      imageUrl={wallpaperUrl}
+      thumbnail={currentTrack?.thumbnail ?? null}
+      tint={currentTrack?.color ?? null}
+      {reducedMotion}
+    />
+  {/if}
+  <input
+    bind:this={wallpaperInput}
+    class="wallpaper-input"
+    type="file"
+    accept="image/*"
+    tabindex="-1"
+    aria-hidden="true"
+    hidden
+    onchange={onWallpaperFileChange}
+  />
+
+  <header class="home-head" class:scrolled={scrolled || editing}>
     <div class="home-head-row">
       <button class="brand-btn" aria-label="Scroll to top" onclick={scrollTop}>
         <img class="brand-logo" src="/cherub.png" alt="" draggable="false" />
@@ -1518,17 +1862,18 @@
           >Log in</button>
         {/if}
         <button
-          class="head-btn"
+          class="head-btn edit-entry"
           class:active={editing}
-          aria-label={editing ? "Exit inline edit mode" : "Edit home inline"}
+          aria-label={editing ? "Exit home edit mode" : "Edit home"}
           aria-pressed={editing}
-          title={editing ? "Exit inline edit mode" : "Edit home inline"}
+          title={editing ? "Exit home edit mode" : "Edit home"}
           onclick={() => toggleEditing()}
         >
-          <Icon name="pencil" size={19} />
+          <Icon name={editing ? "check" : "pencil"} size={19} />
+          <span class="edit-entry-label">{editing ? "Done" : "Edit"}</span>
         </button>
         <button
-          class="head-btn"
+          class="head-btn head-secondary"
           aria-label="Search"
           disabled={editing}
           onclick={() => { if (!editing) setRoute("/search"); }}
@@ -1536,10 +1881,10 @@
           <Icon name="search" size={20} />
         </button>
         <button
-          class="head-btn"
+          class="head-btn head-secondary"
           aria-label="Profile"
           disabled={editing}
-          onclick={() => { if (!editing) setRoute("/stats"); }}
+          onclick={(e) => { if (!editing) setRouteSwept("/stats", e.currentTarget); }}
         >
           <Icon name="user" size={20} />
         </button>
@@ -1549,35 +1894,61 @@
   </header>
 
   {#if editing}
-    <section class="edit-bar" aria-label="Inline home editor">
-      <div class="edit-bar-main">
-        <div class="edit-bar-title">
-          <Icon name="pencil" size={16} />
-          <span>Inline edit mode</span>
-        </div>
-        <p class="edit-bar-hint">
-          Drag a section or row to move it (hold on touch) · Right-click for properties
-        </p>
+    <section class="edit-toolbar" aria-label="Home editor">
+      <div class="et-lead">
+        <span class="et-badge">
+          <Icon name="pencil" size={14} />
+          <span>Editing Home</span>
+        </span>
+        <span class="et-hint">
+          Drag <Icon name="reorder-three" size={14} /> to move · select a section to customize
+        </span>
       </div>
-      <div class="edit-bar-actions">
+      <div class="et-actions">
         <button
           type="button"
-          class="editor-btn"
-          onclick={() => {
-            addRow();
-            showToast("Empty row added at the bottom.");
-          }}
+          class="et-btn et-icon-mobile"
+          disabled={history.length === 0}
+          aria-label="Undo last change"
+          title="Undo last change (Ctrl+Z)"
+          onclick={undoHome}
         >
+          <Icon name="back" size={15} />
+          <span class="et-btn-label">Undo</span>
+        </button>
+        <button
+          type="button"
+          class="et-btn et-icon-mobile"
+          aria-label="Reset Home"
+          title="Reset Home layout and appearance"
+          onclick={openResetConfirm}
+        >
+          <Icon name="sync" size={15} />
+          <span class="et-btn-label">Reset</span>
+        </button>
+        <button type="button" class="et-btn et-desktop-only" onclick={addRowAndToast}>
           <Icon name="plus" size={15} />
           <span>Add row</span>
         </button>
-        <button type="button" class="editor-btn" onclick={resetHomeLayout}>Reset</button>
-        <button type="button" class="editor-btn done" onclick={() => toggleEditing(false)}>
-          <Icon name="check" size={15} />
+        <button
+          type="button"
+          class="et-btn soft et-desktop-only"
+          onclick={() => openCustomize("layout")}
+        >
+          <Icon name="sliders" size={15} />
+          <span>Customize</span>
+        </button>
+        <button type="button" class="et-btn primary" onclick={() => toggleEditing(false)}>
+          <Icon name="check" size={16} />
           <span>Done</span>
         </button>
       </div>
     </section>
+    <div class="edit-hint-row">
+      <span><Icon name="reorder-three" size={13} /> Drag the handle to move</span>
+      <span><Icon name="sliders" size={13} /> Tap a section to customize</span>
+      <span><Icon name="check" size={13} /> Changes save automatically</span>
+    </div>
   {/if}
 
   {#if loading && !bootOverlay}
@@ -1594,6 +1965,7 @@
           class="home-row"
           class:is-editing={editing}
           class:is-empty={visibleCount === 0}
+          class:is-selected={editing && propsState?.kind === "row" && propsState.id === row.id}
           class:is-dragged={dragState?.kind === "row" && dragState.id === row.id}
           class:is-drop-row={!!dragState?.target && dragState.target.rowId === row.id}
           class:drop-row-end={dragState?.kind === "section" && dragState.target?.kind === "row-end" && dragState.target.rowId === row.id}
@@ -1604,7 +1976,7 @@
           data-home-row={row.id}
           oncontextmenu={(event) => { if (editing && !dragSession && !dragState) openRowProps(event, row.id); }}
         >
-          {#if editing && (!desktopWide || row.sections.length === 0)}
+          {#if editing}
             {@render rowEditBar(row, rowIndex)}
           {/if}
           <div class="row-grid">
@@ -1616,6 +1988,7 @@
                   class="layout-cell"
                   class:is-editing={editing}
                   class:is-hidden-section={isHidden}
+                  class:is-selected={editing && propsState?.kind === "section" && propsState.id === item.id}
                   class:is-dragged={dragState?.kind === "section" && dragState.id === item.id}
                   class:drop-before={dragState?.kind === "section" && dragState.target?.kind === "section" && dragState.target.sectionId === item.id && dragState.target.position === "before"}
                   class:drop-after={dragState?.kind === "section" && dragState.target?.kind === "section" && dragState.target.sectionId === item.id && dragState.target.position === "after"}
@@ -1626,50 +1999,51 @@
                   oncontextmenu={(event) => { if (editing && !dragSession && !dragState) openSectionProps(event, item.id); }}
                 >
                   {#if editing}
-                    {#if desktopWide && row.sections.length > 0 && row.sections[0].id === item.id}
-                      {@render rowEditBar(row, rowIndex)}
-                    {/if}
                     <div class="cell-edit-bar">
                       <button
                         type="button"
-                        class="cell-grip"
-                        aria-label={`Drag ${sectionLabels[item.id]}`}
-                        onpointerdown={(event) => startDrag(event, "section", item.id, true)}
+                        class="edit-grip cell-grip"
+                        aria-label={`Drag ${sectionLabels[item.id]}. Use the Up and Down arrow keys to move it.`}
+                        title="Drag to move this section"
+                        onpointerdown={(event) => startDrag(event, "section", item.id)}
+                        onkeydown={(event) => onGripKeydown(event, "section", item.id)}
                       >
-                        <Icon name="reorder-three" size={15} />
+                        <Icon name="reorder-three" size={17} />
                       </button>
                       <span class="cell-edit-name">{sectionLabels[item.id]}</span>
+                      <span class="cell-span-pill">{widthLabel(item.span)}</span>
                       {#if isHidden}
                         <span class="cell-hidden-flag">Hidden</span>
                       {/if}
-                      <span class="cell-edit-spacer"></span>
+                      <span class="edit-spacer"></span>
                       <button
                         type="button"
-                        class="cell-tool"
-                        aria-label={`Move ${sectionLabels[item.id]} up`}
+                        class="cell-tool move-tool"
+                        aria-label={`Move ${sectionLabels[item.id]} earlier`}
                         disabled={homePrefs.sectionOrder.indexOf(item.id) === 0}
                         onclick={() => moveSection(item.id, -1)}
                       >
-                        <Icon name="chevron-up" size={14} />
+                        <Icon name="chevron-up" size={15} />
                       </button>
                       <button
                         type="button"
-                        class="cell-tool"
-                        aria-label={`Move ${sectionLabels[item.id]} down`}
+                        class="cell-tool move-tool"
+                        aria-label={`Move ${sectionLabels[item.id]} later`}
                         disabled={homePrefs.sectionOrder.indexOf(item.id) === homePrefs.sectionOrder.length - 1}
                         onclick={() => moveSection(item.id, 1)}
                       >
-                        <Icon name="chevron-down" size={14} />
+                        <Icon name="chevron-down" size={15} />
                       </button>
                       <button
                         type="button"
-                        class="cell-tool"
+                        class="cell-tool customize-tool"
                         data-props-trigger
-                        aria-label={`${sectionLabels[item.id]} properties`}
+                        aria-label={`Customize ${sectionLabels[item.id]}`}
                         aria-haspopup="dialog"
                         onclick={(event) => openSectionPropsFromControl(event, item.id)}
                       >
-                        <Icon name="sliders" size={14} />
+                        <Icon name="sliders" size={15} />
+                        <span>Customize</span>
                       </button>
                     </div>
                   {/if}
@@ -1677,20 +2051,30 @@
                     {@render renderSection(item.id, sectionPosition(item.id))}
                   </div>
                   {#if editing}
-                    <div
+                    <button
+                      type="button"
                       class="cell-shield"
-                      aria-hidden="true"
-                      onpointerdown={(event) => startDrag(event, "section", item.id, false)}
-                    ></div>
+                      aria-label={`Customize ${sectionLabels[item.id]} section`}
+                      onclick={(event) => openSectionPropsFromCell(event, item.id)}
+                    ></button>
                   {/if}
                 </div>
               {/if}
             {/each}
             {#if editing && row.sections.length === 0}
-              <div class="row-empty-drop">
-                <Icon name="plus" size={18} />
-                <span>Empty row — drag a section here</span>
-              </div>
+              <button
+                type="button"
+                class="row-empty-drop"
+                data-props-trigger
+                aria-haspopup="dialog"
+                onclick={(event) => openRowPropsFromControl(event, row.id)}
+              >
+                <span class="row-empty-icon"><Icon name="plus" size={18} /></span>
+                <span class="row-empty-copy">
+                  <span class="row-empty-title">Empty row</span>
+                  <span class="row-empty-sub">Tap to add a section here, or drag one in</span>
+                </span>
+              </button>
             {/if}
           </div>
         </div>
@@ -1707,6 +2091,66 @@
     {/if}
   {/if}
 
+  {#if editing}
+    <nav class="edit-dock" aria-label="Home editing tools">
+      <button
+        type="button"
+        class="edit-dock-btn"
+        class:active={customizeOpen && customizeTab === "layout"}
+        aria-pressed={customizeOpen && customizeTab === "layout"}
+        onclick={() => openCustomize("layout")}
+      >
+        <Icon name="grid" size={18} />
+        <span>Layout</span>
+      </button>
+      <button
+        type="button"
+        class="edit-dock-btn"
+        class:active={customizeOpen && customizeTab === "wallpaper"}
+        aria-pressed={customizeOpen && customizeTab === "wallpaper"}
+        onclick={() => openCustomize("wallpaper")}
+      >
+        <Icon name="image" size={18} />
+        <span>Wallpaper</span>
+      </button>
+    </nav>
+  {/if}
+
+  {#if editing && customizeOpen}
+    <HomeCustomizePanel
+      tab={customizeTab}
+      {compact}
+      {homePrefs}
+      {fluidTheme}
+      {wallpaperUrl}
+      {wallpaperBusy}
+      {wallpaperError}
+      sections={sectionLibrary}
+      hasTrackArt={!!currentTrack?.thumbnail}
+      onTab={(next) => { customizeTab = next; }}
+      onClose={closeCustomize}
+      onPatchHome={(patch) => patchHome((home) => ({ ...home, ...patch }))}
+      onToggleSection={toggleSectionVisibility}
+      onShowAllSections={showAllSections}
+      onApplyPreset={applyPreset}
+      onAddRow={addRowAndToast}
+      onPickWallpaper={pickWallpaper}
+      onRemoveWallpaper={removeWallpaper}
+      onResetWallpaper={resetWallpaperAdjustments}
+      onPatchWallpaper={patchWallpaper}
+    />
+  {/if}
+
+  {#if editing && propsState}
+    <button
+      type="button"
+      class="props-backdrop"
+      aria-label="Close properties"
+      tabindex="-1"
+      onclick={closeProps}
+    ></button>
+  {/if}
+
   {#if propsState?.kind === "section" && propsSection}
     {@const sectionId = propsState.id}
     {@const info = propsSection}
@@ -1714,6 +2158,7 @@
       class="props-popover"
       data-props-popover
       role="dialog"
+      aria-modal={compact ? "true" : undefined}
       aria-label={`${sectionLabels[sectionId]} properties`}
       style:left="{propsPos.x}px"
       style:top="{propsPos.y}px"
@@ -1956,6 +2401,7 @@
       class="props-popover"
       data-props-popover
       role="dialog"
+      aria-modal={compact ? "true" : undefined}
       aria-label={`Row ${rowInfo.index + 1} properties`}
       style:left="{propsPos.x}px"
       style:top="{propsPos.y}px"
@@ -2087,13 +2533,34 @@
       style:top="{dragState.y}px"
       aria-hidden="true"
     >
-      <Icon name={dragState.kind === "row" ? "queue" : "reorder-three"} size={15} />
+      <Icon name={dragState.kind === "row" ? "reorder-three" : "apps"} size={15} />
       <span>{dragState.label}</span>
       {#if dragState.target}
-        <span class="drag-ghost-target">
-          {`Row ${homePrefs.rows.findIndex((row) => row.id === dragState.target?.rowId) + 1}`}
-        </span>
+        <span class="drag-ghost-target">{dragTargetLabel(dragState.target)}</span>
       {/if}
+    </div>
+  {/if}
+
+  {#if editing && resetConfirmOpen}
+    <div class="confirm-backdrop">
+      <div
+        class="confirm-card"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="reset-home-title"
+        aria-describedby="reset-home-desc"
+      >
+        <span class="confirm-icon" aria-hidden="true"><Icon name="back" size={18} /></span>
+        <h2 id="reset-home-title">Reset Home?</h2>
+        <p id="reset-home-desc">
+          This restores the default layout, section order and styles. Your wallpaper image stays saved, and you can
+          undo the reset while editing.
+        </p>
+        <div class="confirm-actions">
+          <button type="button" class="et-btn" bind:this={confirmKeepBtn} onclick={() => (resetConfirmOpen = false)}>Keep my layout</button>
+          <button type="button" class="et-btn danger-solid" onclick={confirmResetHome}>Reset Home</button>
+        </div>
+      </div>
     </div>
   {/if}
 
@@ -2253,90 +2720,244 @@
     }
   }
 
+  .head-btn.edit-entry {
+    width: auto;
+    min-width: 40px;
+    padding: 0 14px 0 12px;
+    gap: 6px;
+    border-radius: 20px;
+    font-size: 13px;
+    font-weight: 800;
+  }
+
+  .edit-entry-label {
+    line-height: 1;
+  }
+
+  .wallpaper-input {
+    position: fixed;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+    pointer-events: none;
+  }
+
   /* Inline home editor */
-  .edit-bar {
+  .edit-toolbar {
     position: sticky;
-    top: calc(60px + env(safe-area-inset-top, 0px));
+    top: calc(62px + env(safe-area-inset-top, 0px));
     z-index: 18;
-    margin: 8px 0 18px;
-    padding: 12px 14px;
+    margin: 10px 0 14px;
+    padding: 9px 10px 9px 14px;
     border-radius: 20px;
     border: 1px solid var(--chrome-fill-strong);
     background: var(--popover-gradient);
     box-shadow: 0 16px 36px rgba(0, 0, 0, 0.4), inset 0 1px 0 var(--chrome-fill);
-    backdrop-filter: blur(calc(18px * var(--bg-blur-scale, 1)));
-    -webkit-backdrop-filter: blur(calc(18px * var(--bg-blur-scale, 1)));
+    backdrop-filter: blur(calc(20px * var(--bg-blur-scale, 1))) saturate(1.2);
+    -webkit-backdrop-filter: blur(calc(20px * var(--bg-blur-scale, 1))) saturate(1.2);
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
-    flex-wrap: wrap;
-    animation: rise 280ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+    gap: 10px;
+    animation: rise 260ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
   }
 
-  .edit-bar-main {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    min-width: 0;
-    flex: 1 1 200px;
-  }
-
-  .edit-bar-title {
+  .et-lead {
     display: flex;
     align-items: center;
-    gap: 8px;
-    font-size: 14px;
+    gap: 12px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .et-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+    padding: 5px 10px;
+    border-radius: 12px;
+    background: var(--chrome-fill-strong);
+    color: var(--text, #f2f2ee);
+    font-size: 12.5px;
     font-weight: 800;
+    letter-spacing: 0.01em;
   }
 
-  .edit-bar-hint {
-    margin: 0;
+  .et-hint {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
     font-size: 12px;
-    line-height: 1.35;
+    font-weight: 600;
     color: var(--text-2, #8c8c87);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
-  .edit-bar-actions {
+  .et-actions {
     display: flex;
     align-items: center;
     gap: 6px;
-    flex-wrap: wrap;
+    flex-shrink: 0;
   }
 
-  .editor-btn {
+  .et-btn {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    min-height: 34px;
-    padding: 0 12px;
+    justify-content: center;
+    gap: 6px;
+    min-height: 38px;
+    padding: 0 13px;
     border-radius: 12px;
     border: 1px solid var(--chrome-fill-strong);
     background: var(--chrome-fill);
     color: var(--text, #f2f2ee);
+    font: inherit;
     font-size: 13px;
-    font-weight: 700;
+    font-weight: 800;
+    white-space: nowrap;
     cursor: pointer;
-    transition: transform 120ms cubic-bezier(0.2, 0, 0, 1), background-color 160ms ease;
+    transition: background-color 150ms ease, transform 120ms cubic-bezier(0.2, 0, 0, 1), opacity 140ms ease;
   }
 
-  .editor-btn:active {
-    transform: scale(0.96);
+  .et-btn.soft {
+    background: var(--chrome-fill-soft);
   }
 
-  .editor-btn.done {
+  .et-btn.primary {
     background: var(--accent, #f2f2ee);
     color: var(--on-accent, #0a0a0a);
     border-color: transparent;
   }
 
+  .et-btn.danger-solid {
+    background: var(--danger-text, #ff9d96);
+    color: #1a0605;
+    border-color: transparent;
+  }
+
+  .et-btn:disabled {
+    opacity: 0.38;
+    cursor: default;
+    transform: none;
+  }
+
+  .et-btn:not(:disabled):active {
+    transform: scale(0.96);
+  }
+
+  .edit-hint-row {
+    display: none;
+    position: relative;
+    z-index: 1;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    margin: -4px 0 14px;
+    padding: 0 6px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-2, #8c8c87);
+  }
+
+  .edit-hint-row span {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .edit-dock {
+    display: none;
+  }
+
+  .confirm-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 1400;
+    display: grid;
+    place-items: center;
+    padding: 20px;
+    background: rgba(0, 0, 0, 0.5);
+    backdrop-filter: blur(calc(6px * var(--bg-blur-scale, 1)));
+    -webkit-backdrop-filter: blur(calc(6px * var(--bg-blur-scale, 1)));
+    animation: c-fade-in 160ms ease both;
+  }
+
+  .confirm-card {
+    width: min(380px, 100%);
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 18px 18px 16px;
+    border-radius: 22px;
+    border: 1px solid var(--chrome-fill-stronger);
+    background: var(--popover-gradient);
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55), inset 0 1px 0 var(--chrome-fill-strong);
+    backdrop-filter: blur(calc(22px * var(--bg-blur-scale, 1)));
+    -webkit-backdrop-filter: blur(calc(22px * var(--bg-blur-scale, 1)));
+  }
+
+  .confirm-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 38px;
+    height: 38px;
+    border-radius: 12px;
+    background: var(--chrome-fill-strong);
+    color: var(--text, #f2f2ee);
+  }
+
+  .confirm-card h2 {
+    margin: 4px 0 0;
+    font-size: 17px;
+    font-weight: 800;
+    letter-spacing: -0.01em;
+    color: var(--text, #f2f2ee);
+  }
+
+  .confirm-card p {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--text-2, #a4a49e);
+  }
+
+  .confirm-actions {
+    width: 100%;
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 10px;
+  }
+
+  @keyframes c-fade-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
   @media (hover: hover) and (pointer: fine) {
-    .editor-btn:hover {
+    .et-btn:hover:not(:disabled) {
       background: var(--chrome-fill-stronger);
     }
 
-    .editor-btn.done:hover {
+    .et-btn.primary:hover:not(:disabled) {
       background: var(--accent, #f2f2ee);
+    }
+
+    .et-btn.soft:hover:not(:disabled) {
+      background: var(--chrome-fill-strong);
+    }
+
+    .et-btn.danger-solid:hover:not(:disabled) {
+      background: var(--danger-text, #ff9d96);
     }
   }
 
@@ -2411,6 +3032,8 @@
   }
 
   .home-rows {
+    position: relative;
+    z-index: 1;
     display: flex;
     flex-direction: column;
     min-width: 0;
@@ -2472,9 +3095,25 @@
     opacity: 0.3;
   }
 
+  .home-row.is-selected {
+    background: var(--chrome-fill);
+    box-shadow: inset 0 0 0 1px var(--chrome-fill-stronger);
+  }
+
   .layout-cell.is-editing .cell-body {
     pointer-events: none;
     user-select: none;
+  }
+
+  .layout-cell.is-selected {
+    outline-color: var(--text, #f2f2ee);
+    outline-style: solid;
+  }
+
+  .layout-cell.is-selected > .cell-edit-bar {
+    border-radius: 12px;
+    background: var(--chrome-fill);
+    box-shadow: inset 0 0 0 1px var(--chrome-fill-strong);
   }
 
   .cell-edit-bar {
@@ -2482,10 +3121,10 @@
     z-index: 5;
     display: flex;
     align-items: center;
-    gap: 4px;
-    min-height: 32px;
+    gap: 3px;
+    min-height: 40px;
     margin-bottom: 6px;
-    padding: 2px;
+    padding: 3px 4px;
     pointer-events: none;
   }
 
@@ -2494,15 +3133,28 @@
   }
 
   .cell-edit-name {
-    font-size: 12px;
+    font-size: 12.5px;
     font-weight: 800;
     letter-spacing: 0.01em;
-    padding: 0 4px;
+    padding: 0 2px;
     color: var(--text, #f2f2ee);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
     min-width: 0;
+  }
+
+  .cell-span-pill {
+    flex-shrink: 0;
+    padding: 2px 6px;
+    border-radius: 6px;
+    border: 1px solid var(--chrome-fill);
+    background: var(--chrome-fill-soft);
+    color: var(--text-2, #a4a49e);
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
   }
 
   .cell-hidden-flag {
@@ -2517,10 +3169,9 @@
     text-transform: uppercase;
   }
 
-  .cell-edit-spacer,
-  .row-edit-spacer {
+  .edit-spacer {
     flex: 1;
-    min-width: 4px;
+    min-width: 2px;
   }
 
   .row-edit-bar {
@@ -2528,14 +3179,15 @@
     z-index: 5;
     display: flex;
     align-items: center;
-    gap: 4px;
-    min-height: 32px;
+    gap: 3px;
+    min-height: 40px;
     margin-bottom: 6px;
-    padding: 2px 4px;
+    padding: 3px 4px;
+    border-radius: 12px;
   }
 
   .row-edit-title {
-    font-size: 12px;
+    font-size: 12.5px;
     font-weight: 800;
     letter-spacing: 0.01em;
     color: var(--text, #f2f2ee);
@@ -2549,31 +3201,33 @@
     white-space: nowrap;
   }
 
-  .cell-grip,
-  .row-grip,
+  .edit-grip,
   .cell-tool {
-    width: 28px;
-    height: 28px;
+    min-width: 34px;
+    height: 34px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
-    border: none;
-    border-radius: 8px;
+    padding: 0 8px;
+    border: 1px solid var(--chrome-fill);
+    border-radius: 10px;
     background: var(--chrome-fill-strong);
     color: var(--text, #f2f2ee);
+    font: inherit;
     cursor: pointer;
-    transition: background-color 140ms ease, opacity 140ms ease, transform 120ms ease;
+    transition: background-color 140ms ease, opacity 140ms ease, transform 120ms ease, border-color 140ms ease;
   }
 
-  .cell-grip,
-  .row-grip {
+  .edit-grip {
     cursor: grab;
     touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
   }
 
-  .cell-grip:active,
-  .row-grip:active {
+  .edit-grip:active {
     cursor: grabbing;
     transform: scale(0.94);
   }
@@ -2587,11 +3241,27 @@
     cursor: default;
   }
 
+  .cell-tool.customize-tool {
+    gap: 5px;
+    padding: 0 10px;
+    font-size: 11.5px;
+    font-weight: 800;
+    white-space: nowrap;
+  }
+
+  .edit-grip:focus-visible,
+  .cell-tool:focus-visible,
+  .cell-shield:focus-visible,
+  .row-empty-drop:focus-visible {
+    outline: 2px solid var(--accent, #f2f2ee);
+    outline-offset: 2px;
+  }
+
   @media (hover: hover) and (pointer: fine) {
     .cell-tool:hover:not(:disabled),
-    .cell-grip:hover,
-    .row-grip:hover {
+    .edit-grip:hover {
       background: var(--chrome-fill-stronger);
+      border-color: var(--chrome-fill-strong);
     }
 
     .seg-btn:hover {
@@ -2603,32 +3273,71 @@
     position: absolute;
     inset: 0;
     z-index: 3;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    border: none;
     border-radius: 22px;
-    cursor: grab;
-    touch-action: pan-y;
-    user-select: none;
-    -webkit-user-select: none;
-    -webkit-touch-callout: none;
+    cursor: pointer;
+    -webkit-appearance: none;
+    appearance: none;
     background: transparent;
+    transition: background-color 140ms ease;
   }
 
   .cell-shield:active {
-    cursor: grabbing;
+    background: var(--chrome-fill-soft);
   }
 
   .row-empty-drop {
     grid-column: 1 / -1;
-    min-height: 76px;
+    width: 100%;
+    min-height: 84px;
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: 8px;
+    gap: 10px;
+    padding: 12px;
     border-radius: 16px;
     border: 1.5px dashed var(--chrome-border-strong);
     background: var(--chrome-fill-soft);
     color: var(--text-2, #8c8c87);
+    font: inherit;
+    cursor: pointer;
+    transition: background-color 150ms ease, border-color 150ms ease;
+  }
+
+  .row-empty-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    flex-shrink: 0;
+    border-radius: 50%;
+    background: var(--chrome-fill);
+    color: var(--text, #f2f2ee);
+  }
+
+  .row-empty-copy {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1px;
+    min-width: 0;
+  }
+
+  .row-empty-title {
     font-size: 13px;
-    font-weight: 700;
+    font-weight: 800;
+    color: var(--text, #f2f2ee);
+  }
+
+  .row-empty-sub {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-2, #8c8c87);
   }
 
   .home-row.is-drop-row {
@@ -2742,23 +3451,27 @@
     max-width: 220px;
   }
 
+  .props-backdrop {
+    display: none;
+  }
+
   .props-popover {
     position: fixed;
-    z-index: 130;
-    width: min(320px, calc(100vw - 24px));
-    max-height: min(460px, calc(100vh - 24px));
-    overflow-y: auto;
+    z-index: 1600;
+    width: min(348px, calc(100vw - 24px));
+    max-height: min(520px, calc(100vh - 24px));
+    overflow: hidden;
     padding: 12px;
-    border-radius: 18px;
+    border-radius: 20px;
     border: 1px solid var(--chrome-fill-stronger);
     background: var(--popover-gradient);
-    box-shadow: 0 20px 48px rgba(0, 0, 0, 0.6), inset 0 1px 0 var(--chrome-fill-strong);
-    backdrop-filter: blur(calc(20px * var(--bg-blur-scale, 1)));
-    -webkit-backdrop-filter: blur(calc(20px * var(--bg-blur-scale, 1)));
+    box-shadow: 0 24px 56px rgba(0, 0, 0, 0.55), inset 0 1px 0 var(--chrome-fill-strong);
+    backdrop-filter: blur(calc(22px * var(--bg-blur-scale, 1))) saturate(1.2);
+    -webkit-backdrop-filter: blur(calc(22px * var(--bg-blur-scale, 1))) saturate(1.2);
     display: flex;
     flex-direction: column;
     gap: 10px;
-    animation: rise 180ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+    animation: rise 200ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
   }
 
   .props-head {
@@ -2791,6 +3504,11 @@
     display: flex;
     flex-direction: column;
     gap: 9px;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--chrome-fill-stronger) transparent;
   }
 
   .props-field {
@@ -2898,7 +3616,7 @@
 
   .drag-ghost {
     position: fixed;
-    z-index: 140;
+    z-index: 1800;
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -2929,23 +3647,202 @@
   }
 
   @media (pointer: coarse) {
-    .cell-grip,
-    .row-grip,
+    .edit-grip,
     .cell-tool {
-      width: 34px;
-      height: 34px;
-      border-radius: 10px;
+      min-width: 40px;
+      height: 40px;
+      border-radius: 11px;
     }
 
     .cell-edit-bar,
     .row-edit-bar {
-      min-height: 38px;
+      min-height: 46px;
     }
 
     .seg-btn,
     .props-select,
     .props-btn {
-      min-height: 38px;
+      min-height: 40px;
+    }
+
+    .props-close {
+      width: 36px;
+      height: 36px;
+    }
+
+    .cell-shield {
+      min-height: 44px;
+    }
+  }
+
+  @media (max-width: 760px) {
+    .props-backdrop {
+      display: block;
+      position: fixed;
+      inset: 0;
+      z-index: 1550;
+      border: none;
+      padding: 0;
+      background: rgba(0, 0, 0, 0.48);
+      backdrop-filter: blur(calc(4px * var(--bg-blur-scale, 1)));
+      -webkit-backdrop-filter: blur(calc(4px * var(--bg-blur-scale, 1)));
+      animation: c-fade-in 160ms ease both;
+    }
+
+    .props-popover {
+      left: 0 !important;
+      right: 0;
+      top: auto !important;
+      bottom: 0;
+      width: auto;
+      max-height: min(84dvh, 680px);
+      padding: 10px 14px calc(14px + env(safe-area-inset-bottom, 0px));
+      border-radius: 24px 24px 0 0;
+      border-bottom: none;
+      box-shadow: 0 -18px 50px rgba(0, 0, 0, 0.5), inset 0 1px 0 var(--chrome-fill-strong);
+      animation: props-sheet-in 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+
+    .props-popover::before {
+      content: "";
+      width: 40px;
+      height: 4px;
+      margin: 0 auto 2px;
+      border-radius: 4px;
+      background: var(--chrome-fill-stronger);
+      flex-shrink: 0;
+    }
+
+    .props-close {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+    }
+  }
+
+  @keyframes props-sheet-in {
+    from {
+      transform: translate3d(0, 100%, 0);
+    }
+    to {
+      transform: none;
+    }
+  }
+
+  @media (max-width: 720px) {
+    .et-hint {
+      display: none;
+    }
+
+    .et-desktop-only {
+      display: none;
+    }
+
+    .et-btn {
+      min-height: 42px;
+    }
+
+    .et-btn.et-icon-mobile {
+      width: 42px;
+      padding: 0;
+    }
+
+    .et-btn.et-icon-mobile .et-btn-label {
+      display: none;
+    }
+
+    .edit-toolbar {
+      padding: 8px 8px 8px 10px;
+      border-radius: 18px;
+    }
+
+    .edit-dock {
+      position: fixed;
+      left: 50%;
+      bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+      transform: translateX(-50%);
+      z-index: 120;
+      width: min(420px, calc(100vw - 28px));
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      padding: 8px;
+      border-radius: 22px;
+      border: 1px solid var(--chrome-fill-stronger);
+      background: var(--popover-gradient);
+      box-shadow: 0 18px 44px rgba(0, 0, 0, 0.5), inset 0 1px 0 var(--chrome-fill-strong);
+      backdrop-filter: blur(calc(24px * var(--bg-blur-scale, 1))) saturate(1.2);
+      -webkit-backdrop-filter: blur(calc(24px * var(--bg-blur-scale, 1))) saturate(1.2);
+      animation: dock-in 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+
+    .edit-dock-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 50px;
+      padding: 0 12px;
+      border-radius: 15px;
+      border: 1px solid var(--chrome-fill);
+      background: var(--chrome-fill);
+      color: var(--text, #f2f2ee);
+      font: inherit;
+      font-size: 13.5px;
+      font-weight: 800;
+      cursor: pointer;
+      transition: background-color 150ms ease, transform 120ms ease, border-color 150ms ease;
+    }
+
+    .edit-dock-btn.active {
+      background: var(--accent, #f2f2ee);
+      color: var(--on-accent, #0a0a0a);
+      border-color: transparent;
+    }
+
+    .edit-dock-btn:active {
+      transform: scale(0.97);
+    }
+
+    .home-view.editing {
+      padding-bottom: 200px;
+    }
+  }
+
+  @keyframes dock-in {
+    from {
+      opacity: 0;
+      transform: translate(-50%, 18px);
+    }
+    to {
+      opacity: 1;
+      transform: translate(-50%, 0);
+    }
+  }
+
+  @media (min-width: 721px) {
+    .edit-hint-row {
+      display: flex;
+    }
+  }
+
+  @media (max-width: 420px) {
+    .head-btn.edit-entry {
+      width: 36px;
+      min-width: 36px;
+      padding: 0;
+    }
+
+    .edit-entry-label {
+      display: none;
+    }
+
+    .cell-edit-name {
+      max-width: 92px;
+    }
+
+    .cell-tool.move-tool {
+      display: none;
     }
   }
 
@@ -3709,6 +4606,8 @@
   }
 
   .empty-state {
+    position: relative;
+    z-index: 1;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -3765,6 +4664,8 @@
 
   /* Loading card */
   .home-loading {
+    position: relative;
+    z-index: 1;
     min-height: 64dvh;
     display: grid;
     place-items: center;
@@ -3977,16 +4878,19 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .edit-bar,
+    .edit-toolbar,
+    .edit-dock,
     .props-popover,
+    .props-backdrop,
+    .confirm-backdrop,
     .drag-ghost,
     .home-row,
     .layout-cell,
-    .cell-grip,
-    .row-grip,
+    .edit-grip,
     .cell-tool,
     .props-btn,
     .props-close,
+    .et-btn,
     .switch,
     .switch::after {
       animation: none !important;
@@ -4281,58 +5185,78 @@
       }
     }
 
-    /* Editing keeps the desktop bento composition */
-    .home-view.editing .home-row.is-editing {
-      margin: 0;
-      padding: 0;
-      border: none;
-      background: transparent;
+    /* Editing shows the actual row layout so drag, drop and widths match */
+    .home-view.editing .home-rows {
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 10px;
+      padding-top: 0;
     }
 
-    .home-view.editing .home-row.is-editing.is-dragged {
+    .home-view.editing .home-rows > .home-row {
+      display: block;
+      margin: 0;
+      padding: 8px;
+      border-radius: 22px;
+      border: 1px solid var(--chrome-fill);
+      background: var(--chrome-fill-soft);
+    }
+
+    .home-view.editing .home-rows > .home-row.is-selected {
+      background: var(--chrome-fill);
+      box-shadow: inset 0 0 0 1px var(--chrome-fill-stronger);
+    }
+
+    .home-view.editing .home-rows > .home-row.is-empty {
+      display: block;
+    }
+
+    .home-view.editing .home-rows > .home-row.is-dragged {
       opacity: 0.4;
     }
 
+    .home-view.editing .home-rows > .home-row > .row-grid {
+      display: grid;
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      gap: 0 18px;
+      align-items: start;
+    }
+
     .home-view.editing .home-rows > .home-row > .row-edit-bar {
-      grid-column: 1 / -1;
-      margin-bottom: 0;
-      padding: 4px 6px;
-      border-radius: 12px;
-      border: 1px solid var(--chrome-fill);
-      background: var(--chrome-fill-soft);
+      margin-bottom: 8px;
+      padding: 3px 4px;
     }
 
-    .home-view.editing .layout-cell > .row-edit-bar {
-      margin-bottom: 4px;
-      padding: 4px 6px;
-      border-radius: 12px;
-      border: 1px solid var(--chrome-fill);
-      background: var(--chrome-fill-soft);
+    .home-view.editing .home-rows .layout-cell,
+    .home-view.editing .home-rows .layout-cell[data-layout-cell="playlists"],
+    .home-view.editing .home-rows .layout-cell[data-layout-cell="recent"] {
+      grid-column: span var(--span, 12);
+      min-width: 0;
     }
 
-    .home-view.editing .layout-cell > .row-edit-bar .row-grip,
-    .home-view.editing .layout-cell > .row-edit-bar .cell-tool {
-      width: 26px;
-      height: 26px;
+    .home-view.editing .home-rows .layout-cell.is-editing {
+      outline-offset: 6px;
     }
 
     .home-view.editing .row-empty-drop {
       grid-column: 1 / -1;
     }
 
-    .home-view.editing .layout-cell.is-editing {
-      outline-offset: 4px;
+    .edit-toolbar {
+      top: calc(76px + env(safe-area-inset-top, 0px));
     }
 
-    .home-view.editing .home-row.drop-before .row-grid > .layout-cell:first-child {
-      box-shadow: 0 -3px 0 0 var(--chrome-border-strong);
+    .home-view.editing .home-rows > .home-row > .row-grid > .layout-cell {
+      margin: 0;
     }
 
-    .home-view.editing .home-row.drop-after .row-grid > .layout-cell:last-child {
-      box-shadow: 0 3px 0 0 var(--chrome-border-strong);
+    .home-view.editing .home-rows .hero,
+    .home-view.editing .home-rows .section {
+      margin: 0;
     }
 
-    .home-view.editing .home-row.drop-row-end .row-grid > .layout-cell:last-child {
-      box-shadow: 3px 0 0 0 var(--chrome-border-strong);
+    .home-view.editing .home-rows .layout-cell > .cell-edit-bar {
+      padding: 3px 2px;
     }
   }</style>

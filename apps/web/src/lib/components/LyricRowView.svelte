@@ -5,8 +5,10 @@
     wordLift,
     wordReveal,
     wordFall,
+    revealedChars,
     sampleGrowingWord,
     isRtlText,
+    rowPhaseWindow,
     UNSUNG_ALPHA,
     WORD_RISE,
     WIPE_FEATHER,
@@ -16,12 +18,14 @@
     BACKING_OPEN_MS,
     BACKING_CLOSE_MS,
     type MotionLine,
+    type LyricPlayhead,
   } from "../lyricsMotion.ts";
 
   let {
     row,
     index,
     nowMs,
+    playhead,
     active,
     sung,
     browsing,
@@ -43,6 +47,7 @@
     row: LyricRow;
     index: number;
     nowMs: number;
+    playhead: LyricPlayhead;
     active: boolean;
     sung: boolean;
     browsing: boolean;
@@ -64,17 +69,18 @@
 
   interface CharView {
     ch: string;
-    transform: string;
-    glow: string;
+    style: string;
+    partial: boolean;
   }
 
   interface WordView {
     wi: number;
     text: string;
-    transform: string;
+    style: string;
+    lit: boolean;
+    partial: boolean;
     grow: boolean;
     chars: CharView[] | null;
-    maskStyle: string;
   }
 
   type TokenView =
@@ -88,13 +94,13 @@
     synced && !!row.wordSynced && !!row.motion && row.motion.words.length > 0,
   );
 
-  function litMaskStyle(reveal: number, isRtl: boolean): string {
-    if (reveal <= 0) return "opacity:0;";
-    if (reveal >= 1) return "";
-    const pct = (reveal * 100).toFixed(3);
+  function revealGradient(fraction: number, isRtl: boolean): string {
+    if (fraction <= 0 || fraction >= 1) return "";
+    const pct = (fraction * 100).toFixed(3);
     const dir = isRtl ? "270deg" : "90deg";
-    const gradient = `linear-gradient(${dir}, #000 0%, #000 ${pct}%, transparent calc(${pct}% + ${WIPE_FEATHER}px))`;
-    return `-webkit-mask-image:${gradient};mask-image:${gradient};`;
+    const dim = "rgba(255,255,255,var(--dim-alpha,0.45))";
+    const feather = `min(${WIPE_FEATHER}px, calc(100% - ${pct}%))`;
+    return `background-image:linear-gradient(${dir}, #fff 0%, #fff ${pct}%, ${dim} calc(${pct}% + ${feather}), ${dim} 100%);`;
   }
 
   function buildWord(
@@ -103,47 +109,61 @@
     wi: number,
     text: string,
     positionMs: number,
+    revealed: number,
     isActive: boolean,
     glowOn: boolean,
     isRtl: boolean,
     allowRise: boolean,
   ): WordView {
     const reveal = wordReveal(motion, wi, positionMs);
-    const maskStyle = litMaskStyle(reveal, isRtl);
     const gw = allowRise ? growing.get(wi) : undefined;
     const held = !!gw && positionMs >= gw.startMs && positionMs <= gw.restsAtMs;
     if (gw && held) {
       const fall = wordFall(motion, wi, positionMs);
+      const span = motion.wordSpans[wi];
       const chars: CharView[] = [];
       const parts = text.split("");
       for (let ci = 0; ci < parts.length; ci += 1) {
         const growth = sampleGrowingWord(gw, ci, positionMs);
         const dy = -growth.rise * WORD_RISE * fall;
-        const transform = `transform:translate(${growth.shift.toFixed(3)}em, ${dy.toFixed(3)}px) scale(${growth.scale.toFixed(4)});`;
+        const charReveal = span
+          ? Math.max(0, Math.min(1, revealed - (span.start + ci)))
+          : reveal;
+        const gradient = revealGradient(charReveal, isRtl);
         const glow =
           isActive && glowOn && growth.bloom > 0.01
             ? `text-shadow:0 0 6px rgba(255,255,255,${(0.62 * growth.bloom).toFixed(3)});`
             : "";
-        chars.push({ ch: parts[ci], transform, glow });
+        const color = charReveal >= 1 ? "color:#fff;" : "";
+        chars.push({
+          ch: parts[ci],
+          partial: charReveal > 0 && charReveal < 1,
+          style: `transform:translate(${growth.shift.toFixed(3)}em, ${dy.toFixed(3)}px) scale(${growth.scale.toFixed(4)});${color}${gradient}${glow}`,
+        });
       }
       return {
         wi,
         text,
-        transform: "",
+        style: "",
+        lit: false,
+        partial: false,
         grow: true,
         chars,
-        maskStyle,
       };
     }
     const lift = allowRise && isLifted(motion, positionMs) ? wordLift(motion, wi, positionMs) : 0;
     const dy = -lift * WORD_RISE;
+    const lit = reveal >= 1;
+    const partial = reveal > 0 && reveal < 1;
+    const liftStyle = dy !== 0 ? `top:${dy.toFixed(3)}px;` : "";
     return {
       wi,
       text,
-      transform: dy !== 0 ? `transform:translateY(${dy.toFixed(3)}px);` : "",
+      style: `${liftStyle}${partial ? revealGradient(reveal, isRtl) : ""}`,
+      lit,
+      partial,
       grow: false,
       chars: null,
-      maskStyle,
     };
   }
 
@@ -158,6 +178,7 @@
   ): TokenView[] {
     if (!tokens || !tokens.length || !motion || !motion.words.length) return [];
     const growing = new Map(motion.growingWords.map((item) => [item.index, item]));
+    const revealed = revealedChars(motion, positionMs);
     const out: TokenView[] = [];
     let fallbackWi = 0;
     for (const token of tokens) {
@@ -181,6 +202,7 @@
           wi,
           text,
           positionMs,
+          revealed,
           isActive,
           glowOn,
           isRtl,
@@ -191,12 +213,37 @@
     return out;
   }
 
+  let liveNowMs = $state<number | null>(null);
+  let lastLiveMs = NaN;
+
+  $effect(() => {
+    const head = playhead;
+    const enabled = synced;
+    const window = rowPhaseWindow(row, row.text ? 0 : gapUntilMs);
+    const startMs = window.startMs;
+    const endMs = window.endMs;
+    lastLiveMs = NaN;
+    if (!head || !enabled) {
+      liveNowMs = null;
+      return;
+    }
+    const apply = (positionMs: number) => {
+      const next = positionMs < startMs ? startMs - 1 : positionMs > endMs ? endMs + 1 : positionMs;
+      if (next === lastLiveMs) return;
+      lastLiveMs = next;
+      liveNowMs = next;
+    };
+    return head.subscribe(apply);
+  });
+
+  const clockMs = $derived(liveNowMs ?? nowMs);
+
   const leadTokens = $derived.by<TokenView[]>(() => {
     if (!wordSynced || !row.motion) return [];
     return buildTokens(
       row.tokens,
       row.motion,
-      nowMs,
+      clockMs,
       active,
       glowEnabled,
       rtl,
@@ -222,7 +269,7 @@
       let open = true;
       if (synced) {
         if (groupWordSynced && group.motion) {
-          open = nowMs >= group.t * 1000 - BACKING_LEAD_MS && nowMs < group.motion.endMs;
+          open = clockMs >= group.t * 1000 - BACKING_LEAD_MS && clockMs < group.motion.endMs;
         } else {
           open = active || index === focusLine;
         }
@@ -231,7 +278,7 @@
         ? buildTokens(
             group.tokens,
             group.motion,
-            groupClock(group.motion, nowMs),
+            groupClock(group.motion, clockMs),
             active,
             false,
             groupRtl,
@@ -255,7 +302,7 @@
   const gapThrough = $derived.by(() => {
     if (row.t == null || !(gapUntilMs > row.t * 1000)) return 0;
     const span = gapUntilMs - row.t * 1000;
-    return Math.max(0, Math.min(1, (nowMs - row.t * 1000) / span));
+    return Math.max(0, Math.min(1, (clockMs - row.t * 1000) / span));
   });
   const gapDots = $derived(
     Array.from({ length: GAP_DOTS }, (_, dot) => {
@@ -328,35 +375,7 @@
   >
     <span class="row-voice">
       {#if wordSynced}
-        <span class="swept-line" class:rtl style="--dim-alpha:{sung ? 1 : UNSUNG_ALPHA};">
-          {#each leadTokens as tok, ti (ti)}
-            {#if tok.kind === "space"}
-              <span class="lspace">{tok.text}</span>
-            {:else}
-              {@const w = tok.word}
-              <span class="word" dir="auto" style={w.transform}>
-                <span class="word-dim">
-                  {#if w.grow && w.chars}
-                    {#each w.chars as ch, ci (ci)}
-                      <span class="lchar" style={ch.transform}>{ch.ch}</span>
-                    {/each}
-                  {:else}
-                    {w.text}
-                  {/if}
-                </span>
-                <span class="word-lit" aria-hidden="true" style={w.maskStyle}>
-                  {#if w.grow && w.chars}
-                    {#each w.chars as ch, ci (ci)}
-                      <span class="lchar" style="{ch.transform}{ch.glow}">{ch.ch}</span>
-                    {/each}
-                  {:else}
-                    {w.text}
-                  {/if}
-                </span>
-              </span>
-            {/if}
-          {/each}
-        </span>
+        <span class="swept-line" class:rtl style="--dim-alpha:{sung ? 1 : UNSUNG_ALPHA};">{#each leadTokens as tok, ti (ti)}{#if tok.kind === "space"}<span class="lspace">{tok.text}</span>{:else}{@const w = tok.word}{#if w.grow && w.chars}<span class="word growing" dir="auto">{#each w.chars as ch, ci (ci)}<span class="lchar" class:partial={ch.partial} style={ch.style}>{ch.ch}</span>{/each}</span>{:else}<span class="word" class:lit={w.lit} class:partial={w.partial} dir="auto" style={w.style}>{w.text}</span>{/if}{/if}{/each}</span>
       {:else}
         <span class="plain-line" style="opacity:{plainLit};">{row.text}</span>
       {/if}
@@ -373,35 +392,7 @@
         <span class="backing-clip">
           <span class="backing-inner">
             {#if bv.wordSynced}
-              <span class="swept-line backing-line" class:rtl={bv.rtl} style="--dim-alpha:{sung ? 1 : UNSUNG_ALPHA};">
-                {#each bv.tokens as tok, ti (ti)}
-                  {#if tok.kind === "space"}
-                    <span class="lspace">{tok.text}</span>
-                  {:else}
-                    {@const w = tok.word}
-                    <span class="word" dir="auto" style={w.transform}>
-                      <span class="word-dim">
-                        {#if w.grow && w.chars}
-                          {#each w.chars as ch, ci (ci)}
-                            <span class="lchar" style={ch.transform}>{ch.ch}</span>
-                          {/each}
-                        {:else}
-                          {w.text}
-                        {/if}
-                      </span>
-                      <span class="word-lit" aria-hidden="true" style={w.maskStyle}>
-                        {#if w.grow && w.chars}
-                          {#each w.chars as ch, ci (ci)}
-                            <span class="lchar" style="{ch.transform}{ch.glow}">{ch.ch}</span>
-                          {/each}
-                        {:else}
-                          {w.text}
-                        {/if}
-                      </span>
-                    </span>
-                  {/if}
-                {/each}
-              </span>
+              <span class="swept-line backing-line" class:rtl={bv.rtl} style="--dim-alpha:{sung ? 1 : UNSUNG_ALPHA};">{#each bv.tokens as tok, ti (ti)}{#if tok.kind === "space"}<span class="lspace">{tok.text}</span>{:else}{@const w = tok.word}{#if w.grow && w.chars}<span class="word growing" dir="auto">{#each w.chars as ch, ci (ci)}<span class="lchar" class:partial={ch.partial} style={ch.style}>{ch.ch}</span>{/each}</span>{:else}<span class="word" class:lit={w.lit} class:partial={w.partial} dir="auto" style={w.style}>{w.text}</span>{/if}{/if}{/each}</span>
             {:else}
               <span class="plain-line backing-plain" style="opacity:{bv.plainLit};">{bv.group.text}</span>
             {/if}
@@ -429,21 +420,16 @@
     cursor: pointer;
     -webkit-tap-highlight-color: transparent;
     overflow: visible;
-    transform: translateY(var(--stagger, 0px)) scale(var(--row-scale, 0.98));
+    transform: translateY(var(--stagger, 0px));
     transform-origin: var(--row-origin, left center);
-    will-change: transform, opacity, filter;
     transition:
       transform 400ms cubic-bezier(0.41, 0, 0.12, 0.99),
       opacity 400ms cubic-bezier(0.41, 0, 0.12, 0.99),
       filter 400ms cubic-bezier(0.41, 0, 0.12, 0.99);
   }
 
-  .lyric-row-view.active {
-    --row-scale: 1;
-  }
-
   .lyric-row-view:active:not(:disabled) {
-    --row-scale: 0.96;
+    transform: translateY(var(--stagger, 0px)) scale(0.96);
     transition:
       transform 120ms cubic-bezier(0.41, 0, 0.12, 0.99),
       opacity 400ms cubic-bezier(0.41, 0, 0.12, 0.99),
@@ -495,6 +481,8 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     word-break: normal;
+    color: rgba(255, 255, 255, var(--dim-alpha, 0.45));
+    transition: color 300ms ease;
   }
 
   .plain-line {
@@ -511,32 +499,22 @@
 
   .word {
     position: relative;
-    display: inline-block;
-    white-space: pre;
-    vertical-align: baseline;
-  }
-
-  .word-dim {
-    display: inline-block;
-    color: rgba(255, 255, 255, var(--dim-alpha, 0.45));
-    transition: color 300ms ease;
+    display: inline;
     white-space: pre;
   }
 
-  .word-lit {
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 100%;
-    display: inline-block;
+  .word.lit {
     color: #fff;
-    white-space: pre;
-    pointer-events: none;
-    overflow: visible;
-    -webkit-mask-repeat: no-repeat;
-    mask-repeat: no-repeat;
-    -webkit-mask-size: 100% 100%;
-    mask-size: 100% 100%;
+  }
+
+  .word.partial,
+  .lchar.partial {
+    color: #fff;
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    background-repeat: no-repeat;
+    background-size: 100% 100%;
   }
 
   .lchar {

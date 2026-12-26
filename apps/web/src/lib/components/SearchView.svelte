@@ -34,7 +34,7 @@
   let results = $state<DivineTrack[]>([]);
   let artists = $state<DivineArtist[]>([]);
   let mono = $state<MonochromeCatalog>({ tracks: [], artists: [], releases: [] });
-  type ProviderFilter = "all" | "monochrome" | "youtube_music";
+  type ProviderFilter = "all" | "monochrome" | "youtube_music" | "apple_music";
   const fluidTheme = $derived(settingsStore.value?.theme === "fluid");
   let provider = $state<ProviderFilter>("all");
   let loading = $state(false);
@@ -194,6 +194,9 @@
     if (provider === "youtube_music") {
       return allTracks.filter((track) => track.source === "youtube_music");
     }
+    if (provider === "apple_music") {
+      return allTracks.filter((track) => track.source === "apple_music");
+    }
     return allTracks;
   });
 
@@ -204,6 +207,9 @@
     }
     if (provider === "youtube_music") {
       return allArtists.filter((artist) => artist.source === "youtube_music");
+    }
+    if (provider === "apple_music") {
+      return allArtists.filter((artist) => artist.source === "apple_music");
     }
     return allArtists;
   });
@@ -221,6 +227,7 @@
     { id: "all" as const, label: "All" },
     { id: "monochrome" as const, label: "Monochrome" },
     { id: "youtube_music" as const, label: "YouTube Music" },
+    { id: "apple_music" as const, label: "Apple Music" },
   ]);
 
   $effect(() => {
@@ -374,7 +381,7 @@
   }
 
   function sourceLabel(source: string) {
-    return source === "youtube_music" ? "YouTube Music" : source === "spotify" ? "Spotify" : source === "monochrome" ? "Monochrome" : "Local";
+    return source === "youtube_music" ? "YouTube Music" : source === "spotify" ? "Spotify" : source === "monochrome" ? "Monochrome" : source === "apple_music" ? "Apple Music" : "Local";
   }
 
   function viewTrackArtist(e: Event, track: DivineTrack) {

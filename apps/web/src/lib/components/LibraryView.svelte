@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { appState, onStateChange, setRoute, openArtist } from "../state.ts";
+  import { setRouteSwept } from "../routeSweep.ts";
   import { trackMenuAction } from "../trackMenu.svelte.ts";
   import {
     getLibrary, getPlaylists, getArtists, getAlbums, getListeningStats,
@@ -376,7 +377,7 @@
   }
 
   function sourceLabel(source: string) {
-    return source === "youtube_music" ? "YouTube Music" : source === "spotify" ? "Spotify" : source === "monochrome" ? "Monochrome" : "Local";
+    return source === "youtube_music" ? "YouTube Music" : source === "spotify" ? "Spotify" : source === "monochrome" ? "Monochrome" : source === "apple_music" ? "Apple Music" : "Local";
   }
 
   function formatTime(ms: number) {
@@ -401,8 +402,8 @@
     } catch {}
   }
 
-  function openProfile() {
-    setRoute("/stats");
+  function openProfile(origin?: Element | null) {
+    setRouteSwept("/stats", origin);
   }
 
   function shortSubtitle(entry: LibraryEntry) {
@@ -430,6 +431,13 @@
       if (arRes.status === "fulfilled") artists = arRes.value ?? [];
       if (alRes.status === "fulfilled") albums = alRes.value ?? [];
       if (likedRes.status === "fulfilled") likedIds = likedRes.value ?? [];
+      if (libRes.status === "fulfilled") {
+        try {
+          const freshLikes = await getLikedTracks();
+          if (!isAlive()) return;
+          likedIds = freshLikes;
+        } catch {}
+      }
       if (results.some((r) => r.status === "fulfilled")) {
         scheduleLibraryCacheWrite({ tracks, playlists, artists, albums, likedIds });
       }
@@ -1135,7 +1143,7 @@
 {/snippet}
 
 {#snippet profileBanner()}
-  <button class="profile-banner" type="button" onclick={openProfile} aria-label={`${accountName} listening stats`}>
+  <button class="profile-banner" type="button" onclick={(e) => openProfile(e.currentTarget)} aria-label={`${accountName} listening stats`}>
     <span class="banner-top">
       <span class="banner-avatar">
         {#if accountThumb}
@@ -1489,7 +1497,7 @@
                   >{track.artist}</span>{track.album ? ` · ${track.album}` : ""}
                 </span>
               </span>
-              <span class="track-source">{track.source === "youtube_music" ? "YT" : track.source === "spotify" ? "SP" : track.source === "monochrome" ? "MONO" : "LOC"}</span>
+              <span class="track-source">{track.source === "youtube_music" ? "YT" : track.source === "spotify" ? "SP" : track.source === "monochrome" ? "MONO" : track.source === "apple_music" ? "AM" : "LOC"}</span>
               <span class="track-duration">{formatTime(track.duration_ms)}</span>
             </button>
           {/each}

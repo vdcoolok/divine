@@ -10,6 +10,7 @@ use divine_core::{
     settings::{Settings, SettingsState},
 };
 use divine_providers::{
+    applemusic::AppleMusic,
     monochrome::{Monochrome, MonochromeCatalog, MonochromeSessionStatus, MonochromeSessionStore},
     Provider,
     spotify::Spotify,
@@ -19,7 +20,7 @@ use divine_providers::{
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 fn write_sink(tag: &str, msg: &str) {
     #[cfg(target_os = "android")]
@@ -139,24 +140,28 @@ pub(crate) fn playlist_dto(db: &Database, mut playlist: Playlist) -> Option<Play
 pub struct AuthStatus {
     pub google_connected: bool,
     pub spotify_connected: bool,
+    pub apple_music_connected: bool,
     pub youtube_account_name: Option<String>,
     pub youtube_account_email: Option<String>,
     pub youtube_account_channel_handle: Option<String>,
     pub youtube_account_thumbnail: Option<String>,
     pub spotify_account_name: Option<String>,
     pub spotify_account_thumbnail: Option<String>,
+    pub apple_music_account_name: Option<String>,
 }
 
 fn auth_status_of(snapshot: &AuthState) -> AuthStatus {
     AuthStatus {
         google_connected: snapshot.google_connected(),
         spotify_connected: snapshot.spotify_connected(),
+        apple_music_connected: snapshot.apple_music_connected(),
         youtube_account_name: snapshot.youtube_display_name(),
         youtube_account_email: snapshot.youtube_account_email.clone(),
         youtube_account_channel_handle: snapshot.youtube_account_channel_handle.clone(),
         youtube_account_thumbnail: snapshot.youtube_account_thumbnail.clone(),
         spotify_account_name: snapshot.spotify_account_name.clone(),
         spotify_account_thumbnail: snapshot.spotify_account_thumbnail.clone(),
+        apple_music_account_name: snapshot.apple_music_account_name.clone(),
     }
 }
 
@@ -168,6 +173,8 @@ pub struct SyncStateDto {
     pub spotify_playlists: u32,
     pub youtube_music_tracks: u32,
     pub youtube_music_playlists: u32,
+    pub apple_music_tracks: u32,
+    pub apple_music_playlists: u32,
 }
 
 #[derive(Debug, Serialize)]
@@ -328,6 +335,43 @@ pub async fn complete_spotify_login(
 }
 
 #[tauri::command]
+pub async fn complete_apple_music_login(
+    auth: State<'_, Arc<AuthStore>>,
+    user_token: String,
+    developer_token: Option<String>,
+) -> Result<AuthStatus, String> {
+    let store = auth.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let user_token = user_token.trim().to_string();
+        if user_token.len() < 20 {
+            return Err("Apple Music login did not return a valid media-user-token.".to_string());
+        }
+        let previous = store.snapshot();
+        let provided_developer = developer_token
+            .map(|v| v.trim().trim_start_matches("Bearer ").trim().to_string())
+            .filter(|v| !v.is_empty());
+        store.update(|s| {
+            s.apple_music_user_token = Some(user_token.clone());
+            if let Some(developer) = provided_developer.clone() {
+                s.apple_music_developer_token = Some(developer);
+            }
+            s.apple_music_storefront = None;
+            s.apple_music_account_name = None;
+        });
+        let apple = AppleMusic::new(store.clone());
+        match apple.me() {
+            Ok(_) => Ok(auth_status_of(&store.snapshot())),
+            Err(e) => {
+                store.update(|s| *s = previous);
+                Err(format!("Apple Music login check failed: {e}"))
+            }
+        }
+    })
+    .await
+    .map_err(|e| format!("login task failed: {e}"))?
+}
+
+#[tauri::command]
 pub async fn logout(
     auth: State<'_, Arc<AuthStore>>,
     provider: Option<String>,
@@ -346,6 +390,9 @@ pub async fn logout(
             s.spotify_account_name = None;
             s.spotify_account_thumbnail = None;
             s.spotify_account_id = None;
+        }
+        Some("apple_music") | Some("apple") => {
+            s.clear_apple_music();
         }
         _ => *s = AuthState::default(),
     });
@@ -749,7 +796,7 @@ pub(crate) fn resolve_track_stream_with_options(
                 via_monochrome: false,
             })
         }
-        TrackSource::YouTubeMusic | TrackSource::Spotify => {
+        TrackSource::YouTubeMusic | TrackSource::Spotify | TrackSource::AppleMusic => {
             let wants_lossless = requested_quality_is_lossless(quality);
             if prefer_monochrome || wants_lossless {
                 match resolve_via_monochrome_match(track, db, monochrome, quality) {
@@ -791,20 +838,23 @@ pub(crate) fn resolve_track_stream_with_options(
                 });
             }
             let yt = YouTubeMusic::new(auth.clone());
-            // Spotify audio previews are rate-limited (429) and often missing.
-            // Match the track metadata straight to YouTube Music instead and
-            // reuse the persisted match until YouTube stops serving it.
-            let stream = 'resolve: {
+            let is_apple = *source == TrackSource::AppleMusic;
+            let provider_label = if is_apple { "Apple Music" } else { "Spotify" };
+            // Spotify/Apple previews are rate-limited or DRM-only; match the track
+            // metadata straight to YouTube Music for full playback and reuse the
+            // persisted match until YouTube stops serving it.
+            let matched_stream: Result<divine_providers::TrackStream, String> = (|| {
                 if let Ok(Some(target)) = db.get_stream_match(&track.id) {
                     match yt.get_track_stream_with_quality(&target, provider_quality) {
                         Ok(stream) => {
-                            dlog!("DivineRust", "spotify cached match {} -> {}", track.id, target);
-                            break 'resolve stream;
+                            dlog!("DivineRust", "{} cached match {} -> {}", provider_label, track.id, target);
+                            return Ok(stream);
                         }
                         Err(err) => {
                             derr!(
                                 "DivineRust",
-                                "spotify cached match {} -> {} failed: {}",
+                                "{} cached match {} -> {} failed: {}",
+                                provider_label,
                                 track.id,
                                 target,
                                 err
@@ -820,7 +870,7 @@ pub(crate) fn resolve_track_stream_with_options(
                         track.duration_ms,
                         provider_quality,
                     )
-                    .map_err(|e| format!("Spotify stream failed: {e}"))?;
+                    .map_err(|e| format!("{provider_label} stream failed: {e}"))?;
                 if let Err(save_err) = db.set_stream_match(&track.id, &matched.id) {
                     derr!(
                         "DivineRust",
@@ -832,13 +882,39 @@ pub(crate) fn resolve_track_stream_with_options(
                 }
                 dlog!(
                     "DivineRust",
-                    "spotify match {} -> {} ({} - {})",
+                    "{} match {} -> {} ({} - {})",
+                    provider_label,
                     track.id,
                     matched.id,
                     matched.title,
                     matched.artist
                 );
-                stream
+                Ok(stream)
+            })();
+            let stream = match matched_stream {
+                Ok(stream) => stream,
+                Err(err) => {
+                    // Apple Music has no DRM-free full streams; fall back to the
+                    // catalog preview clip before giving up.
+                    if is_apple {
+                        let preview = AppleMusic::new(auth.clone())
+                            .preview_url(&track.id)
+                            .ok()
+                            .flatten()
+                            .or_else(|| track.stream_url.clone());
+                        if let Some(url) = preview {
+                            dlog!("DivineRust", "apple preview fallback for {}", track.id);
+                            return Ok(ResolvedTrackStream {
+                                url,
+                                user_agent: None,
+                                referer: None,
+                                quality: "Preview".to_string(),
+                                via_monochrome: false,
+                            });
+                        }
+                    }
+                    return Err(err);
+                }
             };
             Ok(ResolvedTrackStream {
                 url: stream.url,
@@ -943,7 +1019,6 @@ pub async fn play_track(
             }
         };
         let _ = db.insert_track(&track);
-        let _ = db.record_play(&track.id);
         let mut playable = track;
         playable.stream_url = Some(playable_url);
         let info = {
@@ -1268,6 +1343,12 @@ pub async fn search_tracks(
                 candidates.extend(tracks);
             }
         }
+        if snapshot.apple_music_connected() {
+            if let Ok(tracks) = AppleMusic::new(auth.clone()).search(&query, lim as u32) {
+                cache_tracks(&db, &tracks);
+                candidates.extend(tracks);
+            }
+        }
         match Monochrome::new(monochrome_store).search(&query, lim as u32) {
             Ok(tracks) => {
                 cache_tracks(&db, &tracks);
@@ -1315,10 +1396,32 @@ pub async fn get_library(
             match Spotify::new(auth.clone()).get_library() {
                 Ok(tracks) => {
                     cache_tracks(&db, &tracks);
+                    let liked_ids: Vec<String> = tracks
+                        .iter()
+                        .filter(|track| track.source == TrackSource::Spotify)
+                        .map(|track| track.id.clone())
+                        .collect();
+                    let _ = db.replace_likes_with_prefix("spotify:", &liked_ids);
                     lists.push(tracks);
                     fetched = true;
                 }
                 Err(e) => errors.push(format!("Spotify: {e}")),
+            }
+        }
+        if snapshot.apple_music_connected() {
+            match AppleMusic::new(auth.clone()).get_library() {
+                Ok(tracks) => {
+                    cache_tracks(&db, &tracks);
+                    let liked_ids: Vec<String> = tracks
+                        .iter()
+                        .filter(|track| track.source == TrackSource::AppleMusic)
+                        .map(|track| track.id.clone())
+                        .collect();
+                    let _ = db.replace_likes_with_prefix("apple:", &liked_ids);
+                    lists.push(tracks);
+                    fetched = true;
+                }
+                Err(e) => errors.push(format!("Apple Music: {e}")),
             }
         }
         let cached = db.get_all_tracks().unwrap_or_default();
@@ -1355,8 +1458,10 @@ pub async fn get_playlists(
         let mut errors: Vec<String> = Vec::new();
         let mut youtube_failed = false;
         let mut spotify_failed = false;
+        let mut apple_failed = false;
         let youtube_connected = snapshot.youtube_connected();
         let spotify_connected = snapshot.spotify_connected();
+        let apple_connected = snapshot.apple_music_connected();
 
         let (yt_tx, yt_rx) = std::sync::mpsc::channel::<Result<Vec<Playlist>, String>>();
         if youtube_connected {
@@ -1377,6 +1482,17 @@ pub async fn get_playlists(
                     .playlists_fast()
                     .map_err(|e| e.to_string());
                 let _ = sp_tx.send(result);
+            });
+        }
+
+        let (ap_tx, ap_rx) = std::sync::mpsc::channel::<Result<Vec<Playlist>, String>>();
+        if apple_connected {
+            let ap_auth = auth.clone();
+            std::thread::spawn(move || {
+                let result = AppleMusic::new(ap_auth)
+                    .get_playlists()
+                    .map_err(|e| e.to_string());
+                let _ = ap_tx.send(result);
             });
         }
 
@@ -1461,6 +1577,51 @@ pub async fn get_playlists(
             }
         }
 
+        if apple_connected {
+            // Apple's first call may scrape the web player for a developer token,
+            // so it gets its own slightly longer budget instead of starving the
+            // shared 1.5s window used by the other providers.
+            let apple_deadline = std::time::Instant::now() + std::time::Duration::from_millis(8000);
+            let mut apple_result: Option<Result<Vec<Playlist>, String>> = None;
+            loop {
+                match ap_rx.try_recv() {
+                    Ok(result) => {
+                        apple_result = Some(result);
+                        break;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        apple_result = Some(Err("provider task stopped".to_string()));
+                        break;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                }
+                let remaining = apple_deadline.saturating_duration_since(std::time::Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                std::thread::sleep(remaining.min(std::time::Duration::from_millis(10)));
+            }
+            match apple_result.unwrap_or_else(|| Err("timed out".to_string())) {
+                Ok(mut pls) => {
+                    for playlist in &mut pls {
+                        if playlist.track_count == 0 {
+                            if let Ok(Some(cached)) = db.get_playlist(&playlist.id) {
+                                if cached.track_count > 0 {
+                                    playlist.track_count = cached.track_count;
+                                }
+                            }
+                        }
+                    }
+                    fetched.extend(pls);
+                }
+                Err(e) => {
+                    derr!("DivineRust", "get_playlists apple err: {}", e);
+                    apple_failed = true;
+                    errors.push(format!("Apple Music playlists: {e}"));
+                }
+            }
+        }
+
         for playlist in &fetched {
             let _ = db.insert_playlist(playlist);
         }
@@ -1470,7 +1631,8 @@ pub async fn get_playlists(
         for playlist in cached {
             let matches_failed = (youtube_failed
                 && playlist.source == TrackSource::YouTubeMusic)
-                || (spotify_failed && playlist.source == TrackSource::Spotify);
+                || (spotify_failed && playlist.source == TrackSource::Spotify)
+                || (apple_failed && playlist.source == TrackSource::AppleMusic);
             if matches_failed || playlist.source == TrackSource::Local {
                 playlists.push(playlist);
             }
@@ -1635,6 +1797,33 @@ pub async fn get_playlist_tracks(
                     }
                 }
             }
+        } else if id.starts_with("apple:") {
+            let apple = AppleMusic::new(auth.clone());
+            match (|| -> Result<Vec<Track>, String> {
+                let mut playlist = apple.playlist_info(&id).map_err(|e| e.to_string())?;
+                let tracks = apple.playlist_tracks(&id).map_err(|e| e.to_string())?;
+                let tracks = merge_local_additions(&db, &id, tracks);
+                if !tracks.is_empty() {
+                    playlist.track_count = tracks.len() as u32;
+                }
+                let _ = db.insert_playlist(&playlist);
+                persist_playlist_tracks(&db, &id, &tracks);
+                Ok(tracks)
+            })() {
+                Ok(tracks) => {
+                    dlog!("DivineRust", "get_playlist_tracks apple {} got {}", id, tracks.len());
+                    Ok(tracks)
+                }
+                Err(e) => {
+                    derr!("DivineRust", "get_playlist_tracks apple {} err: {}", id, e);
+                    let cached = db.get_playlist_tracks(&id).unwrap_or_default();
+                    if !cached.is_empty() {
+                        Ok(cached)
+                    } else {
+                        Err(format!("Apple Music playlist failed: {e}"))
+                    }
+                }
+            }
         } else {
             let mut cached = db.get_playlist_tracks(&id).unwrap_or_default();
             if cached.is_empty() {
@@ -1710,6 +1899,26 @@ pub async fn import_playlist(
                 .playlist_info(&id)
                 .map_err(|e| format!("Spotify playlist failed: {e}"))?;
             let tracks = sp.playlist_tracks(&id).unwrap_or_default();
+            if !tracks.is_empty() {
+                playlist.track_count = tracks.len() as u32;
+            }
+            let _ = db.insert_playlist(&playlist);
+            persist_playlist_tracks(&db, &id, &tracks);
+            crate::playlist_tools::apply_local_playlist_cover(&mut playlist, &tracks);
+            let _ = db.insert_playlist(&playlist);
+            if let Some(edit) = db.get_playlist_edit(&id).ok().flatten() {
+                if edit.deleted {
+                    return Err("playlist was deleted".to_string());
+                }
+            }
+            let _ = db.apply_playlist_edit(&mut playlist);
+            Ok(PlaylistDto::from(playlist))
+        } else if id.starts_with("apple:") {
+            let apple = AppleMusic::new(auth.clone());
+            let mut playlist = apple
+                .playlist_info(&id)
+                .map_err(|e| format!("Apple Music playlist failed: {e}"))?;
+            let tracks = apple.playlist_tracks(&id).unwrap_or_default();
             if !tracks.is_empty() {
                 playlist.track_count = tracks.len() as u32;
             }
@@ -2739,6 +2948,11 @@ pub fn set_liked(
         if store.snapshot().spotify_connected() {
             let _ = Spotify::new(store).set_liked(&track_id, liked);
         }
+    } else if track_id.starts_with("apple:") {
+        let store = auth.inner().clone();
+        if store.snapshot().apple_music_connected() {
+            let _ = AppleMusic::new(store).set_liked(&track_id, liked);
+        }
     }
     Ok(())
 }
@@ -2758,7 +2972,7 @@ pub async fn sync_providers(
     tauri::async_runtime::spawn_blocking(move || {
         let engine = Sync::from_auth(auth.clone());
         if !engine.is_configured() {
-            return Err("Connect Spotify or YouTube Music to sync.".to_string());
+            return Err("Connect Spotify, YouTube Music, or Apple Music to sync.".to_string());
         }
         let report = engine
             .sync_into_with_playlists(&db, include_playlists)
@@ -2784,6 +2998,14 @@ pub async fn sync_providers(
             "youtube_music_playlists",
             &report.youtube_music_playlists.to_string(),
         );
+        let _ = db.set_sync_state(
+            "apple_music_tracks",
+            &report.apple_music_tracks.to_string(),
+        );
+        let _ = db.set_sync_state(
+            "apple_music_playlists",
+            &report.apple_music_playlists.to_string(),
+        );
         let _ = app.emit("library-updated", ());
         Ok(report)
     })
@@ -2806,6 +3028,8 @@ pub fn get_sync_state(db: State<'_, Database>) -> Result<SyncStateDto, String> {
         spotify_playlists: parse_u32("spotify_playlists"),
         youtube_music_tracks: parse_u32("youtube_music_tracks"),
         youtube_music_playlists: parse_u32("youtube_music_playlists"),
+        apple_music_tracks: parse_u32("apple_music_tracks"),
+        apple_music_playlists: parse_u32("apple_music_playlists"),
     })
 }
 
@@ -2845,6 +3069,65 @@ pub fn clear_downloads(
 ) -> Result<StorageInfo, String> {
     downloads.remove_all(&app);
     storage_snapshot(&db, &downloads)
+}
+
+/// Wipe everything that belongs to this app's data: library database, settings,
+/// logins, sessions, scrobble queue, downloads, cached metadata and the webview
+/// storage folders. The frontend clears its own localStorage and reloads after
+/// this succeeds, so the next launch is a fresh install.
+#[tauri::command]
+pub fn reset_app_data(
+    app: AppHandle,
+    db: State<'_, Database>,
+    settings: State<'_, SettingsState>,
+    auth: State<'_, Arc<AuthStore>>,
+    monochrome: State<'_, Arc<MonochromeSessionStore>>,
+    player: State<'_, AudioPlayerState>,
+    downloads: State<'_, crate::downloads::DownloadManager>,
+    scrobble: State<'_, crate::scrobble_cmds::ScrobbleState>,
+) -> Result<(), String> {
+    if let Ok(mut guard) = player.player.lock() {
+        guard.stop();
+    }
+    let _reset_guard = divine_providers::metadata::begin_reset();
+    downloads.remove_all(&app);
+    scrobble.outbox.clear()?;
+    monochrome.clear();
+    auth.clear();
+    settings.reset()?;
+    db.reset_all()
+        .map_err(|e| format!("reset database failed: {e}"))?;
+    crate::logging::clear();
+
+    if let Ok(data_dir) = app.path().app_data_dir() {
+        for dir in [
+            "localstorage",
+            "storage",
+            "CacheStorage",
+            "WebKitCache",
+            "mediakeys",
+            "logs",
+        ] {
+            let _ = std::fs::remove_dir_all(data_dir.join(dir));
+        }
+        for file in [
+            "cookies",
+            "cookies-journal",
+            "hsts-storage.sqlite",
+            "hsts-storage.sqlite-shm",
+            "hsts-storage.sqlite-wal",
+            "auth.json",
+            "settings.json",
+            "monochrome-session.json",
+            "scrobble-outbox.json",
+        ] {
+            let _ = std::fs::remove_file(data_dir.join(file));
+        }
+        for dir in ["localstorage", "storage", "logs"] {
+            let _ = std::fs::create_dir_all(data_dir.join(dir));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

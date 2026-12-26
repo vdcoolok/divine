@@ -110,6 +110,12 @@ impl ScrobbleOutbox {
         guard.retain(|e| e.provider != provider);
         self.persist(&guard)
     }
+
+    pub fn clear(&self) -> Result<(), String> {
+        let mut guard = self.entries.lock().map_err(|e| e.to_string())?;
+        guard.clear();
+        self.persist(&guard)
+    }
 }
 
 pub fn scrobble_due_after(track_secs: f64, percent: f64, max_secs: f64) -> f64 {

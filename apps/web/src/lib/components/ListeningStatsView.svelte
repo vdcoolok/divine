@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import { appState, goBack, onStateChange } from "../state.ts";
-  import { getListeningStats, getDayPlays } from "../api.ts";
+  import { getListeningStats, getDayPlays, onMetadataHydrated } from "../api.ts";
   import type { ListeningStats, DailyPlayStat, DayDetail } from "../api.ts";
   import Icon from "./Icon.svelte";
 
@@ -385,8 +385,22 @@
     syncAccount();
     const off = onStateChange(syncAccount);
     void loadStats();
+    let alive = true;
+    let unlistenHydrated: (() => void) | undefined;
+    onMetadataHydrated(() => {
+      if (!alive) return;
+      void loadStats();
+      if (selectedDate) void loadDay(selectedDate);
+    })
+      .then((unlisten) => {
+        if (alive) unlistenHydrated = unlisten;
+        else unlisten();
+      })
+      .catch(() => {});
     return () => {
+      alive = false;
       off();
+      unlistenHydrated?.();
     };
   });
 </script>

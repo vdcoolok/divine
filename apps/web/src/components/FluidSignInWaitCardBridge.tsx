@@ -2,7 +2,7 @@ import { GlassButton, GlassCard } from "./liquid-glass";
 import { fluidIcon } from "./FluidGlassIcons";
 
 export type FluidSignInWaitCardBridgeProps = {
-  provider: "google" | "spotify";
+  provider: "google" | "spotify" | "apple_music";
   reopening: boolean;
   error: string;
   onReopen: () => void;
@@ -39,7 +39,8 @@ export default function FluidSignInWaitCardBridge({
   onReopen,
   onCancel,
 }: FluidSignInWaitCardBridgeProps) {
-  const providerLabel = provider === "spotify" ? "Spotify" : "Google";
+  const providerLabel =
+    provider === "spotify" ? "Spotify" : provider === "apple_music" ? "Apple Music" : "Google";
   return (
     <GlassCard
       surface="liquid"
@@ -51,7 +52,9 @@ export default function FluidSignInWaitCardBridge({
     >
       <div className="signin-wait-top">
         <span className={`signin-wait-provider ${provider}`} aria-hidden="true">
-          {provider === "google" ? <GoogleMark /> : fluidIcon("spotify", 25, 2.1)}
+          {provider === "google"
+            ? <GoogleMark />
+            : fluidIcon(provider === "apple_music" ? "apple" : "spotify", 25, 2.1)}
         </span>
         <span className="signin-wait-kicker">Signing in to {providerLabel}</span>
         <span className="signin-wait-dots" aria-hidden="true">

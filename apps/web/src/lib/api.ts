@@ -11,7 +11,7 @@ import {
   usesBrowserSignIn,
 } from "./providerSignIn.svelte.ts";
 
-export type TrackSource = "local" | "spotify" | "youtube_music" | "monochrome";
+export type TrackSource = "local" | "spotify" | "youtube_music" | "monochrome" | "apple_music";
 
 export interface MonochromeSessionStatus {
   has_session: boolean;
@@ -71,12 +71,14 @@ export interface PlaybackInfo {
 export interface AuthStatus {
   google_connected: boolean;
   spotify_connected: boolean;
+  apple_music_connected: boolean;
   youtube_account_name: string | null;
   youtube_account_email: string | null;
   youtube_account_channel_handle: string | null;
   youtube_account_thumbnail: string | null;
   spotify_account_name: string | null;
   spotify_account_thumbnail: string | null;
+  apple_music_account_name: string | null;
 }
 
 export interface SyncReport {
@@ -85,6 +87,8 @@ export interface SyncReport {
   spotify_playlists: number;
   youtube_music_tracks: number;
   youtube_music_playlists: number;
+  apple_music_tracks: number;
+  apple_music_playlists: number;
   error?: string | null;
 }
 
@@ -95,6 +99,8 @@ export interface SyncState {
   spotify_playlists: number;
   youtube_music_tracks: number;
   youtube_music_playlists: number;
+  apple_music_tracks: number;
+  apple_music_playlists: number;
 }
 
 export interface StorageInfo {
@@ -429,16 +435,27 @@ export function completeSpotifyLogin(spDc: string, spKey?: string | null): Promi
   });
 }
 
+export function completeAppleMusicLogin(
+  userToken: string,
+  developerToken?: string | null,
+): Promise<AuthStatus> {
+  return invoke("complete_apple_music_login", {
+    userToken,
+    developerToken: developerToken ?? null,
+  });
+}
+
 export type ProviderAuthPayload =
   | { provider: "google"; cookie: string; visitorData?: string | null; dataSyncId?: string | null }
-  | { provider: "spotify"; spDc: string; spKey?: string | null };
+  | { provider: "spotify"; spDc: string; spKey?: string | null }
+  | { provider: "apple_music"; userToken: string; developerToken?: string | null };
 
 interface ProviderLoginPoll {
   payload: ProviderAuthPayload | null;
   done: boolean;
 }
 
-export async function startProviderSignIn(provider: "google" | "spotify"): Promise<void> {
+export async function startProviderSignIn(provider: "google" | "spotify" | "apple_music"): Promise<void> {
   const browserFlow = usesBrowserSignIn();
   const run = browserFlow ? beginBrowserSignIn(provider) : 0;
   let cancelled = false;
@@ -474,7 +491,7 @@ export async function startProviderSignIn(provider: "google" | "spotify"): Promi
   }
 }
 
-export function logout(provider?: "google" | "spotify"): Promise<AuthStatus> {
+export function logout(provider?: "google" | "spotify" | "apple_music"): Promise<AuthStatus> {
   return invoke("logout", { provider: provider ?? null });
 }
 
@@ -906,6 +923,34 @@ export function getDayPlays(date: string): Promise<DayDetail> {
   return invoke("get_day_plays", { date });
 }
 
+export function recordListen(
+  trackId: string,
+  listenedMs: number,
+  completed = false,
+): Promise<number> {
+  return invoke("record_listen", {
+    trackId,
+    listenedMs: Math.round(listenedMs),
+    completed,
+  });
+}
+
+export function updateListen(
+  playId: number,
+  listenedMs: number,
+  completed = false,
+): Promise<void> {
+  return invoke("update_listen", {
+    playId,
+    listenedMs: Math.round(listenedMs),
+    completed,
+  });
+}
+
+export function onMetadataHydrated(handler: (resolved: number) => void) {
+  return listen<number>("metadata-hydrated", (event) => handler(event.payload));
+}
+
 export function importPlaylist(playlistId: string): Promise<DivinePlaylist> {
   return invoke("import_playlist", { playlistId });
 }
@@ -1038,6 +1083,12 @@ export function getStorageInfo(): Promise<StorageInfo> {
 
 export function clearCache(): Promise<StorageInfo> {
   return invoke("clear_cache");
+}
+
+/** Wipes every piece of stored app data back to a fresh install. Callers
+ * should clear webview storage and reload the page after this resolves. */
+export function resetAppData(): Promise<void> {
+  return invoke("reset_app_data");
 }
 
 // --- Playback state listener ---

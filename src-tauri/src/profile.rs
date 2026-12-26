@@ -3,23 +3,83 @@ use divine_core::{
     db::{Database, DayDetail, ListeningStats},
     models::{Playlist, Track},
 };
-use divine_providers::{spotify::Spotify, youtube_music::YouTubeMusic, Provider};
+use divine_providers::{
+    metadata, spotify::Spotify, youtube_music::YouTubeMusic, Provider,
+};
 use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
+
+static HYDRATING: AtomicBool = AtomicBool::new(false);
+
+/// Fill in missing title/artist/album/duration/artwork from public provider
+/// metadata without blocking the command that asked for stats. When anything
+/// was resolved the stats view is told to refresh.
+pub fn kick_hydration(db: Database, app: AppHandle) {
+    if HYDRATING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let resolved = metadata::hydrate_database(&db);
+        HYDRATING.store(false, Ordering::SeqCst);
+        if resolved > 0 {
+            let _ = app.emit("metadata-hydrated", resolved);
+        }
+    });
+}
 
 #[tauri::command]
-pub fn get_listening_stats(db: State<'_, Database>) -> Result<ListeningStats, String> {
+pub fn get_listening_stats(
+    db: State<'_, Database>,
+    app: AppHandle,
+) -> Result<ListeningStats, String> {
+    kick_hydration(db.inner().clone(), app);
     db.listening_stats().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn get_day_plays(db: State<'_, Database>, date: String) -> Result<DayDetail, String> {
+pub fn get_day_plays(
+    db: State<'_, Database>,
+    app: AppHandle,
+    date: String,
+) -> Result<DayDetail, String> {
+    kick_hydration(db.inner().clone(), app);
     let trimmed = date.trim();
     if trimmed.len() != 10 || !trimmed.chars().all(|c| c.is_ascii_digit() || c == '-') {
         return Err("invalid date".to_string());
     }
     db.day_detail(trimmed).map_err(|e| e.to_string())
+}
+
+/// Record a play once the 20-second threshold (or completion of a shorter
+/// track) has been crossed. Returns the row id so later progress can extend it.
+#[tauri::command]
+pub fn record_listen(
+    db: State<'_, Database>,
+    track_id: String,
+    listened_ms: i64,
+    #[allow(non_snake_case)] completed: Option<bool>,
+) -> Result<i64, String> {
+    let id = track_id.trim();
+    if id.is_empty() {
+        return Err("missing track id".to_string());
+    }
+    let listened = listened_ms.clamp(0, 7 * 24 * 60 * 60 * 1000);
+    db.record_listen(id, listened, completed.unwrap_or(false))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn update_listen(
+    db: State<'_, Database>,
+    play_id: i64,
+    listened_ms: i64,
+    #[allow(non_snake_case)] completed: Option<bool>,
+) -> Result<(), String> {
+    let listened = listened_ms.clamp(0, 7 * 24 * 60 * 60 * 1000);
+    db.update_listen(play_id, listened, completed.unwrap_or(false))
+        .map_err(|e| e.to_string())
 }
 
 #[derive(Debug, Clone, Serialize)]

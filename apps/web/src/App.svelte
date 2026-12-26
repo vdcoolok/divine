@@ -1,7 +1,7 @@
 <script lang="ts">
   import { flushSync, tick, untrack } from "svelte";
   import { appState, setRoute, goBack, hasRememberedGuest, isStartupRoot, onStateChange, setLandscape, setAuthStatus, setLoginError, setLikedTrackIds, setShowMiniPlayer, setReducedMotion, setRouteChangeHook, syncRouteFromHistory, isLandscapeViewport } from "./lib/state.ts";
-  import { getSettings, getAuthStatus, completeGoogleLogin, completeSpotifyLogin, getLikedTracks, syncProviders } from "./lib/api.ts";
+  import { getSettings, getAuthStatus, completeGoogleLogin, completeSpotifyLogin, completeAppleMusicLogin, getLikedTracks, syncProviders } from "./lib/api.ts";
   import { initPlayer, setVolumeLevel, applyAudioSettings } from "./lib/player.ts";
   import { warmMonochromeSession } from "./lib/monochromeSession.svelte.ts";
   import { loadSettings, saveSetting, settingsStore } from "./lib/settings.svelte.ts";
@@ -471,10 +471,19 @@
     initPlayer();
     warmMonochromeSession();
     let alive = true;
-    getLikedTracks()
-      .then((ids) => { if (alive) setLikedTrackIds(ids ?? []); })
-      .catch(() => {});
-    return () => { alive = false; };
+    const refreshLikes = () => {
+      getLikedTracks()
+        .then((ids) => { if (alive) setLikedTrackIds(ids ?? []); })
+        .catch(() => {});
+    };
+    refreshLikes();
+    window.addEventListener("divine:sync-finished", refreshLikes);
+    window.addEventListener("divine:likes-changed", refreshLikes);
+    return () => {
+      alive = false;
+      window.removeEventListener("divine:sync-finished", refreshLikes);
+      window.removeEventListener("divine:likes-changed", refreshLikes);
+    };
   });
 
   $effect(() => {
@@ -492,7 +501,8 @@
       applied = true;
       if (status) {
         setAuthStatus(status);
-        const connected = status.google_connected || status.spotify_connected;
+        const connected =
+          status.google_connected || status.spotify_connected || status.apple_music_connected === true;
         if (connected && appState.route === "/login") {
           skipBootOnHome = true;
           navigate("/home");
@@ -530,11 +540,28 @@
           });
         } else if (payload.provider === "spotify" && payload.spDc) {
           status = await completeSpotifyLogin(payload.spDc, payload.spKey ?? null);
+        } else if (payload.provider === "apple_music" && payload.userToken) {
+          status = await completeAppleMusicLogin(
+            payload.userToken,
+            payload.developerToken ?? null,
+          );
         } else {
           return;
         }
         setAuthStatus(status);
         setLoginError("");
+        void getLikedTracks()
+          .then((ids) => setLikedTrackIds(ids ?? []))
+          .catch(() => {});
+        if (payload.provider === "apple_music") {
+          void syncProviders()
+            .then((report) => {
+              window.dispatchEvent(new CustomEvent("divine:sync-finished", { detail: report }));
+            })
+            .catch(() => {});
+          await runLoginSplash();
+          return;
+        }
         if (payload.provider === "spotify" && tutorialActive) {
           void syncProviders()
             .then((report) => {
@@ -588,7 +615,8 @@
     let stopped = false;
     const run = () => {
       if (stopped || !appState.isAuthenticated) return;
-      if (!appState.spotifyConnected && !appState.youtubeMusicConnected) return;
+      if (!appState.spotifyConnected && !appState.youtubeMusicConnected && !appState.appleMusicConnected)
+        return;
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       void syncProviders()
         .then((report) => {
@@ -898,6 +926,20 @@
     -webkit-tap-highlight-color: transparent;
     -webkit-user-select: none;
     user-select: none;
+  }
+
+  :global(html[data-route-fade="out"]) .content {
+    opacity: 0;
+    transition: opacity 120ms ease;
+  }
+
+  :global(html[data-route-fade="in"]) .content {
+    animation: route-fade-in 260ms ease both;
+  }
+
+  @keyframes route-fade-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
   }
 
   :global(.pl-outro-clone),

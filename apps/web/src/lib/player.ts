@@ -25,6 +25,8 @@ import {
   seek as apiSeek,
   getPlaybackState,
   prefetchTrackStream,
+  recordListen as apiRecordListen,
+  updateListen as apiUpdateListen,
 } from "./api.ts";
 import { getPlaylistTracksPage, getRadioTracks, getRadioContinuation } from "./api.ts";
 import { readPlaylistTracks, writePlaylistTracks } from "./cache.ts";
@@ -115,15 +117,11 @@ let lfoGain: GainNode | null = null;
 let lfoInv: GainNode | null = null;
 let graphReady = false;
 let graphFailed = false;
-let pitchNode: AudioNode | null = null;
-let pitchInsert: { source: MediaElementAudioSourceNode; target: AudioNode } | null = null;
-let pitchWorkletStarted = false;
-let pitchWorkletFailed = false;
-
 // WebKitGTK's GStreamer backend applies HTMLMediaElement.playbackRate through
-// scaletempo (tempo changes, pitch preserved), and leaves audio untouched at
-// 1x when preservesPitch is false. Other engines handle preservesPitch=false
-// as a native tape-style resample, so only WebKitGTK needs the pitch stage.
+// scaletempo (tempo changes, pitch preserved) and ignores preservesPitch=false.
+// Other engines honor preservesPitch=false as a native tape-style resample.
+// Do not stack an AudioWorklet pitch shifter on WebKitGTK: the stream is
+// already tempo-adjusted, so feeding it through SoundTouch produces artifacts.
 const IS_WEBKIT_GTK =
   typeof navigator !== "undefined" &&
   /Linux/.test(navigator.userAgent) &&
@@ -158,6 +156,165 @@ let initialized = false;
 let switchingTrack = false;
 let pendingSeekMs: number | null = null;
 let hasPlayed = false;
+
+// Listen counting. A play is only recorded once the track has actually been
+// heard for 20 seconds (or run to completion when it is shorter than that).
+// Further progress extends the same play row so the final duration matches
+// how much was really listened to.
+const LISTEN_THRESHOLD_MS = 20_000;
+const LISTEN_TICK_MS = 500;
+const LISTEN_FLUSH_MS = 5_000;
+let listenSession = 0;
+let listenTrack: DivineTrack | null = null;
+let listenTrackId = "";
+let listenAccumMs = 0;
+let listenPlayId: number | null = null;
+let listenPending: Promise<number | null> | null = null;
+let listenLastPosMs = 0;
+let listenLastTickWall = 0;
+let listenLastFlushMs = 0;
+let listenTicker: ReturnType<typeof setInterval> | undefined;
+
+function listenDurationMs(): number {
+  return appState.durationMs || listenTrack?.duration_ms || appState.currentTrack?.duration_ms || 0;
+}
+
+function resetListenState(): void {
+  listenSession += 1;
+  listenTrack = null;
+  listenTrackId = "";
+  listenAccumMs = 0;
+  listenPlayId = null;
+  listenPending = null;
+  listenLastPosMs = 0;
+  listenLastTickWall = 0;
+  listenLastFlushMs = 0;
+}
+
+function ensureListenRecorded(session: number): Promise<number | null> {
+  if (listenPlayId != null) return Promise.resolve(listenPlayId);
+  if (listenPending) return listenPending;
+  const trackId = listenTrackId;
+  if (!trackId) return Promise.resolve(null);
+  const initial = Math.max(0, listenAccumMs);
+  listenPending = apiRecordListen(trackId, initial, false)
+    .then((id) => {
+      if (session === listenSession) listenPlayId = id;
+      return id;
+    })
+    .catch(() => {
+      if (session === listenSession) listenPending = null;
+      return null;
+    });
+  return listenPending;
+}
+
+function flushListenProgress(): void {
+  const id = listenPlayId;
+  if (id != null) {
+    const accum = Math.max(0, listenAccumMs);
+    if (accum <= listenLastFlushMs) return;
+    listenLastFlushMs = accum;
+    void apiUpdateListen(id, accum, false).catch(() => {});
+    return;
+  }
+  const pending = listenPending;
+  if (pending) {
+    const accum = Math.max(0, listenAccumMs);
+    void pending
+      .then((resolvedId) => {
+        if (resolvedId != null && accum > 0) return apiUpdateListen(resolvedId, accum, false);
+      })
+      .catch(() => {});
+  }
+}
+
+async function finalizeListen(
+  trackId: string,
+  playId: number | null,
+  pending: Promise<number | null> | null,
+  accumMs: number,
+  completed: boolean,
+): Promise<void> {
+  try {
+    let id = playId;
+    if (id == null && pending) {
+      id = await pending.catch(() => null);
+    }
+    if (id != null) {
+      await apiUpdateListen(id, accumMs, completed);
+    } else {
+      await apiRecordListen(trackId, accumMs, completed);
+    }
+  } catch (e) {
+    log("warn", "Player", "listen sync failed", errorDetail(e));
+  }
+}
+
+function endListenSession(completed: boolean): void {
+  const trackId = listenTrackId;
+  if (!trackId) return;
+  const accumMs = Math.max(0, listenAccumMs);
+  const duration = listenDurationMs();
+  const playId = listenPlayId;
+  const pending = listenPending;
+  const shouldCount =
+    playId != null ||
+    pending != null ||
+    accumMs >= LISTEN_THRESHOLD_MS ||
+    (completed && (duration <= 0 || duration < LISTEN_THRESHOLD_MS));
+  resetListenState();
+  if (!shouldCount) return;
+  void finalizeListen(trackId, playId, pending, accumMs, completed);
+}
+
+function beginListen(track: DivineTrack | null | undefined): void {
+  if (listenTrackId) endListenSession(false);
+  resetListenState();
+  if (!track?.id) return;
+  listenTrack = track;
+  listenTrackId = track.id;
+  listenLastPosMs = 0;
+  listenLastTickWall = nowMs();
+}
+
+function tickListen(): void {
+  const track = appState.currentTrack;
+  if (!track?.id) return;
+  if (listenTrackId !== track.id) beginListen(track);
+  if (!listenTrackId) return;
+  const now = nowMs();
+  const pos = Math.max(0, currentPlaybackMs());
+  const prevWall = listenLastTickWall;
+  listenLastTickWall = now;
+  if (appState.isPlaying && prevWall > 0) {
+    const wall = Math.max(0, now - prevWall);
+    const delta = pos - listenLastPosMs;
+    if (delta > 0 && wall > 0) {
+      // Seeks jump far more than real playback could move in one tick; those
+      // should not count as listening, but genuine playback does.
+      const rate = Math.max(1, effectivePlaybackRate());
+      const maxExpected = wall * rate * 1.75 + 350;
+      if (delta <= maxExpected) listenAccumMs += delta;
+    }
+  }
+  listenLastPosMs = pos;
+  if (
+    listenPlayId == null &&
+    listenPending == null &&
+    listenAccumMs >= LISTEN_THRESHOLD_MS
+  ) {
+    void ensureListenRecorded(listenSession);
+  }
+  if (listenPlayId != null && listenAccumMs - listenLastFlushMs >= LISTEN_FLUSH_MS) {
+    flushListenProgress();
+  }
+}
+
+function startListenTicker(): void {
+  if (listenTicker) return;
+  listenTicker = setInterval(tickListen, LISTEN_TICK_MS);
+}
 
 const STREAM_CACHE_TTL_MS = 8 * 60 * 1000;
 const PREFETCH_DEPTH = 4;
@@ -518,6 +675,7 @@ async function startNativeTrack(track: DivineTrack, positionMs = 0, explicitInde
     repeat: appState.repeat,
     autoplay: true,
   }));
+  beginListen(resolved);
   nativeSnapshot = {
     id: resolved.id,
     mediaId: resolved.id,
@@ -601,7 +759,13 @@ async function fillNativeAhead(): Promise<void> {
 }
 
 async function handleNativeEnded(): Promise<void> {
-  if (!nativeMode || appState.repeat === "one") return;
+  if (!nativeMode) return;
+  const endedTrack = appState.currentTrack;
+  endListenSession(true);
+  if (appState.repeat === "one") {
+    if (endedTrack) beginListen(endedTrack);
+    return;
+  }
   if (nativeAdvanceBusy) return;
   nativeAdvanceBusy = true;
   try {
@@ -828,6 +992,7 @@ async function handleRustNativeEnded(): Promise<void> {
   if (!rustNative || rustNativeAdvanceBusy) return;
   rustNativeAdvanceBusy = true;
   const token = loadToken;
+  endListenSession(true);
   try {
     const track = appState.currentTrack;
     if (!track) {
@@ -839,6 +1004,7 @@ async function handleRustNativeEnded(): Promise<void> {
       apiResumeTrack().catch(() => {});
       setPlaying(true);
       updateProgress(0, track.duration_ms ?? 0);
+      beginListen(track);
       return;
     }
     let next = nextQueueIndex(1);
@@ -882,6 +1048,7 @@ async function toggleNativePlayback(): Promise<void> {
   if (appState.isPlaying) {
     bridge.pause();
     setPlaying(false);
+    flushListenProgress();
     nativeSnapshot.isPlaying = false;
     nativeSnapshot.playWhenReady = false;
     nativeSnapshotAt = nowMs();
@@ -921,32 +1088,14 @@ function applySpeed() {
   if (!audio) return;
   const rate = effectivePlaybackRate();
   const anyAudio = audio as any;
-  // WebKitGTK needs preservesPitch=true for GStreamer to install scaletempo
-  // and honor playbackRate at all; the SoundTouch worklet then multiplies
-  // pitch by the same rate so speed tracks pitch like a tape player.
+  // WebKitGTK keeps preservesPitch=true so GStreamer uses scaletempo for
+  // smooth tempo changes; other engines use preservesPitch=false so their
+  // native resampler changes pitch with speed like a tape player.
   anyAudio.preservesPitch = IS_WEBKIT_GTK;
   anyAudio.webkitPreservesPitch = IS_WEBKIT_GTK;
   anyAudio.mozPreservesPitch = IS_WEBKIT_GTK;
   audio.defaultPlaybackRate = rate;
   audio.playbackRate = rate;
-  applyPitchRatio(IS_WEBKIT_GTK ? rate : 1);
-}
-
-function applyPitchRatio(rate = effectivePlaybackRate()): void {
-  if (!pitchNode) return;
-  const node = pitchNode as any;
-  try {
-    const param = node.parameters?.get?.("pitch");
-    if (param) {
-      param.value = clampPlaybackRate(rate);
-      const playRate = node.parameters?.get?.("playbackRate");
-      if (playRate) playRate.value = 1;
-      const semitones = node.parameters?.get?.("pitchSemitones");
-      if (semitones) semitones.value = 0;
-      return;
-    }
-  } catch {}
-  node.__pitchRatio = clampPlaybackRate(rate);
 }
 
 function applyVolume() {
@@ -1504,53 +1653,8 @@ function buildRotaryStage(ctx: AudioContext, input: AudioNode): AudioNode {
   return out;
 }
 
-function insertPitchNode(node: AudioNode): void {
-  if (pitchNode || !pitchInsert) return;
-  const { source, target } = pitchInsert;
-  pitchNode = node;
-  applyPitchRatio(IS_WEBKIT_GTK ? effectivePlaybackRate() : 1);
-  try {
-    source.disconnect(target);
-  } catch {}
-  source.connect(node);
-  node.connect(target);
-}
-
-// Bundled from @soundtouchjs/audio-worklet 2.1.1 (MPL-2.0) in public/.
-function startPitchWorklet(): void {
-  if (!IS_WEBKIT_GTK || pitchWorkletStarted || pitchWorkletFailed || !audioCtx) return;
-  pitchWorkletStarted = true;
-  const ctx = audioCtx;
-  const load = async () => {
-    try {
-      const worklet = (ctx as any).audioWorklet;
-      const Ctor = (window as any).AudioWorkletNode || (globalThis as any).AudioWorkletNode;
-      if (!worklet || typeof worklet.addModule !== "function" || typeof Ctor !== "function") {
-        throw new Error("AudioWorklet unavailable");
-      }
-      await worklet.addModule("/soundtouch-processor.js");
-      const node = new Ctor(ctx, "soundtouch-processor", {
-        numberOfInputs: 1,
-        numberOfOutputs: 1,
-        outputChannelCount: [2],
-        channelCount: 2,
-        channelCountMode: "explicit",
-        channelInterpretation: "speakers",
-        processorOptions: { sampleBufferType: "circular" },
-      }) as AudioNode;
-      insertPitchNode(node);
-    } catch (err) {
-      // Fail open: skip the pitch stage so the graph still plays with tempo
-      // corrected by GStreamer rather than feeding artifacted audio.
-      log("warn", "Player", "AudioWorklet pitch shifter unavailable; pitch stage bypassed", errorDetail(err));
-    }
-  };
-  void load();
-}
-
 function dspGraphRequired(): boolean {
   if (bitPerfectBypass) return false;
-  if (IS_WEBKIT_GTK && Math.abs(effectivePlaybackRate() - 1) > 0.0001) return true;
   if (appState.fx8d) return true;
   if (spatialEnabled && spatialWidth > 0.0001) return true;
   if (Math.abs(balanceValue) > 0.0001) return true;
@@ -1582,7 +1686,6 @@ function ensureGraph(): boolean {
         return filter;
       });
       let node: AudioNode = src;
-      pitchInsert = { source: src, target: filterNodes[0]! };
       for (const filter of filterNodes) {
         node.connect(filter);
         node = filter;
@@ -1611,8 +1714,6 @@ function ensureGraph(): boolean {
         log("warn", "Player", "output device selection failed on graph init", outputDevice || "default", errorDetail(err));
       });
     }
-    startPitchWorklet();
-    applyPitchRatio();
     applyEqToGraph();
     applySpatialToGraph(false);
     applyKaraokeToGraph();
@@ -1700,8 +1801,11 @@ function onPlaying() {
 
 async function onEnded() {
   if (!audio || switchingTrack || !audio.ended) return;
+  const endedTrack = appState.currentTrack;
+  endListenSession(true);
   if (appState.repeat === "one") {
     audio.currentTime = 0;
+    if (endedTrack) beginListen(endedTrack);
     try {
       await audio.play();
     } catch {}
@@ -1753,6 +1857,7 @@ function attachAudioEvents(el: HTMLAudioElement) {
   el.addEventListener("pause", () => {
     log("debug", "Player", "audio paused", describeAudioElement(el));
     if (!audio || switchingTrack || !audio.paused || audio.ended) return;
+    flushListenProgress();
     setPlaying(false);
   });
   el.addEventListener("ended", () => {
@@ -1784,11 +1889,18 @@ if (typeof window !== "undefined") {
   window.addEventListener("divine:downloads-cleared", () => {
     for (const id of Array.from(streamCache.keys())) forgetCachedStream(id);
   });
+  window.addEventListener("pagehide", () => {
+    endListenSession(false);
+  });
+  window.addEventListener("beforeunload", () => {
+    endListenSession(false);
+  });
 }
 
 export function initPlayer(): void {
   if (initialized || typeof window === "undefined") return;
   initialized = true;
+  startListenTicker();
   if (nativeBridge()) {
     initNativePlayer();
     return;
@@ -1809,6 +1921,7 @@ export function initPlayer(): void {
       if (info.state === "stopped") return;
       setCurrentTrack(info.track);
       setPlaying(info.state === "playing");
+      if (info.state === "playing") beginListen(info.track);
       if (info.native) {
         rustNative = true;
         syncRustNativeClock(info.position_ms ?? 0);
@@ -1820,6 +1933,7 @@ export function initPlayer(): void {
 }
 
 function teardownCurrent() {
+  endListenSession(false);
   if (!audio) return;
   switchingTrack = true;
   try {
@@ -2021,6 +2135,7 @@ export async function playNow(
       switchingTrack = false;
       hasPlayed = false;
       setCurrentTrack(resolved);
+      beginListen(resolved);
       const duration = resolved.duration_ms ?? 0;
       setPlaying(true);
       syncRustNativeClock(info.position_ms ?? 0);
@@ -2039,6 +2154,7 @@ export async function playNow(
     hasPlayed = false;
     corsFallbackUsed = false;
     setCurrentTrack(resolved);
+    beginListen(resolved);
     prefetchQueueTracks();
 
     if (allowCors) {
@@ -2064,6 +2180,7 @@ export async function playNow(
   } catch (e) {
     if (token !== loadToken) return;
     switchingTrack = false;
+    endListenSession(false);
     clearStreamQuality();
     setPlaying(false);
     log(
@@ -2088,6 +2205,7 @@ export async function togglePlayback(): Promise<void> {
       syncRustNativeClock(position);
       updateProgress(position, appState.durationMs);
       setPlaying(false);
+      flushListenProgress();
       apiPauseTrack().catch(() => {});
     } else {
       syncRustNativeClock(appState.positionMs);
@@ -2103,6 +2221,7 @@ export async function togglePlayback(): Promise<void> {
     if (!audio.paused) {
       audio.pause();
       setPlaying(false);
+      flushListenProgress();
       apiPauseTrack().catch(() => {});
       return;
     }
@@ -2146,6 +2265,7 @@ export function pausePlayback(): void {
     syncRustNativeClock(position);
     updateProgress(position, appState.durationMs);
     setPlaying(false);
+    flushListenProgress();
     apiPauseTrack().catch(() => {});
     return;
   }
@@ -2154,6 +2274,7 @@ export function pausePlayback(): void {
       nativeBridge()?.pause();
     } catch {}
     setPlaying(false);
+    flushListenProgress();
     nativeSnapshot.isPlaying = false;
     nativeSnapshot.playWhenReady = false;
     nativeSnapshotAt = nowMs();
@@ -2163,6 +2284,7 @@ export function pausePlayback(): void {
   if (!audio) return;
   audio.pause();
   setPlaying(false);
+  flushListenProgress();
   apiPauseTrack().catch(() => {});
 }
 
@@ -2208,6 +2330,7 @@ export function resumePlayback(): void {
 }
 
 export function stopPlaybackNow(): void {
+  endListenSession(false);
   if (rustNative) {
     loadToken += 1;
     rustNativeAdvanceBusy = false;

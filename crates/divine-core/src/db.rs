@@ -494,6 +494,17 @@ impl Database {
                 SELECT id, title, artist, album FROM tracks;
             ",
         )?;
+        // Older databases predate listened-time tracking. SQLite has no
+        // ADD COLUMN IF NOT EXISTS, so apply each migration once and ignore the
+        // duplicate-column error on later launches.
+        let _ = conn.execute(
+            "ALTER TABLE play_history ADD COLUMN listened_ms INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE play_history ADD COLUMN completed INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
         Ok(())
     }
 
@@ -576,6 +587,7 @@ impl Database {
             "spotify" => TrackSource::Spotify,
             "youtube_music" => TrackSource::YouTubeMusic,
             "monochrome" => TrackSource::Monochrome,
+            "apple_music" | "apple" | "applemusic" => TrackSource::AppleMusic,
             _ => serde_json::from_str::<TrackSource>(&source_raw).unwrap_or(TrackSource::Local),
         };
         Ok(Track {
@@ -727,6 +739,7 @@ impl Database {
                 "spotify" => TrackSource::Spotify,
                 "youtube_music" => TrackSource::YouTubeMusic,
                 "monochrome" => TrackSource::Monochrome,
+                "apple_music" | "apple" | "applemusic" => TrackSource::AppleMusic,
                 _ => serde_json::from_str::<TrackSource>(&source_raw).unwrap_or(TrackSource::Local),
             };
             Ok(Playlist {
@@ -753,6 +766,7 @@ impl Database {
                     "spotify" => TrackSource::Spotify,
                     "youtube_music" => TrackSource::YouTubeMusic,
                     "monochrome" => TrackSource::Monochrome,
+                    "apple_music" | "apple" | "applemusic" => TrackSource::AppleMusic,
                     _ => serde_json::from_str::<TrackSource>(&source_raw).unwrap_or(TrackSource::Local),
                 };
                 Ok(Playlist {
@@ -989,7 +1003,7 @@ impl Database {
             |r| r.get(0),
         )?;
         let listened_ms: i64 = conn.query_row(
-            "SELECT COALESCE(SUM(COALESCE(t.duration_ms, 0)), 0)
+            "SELECT COALESCE(SUM(CASE WHEN COALESCE(h.listened_ms, 0) > 0 THEN h.listened_ms ELSE COALESCE(t.duration_ms, 0) END), 0)
              FROM play_history h LEFT JOIN tracks t ON t.id = h.track_id",
             [],
             |r| r.get(0),
@@ -1017,12 +1031,12 @@ impl Database {
         {
             let mut stmt = conn.prepare(
                 "SELECT h.track_id,
-                        MAX(COALESCE(t.title, 'Unknown')),
-                        MAX(COALESCE(t.artist, 'Unknown')),
+                        MAX(COALESCE(NULLIF(trim(t.title), ''), 'Unknown')),
+                        MAX(COALESCE(NULLIF(trim(t.artist), ''), 'Unknown')),
                         MAX(t.thumbnail),
                         COALESCE(MAX(t.duration_ms), 0),
                         COUNT(*) AS plays,
-                        COALESCE(MAX(t.duration_ms), 0) * COUNT(*)
+                        COALESCE(SUM(CASE WHEN COALESCE(h.listened_ms, 0) > 0 THEN h.listened_ms ELSE COALESCE(t.duration_ms, 0) END), 0)
                  FROM play_history h
                  LEFT JOIN tracks t ON t.id = h.track_id
                  GROUP BY h.track_id
@@ -1048,12 +1062,12 @@ impl Database {
         let mut top_artists = Vec::new();
         {
             let mut stmt = conn.prepare(
-                "SELECT MAX(COALESCE(t.artist, 'Unknown')) AS artist,
+                "SELECT MAX(COALESCE(NULLIF(trim(t.artist), ''), 'Unknown')) AS artist,
                         COUNT(*) AS plays,
-                        COALESCE(SUM(COALESCE(t.duration_ms, 0)), 0) AS listened
+                        COALESCE(SUM(CASE WHEN COALESCE(h.listened_ms, 0) > 0 THEN h.listened_ms ELSE COALESCE(t.duration_ms, 0) END), 0) AS listened
                  FROM play_history h
                  LEFT JOIN tracks t ON t.id = h.track_id
-                 GROUP BY COALESCE(t.artist, 'Unknown')
+                 GROUP BY COALESCE(NULLIF(trim(t.artist), ''), 'Unknown')
                  ORDER BY plays DESC
                  LIMIT 15",
             )?;
@@ -1100,8 +1114,8 @@ impl Database {
             let mut stmt = conn.prepare(
                 "SELECT substr(h.played_at, 1, 10) AS day,
                         h.track_id,
-                        MAX(COALESCE(t.title, 'Unknown')),
-                        MAX(COALESCE(t.artist, 'Unknown')),
+                        MAX(COALESCE(NULLIF(trim(t.title), ''), 'Unknown')),
+                        MAX(COALESCE(NULLIF(trim(t.artist), ''), 'Unknown')),
                         MAX(t.thumbnail),
                         COALESCE(MAX(t.duration_ms), 0),
                         COUNT(*) AS plays
@@ -1135,7 +1149,7 @@ impl Database {
             let mut stmt = conn.prepare(
                 "SELECT substr(h.played_at, 1, 10) AS day,
                         COUNT(*) AS plays,
-                        COALESCE(SUM(COALESCE(t.duration_ms, 0)), 0) AS listened
+                        COALESCE(SUM(CASE WHEN COALESCE(h.listened_ms, 0) > 0 THEN h.listened_ms ELSE COALESCE(t.duration_ms, 0) END), 0) AS listened
                  FROM play_history h
                  LEFT JOIN tracks t ON t.id = h.track_id
                  GROUP BY day
@@ -1191,8 +1205,8 @@ impl Database {
         {
             let mut stmt = conn.prepare(
                 "SELECT h.track_id,
-                        COALESCE(t.title, 'Unknown'),
-                        COALESCE(t.artist, 'Unknown'),
+                        COALESCE(NULLIF(trim(t.title), ''), 'Unknown'),
+                        COALESCE(NULLIF(trim(t.artist), ''), 'Unknown'),
                         t.thumbnail,
                         h.played_at
                  FROM play_history h
@@ -1238,7 +1252,7 @@ impl Database {
             |r| r.get(0),
         )?;
         let listened_ms: i64 = conn.query_row(
-            "SELECT COALESCE(SUM(COALESCE(t.duration_ms, 0)), 0)
+            "SELECT COALESCE(SUM(CASE WHEN COALESCE(h.listened_ms, 0) > 0 THEN h.listened_ms ELSE COALESCE(t.duration_ms, 0) END), 0)
              FROM play_history h LEFT JOIN tracks t ON t.id = h.track_id
              WHERE substr(h.played_at, 1, 10) = ?1",
             params![date],
@@ -1248,12 +1262,12 @@ impl Database {
         {
             let mut stmt = conn.prepare(
                 "SELECT h.track_id,
-                        MAX(COALESCE(t.title, 'Unknown')),
-                        MAX(COALESCE(t.artist, 'Unknown')),
+                        MAX(COALESCE(NULLIF(trim(t.title), ''), 'Unknown')),
+                        MAX(COALESCE(NULLIF(trim(t.artist), ''), 'Unknown')),
                         MAX(t.thumbnail),
                         COALESCE(MAX(t.duration_ms), 0),
                         COUNT(*) AS plays,
-                        COALESCE(MAX(t.duration_ms), 0) * COUNT(*)
+                        COALESCE(SUM(CASE WHEN COALESCE(h.listened_ms, 0) > 0 THEN h.listened_ms ELSE COALESCE(t.duration_ms, 0) END), 0)
                  FROM play_history h
                  LEFT JOIN tracks t ON t.id = h.track_id
                  WHERE substr(h.played_at, 1, 10) = ?1
@@ -1279,8 +1293,8 @@ impl Database {
         {
             let mut stmt = conn.prepare(
                 "SELECT h.track_id,
-                        COALESCE(t.title, 'Unknown'),
-                        COALESCE(t.artist, 'Unknown'),
+                        COALESCE(NULLIF(trim(t.title), ''), 'Unknown'),
+                        COALESCE(NULLIF(trim(t.artist), ''), 'Unknown'),
                         h.played_at
                  FROM play_history h
                  LEFT JOIN tracks t ON t.id = h.track_id
@@ -1449,6 +1463,122 @@ impl Database {
         Ok(())
     }
 
+    /// Record a listen once it has crossed the threshold. Returns the play row
+    /// id so later progress updates can extend its listened duration.
+    pub fn record_listen(
+        &self,
+        track_id: &str,
+        listened_ms: i64,
+        completed: bool,
+    ) -> rusqlite::Result<i64> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO play_history (track_id, played_at, listened_ms, completed)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                track_id,
+                crate::models::now().to_rfc3339(),
+                listened_ms.max(0),
+                if completed { 1 } else { 0 }
+            ],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn update_listen(
+        &self,
+        play_id: i64,
+        listened_ms: i64,
+        completed: bool,
+    ) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE play_history
+             SET listened_ms = MAX(listened_ms, ?2),
+                 completed = MAX(completed, ?3)
+             WHERE id = ?1",
+            params![play_id, listened_ms.max(0), if completed { 1 } else { 0 }],
+        )?;
+        Ok(())
+    }
+
+    /// Replace the set of liked songs belonging to one provider while preserving
+    /// likes from local files and other providers.
+    pub fn replace_likes_with_prefix(
+        &self,
+        prefix: &str,
+        ids: &[String],
+    ) -> rusqlite::Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM liked_tracks WHERE substr(track_id, 1, length(?1)) = ?1",
+            params![prefix],
+        )?;
+        let now = crate::models::now().to_rfc3339();
+        for id in ids {
+            let trimmed = id.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            tx.execute(
+                "INSERT OR REPLACE INTO liked_tracks (track_id, liked_at) VALUES (?1, ?2)",
+                params![trimmed, now],
+            )?;
+        }
+        tx.commit()
+    }
+
+    pub fn missing_history_track_ids(&self) -> rusqlite::Result<Vec<(String, u64)>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT h.track_id, COUNT(*) AS plays
+             FROM play_history h
+             LEFT JOIN tracks t ON t.id = h.track_id
+             WHERE t.id IS NULL
+             GROUP BY h.track_id
+             ORDER BY plays DESC",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
+    }
+
+    pub fn tracks_needing_metadata(&self, limit: u32) -> rusqlite::Result<Vec<Track>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, title, artist, album, duration_ms, thumbnail, color, source, stream_url
+             FROM tracks
+             WHERE source != 'local'
+               AND (duration_ms IS NULL OR duration_ms = 0
+                    OR trim(coalesce(title, '')) = '' OR lower(trim(title)) = 'unknown'
+                    OR trim(coalesce(artist, '')) = '' OR lower(trim(artist)) = 'unknown')
+             ORDER BY added_at DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit], Self::row_to_track)?;
+        rows.collect()
+    }
+
+    /// Wipe every table so the next launch behaves like a fresh install.
+    pub fn reset_all(&self) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute_batch(
+            "DELETE FROM playlist_tracks;
+             DELETE FROM playlists;
+             DELETE FROM tracks;
+             DELETE FROM artists;
+             DELETE FROM albums;
+             DELETE FROM play_history;
+             DELETE FROM sync_state;
+             DELETE FROM liked_tracks;
+             DELETE FROM playlist_edits;
+             DELETE FROM stream_matches;
+             DELETE FROM track_search;
+             DELETE FROM sqlite_sequence WHERE name = 'play_history';",
+        )?;
+        Ok(())
+    }
+
     pub fn get_recent_tracks(&self, limit: u32) -> rusqlite::Result<Vec<Track>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
@@ -1588,6 +1718,92 @@ mod tests {
 
         let limited = db.search_tracks("bohemian", 2).expect("limited");
         assert_eq!(limited.len(), 2);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn listen_rows_accumulate_and_stats_use_listened_duration() {
+        let (db, path) = temp_db("listens");
+        db.insert_track(&track("long", "Long Song", "Artist A", "Album")).expect("insert");
+        let mut short = track("short", "Short Song", "Artist B", "Album");
+        short.duration_ms = 12_000;
+        db.insert_track(&short).expect("insert short");
+
+        let id = db.record_listen("long", 20_500, false).expect("record");
+        db.update_listen(id, 65_000, true).expect("update");
+        // Older short track counts on completion with its real listened time.
+        db.record_listen("short", 7_400, true).expect("record short");
+        // Legacy history row without listened_ms falls back to track duration.
+        db.record_play("long").expect("legacy play");
+
+        let stats = db.listening_stats().expect("stats");
+        assert_eq!(stats.total_plays, 3);
+        assert_eq!(stats.unique_tracks, 2);
+        // 65s + 7.4s + legacy 180s
+        assert_eq!(stats.listened_ms, 65_000 + 7_400 + 180_000);
+        let top = stats.top_tracks.iter().find(|t| t.id == "long").expect("top track");
+        assert_eq!(top.plays, 2);
+        assert_eq!(top.listened_ms, 65_000 + 180_000);
+        let short_stat = stats.top_tracks.iter().find(|t| t.id == "short").expect("short track");
+        assert_eq!(short_stat.listened_ms, 7_400);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn replace_likes_with_prefix_replaces_only_that_provider() {
+        let (db, path) = temp_db("likes");
+        for id in ["local:1", "spotify:old", "spotify:keep", "youtube_music:1", "apple:old"] {
+            db.set_liked(id, true).expect("like");
+        }
+        db.replace_likes_with_prefix(
+            "spotify:",
+            &["spotify:keep".to_string(), "spotify:new".to_string()],
+        )
+        .expect("replace");
+        let likes: std::collections::HashSet<String> =
+            db.get_liked_tracks().expect("likes").into_iter().collect();
+        assert!(likes.contains("local:1"));
+        assert!(likes.contains("youtube_music:1"));
+        assert!(likes.contains("apple:old"));
+        assert!(likes.contains("spotify:keep"));
+        assert!(likes.contains("spotify:new"));
+        assert!(!likes.contains("spotify:old"));
+
+        db.replace_likes_with_prefix("apple:", &[]).expect("clear apple");
+        let likes: std::collections::HashSet<String> =
+            db.get_liked_tracks().expect("likes").into_iter().collect();
+        assert!(!likes.contains("apple:old"));
+        assert!(likes.contains("local:1"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn reset_all_wipes_library_history_likes_and_playlists() {
+        let (db, path) = temp_db("reset");
+        db.insert_track(&track("one", "One", "Artist", "Album")).expect("insert");
+        db.set_liked("local:one", true).expect("like");
+        db.insert_playlist(&Playlist {
+            id: "pl".to_string(),
+            name: "Playlist".to_string(),
+            description: None,
+            thumbnail: None,
+            track_count: 0,
+            source: TrackSource::Local,
+            owner: "local".to_string(),
+        })
+        .expect("playlist");
+        db.record_listen("one", 21_000, false).expect("listen");
+
+        db.reset_all().expect("reset");
+        let stats = db.listening_stats().expect("stats");
+        assert_eq!(stats.total_plays, 0);
+        assert_eq!(stats.listened_ms, 0);
+        assert_eq!(stats.library.tracks, 0);
+        assert_eq!(stats.library.playlists, 0);
+        assert_eq!(stats.library.liked, 0);
+        assert!(db.get_all_tracks().expect("tracks").is_empty());
+        assert!(db.get_liked_tracks().expect("likes").is_empty());
+        assert!(db.get_all_playlists().expect("playlists").is_empty());
         let _ = std::fs::remove_file(&path);
     }
 }

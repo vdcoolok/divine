@@ -7,7 +7,7 @@
   import { appState, onStateChange, setAuthStatus, setLoginError, setShowMiniPlayer } from "../state.ts";
   import {
     getAuthStatus, logout, syncProviders, getSyncState, getStorageInfo, clearCache,
-    startProviderSignIn, getPlaylists, importPlaylist,
+    startProviderSignIn, getPlaylists, importPlaylist, resetAppData,
   } from "../api.ts";
   import type { DivineSettings, OfflineDisplayMode, StorageInfo, SyncState } from "../api.ts";
   import { rememberPlaylist } from "../cache.ts";
@@ -167,7 +167,7 @@
     "audio|karaoke": "vocals drums bass stems remove",
     "lyrics|lyrics": "synced offset translation blur preview",
     "lyrics|providers": "lyrics sources lrclib genius provider order",
-    "services|accounts": "spotify youtube google login logout profiles connect",
+    "services|accounts": "spotify youtube google apple music login logout profiles connect",
     "services|sync": "import playlists auto sync library spotify",
     "network|streaming": "quality wifi cellular stream dolby atmos monochrome premium",
     "network|proxy": "network host port credentials",
@@ -339,9 +339,11 @@
   let lastSync = $state("");
 
   let spotifyConnected = $state(appState.spotifyConnected);
+  let appleMusicConnected = $state(appState.appleMusicConnected);
   let youtubeMusicConnected = $state(appState.youtubeMusicConnected);
   let youtubeAccountName = $state(appState.youtubeAccountName);
   let spotifyAccountName = $state(appState.spotifyAccountName);
+  let appleMusicAccountName = $state(appState.appleMusicAccountName);
   let authBusy = $state("");
   let authError = $state("");
   let loginError = $state(appState.loginError);
@@ -387,6 +389,9 @@
   let clearingDownloads = $state(false);
   let confirmClearDownloads = $state(false);
   let confirmResetAll = $state(false);
+  let confirmResetApp = $state<0 | 1 | 2>(0);
+  let resettingApp = $state(false);
+  let resetAppError = $state("");
   let cancellingId = $state("");
   let storageError = $state("");
   let storageNote = $state("");
@@ -797,9 +802,11 @@
     const syncAuth = () => {
       const nowConnected = appState.spotifyConnected;
       spotifyConnected = nowConnected;
+      appleMusicConnected = appState.appleMusicConnected;
       youtubeMusicConnected = appState.youtubeMusicConnected;
       youtubeAccountName = appState.youtubeAccountName;
       spotifyAccountName = appState.spotifyAccountName;
+      appleMusicAccountName = appState.appleMusicAccountName;
       loginError = appState.loginError;
       if (!wasSpotifyConnected && nowConnected && untrack(() => importPlaylists)) {
         openSpotifyImport();
@@ -825,12 +832,14 @@
       lastSync = now;
       if (detail && typeof detail === "object") {
         syncState = {
-          ...(syncState ?? { last_sync: now, spotify_tracks: 0, spotify_playlists: 0, youtube_music_tracks: 0, youtube_music_playlists: 0 }),
+          ...(syncState ?? { last_sync: now, spotify_tracks: 0, spotify_playlists: 0, youtube_music_tracks: 0, youtube_music_playlists: 0, apple_music_tracks: 0, apple_music_playlists: 0 }),
           last_sync: now,
           spotify_tracks: Number(detail.spotify_tracks ?? syncState?.spotify_tracks ?? 0),
           spotify_playlists: Number(detail.spotify_playlists ?? syncState?.spotify_playlists ?? 0),
           youtube_music_tracks: Number(detail.youtube_music_tracks ?? syncState?.youtube_music_tracks ?? 0),
           youtube_music_playlists: Number(detail.youtube_music_playlists ?? syncState?.youtube_music_playlists ?? 0),
+          apple_music_tracks: Number(detail.apple_music_tracks ?? syncState?.apple_music_tracks ?? 0),
+          apple_music_playlists: Number(detail.apple_music_playlists ?? syncState?.apple_music_playlists ?? 0),
         };
       }
     };
@@ -914,16 +923,22 @@
       minute: "2-digit",
     });
   }
-  async function connect(provider: "google" | "spotify") {
+  async function connect(provider: "google" | "spotify" | "apple_music") {
     authError = "";
     setLoginError("");
     const native = (window as any).DivineNative;
-    const fn = provider === "google" ? native?.loginGoogle : native?.loginSpotify;
+    const fn =
+      provider === "google"
+        ? native?.loginGoogle
+        : provider === "spotify"
+          ? native?.loginSpotify
+          : native?.loginAppleMusic;
     if (typeof fn === "function") {
       authBusy = provider;
       try {
         if (provider === "google") native.loginGoogle();
-        else native.loginSpotify();
+        else if (provider === "spotify") native.loginSpotify();
+        else native.loginAppleMusic();
       } catch (e: any) {
         authError = typeof e === "string" ? e : e?.message ?? "Could not start sign-in.";
       } finally {
@@ -1035,7 +1050,7 @@
     }
   }
 
-  async function disconnect(provider: "google" | "spotify") {
+  async function disconnect(provider: "google" | "spotify" | "apple_music") {
     authError = "";
     authBusy = `${provider}-out`;
     try {
@@ -1055,11 +1070,12 @@
     try {
       const report = await syncProviders();
       if (report.success) {
-        syncMessage = `Synced ${report.spotify_tracks} Spotify · ${report.youtube_music_tracks} YouTube Music tracks`;
+        syncMessage = `Synced ${report.spotify_tracks} Spotify · ${report.youtube_music_tracks} YouTube Music · ${report.apple_music_tracks ?? 0} Apple Music tracks`;
       } else {
         syncError = true;
         syncMessage = report.error || "Sync failed.";
       }
+      window.dispatchEvent(new CustomEvent("divine:sync-finished", { detail: report }));
       const state = await getSyncState();
       syncState = state;
       lastSync = state.last_sync ?? lastSync;
@@ -1204,6 +1220,54 @@
     void resetAll();
   }
 
+  async function resetAppDataNow() {
+    if (resettingApp) return;
+    resettingApp = true;
+    resetAppError = "";
+    try {
+      await resetAppData();
+    } catch (e: any) {
+      resetAppError =
+        typeof e === "string" ? e : e?.message ?? "Could not reset app data. Nothing was changed.";
+      resettingApp = false;
+      confirmResetApp = 0;
+      return;
+    }
+    try {
+      window.localStorage.clear();
+      window.sessionStorage.clear();
+    } catch {}
+    try {
+      if (typeof caches !== "undefined") {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((key) => caches.delete(key)));
+      }
+    } catch {}
+    try {
+      const idb = indexedDB as IDBFactory & { databases?: () => Promise<IDBDatabaseInfo[]> };
+      if (typeof idb.databases === "function") {
+        const databases = await idb.databases();
+        await Promise.all(
+          databases
+            .map((entry) => entry.name)
+            .filter((name): name is string => !!name)
+            .map((name) => new Promise<void>((resolve) => {
+              const request = indexedDB.deleteDatabase(name);
+              request.onsuccess = request.onerror = request.onblocked = () => resolve();
+            })),
+        );
+      }
+    } catch {}
+    try {
+      window.history.replaceState(
+        { divineRoute: true, from: "", path: "/home", root: true },
+        "",
+        "/home",
+      );
+    } catch {}
+    window.location.reload();
+  }
+
   async function resetAll(): Promise<boolean> {
     resetting = true;
     settingsError = "";
@@ -1236,8 +1300,12 @@
   const fluidTheme = $derived(theme === "fluid");
   const dspCaps = $derived(audioDspCapabilities());
   const lastSyncLabel = $derived(lastSync || syncState?.last_sync || "");
-  const connectedCount = $derived((spotifyConnected ? 1 : 0) + (youtubeMusicConnected ? 1 : 0));
-  const profileName = $derived(spotifyAccountName || youtubeAccountName || "Local library");
+  const connectedCount = $derived(
+    (spotifyConnected ? 1 : 0) + (youtubeMusicConnected ? 1 : 0) + (appleMusicConnected ? 1 : 0),
+  );
+  const profileName = $derived(
+    spotifyAccountName || youtubeAccountName || appleMusicAccountName || "Local library",
+  );
 </script>
 
 <div class="settings-view" class:reduced={reducedClass} bind:this={viewEl}>
@@ -1402,11 +1470,15 @@
           <span class="status-dot" class:on={youtubeMusicConnected}></span>
           YouTube Music
         </span>
+        <span class="hero-chip" class:on={appleMusicConnected}>
+          <span class="status-dot" class:on={appleMusicConnected}></span>
+          Apple Music
+        </span>
       </div>
       <div class="hero-account">
         <span class="hero-avatar" aria-hidden="true"><Icon name="user" size={15} /></span>
         <span class="hero-account-name">{profileName}</span>
-        <span class="hero-account-count">{connectedCount}/2</span>
+        <span class="hero-account-count">{connectedCount}/3</span>
       </div>
     </aside>
 
@@ -2580,6 +2652,64 @@
                 <div class="row">
                   <div class="body">
                     <div class="service-head">
+                      <span class="label">Apple Music</span>
+                      <span class="status">
+                        <span class="status-dot" class:on={appleMusicConnected}></span>
+                        <span class="hint">{appleMusicConnected ? "Connected" : "Not connected"}</span>
+                      </span>
+                    </div>
+                    <span class="hint">
+                      {appleMusicConnected && appleMusicAccountName
+                        ? appleMusicAccountName
+                        : "Sync your Apple Music library, playlists, and catalog search"}
+                    </span>
+                  </div>
+                  {#if appleMusicConnected}
+                    {#if fluidTheme}
+                      <FluidGlassButton
+                        label={authBusy === "apple_music-out" ? "Working…" : "Disconnect"}
+                        material="clear"
+                        size="sm"
+                        className="settings-fluid-btn"
+                        disabled={authBusy === "apple_music-out"}
+                        onClick={() => void disconnect("apple_music")}
+                      />
+                    {:else}
+                      <button
+                        type="button"
+                        class="pill-btn danger"
+                        disabled={authBusy === "apple_music-out"}
+                        onclick={() => disconnect("apple_music")}
+                      >
+                        {authBusy === "apple_music-out" ? "Working…" : "Disconnect"}
+                      </button>
+                    {/if}
+                  {:else}
+                    {#if fluidTheme}
+                      <FluidGlassButton
+                        label="Connect"
+                        material="clear"
+                        size="sm"
+                        className="settings-fluid-btn"
+                        disabled={authBusy === "apple_music"}
+                        onClick={() => void connect("apple_music")}
+                      />
+                    {:else}
+                      <button
+                        type="button"
+                        class="pill-btn accent"
+                        disabled={authBusy === "apple_music"}
+                        onclick={() => connect("apple_music")}
+                      >
+                        Connect
+                      </button>
+                    {/if}
+                  {/if}
+                </div>
+
+                <div class="row">
+                  <div class="body">
+                    <div class="service-head">
                       <span class="label">YouTube Music</span>
                       <span class="status">
                         <span class="status-dot" class:on={youtubeMusicConnected}></span>
@@ -2695,8 +2825,8 @@
                     <span class="label">Last Sync</span>
                     <span class="hint">
                       {lastSyncLabel ? formatTimestamp(lastSyncLabel) : "Never synced"}
-                      {#if syncState && syncState.spotify_tracks + syncState.youtube_music_tracks > 0}
-                        · {syncState.spotify_tracks + syncState.youtube_music_tracks} tracks
+                      {#if syncState && syncState.spotify_tracks + syncState.youtube_music_tracks + (syncState.apple_music_tracks ?? 0) > 0}
+                        · {syncState.spotify_tracks + syncState.youtube_music_tracks + (syncState.apple_music_tracks ?? 0)} tracks
                       {/if}
                     </span>
                   </div>
@@ -2983,7 +3113,37 @@
                     </button>
                   {/if}
                 </div>
+
+                <div class="row reset-row">
+                  <div class="body">
+                    <span class="label">Reset App Data</span>
+                    <span class="hint">Erase library, downloads, listening history, logins and settings, like a fresh install</span>
+                  </div>
+                  {#if fluidTheme}
+                    <FluidGlassButton
+                      label="Reset App Data"
+                      icon="trash"
+                      material="tinted"
+                      size="sm"
+                      className="settings-action-btn settings-reset-app-btn"
+                      disabled={resettingApp}
+                      onClick={() => { resetAppError = ""; confirmResetApp = 1; }}
+                    />
+                  {:else}
+                    <button
+                      type="button"
+                      class="pill-btn danger"
+                      disabled={resettingApp}
+                      onclick={() => { resetAppError = ""; confirmResetApp = 1; }}
+                    >
+                      Reset App Data
+                    </button>
+                  {/if}
+                </div>
               </div>
+              {#if resetAppError}
+                <div class="banner error" role="alert">{resetAppError}</div>
+              {/if}
             </section>
             {:else if activeSubTab === "updates"}
             <section class="settings-group">
@@ -3452,6 +3612,35 @@
       }}
     />
   {/if}
+
+  <FluidGlassDialog
+    open={confirmResetApp === 1}
+    title="Reset all app data?"
+    description="This wipes your library, playlists, downloads, listening history, saved logins and every setting. Divine will look and behave like a brand-new install."
+    confirmLabel="I understand, continue"
+    cancelLabel="Cancel"
+    destructive
+    onResult={(confirmed) => {
+      if (resettingApp) return;
+      confirmResetApp = confirmed ? 2 : 0;
+    }}
+  />
+  <FluidGlassDialog
+    open={confirmResetApp === 2}
+    title="Are you really sure?"
+    description="Everything on this device will be permanently erased, including logins you may not be able to recover. There is no undo. Are you absolutely sure you want to erase it all?"
+    confirmLabel={resettingApp ? "Erasing…" : "Yes, erase everything"}
+    cancelLabel="No, go back"
+    destructive
+    onResult={(confirmed) => {
+      if (resettingApp) return;
+      if (!confirmed) {
+        confirmResetApp = 0;
+        return;
+      }
+      void resetAppDataNow();
+    }}
+  />
 </div>
 
 <style>
@@ -6527,6 +6716,13 @@
     color: #ffffff;
   }
   .settings-view :global(.settings-reset-btn:hover) {
+    background-color: #be123c;
+  }
+  .settings-view :global(.settings-reset-app-btn) {
+    background-color: #e11d48;
+    color: #ffffff;
+  }
+  .settings-view :global(.settings-reset-app-btn:hover) {
     background-color: #be123c;
   }
   /* Keep the destructive action on its own line on narrow phones, whatever its label width. */

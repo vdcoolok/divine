@@ -26,6 +26,8 @@ pub enum TrackSource {
     #[serde(rename = "youtube_music", alias = "you_tube_music")]
     YouTubeMusic,
     Monochrome,
+    #[serde(rename = "apple_music", alias = "apple", alias = "applemusic")]
+    AppleMusic,
     Local,
 }
 
@@ -35,6 +37,7 @@ impl TrackSource {
             TrackSource::Spotify => "spotify",
             TrackSource::YouTubeMusic => "youtube_music",
             TrackSource::Monochrome => "monochrome",
+            TrackSource::AppleMusic => "apple_music",
             TrackSource::Local => "local",
         }
     }
@@ -44,6 +47,7 @@ impl TrackSource {
             "spotify" => TrackSource::Spotify,
             "youtube_music" | "youtubemusic" | "youtube" => TrackSource::YouTubeMusic,
             "monochrome" | "mono" => TrackSource::Monochrome,
+            "apple_music" | "apple" | "applemusic" => TrackSource::AppleMusic,
             _ => TrackSource::Local,
         }
     }

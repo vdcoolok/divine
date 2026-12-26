@@ -1,9 +1,11 @@
 //! Music providers for Divine: Spotify, YouTube Music, Local, and sync.
 
 pub mod spotify;
+pub mod applemusic;
 pub mod youtube_music;
 pub mod monochrome;
 pub mod lyrics;
+pub mod metadata;
 mod lyrics_ttml;
 pub mod local;
 pub mod sync;
