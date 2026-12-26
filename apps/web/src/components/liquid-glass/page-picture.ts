@@ -12,10 +12,10 @@ export type PagePicture = {
   scroller: HTMLElement
 }
 
-const MAX_SIDE = 4096
-const MAX_PIXELS = 4_500_000
-const SETTLE_MS = 120
-const MAX_WAIT_MS = 320
+const MAX_SIDE = 2400
+const MAX_PIXELS = 800_000
+const SETTLE_MS = 180
+const MAX_WAIT_MS = 900
 const EMPTY = { left: 1e9, top: 1e9, right: -1e9, bottom: -1e9 }
 const MUTATED = [
   'class',
@@ -127,8 +127,7 @@ function capture(): PagePicture | null {
     const fullWidth = Math.max(1, el.clientWidth)
     const fullHeight = Math.max(el.scrollHeight, el.clientHeight)
     if (fullWidth < 2 || fullHeight < 2) return null
-    const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1))
-    const nextScale = Math.min(dpr, MAX_SIDE / fullWidth, MAX_SIDE / fullHeight, Math.sqrt(MAX_PIXELS / (fullWidth * fullHeight)))
+    const nextScale = Math.min(1, MAX_SIDE / fullWidth, MAX_SIDE / fullHeight, Math.sqrt(MAX_PIXELS / (fullWidth * fullHeight)))
     const pixelWidth = Math.max(1, Math.ceil(fullWidth * nextScale))
     const pixelHeight = Math.max(1, Math.ceil(fullHeight * nextScale))
     const nextCanvas = canvas ?? (canvas = document.createElement('canvas'))
@@ -155,7 +154,7 @@ function capture(): PagePicture | null {
       origin: { left: originLeft, top: originTop },
       region: { left: originLeft, top: originTop, right: originLeft + fullWidth, bottom: originTop + fullHeight },
       pinnedIn: EMPTY,
-      skip: (node) => node.hasAttribute('data-glass-skip') || (node instanceof HTMLCanvasElement && !!node.closest('[data-glass-host]')),
+      skip: (node) => node.hasAttribute('data-glass-skip') || !!node.closest('[data-glass-host]'),
       onStale: () => {
         stale = true
       },

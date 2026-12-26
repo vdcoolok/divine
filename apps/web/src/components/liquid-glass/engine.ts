@@ -2316,6 +2316,7 @@ function createEngine(): GlassEngine | null {
   /** `held`: what of the page's picture its texture holds (refraction.part), null = all of it. */
   type Painted = { back: Picture; front: Picture; w: number; h: number; skip: number; at: number; held: Part | null; near: number; pageVersion: number }
   const painted = new Map<GlassView, Painted>()
+  const pagePicture: Picture & { canvas: HTMLCanvasElement | null; version: number } = { tex: null, w: 0, h: 0, canvas: null, version: -1 }
   // A third, small one for what surrounds a lens (its reflection), and each view's own texture of it:
   // where the picture was taken (the canvas's box then, CSS px) and how far past it it reaches.
   const around = layer(true)
@@ -3176,8 +3177,6 @@ function createEngine(): GlassEngine | null {
     let p: Painted | undefined
     /** The layers painted on this frame, to upload. */
     let layers: Layers | undefined
-    /** A whole-page picture to upload in place of the layers. */
-    let pageCanvas: HTMLCanvasElement | null = null
     // A painter that takes only `back` has no front layer: none is cleared or uploaded.
     const fronted = !!r && r.paint.length > 1
     /** The whole-page snapshot this glass reads instead of a picture of its own (`refraction.picture`). */
@@ -3192,16 +3191,13 @@ function createEngine(): GlassEngine | null {
       const sized = p.w === devW && p.h === devH && p.skip === skip
       // (A texture that holds only a part of the picture is painted again once the glass reads past it.)
       const held = holds(p.held, part)
-      const pictured = !!source && (p.pageVersion !== source.version || !p.back.tex || p.back.w !== source.canvas.width || p.back.h !== source.canvas.height)
+      const pictured = !!source && (p.pageVersion !== source.version || p.w !== devW || p.h !== devH || p.skip !== skip)
       if (pointer.active && Math.abs(pointer.x - m.screenX) <= m.width / 2 + POINTER_NEAR.reach && Math.abs(pointer.y - m.screenY) <= m.height / 2 + POINTER_NEAR.reach) p.near = now
       const away = lightOnly && now - p.near > POINTER_NEAR.after
       fresh = !repaint && sized && held && !pictured && (kept || away || now - p.at < REPAINT_EVERY)
       if (!fresh) {
         if (source) {
-          if (pictured) {
-            pageCanvas = source.canvas
-            p.pageVersion = source.version
-          }
+          if (pictured) p.pageVersion = source.version
           p.w = devW
           p.h = devH
           p.skip = skip
@@ -3536,8 +3532,15 @@ function createEngine(): GlassEngine | null {
     // What lies beneath, what rides on top and what surrounds the glass: the pictures taken on
     // this frame are uploaded, the others are the ones this view already has.
     gl.activeTexture(gl.TEXTURE0)
-    if (p && pageCanvas) p.held = upload(p.back, pageCanvas, true)
-    else if (p && layers) p.held = upload(p.back, layers.back.canvas, true, part)
+    if (p && source) {
+      const canvas = source.canvas
+      if (pagePicture.canvas !== canvas || pagePicture.w !== canvas.width || pagePicture.h !== canvas.height || pagePicture.version !== source.version) {
+        upload(pagePicture, canvas, false)
+        pagePicture.canvas = canvas
+        pagePicture.version = source.version
+      }
+      gl.bindTexture(gl.TEXTURE_2D, pagePicture.tex ?? blank.back)
+    } else if (p && layers) p.held = upload(p.back, layers.back.canvas, true, part)
     else gl.bindTexture(gl.TEXTURE_2D, p?.back.tex ?? blank.back)
     gl.activeTexture(gl.TEXTURE1)
     if (p && layers?.front && fronted) upload(p.front, layers.front.canvas, false)

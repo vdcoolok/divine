@@ -1062,6 +1062,9 @@ export function applyTheme(settings?: ThemeSettings | null) {
           compact_mode: settings.compact_mode,
           bootBg: palette.bg,
           bootFg: palette.text,
+          bootGlassFill: palette.glassFill,
+          bootGlassFillStronger: palette.glassFillStronger,
+          bootGlassBorderStrong: palette.glassBorderStrong,
         }),
       );
     } catch {}

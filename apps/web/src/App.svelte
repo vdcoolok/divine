@@ -1114,7 +1114,6 @@
     flex-direction: column;
     align-items: center;
     gap: clamp(18px, 3vh, 26px);
-    animation: app-boot-rise 560ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
   }
 
   .app-boot-wordmark {
@@ -1133,17 +1132,6 @@
   .app-boot-leaving {
     pointer-events: none;
     animation: app-boot-fallback 520ms cubic-bezier(0.16, 1, 0.3, 1) both;
-  }
-
-  @keyframes app-boot-rise {
-    from {
-      opacity: 0;
-      transform: translateY(10px) scale(0.985);
-    }
-    to {
-      opacity: 1;
-      transform: translateY(0) scale(1);
-    }
   }
 
   @keyframes app-boot-fallback {
