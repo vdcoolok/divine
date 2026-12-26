@@ -8,27 +8,16 @@
   let loading = $state(false);
   let error = $state("");
 
-  async function signIn(provider: "google" | "spotify") {
+  async function signIn() {
     error = "";
     setLoginError("");
     const native = (window as any).DivineNative;
-    if (provider === "google" && typeof native?.loginGoogle === "function") {
+    if (typeof native?.loginGoogle === "function") {
       loading = true;
       try {
         native.loginGoogle();
       } catch (e: any) {
         error = typeof e === "string" ? e : e?.message ?? "Could not open Google sign-in";
-      } finally {
-        loading = false;
-      }
-      return;
-    }
-    if (provider === "spotify" && typeof native?.loginSpotify === "function") {
-      loading = true;
-      try {
-        native.loginSpotify();
-      } catch (e: any) {
-        error = e?.message ?? "Could not open Spotify sign-in";
       } finally {
         loading = false;
       }
@@ -40,7 +29,7 @@
     }
     loading = true;
     try {
-      await startProviderSignIn(provider);
+      await startProviderSignIn("google");
     } catch (e: any) {
       error = typeof e === "string" ? e : e?.message ?? "Could not start sign-in";
     } finally {
@@ -81,15 +70,9 @@
 
     <section class="auth-panel" style="--i: 2" aria-label="Sign in">
       <div class="auth-actions">
-        <button class="provider-btn primary" onclick={() => signIn("google")} disabled={loading}>
+        <button class="provider-btn primary" onclick={signIn} disabled={loading}>
           <span class="provider-icon"><Icon name="google" size={20} /></span>
           <span class="provider-label">Continue with Google</span>
-          <span class="provider-go" aria-hidden="true"><Icon name="chevron-right" size={18} /></span>
-        </button>
-
-        <button class="provider-btn surface" onclick={() => signIn("spotify")} disabled={loading}>
-          <span class="provider-icon"><Icon name="spotify" size={20} /></span>
-          <span class="provider-label">Continue with Spotify</span>
           <span class="provider-go" aria-hidden="true"><Icon name="chevron-right" size={18} /></span>
         </button>
 
@@ -363,12 +346,6 @@
     box-shadow: var(--shadow-knob);
   }
 
-  .provider-btn.surface {
-    background: var(--surface, #1a1a1a);
-    color: var(--text, #f2f2ee);
-    box-shadow: var(--shadow-up);
-  }
-
   .provider-icon {
     width: 38px;
     height: 38px;
@@ -380,11 +357,6 @@
 
   .primary .provider-icon {
     background: var(--on-accent-fill);
-  }
-
-  .surface .provider-icon {
-    background: var(--chrome-fill);
-    box-shadow: inset 0 1px 0 var(--chrome-fill-strong);
   }
 
   .provider-label {
@@ -407,10 +379,6 @@
     background: var(--on-accent-fill);
   }
 
-  .surface .provider-go {
-    color: var(--text-2, #8c8c87);
-  }
-
   .provider-btn:active:not(:disabled) {
     transform: scale(0.97);
   }
@@ -423,9 +391,6 @@
   @media (hover: hover) and (pointer: fine) {
     .provider-btn.primary:hover:not(:disabled) {
       background: var(--accent);
-    }
-    .provider-btn.surface:hover:not(:disabled) {
-      background: var(--chrome-hover);
     }
     .provider-btn:hover:not(:disabled) .provider-go {
       transform: translateX(2px);

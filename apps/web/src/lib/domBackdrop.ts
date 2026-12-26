@@ -757,6 +757,7 @@ export function renderDockRawSnapshot(
   rect: GlassRect,
   opts: GlassBackdropOptions,
   onImageReady?: () => void,
+  into?: HTMLCanvasElement | null,
 ): RawBackdropSnapshot | null {
   if (typeof document === "undefined") return null;
   if (rect.width < 2 || rect.height < 2) return null;
@@ -764,11 +765,21 @@ export function renderDockRawSnapshot(
   const scale = opts.lowQuality ? 1 : Math.max(1, Math.min(2, dpr));
   const w = Math.max(2, Math.round(rect.width * scale));
   const h = Math.max(2, Math.round(rect.height * scale));
-  const raw = document.createElement("canvas");
-  raw.width = w;
-  raw.height = h;
+  // Reuse the canvas (and its context) across captures: creating a fresh 2D context is
+  // the slowest single step of a scroll refresh on WebKitGTK.
+  const raw = into ?? document.createElement("canvas");
+  if (raw.width !== w) raw.width = w;
+  if (raw.height !== h) raw.height = h;
   const ctx = raw.getContext("2d");
   if (!ctx) return null;
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = "source-over";
+  ctx.filter = "none";
+  ctx.clearRect(0, 0, w, h);
+  ctx.restore();
+  ctx.save();
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";
   ctx.setTransform(scale, 0, 0, scale, -rect.x * scale, -rect.y * scale);
@@ -790,7 +801,7 @@ export function renderDockRawSnapshot(
     paintElement(child, s, 0);
   }
 
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.restore();
   if (opts.dockSurface !== false) {
     paintDockSurface(raw, rect, scale, opts.themeMode);
   }

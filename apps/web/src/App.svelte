@@ -4,7 +4,7 @@
   import { getSettings, getAuthStatus, completeGoogleLogin, completeSpotifyLogin, getLikedTracks, syncProviders } from "./lib/api.ts";
   import { initPlayer, setVolumeLevel, applyAudioSettings } from "./lib/player.ts";
   import { warmMonochromeSession } from "./lib/monochromeSession.svelte.ts";
-  import { loadSettings, settingsStore } from "./lib/settings.svelte.ts";
+  import { loadSettings, saveSetting, settingsStore } from "./lib/settings.svelte.ts";
   import { initDownloads } from "./lib/downloads.svelte.ts";
   import { applyTheme } from "./lib/theme.ts";
   import { setGlassTempo } from "./components/liquid-glass/engine.ts";
@@ -25,6 +25,7 @@
   import PlayerView from "./lib/components/PlayerView.svelte";
   import SettingsView from "./lib/components/SettingsView.svelte";
   import LoginView from "./lib/components/LoginView.svelte";
+  import TutorialView from "./lib/components/TutorialView.svelte";
   import Dock from "./lib/components/Dock.svelte";
   import { initUpdater } from "./lib/update.svelte.ts";
   import { startPlaylistOutro } from "./lib/playlistIntro.svelte.ts";
@@ -73,6 +74,8 @@
   let loginSplash = $state(false);
   let loginSplashLeaving = $state(false);
   let loginSplashSeq = 0;
+  let tutorialOpen = $state(false);
+  let tutorialSeen = $state(false);
   let contentEl = $state<HTMLElement | null>(null);
   const LOGIN_SPLASH_MESSAGE = "Logged in successfully, enjoy music in the highest quality available :D!";
   const dockMode = $derived(
@@ -507,6 +510,7 @@
     const handler = async (payload: any) => {
       try {
         if (!payload) return;
+        const tutorialActive = tutorialOpen;
         let status;
         if (payload.provider === "google" && payload.error) {
           setLoginError(payload.error);
@@ -525,6 +529,14 @@
         }
         setAuthStatus(status);
         setLoginError("");
+        if (payload.provider === "spotify" && tutorialActive) {
+          void syncProviders()
+            .then((report) => {
+              window.dispatchEvent(new CustomEvent("divine:sync-finished", { detail: report }));
+            })
+            .catch(() => {});
+          return;
+        }
         await runLoginSplash();
       } catch (e: any) {
         console.error("Divine: login failed", e);
@@ -602,6 +614,28 @@
     });
     return () => { alive = false; };
   });
+
+  $effect(() => {
+    if (tutorialOpen || tutorialSeen) return;
+    if (!bootChecked || bootVisible || loginSplash) return;
+    if (route === "/login") return;
+    const s = settingsStore.value;
+    if (!s || s.onboarding_done === true) return;
+    if (!appState.googleConnected) return;
+    tutorialSeen = true;
+    tutorialOpen = true;
+  });
+
+  async function finishTutorial(openSettings = false) {
+    tutorialOpen = false;
+    tutorialSeen = true;
+    if (openSettings) navigate("/settings");
+    try {
+      await saveSetting("onboarding_done", true);
+    } catch (e) {
+      console.error("Divine: could not save onboarding state", e);
+    }
+  }
 
   async function runLoginSplash() {
     const seq = ++loginSplashSeq;
@@ -742,6 +776,10 @@
         <div class="login-splash-bar" aria-hidden="true"><span></span></div>
       </div>
     </div>
+  {/if}
+
+  {#if tutorialOpen}
+    <TutorialView {reducedMotion} onFinish={(openSettings) => void finishTutorial(openSettings)} />
   {/if}
 
 </div>

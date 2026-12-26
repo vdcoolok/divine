@@ -45,7 +45,6 @@
   const PULL_OPEN_DISTANCE = 64;
   const PULL_FLING_VELOCITY = 400;
   const TOUCH_SLOP = 8;
-  const SCROLL_FOLD_THRESHOLD = 50;
   const SCROLL_TOP_MS = 550;
   const LAND_RIGHT = 16;
   const LAND_COL = 64;
@@ -76,7 +75,6 @@
   const BUBBLE_BLUR_FALLBACK_CSS = 6.4;
   const DOCK_BLUR_FALLBACK_CSS = 8;
   const DOCK_BLUR_BLEED = 16;
-  const REFRESH_MIN_MS = 100;
   const CONTENT_REFRESH_DEBOUNCE_MS = 200;
   const CONTENT_REFRESH_MAX_WAIT_MS = 1200;
   const TAB_SWITCH_COOLDOWN_MS = 220;
@@ -100,8 +98,7 @@
     epoch: number;
     key: string;
     rect: GlassRect;
-    dockPrepared: HTMLCanvasElement;
-    bubblePrepared: HTMLCanvasElement;
+    raw: HTMLCanvasElement;
     painted: number;
   } | null = null;
   let foregroundCache: {
@@ -110,6 +107,15 @@
   } | null = null;
   let lastRefreshCost = 0;
   const targetPaintKeys = new WeakMap<HTMLCanvasElement, string>();
+  // Reused scratch canvases: making a canvas (and its context) per refresh is the
+  // costliest part of a scroll capture on WebKitGTK, where every new context can stall.
+  const canvasContexts = new WeakMap<HTMLCanvasElement, CanvasRenderingContext2D>();
+  const targetPrepared = new WeakMap<HTMLCanvasElement, { base: HTMLCanvasElement; prepared: HTMLCanvasElement }>();
+  let rawSnapshotCanvas: HTMLCanvasElement | null = null;
+  let bubbleCropCanvas: HTMLCanvasElement | null = null;
+  let bubblePreparedCanvas: HTMLCanvasElement | null = null;
+  let bubbleTexCanvas: HTMLCanvasElement | null = null;
+  let bubbleForegroundCanvas: HTMLCanvasElement | null = null;
   let pillTexture: BackdropTexture | null = null;
   let pillBaseCanvas: HTMLCanvasElement | null = null;
   let bubbleLayerBox: GlassRect | null = null;
@@ -141,7 +147,7 @@
   let bubbleGlassReady = $state(false);
   let bubbleDark = $state(glassThemeMode() === "dark");
   let appliedBubbleDark: boolean | null = null;
-  const webglGlass = supportsWebglGlass();
+  let webglGlass = $state(false);
 
   let pressed = $state(false);
   let pull = $state(0);
@@ -933,14 +939,54 @@
     if (expandedIndex >= 0 && expandedIndex < SEARCH_INDEX) lastNonSearchIndex = expandedIndex;
   });
 
+  // Building the dock's glass (context, programs, first backdrop picture) is work the boot
+  // overlay covers up. Keep it off the loading screen and out of the sweep's frames: set up
+  // once both are gone.
+  function glassHeld(): boolean {
+    return (
+      typeof document !== "undefined" &&
+      (!!document.querySelector(".app-boot") || document.documentElement.hasAttribute("data-sweep"))
+    );
+  }
+
+  $effect(() => {
+    let timer = 0;
+    const check = () => {
+      if (!glassHeld()) {
+        webglGlass = supportsWebglGlass();
+        return;
+      }
+      timer = window.setTimeout(check, 120);
+    };
+    check();
+    return () => {
+      if (timer) window.clearTimeout(timer);
+    };
+  });
+
   $effect(() => {
     const canvas = glassCanvas;
     if (!canvas || !webglGlass) {
       glassReady = false;
       return;
     }
-    let renderer: LiquidGlassRenderer | null = null;
     const epoch = glassEpoch;
+    if (glassHeld()) {
+      glassReady = false;
+      let timer = 0;
+      const retry = () => {
+        timer = window.setTimeout(() => {
+          timer = 0;
+          if (glassHeld()) retry();
+          else if (glassCanvas === canvas) glassEpoch++;
+        }, 120);
+      };
+      retry();
+      return () => {
+        if (timer) window.clearTimeout(timer);
+      };
+    }
+    let renderer: LiquidGlassRenderer | null = null;
     try {
       renderer = new LiquidGlassRenderer(canvas, {}, {
         onContextLost: () => {
@@ -1165,30 +1211,57 @@
     return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
   }
 
-  function cropRawSnapshot(raw: RawBackdropSnapshot, rect: GlassRect): HTMLCanvasElement | null {
-    const scaleX = raw.canvas.width / raw.rect.width;
-    const scaleY = raw.canvas.height / raw.rect.height;
+  function context2d(canvas: HTMLCanvasElement): CanvasRenderingContext2D | null {
+    let ctx = canvasContexts.get(canvas);
+    if (ctx) return ctx;
+    ctx = canvas.getContext("2d") ?? undefined;
+    if (ctx) canvasContexts.set(canvas, ctx);
+    return ctx ?? null;
+  }
+
+  function fitted(current: HTMLCanvasElement | null, width: number, height: number): HTMLCanvasElement {
+    const canvas = current ?? document.createElement("canvas");
+    const w = Math.max(2, Math.round(width));
+    const h = Math.max(2, Math.round(height));
+    if (canvas.width !== w) canvas.width = w;
+    if (canvas.height !== h) canvas.height = h;
+    return canvas;
+  }
+
+  /** Crops `rect` out of a snapshot into a reusable canvas (`dest` is kept when its size has not changed). */
+  function cropInto(
+    dest: HTMLCanvasElement | null,
+    source: HTMLCanvasElement,
+    sourceRect: GlassRect,
+    rect: GlassRect,
+  ): HTMLCanvasElement | null {
+    const scaleX = source.width / sourceRect.width;
+    const scaleY = source.height / sourceRect.height;
     if (!(scaleX > 0 && scaleY > 0)) return null;
-    const sx = (rect.x - raw.rect.x) * scaleX;
-    const sy = (rect.y - raw.rect.y) * scaleY;
+    const sx = (rect.x - sourceRect.x) * scaleX;
+    const sy = (rect.y - sourceRect.y) * scaleY;
     const sw = Math.max(1, rect.width * scaleX);
     const sh = Math.max(1, rect.height * scaleY);
-    const out = document.createElement("canvas");
-    out.width = Math.max(2, Math.round(sw));
-    out.height = Math.max(2, Math.round(sh));
-    const ctx = out.getContext("2d");
+    const out = fitted(dest, sw, sh);
+    const ctx = context2d(out);
     if (!ctx) return null;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(raw.canvas, sx, sy, sw, sh, 0, 0, out.width, out.height);
+    ctx.clearRect(0, 0, out.width, out.height);
+    ctx.drawImage(source, sx, sy, sw, sh, 0, 0, out.width, out.height);
     return out;
   }
 
   function paintDockBlurCanvas(canvas: HTMLCanvasElement, source: HTMLCanvasElement): void {
     if (canvas.width !== source.width) canvas.width = source.width;
     if (canvas.height !== source.height) canvas.height = source.height;
-    const ctx = canvas.getContext("2d");
+    const ctx = context2d(canvas);
     if (!ctx) return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(source, 0, 0, source.width, source.height, 0, 0, canvas.width, canvas.height);
   }
@@ -1241,7 +1314,8 @@
       const snap = captureBackdrop(box, opts);
       if (!acceptBackdrop(snap)) return;
       const base = snap.canvas;
-      const tinted = cloneCanvas(base);
+      const tinted = cloneCanvas(base, bubbleTexCanvas);
+      bubbleTexCanvas = tinted;
       tintBubbleGlass(tinted, bubbleDark);
       const foreground = captureDockForeground(box, tinted.width, tinted.height, !bubbleDark);
       if (foreground) compositeDockForeground(tinted, foreground);
@@ -1260,11 +1334,16 @@
     paintPillBackdrop();
   }
 
-  function cloneCanvas(source: HTMLCanvasElement): HTMLCanvasElement {
-    const out = document.createElement("canvas");
-    out.width = source.width;
-    out.height = source.height;
-    out.getContext("2d")?.drawImage(source, 0, 0);
+  function cloneCanvas(source: HTMLCanvasElement, into?: HTMLCanvasElement | null): HTMLCanvasElement {
+    const out = fitted(into ?? null, source.width, source.height);
+    const ctx = context2d(out);
+    if (ctx) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = "source-over";
+      ctx.clearRect(0, 0, out.width, out.height);
+      ctx.drawImage(source, 0, 0, source.width, source.height, 0, 0, out.width, out.height);
+    }
     return out;
   }
 
@@ -1290,7 +1369,8 @@
     const box = bubbleLayerBox;
     const base = pillBaseCanvas;
     if (!renderer || renderer.isDestroyed || !box || !base) return;
-    const canvas = cloneCanvas(base);
+    const canvas = cloneCanvas(base, bubbleTexCanvas);
+    bubbleTexCanvas = canvas;
     tintBubbleGlass(canvas, bubbleDark);
     const foreground = captureDockForeground(box, canvas.width, canvas.height, !bubbleDark);
     if (foreground) compositeDockForeground(canvas, foreground);
@@ -1320,78 +1400,45 @@
     );
   }
 
-  function cropCanvasRegion(
-    source: HTMLCanvasElement,
-    sourceRect: GlassRect,
-    rect: GlassRect,
-  ): HTMLCanvasElement | null {
-    const scaleX = source.width / sourceRect.width;
-    const scaleY = source.height / sourceRect.height;
-    if (!(scaleX > 0 && scaleY > 0)) return null;
-    const sx = (rect.x - sourceRect.x) * scaleX;
-    const sy = (rect.y - sourceRect.y) * scaleY;
-    const sw = Math.max(1, rect.width * scaleX);
-    const sh = Math.max(1, rect.height * scaleY);
-    const out = document.createElement("canvas");
-    out.width = Math.max(2, Math.round(sw));
-    out.height = Math.max(2, Math.round(sh));
-    const ctx = out.getContext("2d");
-    if (!ctx) return null;
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(source, sx, sy, sw, sh, 0, 0, out.width, out.height);
-    return out;
-  }
-
-  function cropPrepared(cache: NonNullable<typeof backdropCache>, canvas: HTMLCanvasElement, rect: GlassRect): HTMLCanvasElement | null {
-    return cropCanvasRegion(canvas, cache.rect, rect);
-  }
-
-  function getCachedForeground(
+  function getBubbleForeground(
     cache: NonNullable<typeof backdropCache>,
     darkInk: boolean,
+    box: GlassRect,
   ): HTMLCanvasElement | null {
     const key = [
       Math.round(cache.rect.x),
       Math.round(cache.rect.y),
       Math.round(cache.rect.width),
       Math.round(cache.rect.height),
-      cache.dockPrepared.width,
-      cache.dockPrepared.height,
+      cache.raw.width,
+      cache.raw.height,
       darkInk ? "1" : "0",
       bubbleDark ? "1" : "0",
       labels ? "1" : "0",
       ds.toFixed(2),
       ms.toFixed(2),
+      glassSceneKey(),
     ].join("|");
-    if (foregroundCache && foregroundCache.key === key) return foregroundCache.canvas;
-    const canvas = captureDockForeground(cache.rect, cache.dockPrepared.width, cache.dockPrepared.height, darkInk);
-    if (!canvas) return null;
-    foregroundCache = { key, canvas };
-    return canvas;
-  }
-
-  function paintDockTargetFromCache(
-    cache: NonNullable<typeof backdropCache>,
-    target: DockBlurTarget,
-  ): void {
-    const capRect = expandRect(target.rect, DOCK_BLUR_BLEED);
-    const key = `${Math.round(target.rect.x)},${Math.round(target.rect.y)},${Math.round(target.rect.width)},${Math.round(target.rect.height)},${target.blurCss.toFixed(2)},${backdropVersion}`;
-    if (targetPaintKeys.get(target.canvas) === key) return;
-    const cropped = cropPrepared(cache, cache.dockPrepared, capRect);
-    if (!cropped) return;
-    paintDockBlurCanvas(target.canvas, cropped);
-    targetPaintKeys.set(target.canvas, key);
+    let full = foregroundCache && foregroundCache.key === key ? foregroundCache.canvas : null;
+    if (!full) {
+      full = captureDockForeground(cache.rect, cache.raw.width, cache.raw.height, darkInk);
+      if (full) foregroundCache = { key, canvas: full };
+    }
+    if (!full) return null;
+    const cropped = cropInto(bubbleForegroundCanvas, full, cache.rect, box);
+    if (cropped) bubbleForegroundCanvas = cropped;
+    return cropped;
   }
 
   function refreshGlassSurfaces(): void {
+    if (glassHeld()) return;
     const renderer = glassRenderer;
     const bubbleRect = renderer && !renderer.isDestroyed ? glassLayerRect() : null;
     const bubbleBox: GlassRect | null = bubbleRect ? rectFromElement(bubbleRect) : null;
     const dockBlur = dockBlurCss();
     const bubbleBlur = bubbleBlurCss();
     const dockTargets = collectDockBlurTargets(dockBlur);
-    let bubbleOpts = backdropOpts(false, bubbleBlur);
+    const bubbleOpts = backdropOpts(false, bubbleBlur);
 
     let union: GlassRect | null = null;
     if (bubbleBox) union = bubbleBox;
@@ -1425,24 +1472,21 @@
       if (union) {
         let raw: RawBackdropSnapshot | null = null;
         try {
-          raw = renderDockRawSnapshot(union, baseOpts, onBackdropImageReady);
+          raw = renderDockRawSnapshot(union, baseOpts, onBackdropImageReady, rawSnapshotCanvas);
         } catch {
           raw = null;
         }
         if (raw) {
-          const dockPrepared = prepareDockBackdrop(raw.canvas, baseOpts);
-          const bubblePrepared = prepareDockBackdrop(raw.canvas, backdropOpts(false, bubbleBlur));
+          rawSnapshotCanvas = raw.canvas;
           cache = {
             epoch: backdropEpoch,
             key: cacheKey,
             rect: raw.rect,
-            dockPrepared,
-            bubblePrepared,
+            raw: raw.canvas,
             painted: raw.painted,
           };
           backdropVersion++;
           backdropCache = cache;
-          foregroundCache = null;
         }
       }
     }
@@ -1452,26 +1496,31 @@
       let baseCanvas: HTMLCanvasElement | null = null;
       let painted = 0;
       if (cache) {
-        const prepared = cropPrepared(cache, cache.bubblePrepared, bubbleBox);
-        if (prepared) {
+        // Only the bubble's own crop is blurred: preparing the whole dock-width strip twice
+        // and cropping afterwards was most of the cost of a scroll capture.
+        const cropped = cropInto(bubbleCropCanvas, cache.raw, cache.rect, bubbleBox);
+        if (cropped) {
+          bubbleCropCanvas = cropped;
+          const prepared = prepareDockBackdrop(cropped, bubbleOpts, bubblePreparedCanvas ?? undefined);
+          bubblePreparedCanvas = prepared;
           baseCanvas = prepared;
-          texCanvas = cloneCanvas(prepared);
+          texCanvas = cloneCanvas(prepared, bubbleTexCanvas);
+          bubbleTexCanvas = texCanvas;
           tintBubbleGlass(texCanvas, bubbleDark);
           painted = cache.painted;
         }
       }
       if (!texCanvas) {
-        bubbleOpts = backdropOpts(false, bubbleBlur);
         const fallback = captureBackdrop(bubbleBox, bubbleOpts);
         baseCanvas = fallback.canvas;
-        texCanvas = cloneCanvas(baseCanvas);
+        texCanvas = cloneCanvas(baseCanvas, bubbleTexCanvas);
+        bubbleTexCanvas = texCanvas;
         tintBubbleGlass(texCanvas, bubbleDark);
         painted = fallback.painted;
       }
       if (texCanvas && baseCanvas && acceptBackdrop({ canvas: texCanvas, painted })) {
-        const fullForeground = cache ? getCachedForeground(cache, !bubbleDark) : null;
-        const foreground = fullForeground && cache
-          ? cropCanvasRegion(fullForeground, cache.rect, bubbleBox)
+        const foreground = cache
+          ? getBubbleForeground(cache, !bubbleDark, bubbleBox)
           : captureDockForeground(bubbleBox, texCanvas.width, texCanvas.height, !bubbleDark);
         if (foreground) compositeDockForeground(texCanvas, foreground);
         pillTexture = { rectKey: glassRectKey(bubbleBox), canvas: texCanvas };
@@ -1485,11 +1534,24 @@
     }
 
     for (const target of dockTargets) {
+      const capRect = expandRect(target.rect, DOCK_BLUR_BLEED);
+      const key = `${Math.round(target.rect.x)},${Math.round(target.rect.y)},${Math.round(target.rect.width)},${Math.round(target.rect.height)},${target.blurCss.toFixed(2)},${backdropVersion}`;
+      if (targetPaintKeys.get(target.canvas) === key) continue;
       if (cache) {
-        paintDockTargetFromCache(cache, target);
+        let pair = targetPrepared.get(target.canvas);
+        if (!pair) {
+          pair = { base: document.createElement("canvas"), prepared: document.createElement("canvas") };
+          targetPrepared.set(target.canvas, pair);
+        }
+        const cropped = cropInto(pair.base, cache.raw, cache.rect, capRect);
+        if (!cropped) continue;
+        pair.base = cropped;
+        const prepared = prepareDockBackdrop(cropped, backdropOpts(false, target.blurCss), pair.prepared);
+        pair.prepared = prepared;
+        paintDockBlurCanvas(target.canvas, prepared);
+        targetPaintKeys.set(target.canvas, key);
         continue;
       }
-      const capRect = expandRect(target.rect, DOCK_BLUR_BLEED);
       const opts = backdropOpts(false, target.blurCss);
       const prepared = captureBackdrop(capRect, opts).canvas;
       paintDockBlurCanvas(target.canvas, prepared);
@@ -1508,9 +1570,7 @@
   function scheduleGlassRefresh(delay = 0, force = false): void {
     if (typeof window === "undefined") return;
     const now = performance.now();
-    const minInterval = BACKDROP_FALLBACK
-      ? Math.max(33, Math.min(90, lastRefreshCost * 4 + 12))
-      : REFRESH_MIN_MS;
+    const minInterval = Math.max(33, Math.min(90, lastRefreshCost * 1.5 + 12));
     const minWait = force ? 0 : Math.max(0, minInterval - (now - lastRefreshAt));
     const due = now + Math.max(delay, minWait);
     if (refreshTimer) {
@@ -1808,44 +1868,6 @@
     } else if (pill.index !== idx) {
       pill.animateTo(idx);
     }
-  });
-
-  $effect(() => {
-    if (typeof document === "undefined") return;
-    if (isLandscape) {
-      if (inline) {
-        clearMorph();
-        inline = false;
-      }
-      return;
-    }
-    const content = document.querySelector<HTMLElement>(".content");
-    if (!content) return;
-    void route;
-    let lastY = content.scrollTop;
-    let accum = 0;
-    let lastSign = 0;
-    const onScroll = () => {
-      const y = content.scrollTop;
-      const delta = y - lastY;
-      lastY = y;
-      if (delta === 0) return;
-      const sign = Math.sign(delta);
-      if (sign !== lastSign) {
-        accum = 0;
-        lastSign = sign;
-      }
-      accum -= delta;
-      if (accum <= -SCROLL_FOLD_THRESHOLD && !inline) {
-        void setInline(true);
-        accum = 0;
-      } else if (accum >= SCROLL_FOLD_THRESHOLD && inline) {
-        void setInline(false);
-        accum = 0;
-      }
-    };
-    content.addEventListener("scroll", onScroll, { passive: true });
-    return () => content.removeEventListener("scroll", onScroll);
   });
 
   $effect(() => {

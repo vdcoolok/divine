@@ -506,8 +506,8 @@ interface BendProgram {
   soft: boolean
 }
 
-/** One end's program (the one that also blurs, with `soft`). */
-function makeBendProgram(gl: WebGL2RenderingContext, soft: boolean): BendProgram | null {
+/** Starts one end's program (the one that also blurs, with `soft`): shaders written, linked, not yet waited on. */
+function beginBendProgram(gl: WebGL2RenderingContext, soft: boolean): WebGLProgram | null {
   const program = gl.createProgram()
   if (!program) return null
   for (const [type, source] of [
@@ -521,17 +521,17 @@ function makeBendProgram(gl: WebGL2RenderingContext, soft: boolean): BendProgram
     }
     gl.shaderSource(shader, source)
     gl.compileShader(shader)
-    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-      gl.deleteShader(shader)
-      gl.deleteProgram(program)
-      return null
-    }
     gl.attachShader(program, shader)
     // (It goes with the program.)
     gl.deleteShader(shader)
   }
   gl.bindAttribLocation(program, 0, 'p')
   gl.linkProgram(program)
+  return program
+}
+
+/** Waits on a started program's shaders and link: the slow step, after which it can be drawn with. */
+function finishBendProgram(gl: WebGL2RenderingContext, program: WebGLProgram, soft: boolean): BendProgram | null {
   if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
     gl.deleteProgram(program)
     return null
@@ -567,6 +567,58 @@ interface BendDevice {
 
 let bendDevice: BendDevice | null | undefined
 
+/** Whether the boot overlay or a page sweep is still covering the page. */
+function bendHeld(): boolean {
+  return (
+    typeof document !== 'undefined' &&
+    (!!document.querySelector('.app-boot') || document.documentElement.hasAttribute('data-sweep'))
+  )
+}
+
+/**
+ * Makes the shared device's programs once the boot overlay is gone. Shader compilation is the
+ * heaviest step of the whole carousel: done while the loading screen is up it froze it, so it
+ * waits for the boot to finish and, where the browser can compile in parallel, is not waited on
+ * at all until it is done.
+ */
+function compileBendPrograms(device: BendDevice, onReady: (programs: { hard: BendProgram | null; soft: BendProgram | null }) => void): void {
+  const gl = device.gl
+  if (!device.alive) return
+  const hard = beginBendProgram(gl, false)
+  const soft = beginBendProgram(gl, true)
+  if (!hard || !soft) {
+    if (hard) gl.deleteProgram(hard)
+    if (soft) gl.deleteProgram(soft)
+    onReady({ hard: null, soft: null })
+    return
+  }
+  const parallel = gl.getExtension('KHR_parallel_shader_compile') as { COMPLETION_STATUS_KHR: number } | null
+  if (!parallel) {
+    const done = { hard: finishBendProgram(gl, hard, false), soft: finishBendProgram(gl, soft, true) }
+    if (device.alive) onReady(done)
+    return
+  }
+  let finished = false
+  const poll = () => {
+    if (finished) return
+    if (!device.alive) {
+      finished = true
+      gl.deleteProgram(hard)
+      gl.deleteProgram(soft)
+      return
+    }
+    const hardDone = gl.getProgramParameter(hard, parallel.COMPLETION_STATUS_KHR) === true
+    const softDone = gl.getProgramParameter(soft, parallel.COMPLETION_STATUS_KHR) === true
+    if (!hardDone || !softDone) {
+      window.setTimeout(poll, 40)
+      return
+    }
+    finished = true
+    onReady({ hard: finishBendProgram(gl, hard, false), soft: finishBendProgram(gl, soft, true) })
+  }
+  window.setTimeout(poll, 40)
+}
+
 function makeBendDevice(): BendDevice | null {
   if (typeof document === 'undefined') return null
   const canvas = document.createElement('canvas')
@@ -580,9 +632,13 @@ function makeBendDevice(): BendDevice | null {
     canvas,
     gl,
     quad,
-    programs: { hard: makeBendProgram(gl, false), soft: makeBendProgram(gl, true) },
+    programs: { hard: null, soft: null },
     alive: true,
     watchers: new Set(),
+  }
+  const ready = (programs: { hard: BendProgram | null; soft: BendProgram | null }) => {
+    device.programs = programs
+    for (const watcher of device.watchers) watcher.back()
   }
   canvas.addEventListener('webglcontextlost', (e) => {
     e.preventDefault()
@@ -593,11 +649,12 @@ function makeBendDevice(): BendDevice | null {
   canvas.addEventListener('webglcontextrestored', () => {
     const next = setBendQuad(gl)
     device.quad = next as WebGLBuffer
-    device.programs = { hard: makeBendProgram(gl, false), soft: makeBendProgram(gl, true) }
+    device.programs = { hard: null, soft: null }
     device.alive = !!next
     if (!device.alive) return
-    for (const watcher of device.watchers) watcher.back()
+    compileBendPrograms(device, ready)
   })
+  compileBendPrograms(device, ready)
   return device
 }
 
@@ -934,11 +991,20 @@ export function GlassCarouselSlides({ children, className = '', contentClassName
   const numbers = JSON.stringify([tuned.current, softRef.current, edge])
   useEffect(() => redraw.current?.(), [numbers])
 
+  const [bootTick, setBootTick] = useState(0)
+
   useEffect(() => {
     const viewport = viewportRef.current
     const content = contentRef.current
     const root = viewport?.closest<HTMLElement>('[data-glass-carousel]')
     if (!viewport || !content || !root) return
+    // (Making the shared WebGL device — the context and its programs — is the heaviest step
+    // here: wait until the boot overlay and the page sweep are gone so the loading screen and
+    // the sweep's frames are not held up by it.)
+    if (drawn && bendHeld()) {
+      const timer = window.setTimeout(() => setBootTick((n) => n + 1), 120)
+      return () => window.clearTimeout(timer)
+    }
     let frame = 0
     let until = 0
     let live = true
@@ -1127,7 +1193,7 @@ export function GlassCarouselSlides({ children, className = '', contentClassName
       seen = 0
     }
     viewport.addEventListener('touchstart', onFinger, { passive: true })
-    viewport.addEventListener('scroll', touch, { passive: true })
+    viewport.addEventListener('scroll', touch as unknown as EventListener, { passive: true })
     viewport.addEventListener('pointerdown', onDown, { passive: true })
     viewport.addEventListener('pointermove', onMove, { passive: true })
     viewport.addEventListener('click', onClick)
@@ -1209,7 +1275,7 @@ export function GlassCarouselSlides({ children, className = '', contentClassName
       redraw.current = null
       cancelAnimationFrame(frame)
       viewport.removeEventListener('touchstart', onFinger)
-      viewport.removeEventListener('scroll', touch)
+      viewport.removeEventListener('scroll', touch as unknown as EventListener)
       viewport.removeEventListener('pointerdown', onDown)
       viewport.removeEventListener('pointermove', onMove)
       viewport.removeEventListener('click', onClick)
@@ -1221,7 +1287,7 @@ export function GlassCarouselSlides({ children, className = '', contentClassName
       written.disconnect()
       glass?.remove()
     }
-  }, [controller, bent, drawn, vertical])
+  }, [controller, bent, drawn, vertical, bootTick])
 
   // (The blur is inside what the mask fades: the blurred picture fades with the slides, and no edge of it shows.
   // A blur spreads what it blurs: the frame is taller than the window, above and below, by the

@@ -39,6 +39,7 @@ const BROWSER_DEFAULTS: Partial<DivineSettings> = {
   show_lyrics: true,
   show_mini_player: true,
   compact_mode: false,
+  onboarding_done: false,
   crossfade: 0,
   gapless: true,
   normalize_volume: false,

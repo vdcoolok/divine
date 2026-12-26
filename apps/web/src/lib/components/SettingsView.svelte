@@ -3,7 +3,7 @@
 </script>
 
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import { appState, onStateChange, setAuthStatus, setLoginError, setShowMiniPlayer } from "../state.ts";
   import {
     getAuthStatus, logout, syncProviders, getSyncState, getStorageInfo, clearCache,
@@ -46,6 +46,8 @@
   import FluidGlassDialog from "./FluidGlassDialog.svelte";
   import LogsPanel from "./LogsPanel.svelte";
   import ParitySettings from "./ParitySettings.svelte";
+  import FluidGlassSearch from "./FluidGlassSearch.svelte";
+  import type { FluidGlassSearchBridgeLayer } from "../../components/FluidGlassSearchBridge.tsx";
   import { closeDropdown, dropdownState, toggleDropdown } from "../settingDropdown.svelte.ts";
   import {
     COLOR_PALETTES,
@@ -137,6 +139,72 @@
       { id: "logs", label: "Logs" },
     ],
   };
+  type QuickLink = { label: string; icon: string; tab: TabId; sub: string };
+  const quickLinks: QuickLink[] = [
+    { label: "Theme", icon: "moon", tab: "appearance", sub: "theme" },
+    { label: "Streaming", icon: "radio", tab: "network", sub: "streaming" },
+    { label: "Downloads", icon: "download", tab: "storage", sub: "downloads" },
+    { label: "Equalizer", icon: "sliders", tab: "audio", sub: "equalizer" },
+    { label: "Accounts", icon: "spotify", tab: "services", sub: "accounts" },
+    { label: "Discord", icon: "headset", tab: "integrations", sub: "discord" },
+    { label: "Backup", icon: "archive", tab: "system", sub: "backup" },
+    { label: "Logs", icon: "terminal", tab: "logs", sub: "logs" },
+  ];
+
+  const searchKeywords: Record<string, string> = {
+    "appearance|theme": "palette color accent dark light mode surface wallpaper",
+    "appearance|dock": "bar icons size merged glass quick",
+    "appearance|layout": "interface mini player lyrics compact visibility motion",
+    "appearance|blur": "backdrop background blur",
+    "customize|player": "controls buttons lyrics customise",
+    "customize|home": "sections carousel featured recent",
+    "customize|library": "density grid list",
+    "playback|playback": "normalization normalize volume default audio gapless crossfade",
+    "playback|offline": "offline downloads display badges",
+    "audio|output": "bit perfect dac usb audio device output sample rate dsd exclusive",
+    "audio|equalizer": "eq bass treble bands presets",
+    "audio|processing": "dsp spatial widening 8d",
+    "audio|karaoke": "vocals drums bass stems remove",
+    "lyrics|lyrics": "synced offset translation blur preview",
+    "lyrics|providers": "lyrics sources lrclib genius provider order",
+    "services|accounts": "spotify youtube google login logout profiles connect",
+    "services|sync": "import playlists auto sync library spotify",
+    "network|streaming": "quality wifi cellular stream dolby atmos monochrome premium",
+    "network|proxy": "network host port credentials",
+    "network|remote": "webdav smb remote library server",
+    "network|addons": "addon sources jiosaavn youtube music custom module",
+    "network|resolved": "resolver sources",
+    "integrations|lastfm": "scrobble last.fm libre.fm",
+    "integrations|listenbrainz": "scrobble listenbrainz",
+    "integrations|resonance": "presence resonance",
+    "integrations|outbox": "scrobble outbox queue",
+    "integrations|discord": "rich presence status activity",
+    "storage|downloads": "quality storage auto download offline",
+    "storage|cache": "clear cache audio cache storage",
+    "system|backup": "backup restore export import data",
+    "system|performance": "playback display refresh rate animations",
+    "about|about": "version app credits",
+    "about|updates": "update version install",
+    "logs|diagnostics": "diagnostics debug status",
+    "logs|logs": "logs terminal errors debug",
+  };
+
+  const searchItems = tabs.flatMap((tab) =>
+    (subTabs[tab.id] ?? []).map((sub) => ({
+      value: `${tab.id}|${sub.id}`,
+      label: sub.label,
+      description: `${tab.label} — ${tab.description}`,
+      keywords: [
+        tab.label,
+        sub.label,
+        `${tab.label} settings`,
+        ...(searchKeywords[`${tab.id}|${sub.id}`] ?? "").split(/\s+/),
+      ].filter(Boolean),
+    })),
+  );
+  const searchLayers: FluidGlassSearchBridgeLayer[] = [
+    { value: "settings", label: "Settings", icon: "settings", items: searchItems },
+  ];
   const parityTabs: TabId[] = ["audio", "lyrics", "network", "integrations", "system"];
   let activeSubTabs = $state<Partial<Record<TabId, string>>>({ ...savedSettingsView.subTabs });
   const activeSubTabList = $derived(subTabs[activeTab] ?? []);
@@ -151,6 +219,38 @@
   function selectSubTab(id: string) {
     activeSubTabs = { ...activeSubTabs, [activeTab]: id };
     savedSettingsView.subTabs[activeTab] = id;
+  }
+
+  let viewEl: HTMLDivElement | undefined = $state();
+  let jumpTarget = $state("");
+  let jumpTimer: ReturnType<typeof setTimeout> | undefined;
+
+  $effect(() => () => {
+    if (jumpTimer) clearTimeout(jumpTimer);
+  });
+
+  async function jumpTo(tab: TabId, sub?: string) {
+    const nextSub = sub ?? subTabs[tab]?.[0]?.id ?? "";
+    selectTab(tab);
+    selectSubTab(nextSub);
+    jumpTarget = `${tab}|${nextSub}`;
+    if (jumpTimer) clearTimeout(jumpTimer);
+    jumpTimer = setTimeout(() => {
+      jumpTarget = "";
+    }, 1600);
+    await tick();
+    const reduceMotion =
+      reducedMotion ||
+      reducedMotionLocal ||
+      (typeof window !== "undefined" &&
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+    viewEl?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "start" });
+  }
+
+  function handleSearchAction(item: { value: string }) {
+    const [tab, sub] = item.value.split("|");
+    if (tabs.some((entry) => entry.id === tab)) void jumpTo(tab as TabId, sub || undefined);
   }
 
   function handleSubTabKey(e: KeyboardEvent) {
@@ -1141,7 +1241,7 @@
   const profileName = $derived(spotifyAccountName || youtubeAccountName || "Local library");
 </script>
 
-<div class="settings-view" class:reduced={reducedClass}>
+<div class="settings-view" class:reduced={reducedClass} bind:this={viewEl}>
   {#snippet segmented(ariaLabel: string, current: string, options: SegmentedOption[], onPick: (value: string) => void)}
     {#if fluidTheme}
       <FluidGlassTabs
@@ -1236,7 +1336,34 @@
         <h1>{activeTabMeta.label}</h1>
         <p>{activeTabMeta.description}</p>
       </div>
+      <div class="settings-search" role="search">
+        <FluidGlassSearch
+          label="Search settings"
+          placeholder="Search settings…"
+          layers={searchLayers}
+          material="clear"
+          tint={0.74}
+          onAction={handleSearchAction}
+          className="w-full"
+        />
+      </div>
     </header>
+
+    <nav class="settings-quick" aria-label="Frequent settings">
+      <span class="quick-label">Frequent</span>
+      {#each quickLinks as link (link.label)}
+        <button
+          type="button"
+          class="quick-chip"
+          class:active={activeTab === link.tab && activeSubTab === link.sub}
+          aria-current={activeTab === link.tab && activeSubTab === link.sub ? "true" : undefined}
+          onclick={() => jumpTo(link.tab, link.sub)}
+        >
+          <span class="quick-icon" aria-hidden="true"><Icon name={link.icon} size={14} /></span>
+          <span>{link.label}</span>
+        </button>
+      {/each}
+    </nav>
 
     <div class="settings-rail">
     <aside class="rail-hero" aria-label="Divine overview">
@@ -1346,6 +1473,7 @@
 
           <div
             class="sub-panel"
+            class:just-jumped={jumpTarget === activeTab + "|" + activeSubTab}
             id="subpanel-{activeTab}-{activeSubTab}"
             role="tabpanel"
             aria-labelledby="subtab-{activeTab}-{activeSubTab}"
@@ -3304,18 +3432,130 @@
 
   .settings-header {
     display: flex;
+    flex-wrap: wrap;
     align-items: flex-end;
     justify-content: space-between;
-    gap: 16px;
+    gap: 14px 16px;
     padding: 4px 2px 2px;
     min-width: 0;
   }
 
   .header-copy {
     display: flex;
+    flex: 1 1 280px;
     flex-direction: column;
     gap: 3px;
     min-width: 0;
+  }
+
+  .settings-search {
+    position: relative;
+    z-index: 30;
+    flex: 1 1 100%;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .settings-search :global(.divine-glass-search),
+  .settings-search :global(.divine-glass-search > *) {
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .settings-search :global(input:focus),
+  .settings-search :global(input:focus-visible),
+  .settings-search :global([data-glass-host]:focus-visible) {
+    outline: none !important;
+    box-shadow: none !important;
+  }
+
+  .settings-quick {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    padding: 2px 2px 3px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    animation: rise 300ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
+  }
+
+  .settings-quick::-webkit-scrollbar {
+    display: none;
+  }
+
+  .quick-label {
+    flex: none;
+    padding: 0 4px 0 2px;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 1.4px;
+    text-transform: uppercase;
+    color: var(--text-2, #8c8c87);
+  }
+
+  .quick-chip {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 36px;
+    padding: 0 13px 0 6px;
+    border: 1px solid var(--chrome-fill);
+    border-radius: 999px;
+    background: var(--surface, #1a1a1a);
+    box-shadow: var(--shadow-up);
+    color: var(--text, #f2f2ee);
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 750;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      background-color 180ms ease,
+      color 180ms ease,
+      border-color 180ms ease,
+      transform 120ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .quick-chip:active {
+    transform: scale(0.96);
+  }
+
+  .quick-icon {
+    width: 24px;
+    height: 24px;
+    flex: 0 0 24px;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    background: var(--chrome-fill);
+    color: var(--text-2, #8c8c87);
+    transition:
+      background-color 180ms ease,
+      color 180ms ease;
+  }
+
+  .quick-chip.active {
+    border-color: rgba(255, 69, 58, 0.32);
+    color: var(--accent-red, #ff453a);
+  }
+
+  .quick-chip.active .quick-icon {
+    background: rgba(255, 69, 58, 0.14);
+    color: var(--accent-red, #ff453a);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .quick-chip:hover {
+      background: var(--chrome-hover, #262626);
+    }
+    .quick-chip:hover .quick-icon {
+      color: var(--text, #f2f2ee);
+    }
   }
 
   .header-eyebrow {
@@ -3502,6 +3742,35 @@
     max-width: 100%;
   }
 
+  .sub-panel {
+    position: relative;
+  }
+
+  .sub-panel.just-jumped::before {
+    content: "";
+    position: absolute;
+    inset: -12px;
+    border-radius: 24px;
+    border: 1px solid rgba(255, 69, 58, 0.5);
+    box-shadow:
+      0 0 0 1px rgba(255, 69, 58, 0.16),
+      0 0 30px rgba(255, 69, 58, 0.16);
+    pointer-events: none;
+    animation: jump-glow 1.5s ease-out forwards;
+  }
+
+  @keyframes jump-glow {
+    0% {
+      opacity: 0;
+    }
+    16% {
+      opacity: 1;
+    }
+    100% {
+      opacity: 0;
+    }
+  }
+
   .sub-tabs {
     display: flex;
     align-items: center;
@@ -3643,6 +3912,11 @@
     .settings-header h1 {
       font-size: 38px;
     }
+    .settings-search {
+      flex: 0 1 360px;
+      width: 360px;
+      max-width: 360px;
+    }
     .settings-tab {
       padding: 0 16px;
     }
@@ -3662,9 +3936,10 @@
     .settings-frame {
       display: grid;
       grid-template-columns: 286px minmax(0, 1fr);
-      grid-template-rows: max-content 1fr;
+      grid-template-rows: max-content max-content 1fr;
       grid-template-areas:
         "rail header"
+        "rail quick"
         "rail body";
       column-gap: 28px;
       row-gap: 14px;
@@ -3699,6 +3974,11 @@
       font-size: 14px;
       margin-top: 6px;
       max-width: 64ch;
+    }
+
+    .settings-quick {
+      grid-area: quick;
+      padding-top: 0;
     }
 
     .rail-hero {

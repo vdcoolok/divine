@@ -1592,6 +1592,16 @@ function primeWave(w: Wave): boolean {
   }
   if (!w.renderer.ready) return false
   w.primed = true
+  // Size the wave's canvas before it is primed: sizing a WebGL canvas after a draw waits on the
+  // driver for that draw (and the pipelines it started) to finish, which on a software GL is
+  // most of a second in the sweep's first frame. Here it is sized once, with nothing pending.
+  const W = innerWidth
+  const H = innerHeight
+  const bs = Math.min(2, devicePixelRatio || 1, Math.sqrt(MOST / (W * H)))
+  const PW = Math.max(1, Math.round(W * bs))
+  const PH = Math.max(1, Math.round(H * bs))
+  if (w.canvas.width !== PW) w.canvas.width = PW
+  if (w.canvas.height !== PH) w.canvas.height = PH
   const style = defaultStyle('center')
   style.palette = paletteOf(null, SWEEP.palette)
   const front = newFront()

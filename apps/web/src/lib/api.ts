@@ -117,6 +117,7 @@ export interface DivineSettings {
   show_lyrics: boolean;
   show_mini_player: boolean;
   compact_mode: boolean;
+  onboarding_done: boolean;
   crossfade: number;
   gapless: boolean;
   normalize_volume: boolean;

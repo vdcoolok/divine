@@ -1359,19 +1359,15 @@ pub async fn get_playlists(
         let spotify_connected = snapshot.spotify_connected();
 
         let (yt_tx, yt_rx) = std::sync::mpsc::channel::<Result<Vec<Playlist>, String>>();
-        let yt_auth = auth.clone();
-        std::thread::spawn(move || {
-            let result = if youtube_connected {
-                YouTubeMusic::new(yt_auth)
+        if youtube_connected {
+            let yt_auth = auth.clone();
+            std::thread::spawn(move || {
+                let result = YouTubeMusic::new(yt_auth)
                     .get_playlists()
-                    .map_err(|e| e.to_string())
-            } else {
-                YouTubeMusic::new(yt_auth)
-                    .home_playlists()
-                    .map_err(|e| e.to_string())
-            };
-            let _ = yt_tx.send(result);
-        });
+                    .map_err(|e| e.to_string());
+                let _ = yt_tx.send(result);
+            });
+        }
 
         let (sp_tx, sp_rx) = std::sync::mpsc::channel::<Result<Vec<Playlist>, String>>();
         if spotify_connected {
@@ -1387,16 +1383,14 @@ pub async fn get_playlists(
         // Provider calls run concurrently with a short deadline so cached/local
         // playlists never wait on slow or unreachable provider endpoints.
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
-        match yt_rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
-            Ok(Ok(pls)) => fetched.extend(pls),
-            Ok(Err(e)) => {
-                if youtube_connected {
+        if youtube_connected {
+            match yt_rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+                Ok(Ok(pls)) => fetched.extend(pls),
+                Ok(Err(e)) => {
                     youtube_failed = true;
                     errors.push(format!("YouTube Music playlists: {e}"));
                 }
-            }
-            Err(_) => {
-                if youtube_connected {
+                Err(_) => {
                     youtube_failed = true;
                     errors.push("YouTube Music playlists: timed out".to_string());
                 }
@@ -1463,15 +1457,18 @@ pub async fn browse(
     let db = db.inner().clone();
     let auth = auth.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let snapshot = auth.snapshot();
         let yt = YouTubeMusic::new(auth);
         let mut lists: Vec<Vec<Track>> = Vec::new();
         let mut error: Option<String> = None;
-        match yt.home_page() {
-            Ok(tracks) => {
-                cache_tracks(&db, &tracks);
-                lists.push(tracks);
+        if snapshot.youtube_connected() {
+            match yt.home_page() {
+                Ok(tracks) => {
+                    cache_tracks(&db, &tracks);
+                    lists.push(tracks);
+                }
+                Err(e) => error = Some(e.to_string()),
             }
-            Err(e) => error = Some(e.to_string()),
         }
         let cached = db.get_all_tracks().unwrap_or_default();
         if lists.is_empty() && cached.is_empty() {

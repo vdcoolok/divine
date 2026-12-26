@@ -7,6 +7,8 @@
 // is a blurred snapshot of the page behind the dock so the pill refracts and
 // frosts real content.
 
+import { getGlassEngine } from "../components/liquid-glass/engine.ts";
+
 export interface LiquidGlassParams {
   radius: number;
   distort: number;
@@ -645,15 +647,26 @@ function paintGlassTint(ctx: CanvasRenderingContext2D, w: number, h: number, opt
   ctx.fillRect(0, 0, w, h);
 }
 
+let downsampleScratch: HTMLCanvasElement | null = null;
+
 function downsample(src: HTMLCanvasElement, width: number, height: number): HTMLCanvasElement {
-  const out = document.createElement("canvas");
-  out.width = Math.max(2, Math.round(width));
-  out.height = Math.max(2, Math.round(height));
-  const ctx = out.getContext("2d");
+  const out = downsampleScratch ?? (downsampleScratch = document.createElement("canvas"));
+  const w = Math.max(2, Math.round(width));
+  const h = Math.max(2, Math.round(height));
+  if (out.width !== w) out.width = w;
+  if (out.height !== h) out.height = h;
+  const ctx = out.getContext("2d", { willReadFrequently: true });
   if (!ctx) return out;
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = "source-over";
+  ctx.filter = "none";
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";
-  ctx.drawImage(src, 0, 0, out.width, out.height);
+  ctx.clearRect(0, 0, w, h);
+  ctx.drawImage(src, 0, 0, w, h);
+  ctx.restore();
   return out;
 }
 
@@ -1134,21 +1147,31 @@ export function compositeDockForeground(
 export function prepareDockBackdrop(
   snapshot: HTMLCanvasElement,
   opts: GlassBackdropOptions,
+  into?: HTMLCanvasElement | null,
 ): HTMLCanvasElement {
   const w = Math.max(2, snapshot.width);
   const h = Math.max(2, snapshot.height);
-  const out = document.createElement("canvas");
-  out.width = w;
-  out.height = h;
+  const out = into ?? document.createElement("canvas");
+  if (out.width !== w) out.width = w;
+  if (out.height !== h) out.height = h;
   const ctx = out.getContext("2d");
   if (!ctx) return out;
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = "source-over";
+  ctx.filter = "none";
+  ctx.clearRect(0, 0, w, h);
+  ctx.restore();
 
   const dark = opts.themeMode !== "light";
   const parsedBg = parseColor(opts.background ?? "");
   const bgAlpha = opts.background ? parseAlpha(opts.background) : 0;
   const base = parsedBg && bgAlpha > 0.01 ? parsedBg : dark ? [10, 10, 10] : [244, 243, 238];
+  ctx.save();
   ctx.fillStyle = `rgb(${base[0]}, ${base[1]}, ${base[2]})`;
   ctx.fillRect(0, 0, w, h);
+  ctx.restore();
 
   const dpr = opts.lowQuality
     ? 1
@@ -1162,9 +1185,10 @@ export function prepareDockBackdrop(
     ? Math.max(0.9, blurCss)
     : Math.max(0.75, Math.min(8, blurCss * dpr));
   if (canvasFilterBlurSupported()) {
+    ctx.save();
     ctx.filter = `blur(${sigma.toFixed(1)}px) saturate(1.5) brightness(1.04)`;
     ctx.drawImage(snapshot, 0, 0, w, h);
-    ctx.filter = "none";
+    ctx.restore();
   } else {
     // WebKitGTK lacks canvas filters; blur and colour-grade at reduced resolution,
     // then upscale so the CPU cost stays a fraction of a full-size pass.
@@ -1341,20 +1365,6 @@ let cachedWebglSupport: boolean | null = null;
 export function supportsWebglGlass(): boolean {
   if (cachedWebglSupport !== null) return cachedWebglSupport;
   if (typeof document === "undefined") return false;
-  try {
-    const canvas = document.createElement("canvas");
-    const gl = canvas.getContext("webgl2");
-    if (!gl) {
-      cachedWebglSupport = false;
-      return false;
-    }
-    try {
-      gl.getExtension("WEBGL_lose_context")?.loseContext();
-    } catch {}
-    cachedWebglSupport = true;
-    return true;
-  } catch {
-    cachedWebglSupport = false;
-    return false;
-  }
+  cachedWebglSupport = getGlassEngine() !== null;
+  return cachedWebglSupport;
 }

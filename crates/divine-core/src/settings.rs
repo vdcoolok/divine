@@ -129,6 +129,7 @@ pub struct Settings {
     pub show_lyrics: bool,
     pub show_mini_player: bool,
     pub compact_mode: bool,
+    pub onboarding_done: bool,
 
     // services / auth
     pub spotify_client_id: Option<String>,
@@ -380,6 +381,7 @@ impl Default for Settings {
             show_lyrics: true,
             show_mini_player: true,
             compact_mode: false,
+            onboarding_done: false,
             spotify_client_id: None,
             spotify_access_token: None,
             spotify_refresh_token: None,
