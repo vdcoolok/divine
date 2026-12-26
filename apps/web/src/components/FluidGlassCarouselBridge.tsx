@@ -52,6 +52,7 @@ function FluidGlassCarouselBridge({
       orientation={orientation}
       height={height}
       slideSize={size}
+      defaultPage={slides.length > 1 ? 2 : 1}
       className={`divine-glass-carousel ${className}`}
     >
       <GlassCarouselSlides fade bend>
