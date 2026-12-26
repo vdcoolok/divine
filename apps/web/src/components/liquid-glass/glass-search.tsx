@@ -599,7 +599,8 @@ export function GlassSearch({
                 autoCorrect="off"
                 spellCheck={false}
                 enterKeyHint="search"
-                className="relative h-full w-full bg-transparent font-medium outline-none placeholder:text-transparent"
+                className="relative h-full w-full appearance-none border-0 bg-transparent p-0 font-medium shadow-none outline-none placeholder:text-transparent focus:border-0 focus:outline-none focus:ring-0 focus-visible:outline-none"
+                style={{ border: 'none', outline: 'none', boxShadow: 'none', appearance: 'none', background: 'transparent', padding: 0 }}
               />
               {/* The placeholder, drawn here: still while it fits, flowing without end (two copies, sliding by one) while it does not. */}
               {placeholder && (

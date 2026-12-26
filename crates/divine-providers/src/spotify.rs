@@ -11,7 +11,8 @@ use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYP
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const SPOTIFY_TOKEN_URL: &str = "https://open.spotify.com/api/token";
@@ -951,6 +952,68 @@ impl Spotify {
         }
     }
 
+    fn fetch_playlists(&self, fill_counts: bool) -> Result<Vec<Playlist>> {
+        if !self.auth.snapshot().spotify_connected() {
+            return Ok(Vec::new());
+        }
+        let gql = (|| -> Result<Vec<Playlist>> {
+            let mut all = Vec::new();
+            let mut offset = 0usize;
+            let mut total = usize::MAX;
+            for _ in 0..100 {
+                let (playlists, raw_count, page_total) = self.gql_playlists_page(50, offset as u32)?;
+                total = page_total;
+                all.extend(playlists);
+                offset += raw_count;
+                if raw_count == 0 || offset >= total || all.len() >= 2000 {
+                    break;
+                }
+            }
+            Ok(all)
+        })();
+        match gql {
+            Ok(mut playlists) => {
+                if fill_counts {
+                    self.fill_missing_counts(&mut playlists);
+                }
+                Ok(playlists)
+            }
+            Err(_) => {
+                let mut all = Vec::new();
+                let mut offset = 0usize;
+                let mut total = usize::MAX;
+                for _ in 0..100 {
+                    let resp = self.rest_get(
+                        "me/playlists",
+                        &[("limit", "50".to_string()), ("offset", offset.to_string())],
+                    )?;
+                    let items = resp
+                        .get("items")
+                        .and_then(|v| v.as_array())
+                        .ok_or_else(|| anyhow!("Spotify playlists response missing items"))?;
+                    total = resp
+                        .get("total")
+                        .and_then(|v| v.as_u64())
+                        .map(|n| n as usize)
+                        .unwrap_or(offset + items.len());
+                    for item in items {
+                        if let Some(p) = parse_rest_playlist(item) {
+                            all.push(p);
+                        }
+                    }
+                    offset += items.len();
+                    if items.is_empty() || offset >= total || all.len() >= 2000 {
+                        break;
+                    }
+                }
+                if fill_counts {
+                    self.fill_missing_counts(&mut all);
+                }
+                Ok(all)
+            }
+        }
+    }
+
     fn home_playlist_ids(&self) -> Result<Vec<String>> {
         let resp = self.gql(
             "home",
@@ -990,17 +1053,22 @@ impl Spotify {
         if missing.is_empty() {
             return;
         }
-        let results = std::sync::Mutex::new(Vec::new());
+        let results = Mutex::new(Vec::new());
+        // Bounded worker pool: chunks of four used to spawn one thread per
+        // chunk, which for a large library fired dozens of requests at once.
+        let next = AtomicUsize::new(0);
+        let workers = 6.min(missing.len());
         std::thread::scope(|scope| {
-            for chunk in missing.chunks(4) {
-                let results = &results;
-                scope.spawn(move || {
-                    for (index, id) in chunk {
-                        if let Ok(info) = self.playlist_info(id) {
-                            if info.track_count > 0 {
-                                if let Ok(mut guard) = results.lock() {
-                                    guard.push((*index, info.track_count));
-                                }
+            for _ in 0..workers {
+                scope.spawn(|| loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some((position, id)) = missing.get(index) else {
+                        break;
+                    };
+                    if let Ok(info) = self.playlist_info(id) {
+                        if info.track_count > 0 {
+                            if let Ok(mut guard) = results.lock() {
+                                guard.push((*position, info.track_count));
                             }
                         }
                     }
@@ -1521,6 +1589,15 @@ fn gql_artist_names(data: &Value) -> Vec<String> {
     names
 }
 
+impl Spotify {
+    /// Playlists from the first pages only, without the per-playlist info
+    /// requests that fill missing track counts. Startup UI needs the list fast;
+    /// sync fills counts in the background.
+    pub fn playlists_fast(&self) -> Result<Vec<Playlist>> {
+        self.fetch_playlists(false)
+    }
+}
+
 impl Provider for Spotify {
     fn name(&self) -> &str {
         "Spotify"
@@ -1635,15 +1712,62 @@ impl Provider for Spotify {
             return Ok(Vec::new());
         }
         let gql = (|| -> Result<Vec<Track>> {
+            const PAGE: usize = 50;
+            const MAX_TRACKS: usize = 5000;
+            let (first_tracks, first_raw, total) = self.gql_liked_page(PAGE as u32, 0)?;
+            let mut pages: Vec<(usize, Vec<Track>)> = vec![(0, first_tracks)];
+            if first_raw > 0 && total > first_raw {
+                // Offset paging is independent per page: fetch the rest in
+                // parallel (bounded) instead of 100 sequential requests.
+                let offsets: Vec<usize> = (PAGE..total.min(MAX_TRACKS))
+                    .step_by(PAGE)
+                    .collect();
+                let next = AtomicUsize::new(0);
+                let fetched = Mutex::new(Vec::new());
+                let first_error: Mutex<Option<anyhow::Error>> = Mutex::new(None);
+                let workers = 4.min(offsets.len());
+                std::thread::scope(|scope| {
+                    for _ in 0..workers {
+                        scope.spawn(|| loop {
+                            let index = next.fetch_add(1, Ordering::Relaxed);
+                            let Some(offset) = offsets.get(index) else {
+                                break;
+                            };
+                            match self.gql_liked_page(PAGE as u32, *offset as u32) {
+                                Ok((tracks, raw_count, _)) => {
+                                    if raw_count > 0 {
+                                        if let Ok(mut guard) = fetched.lock() {
+                                            guard.push((*offset, tracks));
+                                        }
+                                    }
+                                }
+                                Err(e) => {
+                                    if let Ok(mut guard) = first_error.lock() {
+                                        if guard.is_none() {
+                                            *guard = Some(e);
+                                        }
+                                    }
+                                    break;
+                                }
+                            }
+                        });
+                    }
+                });
+                if let Ok(guard) = first_error.into_inner() {
+                    if let Some(err) = guard {
+                        return Err(err);
+                    }
+                }
+                if let Ok(mut fetched) = fetched.into_inner() {
+                    fetched.sort_by_key(|(offset, _)| *offset);
+                    pages.extend(fetched);
+                }
+            }
             let mut all = Vec::new();
-            let mut offset = 0usize;
-            let mut total = usize::MAX;
-            for _ in 0..100 {
-                let (tracks, raw_count, page_total) = self.gql_liked_page(50, offset as u32)?;
-                total = page_total;
+            for (_, tracks) in pages {
                 all.extend(tracks);
-                offset += raw_count;
-                if raw_count == 0 || offset >= total || all.len() >= 5000 {
+                if all.len() >= MAX_TRACKS {
+                    all.truncate(MAX_TRACKS);
                     break;
                 }
             }
@@ -1685,61 +1809,7 @@ impl Provider for Spotify {
     }
 
     fn get_playlists(&self) -> Result<Vec<Playlist>> {
-        if !self.auth.snapshot().spotify_connected() {
-            return Ok(Vec::new());
-        }
-        let gql = (|| -> Result<Vec<Playlist>> {
-            let mut all = Vec::new();
-            let mut offset = 0usize;
-            let mut total = usize::MAX;
-            for _ in 0..100 {
-                let (playlists, raw_count, page_total) = self.gql_playlists_page(50, offset as u32)?;
-                total = page_total;
-                all.extend(playlists);
-                offset += raw_count;
-                if raw_count == 0 || offset >= total || all.len() >= 2000 {
-                    break;
-                }
-            }
-            Ok(all)
-        })();
-        match gql {
-            Ok(mut playlists) => {
-                self.fill_missing_counts(&mut playlists);
-                Ok(playlists)
-            }
-            Err(_) => {
-                let mut all = Vec::new();
-                let mut offset = 0usize;
-                let mut total = usize::MAX;
-                for _ in 0..100 {
-                    let resp = self.rest_get(
-                        "me/playlists",
-                        &[("limit", "50".to_string()), ("offset", offset.to_string())],
-                    )?;
-                    let items = resp
-                        .get("items")
-                        .and_then(|v| v.as_array())
-                        .ok_or_else(|| anyhow!("Spotify playlists response missing items"))?;
-                    total = resp
-                        .get("total")
-                        .and_then(|v| v.as_u64())
-                        .map(|n| n as usize)
-                        .unwrap_or(offset + items.len());
-                    for item in items {
-                        if let Some(p) = parse_rest_playlist(item) {
-                            all.push(p);
-                        }
-                    }
-                    offset += items.len();
-                    if items.is_empty() || offset >= total || all.len() >= 2000 {
-                        break;
-                    }
-                }
-                self.fill_missing_counts(&mut all);
-                Ok(all)
-            }
-        }
+        self.fetch_playlists(true)
     }
 
     fn import_playlist(&self, playlist_id: &str) -> Result<Playlist> {

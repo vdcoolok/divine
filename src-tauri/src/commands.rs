@@ -1374,44 +1374,77 @@ pub async fn get_playlists(
             let sp_auth = auth.clone();
             std::thread::spawn(move || {
                 let result = Spotify::new(sp_auth)
-                    .get_playlists()
+                    .playlists_fast()
                     .map_err(|e| e.to_string());
                 let _ = sp_tx.send(result);
             });
         }
 
-        // Provider calls run concurrently with a short deadline so cached/local
-        // playlists never wait on slow or unreachable provider endpoints.
+        // Provider calls run concurrently within one shared deadline. Poll both
+        // channels together so a slow YouTube response cannot consume the whole
+        // budget and starve Spotify with an instant timeout.
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+        let mut yt_pending = youtube_connected;
+        let mut sp_pending = spotify_connected;
+        let mut yt_result: Option<Result<Vec<Playlist>, String>> = None;
+        let mut sp_result: Option<Result<Vec<Playlist>, String>> = None;
+        while yt_pending || sp_pending {
+            if yt_pending {
+                match yt_rx.try_recv() {
+                    Ok(result) => {
+                        yt_result = Some(result);
+                        yt_pending = false;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        yt_result = Some(Err("provider task stopped".to_string()));
+                        yt_pending = false;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                }
+            }
+            if sp_pending {
+                match sp_rx.try_recv() {
+                    Ok(result) => {
+                        sp_result = Some(result);
+                        sp_pending = false;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        sp_result = Some(Err("provider task stopped".to_string()));
+                        sp_pending = false;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                }
+            }
+            if !yt_pending && !sp_pending {
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            std::thread::sleep(remaining.min(std::time::Duration::from_millis(10)));
+        }
+
         if youtube_connected {
-            match yt_rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
-                Ok(Ok(pls)) => fetched.extend(pls),
-                Ok(Err(e)) => {
+            match yt_result.unwrap_or_else(|| Err("timed out".to_string())) {
+                Ok(pls) => fetched.extend(pls),
+                Err(e) => {
                     youtube_failed = true;
                     errors.push(format!("YouTube Music playlists: {e}"));
-                }
-                Err(_) => {
-                    youtube_failed = true;
-                    errors.push("YouTube Music playlists: timed out".to_string());
                 }
             }
         }
 
         if spotify_connected {
-            match sp_rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
-                Ok(Ok(pls)) => {
+            match sp_result.unwrap_or_else(|| Err("timed out".to_string())) {
+                Ok(pls) => {
                     dlog!("DivineRust", "get_playlists spotify ok: {}", pls.iter().map(|p| format!("{}[{}]", p.name, p.track_count)).collect::<Vec<_>>().join(", "));
                     fetched.extend(pls);
                 }
-                Ok(Err(e)) => {
+                Err(e) => {
                     derr!("DivineRust", "get_playlists spotify err: {}", e);
                     spotify_failed = true;
                     errors.push(format!("Spotify playlists: {e}"));
-                }
-                Err(_) => {
-                    derr!("DivineRust", "get_playlists spotify err: timed out");
-                    spotify_failed = true;
-                    errors.push("Spotify playlists: timed out".to_string());
                 }
             }
         }
@@ -1453,21 +1486,67 @@ pub async fn get_playlists(
 pub async fn browse(
     db: State<'_, Database>,
     auth: State<'_, Arc<AuthStore>>,
+    app: AppHandle,
 ) -> Result<Vec<Track>, String> {
     let db = db.inner().clone();
     let auth = auth.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let snapshot = auth.snapshot();
-        let yt = YouTubeMusic::new(auth);
         let mut lists: Vec<Vec<Track>> = Vec::new();
         let mut error: Option<String> = None;
         if snapshot.youtube_connected() {
-            match yt.home_page() {
-                Ok(tracks) => {
-                    cache_tracks(&db, &tracks);
-                    lists.push(tracks);
+            let cached = db.get_all_tracks().unwrap_or_default();
+            if cached.is_empty() {
+                // Fresh install: give the home feed a brief window. If it is
+                // still running, let it finish in the background, cache its
+                // tracks and ask Home to refresh.
+                let (tx, rx) = std::sync::mpsc::channel();
+                let yt_db = db.clone();
+                let yt_auth = auth.clone();
+                let yt_app = app.clone();
+                std::thread::spawn(move || {
+                    let result = YouTubeMusic::new(yt_auth).home_page();
+                    if let Ok(tracks) = &result {
+                        let known: HashSet<String> = yt_db
+                            .get_all_tracks()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|track| track.id)
+                            .collect();
+                        let fresh = tracks.iter().any(|track| !known.contains(&track.id));
+                        cache_tracks(&yt_db, tracks);
+                        if fresh {
+                            let _ = yt_app.emit("library-updated", ());
+                        }
+                    }
+                    let _ = tx.send(result);
+                });
+                match rx.recv_timeout(std::time::Duration::from_millis(3500)) {
+                    Ok(Ok(tracks)) => lists.push(tracks),
+                    Ok(Err(e)) => error = Some(e.to_string()),
+                    Err(_) => {}
                 }
-                Err(e) => error = Some(e.to_string()),
+            } else {
+                // Cache-first: Home renders from cache immediately while the
+                // feed refreshes in the background for the next visit.
+                let yt_db = db.clone();
+                let yt_auth = auth.clone();
+                let yt_app = app.clone();
+                std::thread::spawn(move || {
+                    if let Ok(tracks) = YouTubeMusic::new(yt_auth).home_page() {
+                        let known: HashSet<String> = yt_db
+                            .get_all_tracks()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|track| track.id)
+                            .collect();
+                        let fresh = tracks.iter().any(|track| !known.contains(&track.id));
+                        cache_tracks(&yt_db, &tracks);
+                        if fresh {
+                            let _ = yt_app.emit("library-updated", ());
+                        }
+                    }
+                });
             }
         }
         let cached = db.get_all_tracks().unwrap_or_default();
@@ -2659,6 +2738,7 @@ pub async fn sync_providers(
     db: State<'_, Database>,
     auth: State<'_, Arc<AuthStore>>,
     settings: State<'_, SettingsState>,
+    app: AppHandle,
 ) -> Result<SyncReport, String> {
     let db = db.inner().clone();
     let auth = auth.inner().clone();
@@ -2692,6 +2772,7 @@ pub async fn sync_providers(
             "youtube_music_playlists",
             &report.youtube_music_playlists.to_string(),
         );
+        let _ = app.emit("library-updated", ());
         Ok(report)
     })
     .await

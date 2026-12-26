@@ -268,7 +268,6 @@
     buttons[next]?.focus();
   }
 
-  let tabEls: HTMLButtonElement[] = [];
   const activeTabMeta = $derived(tabs.find((tab) => tab.id === activeTab) ?? tabs[0]);
 
   function handleTabKey(e: KeyboardEvent) {
@@ -281,7 +280,7 @@
     else return;
     e.preventDefault();
     selectTab(tabs[next].id);
-    tabEls[next]?.focus();
+    viewEl?.querySelector<HTMLElement>(`#tab-${tabs[next].id}`)?.focus();
   }
 
   function horizontalWheel(node: HTMLElement) {
@@ -1249,6 +1248,7 @@
         value={current}
         options={options.map((option) => ({ value: option.value, label: option.label }))}
         onChange={onPick}
+        size="md"
       />
     {:else}
       <div class="segmented" role="group" aria-label={ariaLabel}>
@@ -1351,18 +1351,34 @@
 
     <nav class="settings-quick" aria-label="Frequent settings">
       <span class="quick-label">Frequent</span>
-      {#each quickLinks as link (link.label)}
-        <button
-          type="button"
-          class="quick-chip"
-          class:active={activeTab === link.tab && activeSubTab === link.sub}
-          aria-current={activeTab === link.tab && activeSubTab === link.sub ? "true" : undefined}
-          onclick={() => jumpTo(link.tab, link.sub)}
-        >
-          <span class="quick-icon" aria-hidden="true"><Icon name={link.icon} size={14} /></span>
-          <span>{link.label}</span>
-        </button>
-      {/each}
+      {#if fluidTheme}
+        {#each quickLinks as link (link.label)}
+          {@const active = activeTab === link.tab && activeSubTab === link.sub}
+          <FluidGlassButton
+            label={link.label}
+            icon={link.icon}
+            iconPosition="start"
+            size="md"
+            material={active ? "tinted" : "clear"}
+            className={`quick-chip quick-chip-fluid${active ? " active" : ""}`}
+            ariaCurrent={active ? "true" : undefined}
+            onClick={() => jumpTo(link.tab, link.sub)}
+          />
+        {/each}
+      {:else}
+        {#each quickLinks as link (link.label)}
+          <button
+            type="button"
+            class="quick-chip"
+            class:active={activeTab === link.tab && activeSubTab === link.sub}
+            aria-current={activeTab === link.tab && activeSubTab === link.sub ? "true" : undefined}
+            onclick={() => jumpTo(link.tab, link.sub)}
+          >
+            <span class="quick-icon" aria-hidden="true"><Icon name={link.icon} size={14} /></span>
+            <span>{link.label}</span>
+          </button>
+        {/each}
+      {/if}
     </nav>
 
     <div class="settings-rail">
@@ -1394,28 +1410,50 @@
       </div>
     </aside>
 
-    <div class="settings-tabs" role="tablist" tabindex="-1" aria-label="Settings categories" use:horizontalWheel onkeydown={handleTabKey}>
-      {#each tabs as tab, i (tab.id)}
-        <button
-          bind:this={tabEls[i]}
-          type="button"
-          class="settings-tab"
-          class:active={activeTab === tab.id}
-          id="tab-{tab.id}"
-          role="tab"
-          aria-selected={activeTab === tab.id}
-          aria-controls="panel-{tab.id}"
-          tabindex={activeTab === tab.id ? 0 : -1}
-          onclick={() => selectTab(tab.id)}
-        >
-          <span class="tab-icon" aria-hidden="true"><Icon name={tab.icon} size={17} /></span>
-          <span class="tab-copy">
-            <span class="tab-label">{tab.label}</span>
-            <span class="tab-desc">{tab.description}</span>
-          </span>
-        </button>
-      {/each}
-    </div>
+    {#if fluidTheme}
+      <div class="settings-tabs settings-tabs-fluid" role="tablist" tabindex="-1" aria-label="Settings categories" use:horizontalWheel onkeydown={handleTabKey}>
+        {#each tabs as tab (tab.id)}
+          {@const active = activeTab === tab.id}
+          <FluidGlassButton
+            label={tab.label}
+            subtitle={tab.description}
+            icon={tab.icon}
+            iconPosition="start"
+            size="lg"
+            material={active ? "tinted" : "clear"}
+            className={`settings-tab settings-rail-tab rounded-2xl${active ? " active" : ""}`}
+            id={`tab-${tab.id}`}
+            role="tab"
+            ariaSelected={active}
+            ariaControls={`panel-${tab.id}`}
+            tabIndex={active ? 0 : -1}
+            onClick={() => selectTab(tab.id)}
+          />
+        {/each}
+      </div>
+    {:else}
+      <div class="settings-tabs" role="tablist" tabindex="-1" aria-label="Settings categories" use:horizontalWheel onkeydown={handleTabKey}>
+        {#each tabs as tab (tab.id)}
+          <button
+            type="button"
+            class="settings-tab"
+            class:active={activeTab === tab.id}
+            id="tab-{tab.id}"
+            role="tab"
+            aria-selected={activeTab === tab.id}
+            aria-controls="panel-{tab.id}"
+            tabindex={activeTab === tab.id ? 0 : -1}
+            onclick={() => selectTab(tab.id)}
+          >
+            <span class="tab-icon" aria-hidden="true"><Icon name={tab.icon} size={17} /></span>
+            <span class="tab-copy">
+              <span class="tab-label">{tab.label}</span>
+              <span class="tab-desc">{tab.description}</span>
+            </span>
+          </button>
+        {/each}
+      </div>
+    {/if}
     </div>
 
     <div class="settings-body">
@@ -3144,7 +3182,9 @@
           </div>
           {#if fluidTheme}
             <FluidGlassButton
-              label="✕"
+              label=""
+              icon="close"
+              iconPosition="start"
               material="clear"
               size="sm"
               className="settings-fluid-icon si-fluid-close"
@@ -3223,46 +3263,68 @@
             <span class="si-selected-count">{spotifySelected.length} selected</span>
           </div>
           <div class="si-list">
-            {#each spotifyImportItems as item, i (item.id)}
-              <button
-                type="button"
-                class="si-item"
-                class:selected={spotifySelected.includes(item.id)}
-                class:done={item.status === "done"}
-                class:failed={item.status === "error"}
-                aria-pressed={spotifySelected.includes(item.id)}
-                disabled={spotifyImportRunning}
-                onclick={() => toggleSpotifyPlaylist(item.id)}
-                style="--i:{Math.min(i, 12)}"
-              >
-                <span class="si-check" aria-hidden="true">
-                  {#if item.status === "importing"}
-                    <span class="si-spinner"></span>
-                  {:else if item.status === "done"}
-                    <Icon name="checkmark" size={14} strokeWidth={2.6} />
-                  {:else if item.status === "error"}
-                    <Icon name="close" size={13} strokeWidth={2.6} />
-                  {:else if spotifySelected.includes(item.id)}
-                    <Icon name="check" size={14} strokeWidth={2.6} />
-                  {/if}
-                </span>
-                <span class="si-item-copy">
-                  <span class="si-item-name">{item.name}</span>
-                  <span class="si-item-sub">
-                    {item.status === "error"
-                      ? item.error || "Could not import this playlist."
-                      : `${item.track_count} ${item.track_count === 1 ? "track" : "tracks"}`}
+            {#if fluidTheme}
+              {#each spotifyImportItems as item (item.id)}
+                {@const selected = spotifySelected.includes(item.id)}
+                {@const statusIcon = item.status === "importing" ? "sync" : item.status === "done" ? "check" : item.status === "error" ? "close" : selected ? "check" : undefined}
+                <FluidGlassButton
+                  label={item.name}
+                  subtitle={item.status === "error"
+                    ? item.error || "Could not import this playlist."
+                    : `${item.track_count} ${item.track_count === 1 ? "track" : "tracks"}`}
+                  badge={item.status === "done" ? "Imported" : item.status === "error" ? "Failed" : item.status === "importing" ? "Importing" : undefined}
+                  icon={statusIcon}
+                  iconPosition="start"
+                  material={selected ? "tinted" : "clear"}
+                  size="md"
+                  className={`si-item si-fluid-item${selected ? " selected" : ""}${item.status ? ` ${item.status}` : ""}`}
+                  ariaPressed={selected}
+                  disabled={spotifyImportRunning}
+                  onClick={() => toggleSpotifyPlaylist(item.id)}
+                />
+              {/each}
+            {:else}
+              {#each spotifyImportItems as item, i (item.id)}
+                <button
+                  type="button"
+                  class="si-item"
+                  class:selected={spotifySelected.includes(item.id)}
+                  class:done={item.status === "done"}
+                  class:failed={item.status === "error"}
+                  aria-pressed={spotifySelected.includes(item.id)}
+                  disabled={spotifyImportRunning}
+                  onclick={() => toggleSpotifyPlaylist(item.id)}
+                  style="--i:{Math.min(i, 12)}"
+                >
+                  <span class="si-check" aria-hidden="true">
+                    {#if item.status === "importing"}
+                      <span class="si-spinner"></span>
+                    {:else if item.status === "done"}
+                      <Icon name="checkmark" size={14} strokeWidth={2.6} />
+                    {:else if item.status === "error"}
+                      <Icon name="close" size={13} strokeWidth={2.6} />
+                    {:else if spotifySelected.includes(item.id)}
+                      <Icon name="check" size={14} strokeWidth={2.6} />
+                    {/if}
                   </span>
-                </span>
-                {#if item.status === "done"}
-                  <span class="si-badge done">Imported</span>
-                {:else if item.status === "error"}
-                  <span class="si-badge failed">Failed</span>
-                {:else if item.status === "importing"}
-                  <span class="si-badge">Importing</span>
-                {/if}
-              </button>
-            {/each}
+                  <span class="si-item-copy">
+                    <span class="si-item-name">{item.name}</span>
+                    <span class="si-item-sub">
+                      {item.status === "error"
+                        ? item.error || "Could not import this playlist."
+                        : `${item.track_count} ${item.track_count === 1 ? "track" : "tracks"}`}
+                    </span>
+                  </span>
+                  {#if item.status === "done"}
+                    <span class="si-badge done">Imported</span>
+                  {:else if item.status === "error"}
+                    <span class="si-badge failed">Failed</span>
+                  {:else if item.status === "importing"}
+                    <span class="si-badge">Importing</span>
+                  {/if}
+                </button>
+              {/each}
+            {/if}
           </div>
         {/if}
 
@@ -6497,8 +6559,131 @@
     font-size: 13px;
   }
   .settings-view :global(.si-fluid-close) {
-    min-height: 38px;
-    min-width: 38px;
+    min-height: 42px;
+    min-width: 42px;
     padding: 0 !important;
+  }
+  .settings-view :global(.quick-chip-fluid) {
+    height: 40px;
+    min-height: 40px;
+    padding: 0 18px 0 15px !important;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+  }
+  .settings-view :global(.quick-chip-fluid svg) {
+    width: 16px;
+    height: 16px;
+  }
+  .settings-view :global(.quick-chip-fluid.active) {
+    border-color: color-mix(in srgb, var(--accent-red, #ff453a) 42%, transparent);
+    color: var(--accent-red, #ff453a);
+  }
+  .settings-view :global(.settings-tabs-fluid) {
+    gap: 4px;
+    padding: 7px;
+  }
+  .settings-view :global(.settings-rail-tab) {
+    width: 100%;
+    height: auto;
+    min-height: 56px;
+    justify-content: flex-start;
+    gap: 10px;
+    padding: 7px 12px !important;
+    border-radius: 16px !important;
+    text-align: left;
+    white-space: normal;
+    font-size: 13px;
+    font-weight: 700;
+  }
+  .settings-view :global(.settings-rail-tab svg) {
+    width: 18px;
+    height: 18px;
+    padding: 7px;
+    box-sizing: content-box;
+    border-radius: 11px;
+    background: var(--chrome-fill, rgba(128, 128, 128, 0.16));
+    color: var(--text-2, #8c8c87);
+  }
+  .settings-view :global(.settings-rail-tab.active svg) {
+    background: color-mix(in srgb, var(--brand, var(--accent-red, #ff453a)) 18%, transparent);
+    color: var(--brand, var(--accent-red, #ff453a));
+  }
+  :global(:root[data-theme="fluid"]) .settings-view :global(.settings-rail-tab.active) {
+    background: color-mix(in srgb, var(--brand, var(--accent-red, #e5342a)) 12%, rgba(0, 0, 0, 0.06));
+  }
+  :global(:root[data-theme="fluid"][data-theme-mode="dark"]) .settings-view :global(.settings-rail-tab.active) {
+    background: color-mix(in srgb, var(--brand, var(--accent-red, #ff453a)) 20%, rgba(0, 0, 0, 0.34));
+  }
+  .settings-view :global(.si-item.si-fluid-item) {
+    width: 100%;
+    height: auto;
+    min-height: 60px;
+    justify-content: flex-start;
+    gap: 12px;
+    padding: 10px 14px !important;
+    border-radius: 20px !important;
+    font-size: 14px;
+    font-weight: 700;
+    white-space: normal;
+    text-align: left;
+  }
+  .settings-view :global(.si-fluid-item .fluid-glass-button-copy) {
+    flex: 1;
+    width: 100%;
+    justify-content: space-between;
+  }
+  .settings-view :global(.si-fluid-item .fluid-glass-button-text) {
+    flex: 1;
+    gap: 3px;
+  }
+  .settings-view :global(.si-fluid-item .fluid-glass-button-label) {
+    font-size: 14px;
+    font-weight: 700;
+  }
+  .settings-view :global(.si-fluid-item .fluid-glass-button-subtitle) {
+    font-size: 12px;
+    opacity: 0.64;
+  }
+  .settings-view :global(.si-fluid-item svg) {
+    width: 16px;
+    height: 16px;
+    padding: 7px;
+    box-sizing: content-box;
+    border-radius: 999px;
+    background: rgba(128, 128, 128, 0.18);
+  }
+  .settings-view :global(.si-fluid-item.selected) {
+    background: color-mix(in srgb, var(--brand, var(--accent-red, #ff453a)) 16%, transparent);
+  }
+  .settings-view :global(.si-fluid-item.done svg) {
+    background: rgba(52, 199, 89, 0.22);
+    color: #34c759;
+  }
+  .settings-view :global(.si-fluid-item.error svg) {
+    background: rgba(255, 69, 58, 0.22);
+    color: #ff453a;
+  }
+  .settings-view :global(.si-fluid-item.importing svg) {
+    animation: si-fluid-spin 1s linear infinite;
+  }
+  @keyframes si-fluid-spin {
+    to { transform: rotate(360deg); }
+  }
+  @media (max-width: 999px) {
+    .settings-view :global(.settings-rail-tab) {
+      width: auto;
+      min-height: 46px;
+      padding: 5px 13px !important;
+    }
+    .settings-view :global(.settings-rail-tab .fluid-glass-button-subtitle) {
+      display: none;
+    }
+    .settings-view :global(.settings-rail-tab svg) {
+      width: 16px;
+      height: 16px;
+      padding: 6px;
+    }
   }
 </style>

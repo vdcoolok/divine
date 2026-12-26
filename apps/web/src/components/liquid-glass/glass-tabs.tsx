@@ -49,16 +49,16 @@ const COVERED = '[[data-glass-over-text]&]:bg-neutral-100/90 [[data-glass-over-t
 const LABEL_OVER_TEXT = '[[data-glass-over-text]_&]:not-hover:text-neutral-600 dark:[[data-glass-over-text]_&]:not-hover:text-neutral-300'
 
 const sizes = {
-  sm: 'h-7 px-3 text-xs gap-1.5 [&_svg]:size-3.5',
-  md: 'h-8 px-3.5 text-[13px] gap-1.5 [&_svg]:size-4',
-  lg: 'h-10 px-4 text-sm gap-2 [&_svg]:size-4',
+  sm: 'h-8 px-3.5 text-[13px] gap-1.5 [&_svg]:size-4',
+  md: 'h-10 px-4 text-sm gap-1.5 [&_svg]:size-4',
+  lg: 'h-12 px-5 text-[15px] gap-2 [&_svg]:size-[18px]',
 }
 
 // Outer corners concentric with the pill items (`item half-height + p-1`).
 const stacked = {
-  sm: 'rounded-[18px]',
-  md: 'rounded-[20px]',
-  lg: 'rounded-[24px]',
+  sm: 'rounded-[20px]',
+  md: 'rounded-[24px]',
+  lg: 'rounded-[28px]',
 }
 
 export function GlassTabs<T extends string>({

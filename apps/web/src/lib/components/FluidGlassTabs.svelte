@@ -7,7 +7,7 @@
     value,
     onChange,
     ariaLabel,
-    size = "sm",
+    size = "md",
     orientation = "horizontal",
     className = "",
   }: {

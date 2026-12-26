@@ -1,5 +1,6 @@
 <script lang="ts">
   import { flushSync, tick, untrack, onMount } from "svelte";
+  import { listen } from "@tauri-apps/api/event";
   import { appState, onStateChange, setRoute, openArtist } from "../state.ts";
   import { trackMenuAction, openTrackMenu } from "../trackMenu.svelte.ts";
   import { browse, getPlaylists, getRecentTracks, type DivineTrack } from "../api.ts";
@@ -369,6 +370,23 @@
     };
     syncLocal();
     const off = onStateChange(syncLocal);
+    let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+    let disposed = false;
+    let unlistenLibrary: (() => void) | undefined;
+    const scheduleSilentRefresh = () => {
+      if (refreshTimer) clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(() => {
+        refreshTimer = undefined;
+        if (alive) void silentRefresh(() => alive);
+      }, 250);
+    };
+    window.addEventListener("divine:sync-finished", scheduleSilentRefresh);
+    void listen("library-updated", scheduleSilentRefresh)
+      .then((unlisten) => {
+        if (disposed) unlisten();
+        else unlistenLibrary = unlisten;
+      })
+      .catch(() => {});
     untrack(() => {
       if (!loading) {
         void tick().then(() => {
@@ -382,7 +400,11 @@
     });
     return () => {
       alive = false;
+      disposed = true;
       off();
+      window.removeEventListener("divine:sync-finished", scheduleSilentRefresh);
+      if (refreshTimer) clearTimeout(refreshTimer);
+      unlistenLibrary?.();
       if (toastTimer) clearTimeout(toastTimer);
     };
   });
@@ -466,6 +488,54 @@
       if (played) return;
     }
     loading = false;
+  }
+
+  let silentRefreshing = false;
+  let silentRefreshQueued = false;
+
+  // Refresh Home data in place after a sync or background feed update. Never
+  // touches the loading card or boot handshake, so a visible Home stays put.
+  async function silentRefresh(isAlive: () => boolean) {
+    if (silentRefreshing) {
+      silentRefreshQueued = true;
+      return;
+    }
+    silentRefreshing = true;
+    try {
+      do {
+        silentRefreshQueued = false;
+        const results = await Promise.allSettled([
+          browse(),
+          getPlaylists(),
+          getRecentTracks(),
+        ]);
+        if (!isAlive()) return;
+        const [browseRes, playlistsRes, recentRes] = results;
+        if (browseRes.status === "fulfilled") {
+          const next = (browseRes.value ?? []).slice(0, 16);
+          if (next.length > 0) featured = next;
+        }
+        if (playlistsRes.status === "fulfilled") {
+          const next = (playlistsRes.value ?? []).slice();
+          if (next.length > 0 || playlists.length === 0) playlists = next;
+        }
+        const serverRecent = recentRes.status === "fulfilled" ? (recentRes.value ?? []) : [];
+        const merged = [...appState.recentTracks, ...serverRecent, ...recent];
+        const seen = new Set<string>();
+        recent = merged.filter((t) => {
+          if (!t?.id || seen.has(t.id)) return false;
+          seen.add(t.id);
+          return true;
+        }).slice(0, 14);
+        if (results.some((r) => r.status === "fulfilled")) {
+          writeHomeCache(featured.slice(0, 12), recent.slice(0, 6));
+        }
+      } while (silentRefreshQueued && isAlive());
+    } catch {
+      // A silent refresh must never disturb a rendered Home.
+    } finally {
+      silentRefreshing = false;
+    }
   }
 
   async function loadHome(isAlive: () => boolean) {

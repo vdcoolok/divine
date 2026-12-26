@@ -85,11 +85,7 @@
   }
 
   .fluid-select-host :global(button[data-glass-host]) {
-    height: 38px !important;
-    padding: 0 12px 0 15px !important;
     border-radius: 999px !important;
-    font-size: 13px !important;
-    font-weight: 600 !important;
     line-height: 1 !important;
   }
 

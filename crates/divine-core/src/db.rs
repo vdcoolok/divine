@@ -106,6 +106,40 @@ fn source_str(source: &TrackSource) -> &'static str {
     source.as_str()
 }
 
+fn upsert_track_row(conn: &Connection, track: &Track, added_at: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO tracks (id, title, artist, album, duration_ms, thumbnail, color, source, stream_url, added_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT(id) DO UPDATE SET
+            title = excluded.title,
+            artist = excluded.artist,
+            album = excluded.album,
+            duration_ms = excluded.duration_ms,
+            thumbnail = COALESCE(excluded.thumbnail, tracks.thumbnail),
+            color = COALESCE(excluded.color, tracks.color),
+            source = excluded.source,
+            stream_url = COALESCE(excluded.stream_url, tracks.stream_url)",
+        params![
+            track.id,
+            track.title,
+            track.artist,
+            track.album,
+            track.duration_ms,
+            track.thumbnail,
+            track.color,
+            source_str(&track.source),
+            track.stream_url,
+            added_at,
+        ],
+    )?;
+    conn.execute("DELETE FROM track_search WHERE track_id = ?1", params![track.id])?;
+    conn.execute(
+        "INSERT INTO track_search (track_id, title, artist, album) VALUES (?1, ?2, ?3, ?4)",
+        params![track.id, track.title, track.artist, track.album],
+    )?;
+    Ok(())
+}
+
 fn fold_char(ch: char) -> Option<&'static str> {
     Some(match ch {
         'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' | 'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'Ā' | 'ā' | 'Ă' | 'ă' | 'Ą' | 'ą' => "a",
@@ -382,6 +416,8 @@ impl Database {
     fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
+            PRAGMA busy_timeout = 5000;
             CREATE TABLE IF NOT EXISTS tracks (
                 id TEXT PRIMARY KEY,
                 title TEXT NOT NULL,
@@ -463,37 +499,46 @@ impl Database {
 
     pub fn insert_track(&self, track: &Track) -> rusqlite::Result<()> {
         let conn = self.conn.lock().unwrap();
-        conn.execute(
-            "INSERT INTO tracks (id, title, artist, album, duration_ms, thumbnail, color, source, stream_url, added_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-             ON CONFLICT(id) DO UPDATE SET
-                title = excluded.title,
-                artist = excluded.artist,
-                album = excluded.album,
-                duration_ms = excluded.duration_ms,
-                thumbnail = COALESCE(excluded.thumbnail, tracks.thumbnail),
-                color = COALESCE(excluded.color, tracks.color),
-                source = excluded.source,
-                stream_url = COALESCE(excluded.stream_url, tracks.stream_url)",
-            params![
-                track.id,
-                track.title,
-                track.artist,
-                track.album,
-                track.duration_ms,
-                track.thumbnail,
-                track.color,
-                source_str(&track.source),
-                track.stream_url,
-                crate::models::now().to_rfc3339(),
-            ],
+        upsert_track_row(&conn, track, &crate::models::now().to_rfc3339())
+    }
+
+    /// Insert or update many tracks in a single transaction. A sync pulls
+    /// hundreds of tracks at once; committing each one separately forces an
+    /// fsync per row and stalls startup behind the write queue.
+    pub fn insert_tracks(&self, tracks: &[Track]) -> rusqlite::Result<()> {
+        if tracks.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let added_at = crate::models::now().to_rfc3339();
+        for track in tracks {
+            upsert_track_row(&tx, track, &added_at)?;
+        }
+        tx.commit()
+    }
+
+    /// Replace a playlist's ordered tracks atomically.
+    pub fn replace_playlist_tracks(
+        &self,
+        playlist_id: &str,
+        tracks: &[Track],
+    ) -> rusqlite::Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM playlist_tracks WHERE playlist_id = ?1",
+            params![playlist_id],
         )?;
-        conn.execute("DELETE FROM track_search WHERE track_id = ?1", params![track.id])?;
-        conn.execute(
-            "INSERT INTO track_search (track_id, title, artist, album) VALUES (?1, ?2, ?3, ?4)",
-            params![track.id, track.title, track.artist, track.album],
-        )?;
-        Ok(())
+        let added_at = crate::models::now().to_rfc3339();
+        for (index, track) in tracks.iter().enumerate() {
+            upsert_track_row(&tx, track, &added_at)?;
+            tx.execute(
+                "INSERT OR REPLACE INTO playlist_tracks (playlist_id, track_id, position) VALUES (?1, ?2, ?3)",
+                params![playlist_id, track.id, index as u32],
+            )?;
+        }
+        tx.commit()
     }
 
     pub fn get_stream_match(&self, source_id: &str) -> rusqlite::Result<Option<String>> {

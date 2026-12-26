@@ -2,6 +2,7 @@ import {
   AlignCenter,
   AlignLeft,
   Apple,
+  Archive,
   BadgeCheck,
   Bold,
   Check,
@@ -29,10 +30,13 @@ import {
   Flame,
   Grip,
   HardDrive,
+  Headphones,
   Heart,
+  Info,
   Layers,
   LayoutGrid,
   Library,
+  ListMusic,
   List,
   Maximize2,
   Minimize2,
@@ -44,6 +48,7 @@ import {
   PanelBottom,
   PenLine,
   RectangleHorizontal,
+  Radio,
   Rows3,
   Rows4,
   Settings,
@@ -57,13 +62,40 @@ import {
   Terminal,
   Type,
   User,
+  Volume2,
   Waves,
 } from "lucide-react";
 import type { ComponentType } from "react";
 
 export type FluidIconComponent = ComponentType<{ size?: number; strokeWidth?: number; className?: string }>;
 
+const SpotifyIcon: FluidIconComponent = ({ size = 24, strokeWidth = 1.8, className }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth={strokeWidth}
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={className}
+    aria-hidden="true"
+  >
+    <circle cx="12" cy="12" r="9.5" />
+    <path d="M7.5 9.4c3-.8 6.1-.5 8.9 1M8 12.5c2.4-.6 4.9-.4 7 .9M8.5 15.4c1.8-.4 3.5-.3 5 .7" />
+  </svg>
+);
+
 export const FLUID_ICONS: Record<string, FluidIconComponent> = {
+  archive: Archive,
+  radio: Radio,
+  sliders: SlidersHorizontal,
+  spotify: SpotifyIcon,
+  headset: Headphones,
+  info: Info,
+  lyrics: ListMusic,
+  volume: Volume2,
   apple: Apple,
   droplets: Droplets,
   sparkles: Sparkles,

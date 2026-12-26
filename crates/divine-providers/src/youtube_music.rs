@@ -2063,19 +2063,26 @@ impl YouTubeMusic {
             }
         }
 
-        // Home carousels are playlists/albums. Resolve the first two into real tracks.
-        let mut resolved = 0usize;
-        for pid in playlist_ids {
-            if resolved >= 2 || tracks.len() >= 14 {
-                break;
-            }
-            if let Ok((_, playlist_tracks)) = self.playlist_page(&pid) {
-                for track in playlist_tracks.into_iter().take(8) {
+        // Home carousels are playlists/albums. Resolve the first two side by
+        // side so the home feed does not wait on them one after the other.
+        if !playlist_ids.is_empty() && tracks.len() < 14 {
+            let targets: Vec<String> = playlist_ids.into_iter().take(2).collect();
+            let resolved = std::thread::scope(|scope| {
+                let handles: Vec<_> = targets
+                    .iter()
+                    .map(|pid| scope.spawn(|| self.playlist_page(pid).map(|(_, rows)| rows)))
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|handle| handle.join().ok().and_then(|result| result.ok()))
+                    .collect::<Vec<_>>()
+            });
+            for rows in resolved.into_iter().flatten() {
+                for track in rows.into_iter().take(8) {
                     if seen_ids.insert(track.id.clone()) {
                         tracks.push(track);
                     }
                 }
-                resolved += 1;
             }
         }
 

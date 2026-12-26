@@ -23,7 +23,7 @@ export default function FluidGlassTabsBridge({
   value,
   onChange,
   ariaLabel,
-  size = "sm",
+  size = "md",
   orientation = "horizontal",
   className = "",
 }: FluidGlassTabsBridgeProps) {
