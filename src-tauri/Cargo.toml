@@ -3,6 +3,9 @@ name = "divine"
 version = "1.156.45"
 edition = "2024"
 
+[features]
+fdroid = []
+
 [lib]
 crate-type = ["staticlib", "cdylib", "rlib"]
 name = "divine"

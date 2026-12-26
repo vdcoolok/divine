@@ -498,6 +498,13 @@ pub async fn check_for_update(
     app: AppHandle,
     current_digest: Option<String>,
 ) -> Result<UpdateInfo, String> {
+    if cfg!(feature = "fdroid") {
+        return Ok(no_update(
+            platform(),
+            app.package_info().version.to_string(),
+            None,
+        ));
+    }
     let digest = remembered_digest(current_digest);
     let platform = platform();
     let current_version = app.package_info().version.to_string();
@@ -522,6 +529,9 @@ pub async fn check_for_update(
 }
 
 pub fn start_background_checks(app: AppHandle) {
+    if cfg!(feature = "fdroid") {
+        return;
+    }
     let platform_name = platform();
     if platform_name != "linux" && platform_name != "android" {
         return;
@@ -682,6 +692,9 @@ pub async fn download_update(
     url: String,
     digest: Option<String>,
 ) -> Result<String, String> {
+    if cfg!(feature = "fdroid") {
+        return Err("Updates are managed by F-Droid in this build.".to_string());
+    }
     let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || download_sync(&handle, &url, digest.as_deref()))
         .await
@@ -690,6 +703,9 @@ pub async fn download_update(
 
 #[tauri::command]
 pub fn apply_update(app: AppHandle, path: String) -> Result<(), String> {
+    if cfg!(feature = "fdroid") {
+        return Err("Updates are managed by F-Droid in this build.".to_string());
+    }
     #[cfg(target_os = "linux")]
     {
         let target = appimage_path().ok_or_else(|| {

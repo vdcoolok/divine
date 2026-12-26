@@ -37,6 +37,9 @@
     "category": "Music",
     "shortDescription": "A cross-platform music player",
     "longDescription": "Divine is a cross-platform music player with Spotify, YouTube Music, and local library support.",
+    "android": {
+      "versionCode": 1156045
+    },
     "windows": {
       "webviewInstallMode": {
         "type": "embedBootstrapper",

@@ -1,0 +1,17 @@
+Divine brings YouTube Music, Spotify, and your offline downloads together in one player. Search, play, queue, and organize your music from a single app built with Tauri, Svelte, and Rust.
+
+Features:
+- One queue for YouTube Music, Spotify, and downloaded tracks.
+- Offline downloads with selectable quality, pause/resume, retry, and a download manager.
+- Time-synced lyrics with word-by-word highlighting, per-track offset tuning, and multiple lyric sources.
+- A 10-band equalizer with presets, tone pad, channel balance, playback speed, and 8D audio.
+- Bit-perfect audio options: output device selection, sample-rate policy, USB DAC preference, DSD playback, and a DSP pipeline inspector.
+- Optional scrobbling and presence integrations for Last.fm, Libre.fm, ListenBrainz, Resonance, and Discord.
+- Proxy settings, WebDAV/SMB library configuration, and addon sources.
+- Backup and restore for settings and listening statistics.
+- A compact mini player, artwork-based color theming, and a reorderable home layout.
+- Library views for liked songs, playlists, artists, albums, recent history, and listening stats.
+
+Divine can connect to proprietary services such as YouTube Music and Spotify for catalog search, streaming, and metadata. Those services are external, closed network services, and use of them is subject to their own terms. The app does not bundle those services; you sign in with your own account. Offline downloads are saved locally for playback without a connection.
+
+Divine is free software licensed under the GNU Lesser General Public License v3.0 only (LGPL-3.0-only). Source code is available on GitHub.

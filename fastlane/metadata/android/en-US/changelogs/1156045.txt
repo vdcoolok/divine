@@ -1,0 +1,6 @@
+Initial F-Droid release of Divine 1.156.45.
+
+- Unified YouTube Music, Spotify, and offline download player
+- Synced lyrics, 10-band equalizer, and bit-perfect audio controls
+- Library, playlists, listening stats, backup/restore, and mini player
+- Self-updating is disabled in F-Droid builds; updates are delivered by F-Droid
