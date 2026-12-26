@@ -6578,6 +6578,7 @@
   }
   .settings-view :global(.quick-chip-fluid.active) {
     border-color: color-mix(in srgb, var(--accent-red, #ff453a) 42%, transparent);
+    background: color-mix(in srgb, var(--accent-red, #ff453a) 18%, rgba(255, 255, 255, 0.06));
     color: var(--accent-red, #ff453a);
   }
   .settings-view :global(.settings-tabs-fluid) {
