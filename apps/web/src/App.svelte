@@ -7,7 +7,7 @@
   import { loadSettings, saveSetting, settingsStore } from "./lib/settings.svelte.ts";
   import { initDownloads } from "./lib/downloads.svelte.ts";
   import { applyTheme } from "./lib/theme.ts";
-  import { setGlassTempo } from "./components/liquid-glass/engine.ts";
+  import { getGlassEngine, setGlassTempo } from "./components/liquid-glass/engine.ts";
   import { setPrewarmHook, warmPlayerStage, syncPlayerStage, syncStageViewport, closePlayer, isPlayerClosing, onPlayerClosed, reopenPlayer } from "./lib/transition.ts";
 
   import HomeView from "./lib/components/HomeView.svelte";
@@ -147,6 +147,17 @@
     !playlistId,
   );
   let homeMounted = $state(startsAtHome);
+  let searchMounted = $state(route === "/search");
+  let libraryMounted = $state(route === "/library");
+  let statsMounted = $state(route === "/stats");
+  let settingsMounted = $state(route === "/settings");
+
+  $effect(() => {
+    if (route === "/search") searchMounted = true;
+    else if (route === "/library") libraryMounted = true;
+    else if (route === "/stats") statsMounted = true;
+    else if (route === "/settings") settingsMounted = true;
+  });
 
   function showBoot() {
     const continuing = bootVisible && !bootLeaving;
@@ -450,6 +461,8 @@
   $effect(() => {
     void route;
     if (contentEl) contentEl.scrollTop = 0;
+    getGlassEngine()?.wake();
+    window.dispatchEvent(new Event("glass-reveal"));
     try {
       (window as any).DivineNative?.setImmersive?.(true);
     } catch {}
@@ -717,34 +730,46 @@
     class:content-land-bar={dockMode === "bar"}
   >
     {#if homeMounted}
-      <div class="home-view-host" class:home-view-host-hidden={!homeRoute}>
+      <div class="home-view-host" class:view-hidden={!homeRoute} inert={!homeRoute}>
         <HomeView bootOverlay={bootVisible || loginSplash} onReady={() => { homeReady = true; }} />
+      </div>
+    {/if}
+    {#if searchMounted}
+      <div class="tab-view-host" class:view-hidden={route !== "/search"} inert={route !== "/search"}>
+        <SearchView />
+      </div>
+    {/if}
+    {#if libraryMounted}
+      <div class="tab-view-host" class:view-hidden={route !== "/library"} inert={route !== "/library"}>
+        <LibraryView />
+      </div>
+    {/if}
+    {#if statsMounted}
+      <div class="tab-view-host" class:view-hidden={route !== "/stats"} inert={route !== "/stats"}>
+        <ListeningStatsView />
+      </div>
+    {/if}
+    {#if settingsMounted}
+      <div class="tab-view-host" class:view-hidden={route !== "/settings"} inert={route !== "/settings"}>
+        <SettingsView {reducedMotion} onReducedMotionChange={(v: boolean) => { reducedMotion = v; setReducedMotion(v); }} />
       </div>
     {/if}
     {#if route === "/login"}
       <LoginView externalError={loginError} onLogin={() => { navigate("/home"); }} />
-    {:else if route === "/search"}
-      <SearchView />
-    {:else if route === "/library"}
-      <LibraryView />
-    {:else if route === "/stats"}
-      <ListeningStatsView />
-    {:else if artistName}
-      <ArtistView {artistName} {artistId} />
-    {:else if albumTitle}
-      <AlbumView {albumTitle} />
-    {:else if artistDownloadsName}
-      <ArtistDownloadManager artistName={artistDownloadsName} artistId={artistDownloadsId} />
-    {:else if downloadsPlaylistId}
-      <DownloadsView playlistId={downloadsPlaylistId} />
-    {:else if playlistImportId}
-      <PlaylistImportView playlistId={playlistImportId} />
-    {:else if playlistId}
-      <PlaylistView {playlistId} />
-    {:else if route === "/player"}
-      <!-- PlayerView is kept mounted in player-host below -->
-    {:else if route === "/settings"}
-      <SettingsView {reducedMotion} onReducedMotionChange={(v: boolean) => { reducedMotion = v; setReducedMotion(v); }} />
+    {:else if route !== "/search" && route !== "/library" && route !== "/stats" && route !== "/settings" && route !== "/player"}
+      {#if artistName}
+        <ArtistView {artistName} {artistId} />
+      {:else if albumTitle}
+        <AlbumView {albumTitle} />
+      {:else if artistDownloadsName}
+        <ArtistDownloadManager artistName={artistDownloadsName} artistId={artistDownloadsId} />
+      {:else if downloadsPlaylistId}
+        <DownloadsView playlistId={downloadsPlaylistId} />
+      {:else if playlistImportId}
+        <PlaylistImportView playlistId={playlistImportId} />
+      {:else if playlistId}
+        <PlaylistView {playlistId} />
+      {/if}
     {/if}
   </main>
 
@@ -1018,8 +1043,25 @@
     opacity: 0.09;
   }
 
-  .home-view-host-hidden {
-    display: none;
+  .tab-view-host {
+    height: 100%;
+  }
+
+  .view-hidden {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: var(--dock-gutter, 0px);
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  :global(.view-hidden *) {
+    animation-play-state: paused !important;
+  }
+
+  :global(.view-hidden [data-glass-carousel-bent] > [data-glass-carousel-glass]) {
+    visibility: hidden;
   }
 
   .app-boot {

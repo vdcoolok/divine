@@ -1,0 +1,1 @@
+Smoother tab switches and sweep animations; Home carousels keep their slide.

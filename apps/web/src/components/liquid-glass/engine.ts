@@ -3646,6 +3646,8 @@ function createEngine(): GlassEngine | null {
       // not drawn: its fade is over by the time it is seen again.)
       let fading = turning.delete(v)
       if (!v.visible) continue
+      const checkVisibility = v.canvas.checkVisibility as ((options?: { visibilityProperty?: boolean; opacityProperty?: boolean }) => boolean) | undefined
+      if (checkVisibility && !checkVisibility.call(v.canvas, { visibilityProperty: true, opacityProperty: false })) continue
       const again = v.repaint === true
       // What surrounds it has changed (`around`): its picture of that is due, and the glass is
       // drawn for it as for a fade, with the layers it has. Glass that mirrors nothing has none.

@@ -545,7 +545,7 @@ function rename(marked: Set<Element>) {
 //     or the right it is the same wave in a mirror: the pictures are taken mirrored and the canvas
 //     is turned over.
 
-type Wave = { canvas: HTMLCanvasElement; renderer: WaveRenderer; pictures: [HTMLCanvasElement, HTMLCanvasElement]; cut: [CSSStyleRule, CSSStyleRule] | null; primed?: boolean }
+type Wave = { canvas: HTMLCanvasElement; renderer: WaveRenderer; pictures: [HTMLCanvasElement, HTMLCanvasElement]; primed?: boolean }
 let wave: Wave | null | undefined
 
 /** The screen the wave was tuned on: a point is as many CSS px as this screen is larger. */
@@ -587,7 +587,7 @@ function waveOf(): Wave | null {
     made.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;visibility:hidden;pointer-events:none'
     return made
   }
-  const made: Wave = { canvas, renderer, pictures: [picture(), picture()], cut: null }
+  const made: Wave = { canvas, renderer, pictures: [picture(), picture()] }
   // A context the GPU took back is made again on the next sweep.
   canvas.addEventListener('webglcontextlost', () => {
     canvas.remove()
@@ -595,18 +595,6 @@ function waveOf(): Wave | null {
     wave = undefined
   })
   bringCss()
-  // Where the old page is cut, written every frame: the old page's picture, and the lean's, which is a picture of it too.
-  try {
-    const css = document.createElement('style')
-    css.setAttribute('data-sweep-cut', '')
-    document.head.appendChild(css)
-    const sheet = css.sheet
-    if (sheet) {
-      sheet.insertRule('html[data-sweep]::view-transition-old(root) {}', 0)
-      sheet.insertRule('html[data-sweep]::view-transition-new(sweep-lean) {}', 1)
-      made.cut = [sheet.cssRules[0] as CSSStyleRule, sheet.cssRules[1] as CSSStyleRule]
-    }
-  } catch {}
   wave = made
   return made
 }
@@ -810,8 +798,16 @@ function turnBehindWave({ point, keep, under, span, above, work, change, S, from
   let keptFade: Animation | null = null
   /** What carries a view transition name of its own, on either page (`unname`). */
   const unnamed = new Set<Element>()
-  const uncut = () => {
-    for (const rule of w.cut ?? []) rule.style.clipPath = ''
+  let cutOld: Animation | null = null
+  let cutLean: Animation | null = null
+  const clearCuts = () => {
+    cutOld?.cancel()
+    cutLean?.cancel()
+    cutOld = null
+    cutLean = null
+  }
+  const cut = (animation: Animation | null, clip: string) => {
+    if (animation) (animation.effect as KeyframeEffect | null)?.setKeyframes([{ clipPath: clip }, { clipPath: clip }])
   }
   /** The old page goes, and the lean with it: only the transition's cut keeps the new page clear of them. From here on the wave bends the new page alone. */
   const leave = () => {
@@ -834,7 +830,7 @@ function turnBehindWave({ point, keep, under, span, above, work, change, S, from
     transition = null
     keptFade?.cancel()
     keptFade = null
-    uncut()
+    clearCuts()
     for (const type of INPUT) removeEventListener(type, release_, true)
     root.removeAttribute('data-sweep')
     rename(unnamed)
@@ -893,6 +889,17 @@ function turnBehindWave({ point, keep, under, span, above, work, change, S, from
             keptFade.pause()
           } catch {}
         }
+        const cutClip = (pseudoElement: string) => {
+          try {
+            const animation = root.animate({ clipPath: ['none', 'none'] }, { duration: 1000, fill: 'both', easing: 'linear', pseudoElement })
+            animation.pause()
+            return animation
+          } catch {
+            return null
+          }
+        }
+        cutOld = cutClip('::view-transition-old(root)')
+        if (lean) cutLean = cutClip('::view-transition-new(sweep-lean)')
         for (const type of INPUT) addEventListener(type, release_, { capture: true, passive: true })
         run()
       },
@@ -912,7 +919,7 @@ function turnBehindWave({ point, keep, under, span, above, work, change, S, from
     keptFade?.cancel()
     keptFade = null
     vt?.skipTransition()
-    uncut()
+    clearCuts()
     if (gen === sweepGeneration) {
       root.removeAttribute('data-sweep')
       rename(unnamed)
@@ -989,10 +996,12 @@ function turnBehindWave({ point, keep, under, span, above, work, change, S, from
       if (transition) {
         // Nothing of the old page is left on the screen: the transition ends, and the lean with it.
         if (front.hasCleared) leave()
-        else if (w.cut) {
-          w.cut[0].style.clipPath = ahead()
-          const box = lean?.canvas.getBoundingClientRect()
-          w.cut[1].style.clipPath = box ? ahead(box.left, box.top) : ''
+        else {
+          cut(cutOld, ahead())
+          if (cutLean) {
+            const box = lean?.canvas.getBoundingClientRect()
+            cut(cutLean, box ? ahead(box.left, box.top) : 'none')
+          }
         }
         if (keptFade) keptFade.currentTime = ease(clamp((front.radius * k - farthest - 24) / (0.3 * H))) * 1000
       }

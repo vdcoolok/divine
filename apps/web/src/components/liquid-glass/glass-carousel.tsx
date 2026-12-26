@@ -1016,6 +1016,10 @@ export function GlassCarouselSlides({ children, className = '', contentClassName
     }
     const glass = drawn && frameRef.current && startRef.current && endRef.current ? createBend(frameRef.current, viewport, [startRef.current, endRef.current], look, () => touch(), vertical) : null
 
+    const shown = () =>
+      typeof (root as { checkVisibility?: (options?: { visibilityProperty?: boolean; opacityProperty?: boolean }) => boolean }).checkVisibility === 'function'
+        ? (root as { checkVisibility: (options?: { visibilityProperty?: boolean; opacityProperty?: boolean }) => boolean }).checkVisibility({ visibilityProperty: true, opacityProperty: false })
+        : getComputedStyle(root).visibility !== 'hidden'
     // (The slides and the gap between them are read from the page when they change, not on every
     // frame of a drag: a computed style read and a query on every frame cost more than the move.)
     let itemsCache: HTMLElement[] | null = null
@@ -1102,6 +1106,7 @@ export function GlassCarouselSlides({ children, className = '', contentClassName
     // slide on), read from the screen: a scroll, a spring, a drag past the end and a loop's
     // slides taking turns all show there. Everything is read first, then written.
     const place = () => {
+      if (!shown()) return
       const items = slides()
       if (!items.length) return
       const box = viewport.getBoundingClientRect()
@@ -1148,6 +1153,10 @@ export function GlassCarouselSlides({ children, className = '', contentClassName
     }
     let needsPlace = true
     const step = () => {
+      if (!shown()) {
+        frame = 0
+        return
+      }
       // (A frame only draws when something moved or a glide is still on its way: the watch after
       // the last move keeps the loop awake for the next scroll event, not busy redrawing the row.)
       if (needsPlace || glides()) {
@@ -1159,7 +1168,7 @@ export function GlassCarouselSlides({ children, className = '', contentClassName
     }
     /** The slides moved, or may be about to: read them for a while. `placed`: the caller has read this move already. */
     const touch = (placed = false) => {
-      if (!live) return
+      if (!live || !shown()) return
       until = performance.now() + CAROUSEL.watch
       if (!placed) needsPlace = true
       if (!frame) frame = requestAnimationFrame(step)
@@ -1260,6 +1269,8 @@ export function GlassCarouselSlides({ children, className = '', contentClassName
         }, { rootMargin: '120px' })
       : null
     onScreen?.observe(viewport)
+    const reveal = () => touch()
+    window.addEventListener('glass-reveal', reveal)
     place()
     needsPlace = false
     touch(true)
@@ -1271,6 +1282,7 @@ export function GlassCarouselSlides({ children, className = '', contentClassName
 
     return () => {
       live = false
+      window.removeEventListener('glass-reveal', reveal)
       onScreen?.disconnect()
       redraw.current = null
       cancelAnimationFrame(frame)
