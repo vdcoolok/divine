@@ -288,7 +288,7 @@
             <button class="album-card" onclick={() => openAlbum(album.title, album.artist || decodedName, album.id)} aria-label={`Open ${album.title}`}>
               <span class="album-art" class:no-art={!album.thumbnail}>
                 {#if album.thumbnail}
-                  <img src={album.thumbnail} alt="" draggable="false" loading="lazy" />
+                  <img src={album.thumbnail} alt="" draggable="false" loading="eager" />
                 {:else}
                   <Icon name="disc" size={34} />
                 {/if}
@@ -325,7 +325,7 @@
               >
                 <span class="song-art" data-mini-origin>
                   {#if track.thumbnail}
-                    <img src={track.thumbnail} alt="" draggable="false" loading="lazy" />
+                    <img src={track.thumbnail} alt="" draggable="false" loading="eager" />
                   {:else}
                     <Icon name="music" size={18} />
                   {/if}

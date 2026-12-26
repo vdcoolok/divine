@@ -227,11 +227,9 @@
     display: none !important;
   }
 
-  /* On phones the dock sits along the bottom edge; keep the toast clear above it. */
-  @media (max-width: 760px) {
-    :global(.divine-dl-toaster) {
-      bottom: calc(var(--keyboard-inset, 0px) + env(safe-area-inset-bottom, 0px) + 104px) !important;
-    }
+  /* Keep the toast clear above the dock (and the mini player when it is up). */
+  :global(.divine-dl-toaster) {
+    bottom: calc(var(--keyboard-inset, 0px) + env(safe-area-inset-bottom, 0px) + var(--dock-clearance, 20px)) !important;
   }
 
   @keyframes dl-toast-indeterminate {

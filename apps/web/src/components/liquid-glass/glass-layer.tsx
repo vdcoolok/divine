@@ -45,6 +45,7 @@
 import { isValidElement, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 
 import { drawAround, drawDom } from './dom-snapshot'
+import { getPagePicture, subscribePagePicture } from './page-picture'
 import {
   BUD,
   DESIGN_HEIGHT,
@@ -213,6 +214,8 @@ export type GlassLayerProps = {
   backdrop?: string
   /** Clear glass: repaint the backdrop every frame (for animated content behind the glass). */
   live?: boolean
+  /** Clear glass: read the page's whole snapshot instead of picturing it again. */
+  wholePage?: boolean
   /**
    * Clear glass that travels or grows over a still page (an accordion's tiles): the picture of
    * the page is taken this many px wider on every side, and the glass keeps reading from it
@@ -585,6 +588,7 @@ export function GlassLayer({
   blur: ownBlur,
   backdrop,
   live = false,
+  wholePage = false,
   slack = 0,
   except,
   trigger,
@@ -655,6 +659,10 @@ export function GlassLayer({
     if (!canvas || !host || !ctx || !engine) return
 
     const clear = material === 'clear'
+    const whole =
+      clear &&
+      (wholePage || (!live && !backdrop && !slack && !except && !!host.closest('[data-glass-whole-page]')))
+    const wholeInPage = whole && !!host.closest('.content')
     let w = 0
     let h = 0
     let hasDroplet = false
@@ -1209,6 +1217,26 @@ export function GlassLayer({
           },
           refraction: clear
             ? {
+                picture: whole
+                  ? () => {
+                      const whole = getPagePicture()
+                      if (!whole) return null
+                      const cr = whole.scroller.getBoundingClientRect()
+                      const box = canvas.getBoundingClientRect()
+                      if (box.width < 1 || box.height < 1) return null
+                      const hw = whole.canvas.width
+                      const hh = whole.canvas.height
+                      const s = whole.scale
+                      const px = (box.left - cr.left + whole.scroller.scrollLeft) * s
+                      const py = (box.top - cr.top + whole.scroller.scrollTop) * s
+                      return {
+                        canvas: whole.canvas,
+                        version: whole.version,
+                        scale: s,
+                        map: [(box.width * s) / hw, (box.height * s) / hh, px / hw, 1 - (py + box.height * s) / hh] as [number, number, number, number],
+                      }
+                    }
+                  : undefined,
                 paint: (back) => {
                   back.translate(padX, padTop)
                   const fill = rgbCss(surface)
@@ -1497,14 +1525,20 @@ export function GlassLayer({
         page.scrolled = true
       } else if (box.contains(host)) page.stale = true
       else if (!duringScroll(box, host)) return
+      if (wholeInPage && box === host.closest('.content')) return
       view.repaint = true
       engine.wake()
     }
     if (clear) addEventListener('scroll', onScroll, { passive: true, capture: true })
+    const offPicture = whole ? subscribePagePicture(() => {
+      view.repaint = true
+      engine.wake()
+    }) : undefined
     engine.add(view)
 
     return () => {
       engine.remove(view)
+      offPicture?.()
       clearTimeout(page.timer)
       clearTimeout(letGo)
       clearTimeout(readLater)
@@ -1529,7 +1563,7 @@ export function GlassLayer({
       nodRef.current = null
       unlit()
     }
-  }, [material, backdrop, live, roomX, roomY, fixedWidth, except, trigger, disabled, swell, flash, pull])
+  }, [material, backdrop, live, wholePage, roomX, roomY, fixedWidth, except, trigger, disabled, swell, flash, pull])
 
   return (
     <>

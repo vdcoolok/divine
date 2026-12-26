@@ -171,6 +171,12 @@ export type GlassLens = {
      * A painter that declares only `back` has no front layer (none is cleared or uploaded).
      */
     paint: (back: CanvasRenderingContext2D, front: CanvasRenderingContext2D) => void | boolean
+    /**
+     * A canvas of the whole page read in place of the layers painted into `back`: its mapping
+     * from the glass's canvas (`st * (map[0], map[1]) + (map[2], map[3])`) and the `scale` of
+     * its texels (CSS px each) pick the mip level. `version` changes when its picture does.
+     */
+    picture?: () => { canvas: HTMLCanvasElement; version: number; scale: number; map: [number, number, number, number] } | null
     refract: number
     magnify: number
     dispersion: number
@@ -1096,6 +1102,8 @@ uniform vec4 uFrostPass;
 // How many halvings smaller the picture of the page was painted (BACK_SKIP in the engine): its
 // mip levels are read that many lower.
 uniform float uBackSkip;
+uniform vec4 uBackMap;
+uniform float uBackLod;
 uniform float uCssPx;
 uniform sampler2D uAround;
 uniform vec4 uAroundBox;
@@ -1127,7 +1135,8 @@ vec2 toUv(vec2 d) {
   return clamp(vec2(q.x / uSize.x, 1.0 - q.y / uSize.y), vec2(0.0005), vec2(0.9995));
 }
 vec3 backdrop(vec2 st, float lod) {
-  vec4 c = textureLod(uBack, st, max(lod - uBackSkip, 0.0));
+  vec2 at = clamp(vec2(st.x * uBackMap.x + uBackMap.z, st.y * uBackMap.y + uBackMap.w), vec2(0.0005), vec2(0.9995));
+  vec4 c = textureLod(uBack, at, max(lod - uBackSkip + uBackLod, 0.0));
   return c.rgb + (1.0 - c.a) * uSurface;
 }
 // What surrounds the glass (GlassLens.reflection), at a point of the canvas in design units and
@@ -2305,7 +2314,7 @@ function createEngine(): GlassEngine | null {
     return soft > 0 ? clamp(Math.floor(Math.log2(soft * 0.8) - 0.5), 0, BACK_SKIP.most) : 0
   }
   /** `held`: what of the page's picture its texture holds (refraction.part), null = all of it. */
-  type Painted = { back: Picture; front: Picture; w: number; h: number; skip: number; at: number; held: Part | null; near: number }
+  type Painted = { back: Picture; front: Picture; w: number; h: number; skip: number; at: number; held: Part | null; near: number; pageVersion: number }
   const painted = new Map<GlassView, Painted>()
   // A third, small one for what surrounds a lens (its reflection), and each view's own texture of it:
   // where the picture was taken (the canvas's box then, CSS px) and how far past it it reaches.
@@ -3167,44 +3176,63 @@ function createEngine(): GlassEngine | null {
     let p: Painted | undefined
     /** The layers painted on this frame, to upload. */
     let layers: Layers | undefined
+    /** A whole-page picture to upload in place of the layers. */
+    let pageCanvas: HTMLCanvasElement | null = null
     // A painter that takes only `back` has no front layer: none is cleared or uploaded.
     const fronted = !!r && r.paint.length > 1
-    const skip = backSkipOf(m, dpr)
+    /** The whole-page snapshot this glass reads instead of a picture of its own (`refraction.picture`). */
+    const source = r?.picture?.() ?? null
+    const skip = source ? 0 : backSkipOf(m, dpr)
     /** What of the page's picture the glass reads (`refraction.part`): null = all of it. */
-    const part = r?.part ? partOf(v, m, dpr, devW, devH, skip) : null
+    const part = !source && r?.part ? partOf(v, m, dpr, devW, devH, skip) : null
     if (r) {
       p = painted.get(v)
-      if (!p) painted.set(v, (p = { back: { tex: null, w: 0, h: 0 }, front: { tex: null, w: 0, h: 0 }, w: 0, h: 0, skip: 0, at: 0, held: null, near: -Infinity }))
+      if (!p) painted.set(v, (p = { back: { tex: null, w: 0, h: 0 }, front: { tex: null, w: 0, h: 0 }, w: 0, h: 0, skip: 0, at: 0, held: null, near: -Infinity, pageVersion: -1 }))
       const now = performance.now()
       const sized = p.w === devW && p.h === devH && p.skip === skip
       // (A texture that holds only a part of the picture is painted again once the glass reads past it.)
       const held = holds(p.held, part)
+      const pictured = !!source && (p.pageVersion !== source.version || !p.back.tex || p.back.w !== source.canvas.width || p.back.h !== source.canvas.height)
       if (pointer.active && Math.abs(pointer.x - m.screenX) <= m.width / 2 + POINTER_NEAR.reach && Math.abs(pointer.y - m.screenY) <= m.height / 2 + POINTER_NEAR.reach) p.near = now
       const away = lightOnly && now - p.near > POINTER_NEAR.after
-      fresh = !repaint && sized && held && (kept || away || now - p.at < REPAINT_EVERY)
+      fresh = !repaint && sized && held && !pictured && (kept || away || now - p.at < REPAINT_EVERY)
       if (!fresh) {
-        // The page's picture, smaller where the frost never reads it at full size (BACK_SKIP),
-        // and fitted to its canvas, so that it covers the glass's canvas exactly as before.
-        const bw = skip ? Math.max(2, Math.ceil(devW / 2 ** skip)) : devW
-        const bh = skip ? Math.max(2, Math.ceil(devH / 2 ** skip)) : devH
-        const l = layersFor(bw, bh, fronted ? devW : 0, fronted ? devH : 0)
-        l.back.ctx!.setTransform(1, 0, 0, 1, 0, 0)
-        l.back.ctx!.clearRect(0, 0, bw, bh)
-        if (skip) l.back.ctx!.setTransform(bw / m.width, 0, 0, bh / m.height, 0, 0)
-        else l.back.ctx!.setTransform(dpr, 0, 0, dpr, 0, 0)
-        if (fronted && l.front) {
-          l.front.ctx!.setTransform(1, 0, 0, 1, 0, 0)
-          l.front.ctx!.clearRect(0, 0, devW, devH)
-          l.front.ctx!.setTransform(dpr, 0, 0, dpr, 0, 0)
-        }
-        // A painter that says nothing changed keeps the textures it already has.
-        fresh = r.paint(l.back.ctx!, (l.front ?? front).ctx!) === false && sized && held
-        if (!fresh) {
-          layers = l
+        if (source) {
+          if (pictured) {
+            pageCanvas = source.canvas
+            p.pageVersion = source.version
+          }
           p.w = devW
           p.h = devH
           p.skip = skip
+          p.held = null
           p.at = now
+          fresh = false
+        } else {
+          // The page's picture, smaller where the frost never reads it at full size (BACK_SKIP),
+          // and fitted to its canvas, so that it covers the glass's canvas exactly as before.
+          const bw = skip ? Math.max(2, Math.ceil(devW / 2 ** skip)) : devW
+          const bh = skip ? Math.max(2, Math.ceil(devH / 2 ** skip)) : devH
+          const l = layersFor(bw, bh, fronted ? devW : 0, fronted ? devH : 0)
+          l.back.ctx!.setTransform(1, 0, 0, 1, 0, 0)
+          l.back.ctx!.clearRect(0, 0, bw, bh)
+          if (skip) l.back.ctx!.setTransform(bw / m.width, 0, 0, bh / m.height, 0, 0)
+          else l.back.ctx!.setTransform(dpr, 0, 0, dpr, 0, 0)
+          if (fronted && l.front) {
+            l.front.ctx!.setTransform(1, 0, 0, 1, 0, 0)
+            l.front.ctx!.clearRect(0, 0, devW, devH)
+            l.front.ctx!.setTransform(dpr, 0, 0, dpr, 0, 0)
+          }
+          // A painter that says nothing changed keeps the textures it already has.
+          fresh = r.paint(l.back.ctx!, (l.front ?? front).ctx!) === false && sized && held
+          p.pageVersion = -1
+          if (!fresh) {
+            layers = l
+            p.w = devW
+            p.h = devH
+            p.skip = skip
+            p.at = now
+          }
         }
       }
     }
@@ -3341,6 +3369,8 @@ function createEngine(): GlassEngine | null {
     set('uBlurShift', Math.log2(Math.max((unit * dpr) / 2.27, 1e-3)))
     set('uFrost', r?.frost ?? 0)
     set('uBackSkip', skip)
+    set('uBackMap', source ? source.map[0] : 1, source ? source.map[1] : 1, source ? source.map[2] : 0, source ? source.map[3] : 0)
+    set('uBackLod', source ? Math.log2(Math.max(source.scale / dpr, 1e-3)) : 0)
     set('uFrostBlur', Math.max(0, r?.blur ?? 0) / unit)
     set('uFrostMix', clamp(r?.blurMix ?? 1))
     // Radial bend: a share of the viewport per axis, as the SVG card's map was.
@@ -3506,7 +3536,8 @@ function createEngine(): GlassEngine | null {
     // What lies beneath, what rides on top and what surrounds the glass: the pictures taken on
     // this frame are uploaded, the others are the ones this view already has.
     gl.activeTexture(gl.TEXTURE0)
-    if (p && layers) p.held = upload(p.back, layers.back.canvas, true, part)
+    if (p && pageCanvas) p.held = upload(p.back, pageCanvas, true)
+    else if (p && layers) p.held = upload(p.back, layers.back.canvas, true, part)
     else gl.bindTexture(gl.TEXTURE_2D, p?.back.tex ?? blank.back)
     gl.activeTexture(gl.TEXTURE1)
     if (p && layers?.front && fronted) upload(p.front, layers.front.canvas, false)

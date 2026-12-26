@@ -39,6 +39,7 @@
   import FluidGlassSelect from "./FluidGlassSelect.svelte";
   import FluidGlassCarousel from "./FluidGlassCarousel.svelte";
   import FluidGlassLoadingCard from "./FluidGlassLoadingCard.svelte";
+  import { eagerLoadImages, waitForImages } from "../loadPageImages.ts";
   import { sweepFrom, sweepPage } from "../../components/liquid-glass/glass-sweep";
   import { setRouteSwept } from "../routeSweep.ts";
   import { startPlaylistIntro } from "../playlistIntro.svelte.ts";
@@ -690,7 +691,16 @@
       }
     } finally {
       if (isAlive()) {
-        if (loading && !loadingCardEl) await tick();
+        if (loading) {
+          if (!loadingCardEl) await tick();
+          await tick();
+          await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+          const root = homeRoot?.closest(".content") ?? homeRoot;
+          if (root) {
+            eagerLoadImages(root);
+            await waitForImages(root);
+          }
+        }
         if (isAlive()) finishHomeLoad();
       }
     }
@@ -1578,7 +1588,7 @@
                   >
                     <div class="recent-cover" data-mini-origin>
                       {#if track.thumbnail}
-                        <img src={track.thumbnail} alt="" draggable="false" loading="lazy" />
+                        <img src={track.thumbnail} alt="" draggable="false" loading="eager" />
                       {:else}
                         <span class="cover-placeholder"><Icon name="music" size={26} /></span>
                       {/if}
@@ -1645,7 +1655,7 @@
                 >
                   <div class="featured-cover" data-mini-origin>
                     {#if track.thumbnail}
-                      <img src={track.thumbnail} alt="" draggable="false" loading="lazy" />
+                      <img src={track.thumbnail} alt="" draggable="false" loading="eager" />
                     {:else}
                       <span class="cover-placeholder"><Icon name="music" size={28} /></span>
                     {/if}
@@ -1719,7 +1729,7 @@
                   >
                     <div class="recent-cover offline-cover" data-mini-origin>
                       {#if track.thumbnail}
-                        <img src={track.thumbnail} alt="" draggable="false" loading="lazy" />
+                        <img src={track.thumbnail} alt="" draggable="false" loading="eager" />
                       {:else}
                         <span class="cover-placeholder"><Icon name="music" size={26} /></span>
                       {/if}

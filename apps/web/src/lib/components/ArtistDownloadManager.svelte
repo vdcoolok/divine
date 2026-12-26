@@ -1351,7 +1351,7 @@
               onclick={(event) => playRow(row, event.currentTarget)}
             >
               {#if row.track.thumbnail}
-                <img src={row.track.thumbnail} alt="" loading="lazy" draggable="false" />
+                <img src={row.track.thumbnail} alt="" loading="eager" draggable="false" />
               {:else}
                 <Icon name="music" size={20} />
               {/if}

@@ -96,7 +96,7 @@ function FluidGlassCarouselBridge({
             >
               <div className="dgc-cover" data-mini-origin="">
                 {slide.thumbnail ? (
-                  <img src={slide.thumbnail} alt="" draggable={false} loading="lazy" />
+                  <img src={slide.thumbnail} alt="" draggable={false} loading="eager" />
                 ) : (
                   <span className="dgc-placeholder" aria-hidden="true">
                     <svg viewBox="0 0 24 24" width="28" height="28" fill="currentColor">

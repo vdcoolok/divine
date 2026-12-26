@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import Icon from "./Icon.svelte";
   import FluidGlassTabs from "./FluidGlassTabs.svelte";
   import FluidGlassSelect from "./FluidGlassSelect.svelte";
@@ -26,6 +26,7 @@
     rememberDownloadListPath,
   } from "../downloads.svelte.ts";
   import { goBack } from "../state.ts";
+  import { eagerLoadImages, waitForImages } from "../loadPageImages.ts";
   import { settingsStore, loadSettings, saveSetting } from "../settings.svelte.ts";
   import {
     exportTrackFiles,
@@ -265,14 +266,18 @@
       for (let guard = 0; guard < 60; guard += 1) {
         const page = await getPlaylistTracksPage(playlistId, offset, 200, false);
         if (page.playlist) pageMeta = page.playlist;
-        if (page.tracks.length > 0) {
-          all.push(...page.tracks);
-          tracks = all.slice();
-        }
+        if (page.tracks.length > 0) all.push(...page.tracks);
         offset += page.tracks.length;
         if (!page.has_more || page.tracks.length === 0) break;
       }
       meta = pageMeta;
+      tracks = all.slice();
+      await tick();
+      const root = document.querySelector(".downloads-page");
+      if (root) {
+        eagerLoadImages(root);
+        await waitForImages(root);
+      }
     } catch (e) {
       loadError = errorMessage(e, "Could not load this playlist.");
     } finally {
@@ -502,7 +507,7 @@
 
 <svelte:window onkeydown={handleWindowKeydown} />
 
-<div class="downloads-page">
+<div class="downloads-page" data-glass-whole-page>
   <header class="dl-header">
     <button type="button" class="dl-back" onclick={() => goBack()} aria-label="Back to playlist">
       <Icon name="back" size={18} />
@@ -882,7 +887,7 @@
           >
             <div class="dl-art">
               {#if row.track.thumbnail}
-                <img src={row.track.thumbnail} alt="" loading="lazy" draggable="false" />
+                <img src={row.track.thumbnail} alt="" loading="eager" draggable="false" />
               {:else}
                 <Icon name="music" size={20} />
               {/if}
@@ -2024,7 +2029,7 @@
   .dl-toast {
     position: fixed;
     left: 50%;
-    bottom: calc(32px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(max(32px, var(--dock-clearance, 32px)) + env(safe-area-inset-bottom, 0px));
     transform: translateX(-50%);
     z-index: 1000;
     display: flex;
@@ -2108,7 +2113,7 @@
     .dl-actions { gap: 2px; }
     .dl-row-error { font-size: 11px; }
     .dl-sk-main i { width: 65%; }
-    .dl-toast { bottom: calc(94px + env(safe-area-inset-bottom, 0px)); font-size: 11.5px; }
+
   }
 
   @media (max-width: 360px) {

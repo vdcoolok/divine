@@ -177,6 +177,12 @@
   const divineIcon = $derived(Math.round(25 * dockSize));
   const divineMiniH = $derived(Math.round(ZX.SH * dockMiniScale));
   const divineMiniArt = $derived(Math.round(38 * dockMiniScale));
+  const bottomDockClearance = $derived.by(() => {
+    if (isLandscape) return 20;
+    if (dockMode === "apple") return 14 + appleH + (track && showMini ? AM.MGAP + appleMiniH : 0) + 12;
+    if (dockMode === "bar") return 20;
+    return 14 + divineDockH + (track && showMini ? ZX.SGAP + divineMiniH : 0) + 12;
+  });
   const divineSpanW = $derived(Math.min(viewportW - 28, Math.round(362 * dockWidthScale)));
   const divineSide = $derived(Math.max(14, (viewportW - divineSpanW) / 2));
   const divineDockW = $derived(divineSpanW);
@@ -565,6 +571,16 @@
     return () => {
       window.removeEventListener("resize", onResize);
       window.visualViewport?.removeEventListener("resize", onResize);
+    };
+  });
+
+  $effect(() => {
+    if (typeof document === "undefined") return;
+    const root = document.documentElement;
+    const value = `${Math.round(bottomDockClearance)}px`;
+    root.style.setProperty("--dock-clearance", value);
+    return () => {
+      if (root.style.getPropertyValue("--dock-clearance") === value) root.style.removeProperty("--dock-clearance");
     };
   });
 

@@ -1,0 +1,1 @@
+Smoother download manager glass and toasts: whole-page backdrop capture, eager page loading, and mobile toast clearance above the dock.

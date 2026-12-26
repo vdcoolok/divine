@@ -3197,7 +3197,7 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
               >
                 <span class="queue-art">
                   {#if track.thumbnail}
-                    <img src={track.thumbnail} alt="" draggable="false" loading="lazy" />
+                    <img src={track.thumbnail} alt="" draggable="false" loading="eager" />
                   {:else}
                     <span class="queue-art-fallback" aria-hidden="true"><Icon name="music" size={20} /></span>
                   {/if}
@@ -3239,7 +3239,7 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
               >
                 <span class="queue-history-art">
                   {#if track.thumbnail}
-                    <img src={track.thumbnail} alt="" draggable="false" loading="lazy" />
+                    <img src={track.thumbnail} alt="" draggable="false" loading="eager" />
                   {:else}
                     <span class="queue-art-fallback" aria-hidden="true"><Icon name="music" size={16} /></span>
                   {/if}

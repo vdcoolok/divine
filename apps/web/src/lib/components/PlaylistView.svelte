@@ -1028,7 +1028,7 @@
             </span>
             <span class="pl-art" data-mini-origin>
               {#if track.thumbnail}
-                <img src={track.thumbnail} alt="" draggable="false" loading="lazy" />
+                <img src={track.thumbnail} alt="" draggable="false" loading="eager" />
               {:else}
                 <Icon name="music" size={16} />
               {/if}
@@ -1091,7 +1091,7 @@
           >
             <span class="pl-art land-art" data-mini-origin>
               {#if track.thumbnail}
-                <img src={track.thumbnail} alt="" draggable="false" loading="lazy" />
+                <img src={track.thumbnail} alt="" draggable="false" loading="eager" />
               {:else}
                 <Icon name="music" size={18} />
               {/if}
@@ -1165,7 +1165,7 @@
           </span>
           <span class="pl-art" data-mini-origin>
             {#if track.thumbnail}
-              <img src={track.thumbnail} alt="" draggable="false" loading="lazy" />
+              <img src={track.thumbnail} alt="" draggable="false" loading="eager" />
             {:else}
               <Icon name="music" size={16} />
             {/if}
@@ -1267,7 +1267,7 @@
           >
             <span class="pl-art land-art" data-mini-origin>
               {#if track.thumbnail}
-                <img src={track.thumbnail} alt="" draggable="false" loading="lazy" />
+                <img src={track.thumbnail} alt="" draggable="false" loading="eager" />
               {:else}
                 <Icon name="music" size={18} />
               {/if}

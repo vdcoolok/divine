@@ -551,7 +551,7 @@
 
             <span class="dlm-art" aria-hidden="true">
               {#if track.thumbnail}
-                <img src={track.thumbnail} alt="" draggable="false" loading="lazy" />
+                <img src={track.thumbnail} alt="" draggable="false" loading="eager" />
               {:else}
                 <Icon name="music" size={17} />
               {/if}
