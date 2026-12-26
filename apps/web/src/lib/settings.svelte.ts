@@ -59,7 +59,7 @@ const BROWSER_DEFAULTS: Partial<DivineSettings> = {
   pop_shadow_color: "ink",
   pop_pattern: "plain",
   player_theme: "default",
-  dock_mode: "bar",
+  dock_mode: "divine",
   dock_merged: false,
   glass_low_quality: false,
   glass_quick: false,

@@ -87,9 +87,7 @@
       ? "liquid_glass"
       : settingsStore.value?.dock_mode === "apple"
         ? "apple"
-        : settingsStore.value?.dock_mode === "divine"
-          ? "divine"
-          : "bar",
+        : "divine",
   );
 
   const playlistImportId = $derived.by(() => {

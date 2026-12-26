@@ -125,9 +125,7 @@
       ? "liquid_glass"
       : settingsStore.value?.dock_mode === "apple"
         ? "apple"
-        : settingsStore.value?.dock_mode === "divine"
-          ? "divine"
-          : "bar",
+        : "divine",
   );
   const dockLabels = $derived(dockMode === "divine" ? true : dockPrefs.labels);
   const landLabels = $derived(dockMode === "divine" ? dockPrefs.landscapeLabels : dockLabels);

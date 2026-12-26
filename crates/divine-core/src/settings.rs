@@ -508,7 +508,7 @@ impl Default for Settings {
             pop_shadow: "short".to_string(),
             pop_shadow_color: "ink".to_string(),
             pop_pattern: "plain".to_string(),
-            dock_mode: "bar".to_string(),
+            dock_mode: "divine".to_string(),
             dock_merged: false,
             restore_last_player_screen: true,
             last_player_screen: "main".to_string(),
@@ -728,7 +728,7 @@ impl Settings {
         if self.dock_mode == "bitchord" {
             self.dock_mode = "liquid_glass".to_string();
         }
-        pick_enum(&mut self.dock_mode, &["apple", "liquid_glass", "divine", "bar"], "bar");
+        pick_enum(&mut self.dock_mode, &["apple", "liquid_glass", "divine", "bar"], "divine");
         if self.dock_mode != "bar" {
             self.dock_merged = false;
         }
@@ -1234,7 +1234,8 @@ mod tests {
         let mut settings = Settings::new();
         settings.dock_mode = "unknown".to_string();
         settings.sanitize();
-        assert_eq!(settings.dock_mode, "bar");
+        assert_eq!(settings.dock_mode, "divine");
+        assert_eq!(Settings::new().dock_mode, "divine");
     }
 
     #[test]

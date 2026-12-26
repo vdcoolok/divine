@@ -314,7 +314,7 @@
   let popShadow = $state("short");
   let popShadowColor = $state("ink");
   let popPattern = $state("plain");
-  let dockMode = $state("bar");
+  let dockMode = $state("divine");
   let dockMerged = $state(false);
   let glassLowQuality = $state(false);
   let glassQuick = $state(false);
@@ -747,7 +747,7 @@
         ? s.dock_mode === "bitchord"
           ? "liquid_glass"
           : s.dock_mode
-        : "bar";
+        : "divine";
     dockMerged = dockMode === "bar" && !!s.dock_merged;
     glassLowQuality = !!s.glass_low_quality;
     glassQuick = !!s.glass_quick;
