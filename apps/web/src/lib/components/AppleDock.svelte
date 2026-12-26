@@ -12,7 +12,9 @@
     buildDockBackdrop,
     captureDockForeground,
     compositeDockForeground,
+    paintDockSurface,
     prepareDockBackdrop,
+    resolveGlassBackground,
     sampleDockBackdrop,
     supportsWebglGlass,
     tintBubbleGlass,
@@ -20,6 +22,7 @@
     type GlassRect,
   } from "../liquidGlass.ts";
   import { renderDockBackdropSnapshot, renderDockRawSnapshot, type RawBackdropSnapshot } from "../domBackdrop.ts";
+  import { getPagePicture, subscribePagePicture } from "../../components/liquid-glass/page-picture";
   import Icon from "./Icon.svelte";
   import BitChordIcon from "./BitChordIcon.svelte";
 
@@ -1156,7 +1159,69 @@
     painted: number;
   }
 
+  function capturePageBackdrop(
+    rect: GlassRect,
+    opts: GlassBackdropOptions,
+  ): RawBackdropSnapshot | null {
+    const picture = getPagePicture();
+    if (!picture) return null;
+    const scale = opts.lowQuality
+      ? 1
+      : typeof window === "undefined"
+        ? 1
+        : Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+    const w = Math.max(2, Math.round(rect.width * scale));
+    const h = Math.max(2, Math.round(rect.height * scale));
+    const raw = fitted(rawSnapshotCanvas, w, h);
+    rawSnapshotCanvas = raw;
+    const ctx = context2d(raw);
+    if (!ctx) return null;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
+    ctx.filter = "none";
+    ctx.fillStyle = resolveGlassBackground(opts.themeMode);
+    ctx.fillRect(0, 0, w, h);
+    const scroller = picture.scroller;
+    const cr = scroller.getBoundingClientRect();
+    const s = picture.scale;
+    const source = picture.canvas;
+    const sx = (rect.x - cr.left + scroller.scrollLeft) * s;
+    const sy = (rect.y - cr.top + scroller.scrollTop) * s;
+    const sw = rect.width * s;
+    const sh = rect.height * s;
+    const x0 = Math.max(0, sx);
+    const y0 = Math.max(0, sy);
+    const x1 = Math.min(source.width, sx + sw);
+    const y1 = Math.min(source.height, sy + sh);
+    if (x1 > x0 && y1 > y0) {
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(
+        source,
+        x0,
+        y0,
+        x1 - x0,
+        y1 - y0,
+        ((x0 - sx) / sw) * w,
+        ((y0 - sy) / sh) * h,
+        ((x1 - x0) / sw) * w,
+        ((y1 - y0) / sh) * h,
+      );
+    }
+    if (opts.dockSurface !== false) {
+      paintDockSurface(raw, rect, w / rect.width, opts.themeMode ?? "dark");
+    }
+    return { canvas: raw, painted: 1, scale, rect: { ...rect } };
+  }
+
   function captureBackdrop(rect: GlassRect, opts: GlassBackdropOptions): CapturedBackdrop {
+    try {
+      const page = capturePageBackdrop(rect, opts);
+      if (page) {
+        return { canvas: prepareDockBackdrop(page.canvas, opts), painted: page.painted };
+      }
+    } catch {}
     try {
       const snap = renderDockBackdropSnapshot(rect, opts, onBackdropImageReady);
       if (snap) return { canvas: snap.canvas, painted: snap.painted };
@@ -1472,7 +1537,8 @@
       if (union) {
         let raw: RawBackdropSnapshot | null = null;
         try {
-          raw = renderDockRawSnapshot(union, baseOpts, onBackdropImageReady, rawSnapshotCanvas);
+          raw = capturePageBackdrop(union, baseOpts);
+          if (!raw) raw = renderDockRawSnapshot(union, baseOpts, onBackdropImageReady, rawSnapshotCanvas);
         } catch {
           raw = null;
         }
@@ -1765,6 +1831,14 @@
       window.removeEventListener("keydown", bump, opts);
       window.removeEventListener("wheel", bump, opts);
     };
+  });
+
+  $effect(() => {
+    return subscribePagePicture(() => {
+      if (!glassWasVisible) return;
+      invalidateBackdropCache();
+      scheduleGlassRefresh(0);
+    });
   });
 
   $effect(() => {

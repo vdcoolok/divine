@@ -693,9 +693,23 @@ function paintElement(el: Element, s: SnapshotCtx, depth: number): void {
     for (const child of Array.from(el.children)) paintElement(child, s, depth + 1);
     return;
   }
-  if (!intersects(r, s.rect)) return;
+  let cs: CSSStyleDeclaration | null = null;
+  if (!intersects(r, s.rect)) {
+    cs = getComputedStyle(el);
+    if (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse") return;
+    if (parseFloat(cs.opacity) <= 0.01) return;
+    const clips =
+      cs.overflow !== "visible" ||
+      cs.overflowX !== "visible" ||
+      cs.overflowY !== "visible" ||
+      cs.contain.includes("paint");
+    if (!clips) {
+      for (const child of Array.from(el.children)) paintElement(child, s, depth + 1);
+    }
+    return;
+  }
   if (tag === "svg") return;
-  const cs = getComputedStyle(el);
+  if (!cs) cs = getComputedStyle(el);
   if (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse") return;
   if (parseFloat(cs.opacity) <= 0.01) return;
 

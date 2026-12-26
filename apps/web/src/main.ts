@@ -10,13 +10,12 @@ import { prewarmSweep } from "./components/liquid-glass/glass-sweep.ts";
 import "./fluid.css";
 
 installLogging();
-// Start the glass engine's and the boot sweep's shaders compiling before the first view
-// mounts: the boot card, the home screen and the sweep then find their programs already
-// compiling (or linked) instead of paying for them on the first frame they draw.
-try {
-  getGlassEngine()?.prepare();
-  prewarmSweep();
-} catch {}
+const warmGlass = () => {
+  try {
+    getGlassEngine()?.prepare();
+    prewarmSweep();
+  } catch {}
+};
 
 try {
   const cached = JSON.parse(localStorage.getItem("divine.theme.cache") || "null");
@@ -38,7 +37,28 @@ if (target) {
   try {
     mount(App, { target });
     console.log("Divine: App mounted successfully");
+    const splash = document.getElementById("boot-splash");
+    if (splash) {
+      const shownAt = performance.now();
+      const dismiss = () => {
+        if (!splash.isConnected) return;
+        splash.classList.add("boot-splash-out");
+        window.setTimeout(() => splash.remove(), 180);
+      };
+      const check = () => {
+        if (!splash.isConnected) return;
+        const ready =
+          !document.querySelector(".app-boot") ||
+          !!document.querySelector(".app-boot .home-loading-card") ||
+          performance.now() - shownAt > 1500;
+        if (ready) dismiss();
+        else requestAnimationFrame(check);
+      };
+      requestAnimationFrame(check);
+    }
+    window.setTimeout(warmGlass, 0);
   } catch (e) {
+    document.getElementById("boot-splash")?.remove();
     console.error("Divine: mount failed:", e);
     const errMsg = e?.message ?? String(e);
     const errStack = e?.stack ? e.stack.split("\n").slice(0, 8).join("<br>") : "";
