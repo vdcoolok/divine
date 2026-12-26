@@ -659,6 +659,8 @@ type WaveTurn = Pick<SweepOptions, 'keep' | 'under' | 'span' | 'above' | 'work' 
 /** The page turns behind the wave: the lean and the blow are the band's own, to the number; what crosses the screen after them is the wave. */
 function turnBehindWave({ point, keep, under, span, above, work, change, S, from, colors, taken, lean: pull, engine, w }: WaveTurn) {
   playing = true
+  const gen = ++sweepGeneration
+  let stopped = false
   // What was pressed takes no second press until the page has turned. (It gets the focus back if it had it.)
   const pressed = keep instanceof HTMLElement ? keep : null
   const focused = pressed?.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null
@@ -821,6 +823,7 @@ function turnBehindWave({ point, keep, under, span, above, work, change, S, from
     if (event instanceof PointerEvent && event.isPrimary && event.button === 0) handOn(event)
   }
   const settle = () => {
+    if (gen !== sweepGeneration) return
     transition = null
     keptFade?.cancel()
     keptFade = null
@@ -891,16 +894,29 @@ function turnBehindWave({ point, keep, under, span, above, work, change, S, from
   }
 
   const finish = () => {
+    if (finishing === finish) finishing = null
+    stopped = true
     lean?.end()
     lean = null
     sunk.end()
-    transition?.skipTransition()
+    for (const type of INPUT) removeEventListener(type, release_, true)
+    const vt = transition
+    transition = null
+    keptFade?.cancel()
+    keptFade = null
+    vt?.skipTransition()
     uncut()
+    if (gen === sweepGeneration) {
+      root.removeAttribute('data-sweep')
+      rename(unnamed)
+      keep?.removeAttribute('data-sweep-kept')
+    }
     if (!renderer.lost) renderer.clear()
     canvas.remove()
     playing = false
     giveBack()
   }
+  finishing = finish
   // (The page is given the time it takes to lean in, however soon the work is done.)
   Promise.all([work, wait(plain ? 0 : S.gather)]).then(after).then(
     () => {
@@ -916,7 +932,7 @@ function turnBehindWave({ point, keep, under, span, above, work, change, S, from
   const farthest = over ? Math.max(...[over.left, over.right].flatMap((x) => [over.top, over.bottom].map((y) => Math.hypot(x - (over.left + over.width / 2), y - (over.top + over.height / 2))))) : 0
 
   engine.drive(() => {
-    if (!playing) return false
+    if (!playing || stopped) return false
     const time = performance.now()
     let { gather, haze } = now
     if (plain && phase === 'snap') {
@@ -1067,6 +1083,8 @@ function veilOf({ zone, along, lag, center, sideways, far }: { zone: number; alo
 }
 
 let playing = false
+let finishing: (() => void) | null = null
+let sweepGeneration = 0
 
 /** Whether a sweep can play here and now: not on a hidden page, not under reduced motion, and with view transitions. */
 const canSweep = () => typeof document !== 'undefined' && !document.hidden && typeof document.startViewTransition === 'function' && !matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -1183,6 +1201,7 @@ export function sweepPage({ at: point, keep, under = keep, span, above, lean: be
   // A slide may have the page leaning already: that lean is this sweep's from here on.
   const taken = pulled
   pulled = null
+  if (playing && finishing) finishing()
   const engine = canSweep() && !playing ? getGlassEngine() : null
   // The wave, where it can be drawn (WebGL2); the band where it cannot.
   const w = engine && S.look === 'wave' ? waveOf() : null

@@ -44,6 +44,8 @@
     LyricClock,
     SCROLL_LEAD_MIN_MS,
     LYRIC_SETTLE_MS,
+    STAGGER_FRACTION,
+    STAGGER_STEPS,
     UNSUNG_ALPHA,
     BROWSING_ALPHA,
     SKELETON_BLOCKS,
@@ -1239,19 +1241,26 @@
     if (Math.abs(delta) < 1) return;
     const id = lyricScrollAnimId;
     const startedAt = performance.now();
+    // The list lands on the LYRIC_EASING curve over `durationMs`; the rows keep
+    // catching up for the stagger tail after that (BitChord ScrollRun.spanMs).
+    const spanMs = durationMs * (1 + STAGGER_FRACTION * STAGGER_STEPS);
     lyricScrollSuppress = true;
     lyricRun.active = true;
     lyricRun.delta = delta;
     lyricRun.durationMs = durationMs;
     lyricRun.sinceMs = 0;
     lyricRun.focusLine = focusLine;
+    let landed = false;
     const step = (ts: number) => {
       if (id !== lyricScrollAnimId) return;
       const elapsed = ts - startedAt;
-      const t = Math.max(0, Math.min(1, elapsed / durationMs));
-      container.scrollTop = from + delta * lyricEase(t);
-      lyricRun.sinceMs = elapsed;
-      if (t < 1) {
+      if (!landed) {
+        const t = Math.max(0, Math.min(1, elapsed / durationMs));
+        container.scrollTop = from + delta * lyricEase(t);
+        if (t >= 1) landed = true;
+      }
+      lyricRun.sinceMs = Math.min(elapsed, spanMs);
+      if (elapsed < spanMs) {
         lyricScrollRaf = requestAnimationFrame(step);
         return;
       }

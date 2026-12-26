@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import { appState, goBack, onStateChange } from "../state.ts";
-  import { getListeningStats, getDayPlays, onMetadataHydrated } from "../api.ts";
+  import { getListeningStats, getDayPlays, onMetadataHydrated, peekPreloadedListeningStats } from "../api.ts";
   import type { ListeningStats, DailyPlayStat, DayDetail } from "../api.ts";
   import Icon from "./Icon.svelte";
 
@@ -42,8 +42,8 @@
     isFuture?: boolean;
   }
 
-  let stats = $state<ListeningStats | null>(null);
-  let loading = $state(true);
+  let stats = $state<ListeningStats | null>(peekPreloadedListeningStats());
+  let loading = $state(stats === null);
   let error = $state("");
   let failedArtistImages = $state<Record<string, boolean>>({});
 

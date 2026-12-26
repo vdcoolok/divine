@@ -5,6 +5,7 @@
 import { flushSync } from "svelte";
 import { sweepFrom, sweepPage } from "../components/liquid-glass/glass-sweep";
 import { setRoute } from "./state.ts";
+import { preloadListeningStats } from "./api.ts";
 
 const SWEEP_COLORS = ["#4b0b12", "#ff453a", "#ff8b7d", "#fff1e8"] as const;
 const FADE_OUT_MS = 120;
@@ -38,6 +39,11 @@ function fadeNavigate(path: string, options?: { replace?: boolean }): void {
   }, FADE_OUT_MS);
 }
 
+function statsWork(): Promise<unknown> {
+  const timeout = new Promise<void>((resolve) => window.setTimeout(resolve, 1200));
+  return Promise.race([preloadListeningStats().catch(() => undefined), timeout]);
+}
+
 export function setRouteSwept(
   path: string,
   origin?: Element | null,
@@ -47,14 +53,16 @@ export function setRouteSwept(
     setRoute(path, options);
     return;
   }
+  const work = path === "/stats" ? statsWork() : Promise.resolve();
   let played = false;
   try {
     played = sweepPage({
       ...sweepFrom(origin, "center"),
       from: "center",
       colors: SWEEP_COLORS,
-      tune: { gather: 520, hold: 1.2, strike: 1.8, snap: 300, beat: 0, letGo: 320 },
-      work: Promise.resolve(),
+      lean: true,
+      tune: { gather: 420, hold: 1.32, strike: 1.9, snap: 340, beat: 0, letGo: 420 },
+      work,
       change: () => {
         flushSync(() => setRoute(path, options));
       },

@@ -915,7 +915,41 @@ export interface DayDetail {
   events: DayEvent[];
 }
 
+interface StatsPreload {
+  promise: Promise<ListeningStats>;
+  value: ListeningStats | null;
+}
+
+let statsPreload: StatsPreload | null = null;
+
+export function preloadListeningStats(): Promise<ListeningStats> {
+  if (!statsPreload) {
+    const slot: StatsPreload = { promise: Promise.resolve() as unknown as Promise<ListeningStats>, value: null };
+    slot.promise = invoke<ListeningStats>("get_listening_stats").then(
+      (value) => {
+        slot.value = value;
+        return value;
+      },
+      (err) => {
+        if (statsPreload === slot) statsPreload = null;
+        throw err;
+      },
+    );
+    statsPreload = slot;
+  }
+  return statsPreload.promise;
+}
+
+export function peekPreloadedListeningStats(): ListeningStats | null {
+  return statsPreload?.value ?? null;
+}
+
 export function getListeningStats(): Promise<ListeningStats> {
+  const slot = statsPreload;
+  if (slot) {
+    statsPreload = null;
+    return slot.value != null ? Promise.resolve(slot.value) : slot.promise;
+  }
   return invoke("get_listening_stats");
 }
 

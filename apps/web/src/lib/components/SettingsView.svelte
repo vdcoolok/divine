@@ -142,10 +142,10 @@
   type QuickLink = { label: string; icon: string; tab: TabId; sub: string };
   const quickLinks: QuickLink[] = [
     { label: "Theme", icon: "moon", tab: "appearance", sub: "theme" },
+    { label: "Apple Music", icon: "music", tab: "services", sub: "accounts" },
     { label: "Streaming", icon: "radio", tab: "network", sub: "streaming" },
     { label: "Downloads", icon: "download", tab: "storage", sub: "downloads" },
     { label: "Equalizer", icon: "sliders", tab: "audio", sub: "equalizer" },
-    { label: "Accounts", icon: "spotify", tab: "services", sub: "accounts" },
     { label: "Discord", icon: "headset", tab: "integrations", sub: "discord" },
     { label: "Backup", icon: "archive", tab: "system", sub: "backup" },
     { label: "Logs", icon: "terminal", tab: "logs", sub: "logs" },
@@ -1462,18 +1462,18 @@
       </div>
       <p class="hero-tagline">Sound, services, and storage.</p>
       <div class="hero-chips">
-        <span class="hero-chip" class:on={spotifyConnected}>
+        <button type="button" class="hero-chip" class:on={spotifyConnected} onclick={() => void jumpTo("services", "accounts")}>
           <span class="status-dot" class:on={spotifyConnected}></span>
           Spotify
-        </span>
-        <span class="hero-chip" class:on={youtubeMusicConnected}>
+        </button>
+        <button type="button" class="hero-chip" class:on={youtubeMusicConnected} onclick={() => void jumpTo("services", "accounts")}>
           <span class="status-dot" class:on={youtubeMusicConnected}></span>
           YouTube Music
-        </span>
-        <span class="hero-chip" class:on={appleMusicConnected}>
+        </button>
+        <button type="button" class="hero-chip" class:on={appleMusicConnected} onclick={() => void jumpTo("services", "accounts")}>
           <span class="status-dot" class:on={appleMusicConnected}></span>
           Apple Music
-        </span>
+        </button>
       </div>
       <div class="hero-account">
         <span class="hero-avatar" aria-hidden="true"><Icon name="user" size={15} /></span>
@@ -4323,6 +4323,8 @@
       border: 1px solid var(--chrome-fill-soft);
       box-shadow: var(--shadow-dn);
       color: var(--text-2, #8c8c87);
+      font-family: inherit;
+      cursor: pointer;
       font-size: 11px;
       font-weight: 700;
       letter-spacing: 0.01em;

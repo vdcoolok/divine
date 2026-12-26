@@ -906,6 +906,11 @@
     customizeOpen = true;
   }
 
+  function openWallpaper() {
+    if (!editing) toggleEditing(true);
+    openCustomize("wallpaper");
+  }
+
   function closeCustomize() {
     customizeOpen = false;
   }
@@ -1873,6 +1878,15 @@
           <span class="edit-entry-label">{editing ? "Done" : "Edit"}</span>
         </button>
         <button
+          class="head-btn wallpaper-entry"
+          disabled={editing}
+          aria-label="Home wallpaper"
+          title="Change Home wallpaper"
+          onclick={openWallpaper}
+        >
+          <Icon name="image" size={19} />
+        </button>
+        <button
           class="head-btn head-secondary"
           aria-label="Search"
           disabled={editing}
@@ -1937,6 +1951,14 @@
         >
           <Icon name="sliders" size={15} />
           <span>Customize</span>
+        </button>
+        <button
+          type="button"
+          class="et-btn soft et-desktop-only"
+          onclick={() => openCustomize("wallpaper")}
+        >
+          <Icon name="image" size={15} />
+          <span>Wallpaper</span>
         </button>
         <button type="button" class="et-btn primary" onclick={() => toggleEditing(false)}>
           <Icon name="check" size={16} />

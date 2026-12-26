@@ -1,17 +1,10 @@
 <script lang="ts">
-  import type { LyricRow, LyricToken } from "../lyricsView.ts";
+  import type { LyricRow } from "../lyricsView.ts";
   import {
-    isLifted,
-    wordLift,
-    wordReveal,
-    wordFall,
-    revealedChars,
-    sampleGrowingWord,
     isRtlText,
     rowPhaseWindow,
     UNSUNG_ALPHA,
-    WORD_RISE,
-    WIPE_FEATHER,
+    INACTIVE_SCALE,
     GAP_DOTS,
     GAP_DOT_REST,
     BACKING_LEAD_MS,
@@ -20,6 +13,7 @@
     type MotionLine,
     type LyricPlayhead,
   } from "../lyricsMotion.ts";
+  import SweptLine from "./SweptLine.svelte";
 
   let {
     row,
@@ -67,151 +61,12 @@
     onSeek: (seconds: number | null) => void;
   } = $props();
 
-  interface CharView {
-    ch: string;
-    style: string;
-    partial: boolean;
-  }
-
-  interface WordView {
-    wi: number;
-    text: string;
-    style: string;
-    lit: boolean;
-    partial: boolean;
-    grow: boolean;
-    chars: CharView[] | null;
-  }
-
-  type TokenView =
-    | { kind: "space"; text: string }
-    | { kind: "word"; word: WordView };
-
   const isGap = $derived(!row.text);
   const isSection = $derived(!synced && row.section === true);
   const rtl = $derived(isRtlText(row.text ?? ""));
   const wordSynced = $derived(
     synced && !!row.wordSynced && !!row.motion && row.motion.words.length > 0,
   );
-
-  function revealGradient(fraction: number, isRtl: boolean): string {
-    if (fraction <= 0 || fraction >= 1) return "";
-    const pct = (fraction * 100).toFixed(3);
-    const dir = isRtl ? "270deg" : "90deg";
-    const dim = "rgba(255,255,255,var(--dim-alpha,0.45))";
-    const feather = `min(${WIPE_FEATHER}px, calc(100% - ${pct}%))`;
-    return `background-image:linear-gradient(${dir}, #fff 0%, #fff ${pct}%, ${dim} calc(${pct}% + ${feather}), ${dim} 100%);`;
-  }
-
-  function buildWord(
-    motion: MotionLine,
-    growing: Map<number, (typeof motion.growingWords)[number]>,
-    wi: number,
-    text: string,
-    positionMs: number,
-    revealed: number,
-    isActive: boolean,
-    glowOn: boolean,
-    isRtl: boolean,
-    allowRise: boolean,
-  ): WordView {
-    const reveal = wordReveal(motion, wi, positionMs);
-    const gw = allowRise ? growing.get(wi) : undefined;
-    const held = !!gw && positionMs >= gw.startMs && positionMs <= gw.restsAtMs;
-    if (gw && held) {
-      const fall = wordFall(motion, wi, positionMs);
-      const span = motion.wordSpans[wi];
-      const chars: CharView[] = [];
-      const parts = text.split("");
-      for (let ci = 0; ci < parts.length; ci += 1) {
-        const growth = sampleGrowingWord(gw, ci, positionMs);
-        const dy = -growth.rise * WORD_RISE * fall;
-        const charReveal = span
-          ? Math.max(0, Math.min(1, revealed - (span.start + ci)))
-          : reveal;
-        const gradient = revealGradient(charReveal, isRtl);
-        const glow =
-          isActive && glowOn && growth.bloom > 0.01
-            ? `text-shadow:0 0 6px rgba(255,255,255,${(0.62 * growth.bloom).toFixed(3)});`
-            : "";
-        const color = charReveal >= 1 ? "color:#fff;" : "";
-        chars.push({
-          ch: parts[ci],
-          partial: charReveal > 0 && charReveal < 1,
-          style: `transform:translate(${growth.shift.toFixed(3)}em, ${dy.toFixed(3)}px) scale(${growth.scale.toFixed(4)});${color}${gradient}${glow}`,
-        });
-      }
-      return {
-        wi,
-        text,
-        style: "",
-        lit: false,
-        partial: false,
-        grow: true,
-        chars,
-      };
-    }
-    const lift = allowRise && isLifted(motion, positionMs) ? wordLift(motion, wi, positionMs) : 0;
-    const dy = -lift * WORD_RISE;
-    const lit = reveal >= 1;
-    const partial = reveal > 0 && reveal < 1;
-    const liftStyle = dy !== 0 ? `top:${dy.toFixed(3)}px;` : "";
-    return {
-      wi,
-      text,
-      style: `${liftStyle}${partial ? revealGradient(reveal, isRtl) : ""}`,
-      lit,
-      partial,
-      grow: false,
-      chars: null,
-    };
-  }
-
-  function buildTokens(
-    tokens: LyricToken[] | undefined,
-    motion: MotionLine | undefined,
-    positionMs: number,
-    isActive: boolean,
-    glowOn: boolean,
-    isRtl: boolean,
-    allowRise: boolean,
-  ): TokenView[] {
-    if (!tokens || !tokens.length || !motion || !motion.words.length) return [];
-    const growing = new Map(motion.growingWords.map((item) => [item.index, item]));
-    const revealed = revealedChars(motion, positionMs);
-    const out: TokenView[] = [];
-    let fallbackWi = 0;
-    for (const token of tokens) {
-      if (token.space != null) {
-        out.push({ kind: "space", text: token.space });
-        continue;
-      }
-      const text = token.core ?? token.word?.text ?? "";
-      if (!text) continue;
-      const wi = token.wi ?? fallbackWi;
-      fallbackWi = wi + 1;
-      if (wi < 0 || wi >= motion.words.length) {
-        out.push({ kind: "space", text });
-        continue;
-      }
-      out.push({
-        kind: "word",
-        word: buildWord(
-          motion,
-          growing,
-          wi,
-          text,
-          positionMs,
-          revealed,
-          isActive,
-          glowOn,
-          isRtl,
-          allowRise,
-        ),
-      });
-    }
-    return out;
-  }
 
   let liveNowMs = $state<number | null>(null);
   let lastLiveMs = NaN;
@@ -238,27 +93,7 @@
 
   const clockMs = $derived(liveNowMs ?? nowMs);
 
-  const leadTokens = $derived.by<TokenView[]>(() => {
-    if (!wordSynced || !row.motion) return [];
-    return buildTokens(
-      row.tokens,
-      row.motion,
-      clockMs,
-      active,
-      glowEnabled,
-      rtl,
-      true,
-    );
-  });
-
   const plainLit = $derived(!synced || sung || active ? 1 : UNSUNG_ALPHA);
-
-  function groupClock(motion: MotionLine | undefined, pos: number) {
-    if (!motion) return 0;
-    if (pos < motion.animatesFromMs) return motion.animatesFromMs - 1;
-    if (pos > motion.animatesUntilMs) return motion.animatesUntilMs + 1;
-    return pos;
-  }
 
   const backingViews = $derived.by(() => {
     if (!row.background || !row.background.length) return [];
@@ -274,17 +109,6 @@
           open = active || index === focusLine;
         }
       }
-      const tokens = groupWordSynced
-        ? buildTokens(
-            group.tokens,
-            group.motion,
-            groupClock(group.motion, clockMs),
-            active,
-            false,
-            groupRtl,
-            false,
-          )
-        : [];
       return {
         gi,
         group,
@@ -292,7 +116,6 @@
         closing: !open && index < focusLine,
         wordSynced: groupWordSynced,
         rtl: groupRtl,
-        tokens,
         plainLit: !synced || sung || active ? 1 : UNSUNG_ALPHA,
       };
     });
@@ -317,7 +140,7 @@
   const rowOpacity = $derived(alphaTarget);
   const rowFilter = $derived(blurTarget > 0 ? `blur(${blurTarget}px)` : "none");
   const rowStyle = $derived(
-    `opacity:${rowOpacity};filter:${rowFilter};--stagger:${staggerPx}px;--row-origin:${centerAlign ? "center center" : "left center"};`,
+    `opacity:${rowOpacity};filter:${rowFilter};--stagger:${staggerPx}px;--row-rest-scale:${active ? 1 : INACTIVE_SCALE};--row-origin:${centerAlign ? "center center" : "left center"};`,
   );
 </script>
 
@@ -339,14 +162,14 @@
       class:active
       class:gap-center={centerAlign}
       data-lyric-row={index}
-      style="height:{gapSwell * 56}px;"
+      style="height:{gapSwell * 56}px;opacity:{alphaTarget};filter:{rowFilter};"
       onclick={() => onSeek(row.t)}
       aria-label="Instrumental section"
     >
       <span
         class="gap-inner"
         class:reduce-motion={reducedMotion}
-        style="opacity:{alphaTarget * gapSwell};filter:{rowFilter};transform:scale({0.76 + 0.24 * gapSwell});"
+        style="transform:scale({0.76 + 0.24 * gapSwell});"
       >
         {#each gapDots as alpha, di (di)}
           <span class="gap-dot" style="opacity:{alpha.toFixed(3)}"></span>
@@ -374,8 +197,19 @@
     onclick={() => onSeek(row.t)}
   >
     <span class="row-voice">
-      {#if wordSynced}
-        <span class="swept-line" class:rtl style="--dim-alpha:{sung ? 1 : UNSUNG_ALPHA};">{#each leadTokens as tok, ti (ti)}{#if tok.kind === "space"}<span class="lspace">{tok.text}</span>{:else}{@const w = tok.word}{#if w.grow && w.chars}<span class="word growing" dir="auto">{#each w.chars as ch, ci (ci)}<span class="lchar" class:partial={ch.partial} style={ch.style}>{ch.ch}</span>{/each}</span>{:else}<span class="word" class:lit={w.lit} class:partial={w.partial} dir="auto" style={w.style}>{w.text}</span>{/if}{/if}{/each}</span>
+      {#if wordSynced && row.motion}
+        <SweptLine
+          tokens={row.tokens}
+          motion={row.motion}
+          {wordSynced}
+          positionMs={clockMs}
+          allowRise
+          {glowEnabled}
+          glowActive={active}
+          feather={active}
+          {rtl}
+          dimAlpha={sung ? 1 : UNSUNG_ALPHA}
+        />
       {:else}
         <span class="plain-line" style="opacity:{plainLit};">{row.text}</span>
       {/if}
@@ -391,8 +225,19 @@
       >
         <span class="backing-clip">
           <span class="backing-inner">
-            {#if bv.wordSynced}
-              <span class="swept-line backing-line" class:rtl={bv.rtl} style="--dim-alpha:{sung ? 1 : UNSUNG_ALPHA};">{#each bv.tokens as tok, ti (ti)}{#if tok.kind === "space"}<span class="lspace">{tok.text}</span>{:else}{@const w = tok.word}{#if w.grow && w.chars}<span class="word growing" dir="auto">{#each w.chars as ch, ci (ci)}<span class="lchar" class:partial={ch.partial} style={ch.style}>{ch.ch}</span>{/each}</span>{:else}<span class="word" class:lit={w.lit} class:partial={w.partial} dir="auto" style={w.style}>{w.text}</span>{/if}{/if}{/each}</span>
+            {#if bv.wordSynced && bv.group.motion}
+              <SweptLine
+                tokens={bv.group.tokens}
+                motion={bv.group.motion}
+                wordSynced={bv.wordSynced}
+                positionMs={clockMs}
+                allowRise={false}
+                glowEnabled={false}
+                glowActive={false}
+                feather={false}
+                rtl={bv.rtl}
+                dimAlpha={sung ? 1 : UNSUNG_ALPHA}
+              />
             {:else}
               <span class="plain-line backing-plain" style="opacity:{bv.plainLit};">{bv.group.text}</span>
             {/if}
@@ -420,20 +265,21 @@
     cursor: pointer;
     -webkit-tap-highlight-color: transparent;
     overflow: visible;
-    transform: translateY(var(--stagger, 0px));
+    translate: 0 var(--stagger, 0px);
+    scale: var(--row-rest-scale, 1);
     transform-origin: var(--row-origin, left center);
     transition:
-      transform 400ms cubic-bezier(0.41, 0, 0.12, 0.99),
       opacity 400ms cubic-bezier(0.41, 0, 0.12, 0.99),
-      filter 400ms cubic-bezier(0.41, 0, 0.12, 0.99);
+      filter 400ms cubic-bezier(0.41, 0, 0.12, 0.99),
+      scale 400ms cubic-bezier(0.41, 0, 0.12, 0.99);
   }
 
-  .lyric-row-view:active:not(:disabled) {
-    transform: translateY(var(--stagger, 0px)) scale(0.96);
+  .text-row:active:not(:disabled) {
+    scale: 0.96;
     transition:
-      transform 120ms cubic-bezier(0.41, 0, 0.12, 0.99),
       opacity 400ms cubic-bezier(0.41, 0, 0.12, 0.99),
-      filter 400ms cubic-bezier(0.41, 0, 0.12, 0.99);
+      filter 400ms cubic-bezier(0.41, 0, 0.12, 0.99),
+      scale 120ms cubic-bezier(0.41, 0, 0.12, 0.99);
   }
 
   .lyric-row-view:disabled {
@@ -476,51 +322,11 @@
     width: 100%;
   }
 
-  .swept-line {
-    display: block;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    word-break: normal;
-    color: rgba(255, 255, 255, var(--dim-alpha, 0.45));
-    transition: color 300ms ease;
-  }
-
   .plain-line {
     display: block;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     color: #fff;
-    transition: opacity 300ms ease;
-  }
-
-  .lspace {
-    white-space: pre-wrap;
-  }
-
-  .word {
-    position: relative;
-    display: inline;
-    white-space: pre;
-  }
-
-  .word.lit {
-    color: #fff;
-  }
-
-  .word.partial,
-  .lchar.partial {
-    color: #fff;
-    -webkit-background-clip: text;
-    background-clip: text;
-    -webkit-text-fill-color: transparent;
-    background-repeat: no-repeat;
-    background-size: 100% 100%;
-  }
-
-  .lchar {
-    display: inline-block;
-    white-space: pre;
-    transform-origin: center center;
   }
 
   .backing-wrap {
@@ -586,7 +392,8 @@
 
   .section-row {
     padding: 0 10px;
-    transform: none;
+    translate: none;
+    scale: none;
     cursor: default;
   }
 
@@ -615,12 +422,19 @@
     padding: 0 10px;
     overflow: hidden;
     cursor: pointer;
+    translate: 0 var(--stagger, 0px);
     transform-origin: left center;
-    transition: height 350ms cubic-bezier(0.41, 0, 0.12, 0.99);
+    transition:
+      height 350ms cubic-bezier(0.41, 0, 0.12, 0.99),
+      opacity 400ms cubic-bezier(0.41, 0, 0.12, 0.99),
+      filter 400ms cubic-bezier(0.41, 0, 0.12, 0.99);
   }
 
   .gap-row.active {
-    transition: height 400ms cubic-bezier(0.41, 0, 0.12, 0.99);
+    transition:
+      height 400ms cubic-bezier(0.41, 0, 0.12, 0.99),
+      opacity 400ms cubic-bezier(0.41, 0, 0.12, 0.99),
+      filter 400ms cubic-bezier(0.41, 0, 0.12, 0.99);
   }
 
   .gap-row.gap-center {
@@ -635,10 +449,7 @@
     padding: 10px;
     box-sizing: content-box;
     transform-origin: left center;
-    transition:
-      transform 400ms cubic-bezier(0.41, 0, 0.12, 0.99),
-      opacity 400ms cubic-bezier(0.41, 0, 0.12, 0.99),
-      filter 400ms cubic-bezier(0.41, 0, 0.12, 0.99);
+    transition: transform 400ms cubic-bezier(0.41, 0, 0.12, 0.99);
   }
 
   .gap-row.gap-center .gap-inner {

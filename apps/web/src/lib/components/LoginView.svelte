@@ -96,6 +96,8 @@
         <i aria-hidden="true"></i>
         <span>YouTube Music</span>
         <i aria-hidden="true"></i>
+        <span>Apple Music</span>
+        <i aria-hidden="true"></i>
         <span>Local files</span>
       </p>
     </section>

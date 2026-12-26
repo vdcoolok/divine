@@ -409,6 +409,20 @@
         </div>
         {#if !wallpaper.enabled}
           <p class="c-desc">Turn it on to use your own image, a liquid song-color background, or both together.</p>
+          <div class="c-image-actions">
+            <button
+              type="button"
+              class="c-btn small primary"
+              disabled={wallpaperBusy}
+              onclick={() => {
+                onPatchWallpaper({ enabled: true });
+                onPickWallpaper();
+              }}
+            >
+              <Icon name="image" size={14} />
+              <span>Choose image</span>
+            </button>
+          </div>
         {:else if !wallpaper.dynamic && !wallpaperUrl && !wallpaperBusy}
           <p class="c-warn" role="status">
             <Icon name="info" size={14} />
