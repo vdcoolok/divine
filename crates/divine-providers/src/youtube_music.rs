@@ -357,14 +357,30 @@ fn parse_duration_text(text: &str) -> u32 {
         return 0;
     }
     let parts: Vec<&str> = trimmed.split(':').collect();
-    if parts.len() > 3 || parts.iter().any(|p| !p.chars().all(|c| c.is_ascii_digit())) {
+    if parts.len() > 3
+        || parts
+            .iter()
+            .any(|p| p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()))
+    {
         return 0;
     }
     let mut seconds: u64 = 0;
     for p in parts {
-        seconds = seconds * 60 + p.parse::<u64>().unwrap_or(0);
+        let Ok(part) = p.parse::<u64>() else {
+            return 0;
+        };
+        let Some(next) = seconds
+            .checked_mul(60)
+            .and_then(|s| s.checked_add(part))
+        else {
+            return 0;
+        };
+        seconds = next;
     }
-    (seconds * 1000).min(u32::MAX as u64) as u32
+    let Some(ms) = seconds.checked_mul(1000) else {
+        return 0;
+    };
+    ms.min(u32::MAX as u64) as u32
 }
 
 fn is_duration_text(text: &str) -> bool {
@@ -1827,10 +1843,15 @@ fn parse_youtube_playlist_page(
             )
         })
         .map(text_of)
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .map(|s| s.strip_prefix("by ").unwrap_or(&s).trim().to_string())
-        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let trimmed = s.trim();
+            trimmed
+                .strip_prefix("by ")
+                .unwrap_or(trimmed)
+                .trim()
+                .to_string()
+        })
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("by"))
         .unwrap_or_else(|| "YouTube".to_string());
     let description = microformat
         .and_then(|m| m.get("description"))
@@ -2164,10 +2185,10 @@ impl YouTubeMusic {
         raw_id: &str,
     ) -> Result<(Playlist, Vec<Track>, Option<String>)> {
         let clean = raw_id.strip_prefix("youtube:").unwrap_or(raw_id).trim();
-        if clean.is_empty() {
+        let list_id = clean.strip_prefix("VL").unwrap_or(clean).trim();
+        if list_id.is_empty() {
             bail!("missing YouTube playlist id");
         }
-        let list_id = clean.strip_prefix("VL").unwrap_or(clean);
         let snapshot = self.auth.snapshot();
         let ctx = snapshot.youtube_auth_context();
         let login = ctx.has_login_cookie();
@@ -2235,9 +2256,8 @@ impl YouTubeMusic {
     }
 
     fn fetch_youtube_oembed(&self, video_id: &str) -> Result<(String, String, Option<String>)> {
-        let url = format!(
-            "https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v={video_id}&format=json"
-        );
+        let watch_url = urlencoding::encode(&format!("https://www.youtube.com/watch?v={video_id}"));
+        let url = format!("https://www.youtube.com/oembed?url={watch_url}&format=json");
         let resp = self
             .http
             .get(&url)
@@ -5302,5 +5322,78 @@ mod tests {
         assert_eq!(title, "OEmbed Video");
         assert_eq!(owner, "OEmbed Channel");
         assert_eq!(thumbnail.as_deref(), Some("https://example/oembed.jpg"));
+    }
+
+    #[test]
+    fn parse_duration_text_rejects_overflow_and_invalid_components() {
+        assert_eq!(parse_duration_text("400000000000000000:0"), 0);
+        assert_eq!(parse_duration_text("99999999999999999999999:59"), 0);
+    }
+
+    #[test]
+    fn parse_duration_text_preserves_valid_durations() {
+        assert_eq!(parse_duration_text("4:13"), 253_000);
+        assert_eq!(parse_duration_text("1:02:03"), 3_723_000);
+    }
+
+    #[test]
+    fn youtube_playlist_lockup_duration_overflow_is_zero() {
+        let lockup = json!({
+            "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+            "contentId": "vidoverflow",
+            "metadata": {
+                "lockupMetadataViewModel": {
+                    "title": {"content": "Overflow Song"}
+                }
+            },
+            "contentImage": {
+                "thumbnailViewModel": {
+                    "overlays": [{
+                        "thumbnailBottomOverlayViewModel": {
+                            "badges": [{"thumbnailBadgeViewModel": {"text": "400000000000000000:0"}}]
+                        }
+                    }]
+                }
+            }
+        });
+        let track = parse_youtube_lockup(&lockup).expect("lockup track");
+        assert_eq!(track.duration_ms, 0);
+    }
+
+    #[test]
+    fn youtube_playlist_owner_by_only_falls_back_to_youtube() {
+        let resp = json!({
+            "header": {
+                "pageHeaderRenderer": {
+                    "pageTitle": "Some Playlist",
+                    "content": {
+                        "pageHeaderViewModel": {
+                            "metadata": {
+                                "contentMetadataViewModel": {
+                                    "metadataRows": [{
+                                        "metadataParts": [{
+                                            "avatarStack": {
+                                                "avatarStackViewModel": {
+                                                    "text": {"content": "by "}
+                                                }
+                                            }
+                                        }]
+                                    }]
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        let (playlist, _tracks, _continuation) = parse_youtube_playlist_page("youtube:PLowner", &resp);
+        assert_eq!(playlist.owner, "YouTube");
+    }
+
+    #[test]
+    fn youtube_playlist_first_page_rejects_empty_ids() {
+        let client = YouTubeMusic::anonymous();
+        assert!(client.youtube_playlist_first_page("youtube:VL").is_err());
+        assert!(client.youtube_playlist_first_page("VL").is_err());
     }
 }
