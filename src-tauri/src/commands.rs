@@ -796,6 +796,7 @@ pub(crate) fn resolve_track_stream_with_options(
                 via_monochrome: false,
             })
         }
+        TrackSource::YouTube => Err("YouTube video streaming is wired in task 1.4".to_string()),
         TrackSource::YouTubeMusic | TrackSource::Spotify | TrackSource::AppleMusic => {
             let wants_lossless = requested_quality_is_lossless(quality);
             if prefer_monochrome || wants_lossless {

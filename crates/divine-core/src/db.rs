@@ -586,6 +586,7 @@ impl Database {
         let source = match source_raw.as_str() {
             "spotify" => TrackSource::Spotify,
             "youtube_music" => TrackSource::YouTubeMusic,
+            "youtube" => TrackSource::YouTube,
             "monochrome" => TrackSource::Monochrome,
             "apple_music" | "apple" | "applemusic" => TrackSource::AppleMusic,
             _ => serde_json::from_str::<TrackSource>(&source_raw).unwrap_or(TrackSource::Local),
@@ -738,6 +739,7 @@ impl Database {
             let source = match source_raw.as_str() {
                 "spotify" => TrackSource::Spotify,
                 "youtube_music" => TrackSource::YouTubeMusic,
+                "youtube" => TrackSource::YouTube,
                 "monochrome" => TrackSource::Monochrome,
                 "apple_music" | "apple" | "applemusic" => TrackSource::AppleMusic,
                 _ => serde_json::from_str::<TrackSource>(&source_raw).unwrap_or(TrackSource::Local),
@@ -765,6 +767,7 @@ impl Database {
                 let source = match source_raw.as_str() {
                     "spotify" => TrackSource::Spotify,
                     "youtube_music" => TrackSource::YouTubeMusic,
+                    "youtube" => TrackSource::YouTube,
                     "monochrome" => TrackSource::Monochrome,
                     "apple_music" | "apple" | "applemusic" => TrackSource::AppleMusic,
                     _ => serde_json::from_str::<TrackSource>(&source_raw).unwrap_or(TrackSource::Local),
@@ -1804,6 +1807,57 @@ mod tests {
         assert!(db.get_all_tracks().expect("tracks").is_empty());
         assert!(db.get_liked_tracks().expect("likes").is_empty());
         assert!(db.get_all_playlists().expect("playlists").is_empty());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn youtube_source_round_trips_through_db() {
+        let (db, path) = temp_db("youtube-source");
+        let mut item = track("youtube:video:abc", "Video", "Channel", "YouTube");
+        item.source = TrackSource::YouTube;
+        db.insert_track(&item).expect("insert track");
+        let stored = db
+            .get_track("youtube:video:abc")
+            .expect("get track")
+            .expect("track exists");
+        assert_eq!(stored.source, TrackSource::YouTube);
+        let source_raw: String = db
+            .conn()
+            .query_row(
+                "SELECT source FROM tracks WHERE id = ?1",
+                params!["youtube:video:abc"],
+                |row| row.get(0),
+            )
+            .expect("stored track source");
+        assert_eq!(source_raw, "youtube");
+
+        let playlist = Playlist {
+            id: "youtube:list:pl1".to_string(),
+            name: "YouTube Playlist".to_string(),
+            description: None,
+            thumbnail: None,
+            track_count: 1,
+            source: TrackSource::YouTube,
+            owner: "YouTube".to_string(),
+        };
+        db.insert_playlist(&playlist).expect("insert playlist");
+        let playlist_raw: String = db
+            .conn()
+            .query_row(
+                "SELECT source FROM playlists WHERE id = ?1",
+                params!["youtube:list:pl1"],
+                |row| row.get(0),
+            )
+            .expect("stored playlist source");
+        assert_eq!(playlist_raw, "youtube");
+        let by_id = db
+            .get_playlist("youtube:list:pl1")
+            .expect("get playlist")
+            .expect("playlist exists");
+        assert_eq!(by_id.source, TrackSource::YouTube);
+        let all = db.get_all_playlists().expect("all playlists");
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].source, TrackSource::YouTube);
         let _ = std::fs::remove_file(&path);
     }
 }

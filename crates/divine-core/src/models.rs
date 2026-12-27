@@ -25,6 +25,8 @@ pub enum TrackSource {
     Spotify,
     #[serde(rename = "youtube_music", alias = "you_tube_music")]
     YouTubeMusic,
+    #[serde(rename = "youtube")]
+    YouTube,
     Monochrome,
     #[serde(rename = "apple_music", alias = "apple", alias = "applemusic")]
     AppleMusic,
@@ -36,6 +38,7 @@ impl TrackSource {
         match self {
             TrackSource::Spotify => "spotify",
             TrackSource::YouTubeMusic => "youtube_music",
+            TrackSource::YouTube => "youtube",
             TrackSource::Monochrome => "monochrome",
             TrackSource::AppleMusic => "apple_music",
             TrackSource::Local => "local",
@@ -45,7 +48,8 @@ impl TrackSource {
     pub fn from_str_loose(value: &str) -> Self {
         match value.trim().to_ascii_lowercase().as_str() {
             "spotify" => TrackSource::Spotify,
-            "youtube_music" | "youtubemusic" | "youtube" => TrackSource::YouTubeMusic,
+            "youtube_music" | "youtubemusic" => TrackSource::YouTubeMusic,
+            "youtube" => TrackSource::YouTube,
             "monochrome" | "mono" => TrackSource::Monochrome,
             "apple_music" | "apple" | "applemusic" => TrackSource::AppleMusic,
             _ => TrackSource::Local,
@@ -115,4 +119,32 @@ pub fn new_id() -> String {
 /// Current timestamp.
 pub fn now() -> DateTime<Utc> {
     Utc::now()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn youtube_source_serde_round_trip() {
+        let encoded = serde_json::to_string(&TrackSource::YouTube).expect("serialize");
+        assert_eq!(encoded, "\"youtube\"");
+        let decoded: TrackSource = serde_json::from_str(&encoded).expect("deserialize");
+        assert_eq!(decoded, TrackSource::YouTube);
+    }
+
+    #[test]
+    fn youtube_source_string_mappings() {
+        assert_eq!(TrackSource::YouTube.as_str(), "youtube");
+        assert_eq!(TrackSource::from_str_loose("youtube"), TrackSource::YouTube);
+        assert_eq!(TrackSource::from_str_loose("YouTube"), TrackSource::YouTube);
+        assert_eq!(
+            TrackSource::from_str_loose("youtube_music"),
+            TrackSource::YouTubeMusic
+        );
+        assert_eq!(
+            TrackSource::from_str_loose("youtubemusic"),
+            TrackSource::YouTubeMusic
+        );
+    }
 }
