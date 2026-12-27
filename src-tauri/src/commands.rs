@@ -796,7 +796,21 @@ pub(crate) fn resolve_track_stream_with_options(
                 via_monochrome: false,
             })
         }
-        TrackSource::YouTube => Err("YouTube video streaming is wired in task 1.4".to_string()),
+        TrackSource::YouTube => {
+            let stream = YouTubeMusic::new(auth.clone())
+                .get_video_stream(&track.id)
+                .map_err(|e| {
+                    derr!("DivineRust", "youtube video stream failed {}: {}", track.id, e);
+                    format!("YouTube video stream failed: {e}")
+                })?;
+            Ok(ResolvedTrackStream {
+                url: stream.url,
+                user_agent: stream.user_agent,
+                referer: stream.referer,
+                quality: "360p".to_string(),
+                via_monochrome: false,
+            })
+        }
         TrackSource::YouTubeMusic | TrackSource::Spotify | TrackSource::AppleMusic => {
             let wants_lossless = requested_quality_is_lossless(quality);
             if prefer_monochrome || wants_lossless {
@@ -1771,6 +1785,48 @@ pub async fn get_playlist_tracks(
                     }
                 }
             }
+        } else if id.starts_with("youtube:video:") {
+            match YouTubeMusic::new(auth.clone()).youtube_video_playlist(&id) {
+                Ok((mut playlist, tracks)) => {
+                    let tracks = merge_local_additions(&db, &id, tracks);
+                    if !tracks.is_empty() {
+                        playlist.track_count = tracks.len() as u32;
+                    }
+                    let _ = db.insert_playlist(&playlist);
+                    persist_playlist_tracks(&db, &id, &tracks);
+                    Ok(tracks)
+                }
+                Err(e) => {
+                    derr!("DivineRust", "get_playlist_tracks youtube {} err: {}", id, e);
+                    let cached = db.get_playlist_tracks(&id).unwrap_or_default();
+                    if !cached.is_empty() {
+                        Ok(cached)
+                    } else {
+                        Err(format!("YouTube playlist failed: {e}"))
+                    }
+                }
+            }
+        } else if id.starts_with("youtube:") {
+            match YouTubeMusic::new(auth.clone()).youtube_playlist_bundle(&id) {
+                Ok((mut playlist, tracks)) => {
+                    let tracks = merge_local_additions(&db, &id, tracks);
+                    if !tracks.is_empty() {
+                        playlist.track_count = tracks.len() as u32;
+                    }
+                    let _ = db.insert_playlist(&playlist);
+                    persist_playlist_tracks(&db, &id, &tracks);
+                    Ok(tracks)
+                }
+                Err(e) => {
+                    derr!("DivineRust", "get_playlist_tracks youtube {} err: {}", id, e);
+                    let cached = db.get_playlist_tracks(&id).unwrap_or_default();
+                    if !cached.is_empty() {
+                        Ok(cached)
+                    } else {
+                        Err(format!("YouTube playlist failed: {e}"))
+                    }
+                }
+            }
         } else if id.starts_with("spotify:") {
             let sp = Spotify::new(auth.clone());
             match (|| -> Result<Vec<Track>, String> {
@@ -1863,6 +1919,136 @@ fn persist_playlist_tracks(db: &Database, playlist_id: &str, tracks: &[Track]) {
     }
 }
 
+fn is_youtube_id_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '-'
+}
+
+fn valid_youtube_list_id(raw: &str) -> Option<String> {
+    let list = raw.trim();
+    if list.is_empty() || !list.chars().all(is_youtube_id_char) {
+        return None;
+    }
+    Some(list.to_string())
+}
+
+fn valid_youtube_video_id(raw: &str) -> Option<String> {
+    let video = raw.trim();
+    if video.len() == 11 && video.chars().all(is_youtube_id_char) {
+        Some(video.to_string())
+    } else {
+        None
+    }
+}
+
+fn strip_youtube_scheme(raw: &str) -> &str {
+    if matches!(raw.get(..8), Some(prefix) if prefix.eq_ignore_ascii_case("https://")) {
+        &raw[8..]
+    } else if matches!(raw.get(..7), Some(prefix) if prefix.eq_ignore_ascii_case("http://")) {
+        &raw[7..]
+    } else {
+        raw
+    }
+}
+
+fn youtube_query_param(query: &str, key: &str) -> Option<String> {
+    for pair in query.split('&') {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if name.eq_ignore_ascii_case(key) {
+            return Some(value.to_string());
+        }
+    }
+    None
+}
+
+fn normalize_youtube_import_id(raw: &str) -> Option<String> {
+    let input = raw.trim();
+    if input.is_empty() {
+        return None;
+    }
+    if input.starts_with("ytmusic:")
+        || input.starts_with("spotify:")
+        || input.starts_with("apple:")
+    {
+        return None;
+    }
+    if let Some(rest) = input.strip_prefix("youtube:video:") {
+        let video = rest.trim();
+        if video.is_empty() || !video.chars().all(is_youtube_id_char) {
+            return None;
+        }
+        return Some(format!("youtube:video:{video}"));
+    }
+    if let Some(rest) = input.strip_prefix("youtube:") {
+        let rest = rest.trim();
+        let rest = rest.strip_prefix("VL").unwrap_or(rest);
+        let list = valid_youtube_list_id(rest)?;
+        return Some(format!("youtube:{list}"));
+    }
+    let stripped = strip_youtube_scheme(input);
+    let Some((authority, tail)) = stripped.split_once('/') else {
+        if let Some(rest) = stripped.strip_prefix("VL") {
+            if let Some(list) = valid_youtube_list_id(rest) {
+                return Some(format!("youtube:{list}"));
+            }
+        }
+        if stripped.len() > 2 && stripped.starts_with("PL") {
+            if let Some(list) = valid_youtube_list_id(stripped) {
+                return Some(format!("youtube:{list}"));
+            }
+        }
+        if let Some(video) = valid_youtube_video_id(stripped) {
+            return Some(format!("youtube:video:{video}"));
+        }
+        return None;
+    };
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    let host = authority
+        .split(':')
+        .next()
+        .unwrap_or(authority)
+        .to_ascii_lowercase();
+    let tail = tail.split('#').next().unwrap_or(tail);
+    let (path, query) = match tail.split_once('?') {
+        Some((path, query)) => (path, query),
+        None => (tail, ""),
+    };
+    match host.as_str() {
+        "youtu.be" | "www.youtu.be" => {
+            let video = path.split('/').find(|segment| !segment.is_empty())?;
+            let video = valid_youtube_video_id(video)?;
+            Some(format!("youtube:video:{video}"))
+        }
+        "youtube.com" | "www.youtube.com" | "m.youtube.com" => {
+            let mut segments = path.split('/').filter(|segment| !segment.is_empty());
+            let first = segments.next().unwrap_or("").to_ascii_lowercase();
+            match first.as_str() {
+                "playlist" => {
+                    let raw_list = match youtube_query_param(query, "list") {
+                        Some(value) => value,
+                        None => segments.next().unwrap_or("").to_string(),
+                    };
+                    let raw_list = raw_list.trim();
+                    let raw_list = raw_list.strip_prefix("VL").unwrap_or(raw_list);
+                    let list = valid_youtube_list_id(raw_list)?;
+                    Some(format!("youtube:{list}"))
+                }
+                "watch" => {
+                    let video = youtube_query_param(query, "v")?;
+                    let video = valid_youtube_video_id(&video)?;
+                    Some(format!("youtube:video:{video}"))
+                }
+                "shorts" => {
+                    let video = segments.next()?;
+                    let video = valid_youtube_video_id(video)?;
+                    Some(format!("youtube:video:{video}"))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 #[tauri::command]
 pub async fn import_playlist(
     db: State<'_, Database>,
@@ -1872,7 +2058,17 @@ pub async fn import_playlist(
     let db = db.inner().clone();
     let auth = auth.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let id = playlist_id.trim().to_string();
+        let id = {
+            let raw = playlist_id.trim();
+            if raw.starts_with("ytmusic:")
+                || raw.starts_with("spotify:")
+                || raw.starts_with("apple:")
+            {
+                raw.to_string()
+            } else {
+                normalize_youtube_import_id(raw).unwrap_or_else(|| raw.to_string())
+            }
+        };
         if id.is_empty() {
             return Err("missing playlist id".to_string());
         }
@@ -1880,6 +2076,42 @@ pub async fn import_playlist(
             let (mut playlist, tracks) = YouTubeMusic::new(auth.clone())
                 .playlist_bundle(&id)
                 .map_err(|e| format!("YouTube Music playlist failed: {e}"))?;
+            if !tracks.is_empty() {
+                playlist.track_count = tracks.len() as u32;
+            }
+            let _ = db.insert_playlist(&playlist);
+            persist_playlist_tracks(&db, &id, &tracks);
+            crate::playlist_tools::apply_local_playlist_cover(&mut playlist, &tracks);
+            let _ = db.insert_playlist(&playlist);
+            if let Some(edit) = db.get_playlist_edit(&id).ok().flatten() {
+                if edit.deleted {
+                    return Err("playlist was deleted".to_string());
+                }
+            }
+            let _ = db.apply_playlist_edit(&mut playlist);
+            Ok(PlaylistDto::from(playlist))
+        } else if id.starts_with("youtube:video:") {
+            let (mut playlist, tracks) = YouTubeMusic::new(auth.clone())
+                .youtube_video_playlist(&id)
+                .map_err(|e| format!("YouTube playlist failed: {e}"))?;
+            if !tracks.is_empty() {
+                playlist.track_count = tracks.len() as u32;
+            }
+            let _ = db.insert_playlist(&playlist);
+            persist_playlist_tracks(&db, &id, &tracks);
+            crate::playlist_tools::apply_local_playlist_cover(&mut playlist, &tracks);
+            let _ = db.insert_playlist(&playlist);
+            if let Some(edit) = db.get_playlist_edit(&id).ok().flatten() {
+                if edit.deleted {
+                    return Err("playlist was deleted".to_string());
+                }
+            }
+            let _ = db.apply_playlist_edit(&mut playlist);
+            Ok(PlaylistDto::from(playlist))
+        } else if id.starts_with("youtube:") {
+            let (mut playlist, tracks) = YouTubeMusic::new(auth.clone())
+                .youtube_playlist_bundle(&id)
+                .map_err(|e| format!("YouTube playlist failed: {e}"))?;
             if !tracks.is_empty() {
                 playlist.track_count = tracks.len() as u32;
             }
@@ -3174,5 +3406,80 @@ mod tests {
         let typo = artist_name_relevance("Quean", "queen");
         assert!(exact > prefix, "{exact} vs {prefix}");
         assert!(typo.is_some());
+    }
+
+    #[test]
+    fn normalize_youtube_import_id_extracts_playlist_and_video_ids() {
+        const VIDEO: &str = "dQw4w9WgXcQ";
+        const LIST: &str = "PLDIoUOhQQPlWm_njQtKkNIk5RYSGgzomm";
+
+        assert_eq!(
+            normalize_youtube_import_id(&format!(
+                "https://www.youtube.com/playlist?list={LIST}&si=abc"
+            )),
+            Some(format!("youtube:{LIST}"))
+        );
+        assert_eq!(
+            normalize_youtube_import_id(&format!("https://www.youtube.com/watch?v={VIDEO}")),
+            Some(format!("youtube:video:{VIDEO}"))
+        );
+        assert_eq!(
+            normalize_youtube_import_id(&format!(
+                "https://www.youtube.com/watch?v={VIDEO}&list={LIST}"
+            )),
+            Some(format!("youtube:video:{VIDEO}"))
+        );
+        assert_eq!(
+            normalize_youtube_import_id(&format!("https://youtu.be/{VIDEO}?t=42")),
+            Some(format!("youtube:video:{VIDEO}"))
+        );
+        assert_eq!(
+            normalize_youtube_import_id(&format!("https://www.youtube.com/shorts/{VIDEO}")),
+            Some(format!("youtube:video:{VIDEO}"))
+        );
+        assert_eq!(
+            normalize_youtube_import_id(&format!("youtube.com/playlist?list={LIST}")),
+            Some(format!("youtube:{LIST}"))
+        );
+        assert_eq!(
+            normalize_youtube_import_id(&format!("m.youtube.com/watch?v={VIDEO}")),
+            Some(format!("youtube:video:{VIDEO}"))
+        );
+        assert_eq!(
+            normalize_youtube_import_id(&format!("music.youtube.com/watch?v={VIDEO}")),
+            None
+        );
+    }
+
+    #[test]
+    fn normalize_youtube_import_id_handles_bare_and_rejects_foreign_inputs() {
+        const VIDEO: &str = "dQw4w9WgXcQ";
+        const LIST: &str = "PLDIoUOhQQPlWm_njQtKkNIk5RYSGgzomm";
+
+        assert_eq!(
+            normalize_youtube_import_id(LIST),
+            Some(format!("youtube:{LIST}"))
+        );
+        assert_eq!(
+            normalize_youtube_import_id(VIDEO),
+            Some(format!("youtube:video:{VIDEO}"))
+        );
+        assert_eq!(
+            normalize_youtube_import_id(&format!("youtube:VL{LIST}")),
+            Some(format!("youtube:{LIST}"))
+        );
+        assert_eq!(
+            normalize_youtube_import_id(&format!("youtube:video:{VIDEO}")),
+            Some(format!("youtube:video:{VIDEO}"))
+        );
+        assert_eq!(
+            normalize_youtube_import_id("https://open.spotify.com/playlist/x"),
+            None
+        );
+        assert_eq!(
+            normalize_youtube_import_id(&format!("ytmusic:VL{LIST}")),
+            None
+        );
+        assert_eq!(normalize_youtube_import_id(""), None);
     }
 }
