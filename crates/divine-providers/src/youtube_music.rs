@@ -2952,6 +2952,82 @@ impl YouTubeMusic {
         )
     }
 
+    pub fn get_video_stream(&self, track_id: &str) -> Result<crate::TrackStream> {
+        let video_id = track_id
+            .strip_prefix("youtube:")
+            .unwrap_or(track_id)
+            .trim();
+        if video_id.is_empty() {
+            bail!("missing YouTube video id");
+        }
+        let snapshot = self.auth.snapshot();
+        let preferred = snapshot.youtube_preferred_client.clone();
+        let mut order: Vec<&'static str> = PLAYER_CLIENTS.iter().map(|c| c.key).collect();
+        if let Some(pref) = preferred.as_deref() {
+            if let Some(pos) = order.iter().position(|k| *k == pref) {
+                let key = order.remove(pos);
+                order.insert(0, key);
+            }
+        }
+        let started = Instant::now();
+        let mut errors: Vec<String> = Vec::new();
+        for key in order {
+            if started.elapsed() > TOTAL_PLAY_TIMEOUT {
+                break;
+            }
+            let Some(client) = PLAYER_CLIENTS.iter().find(|c| c.key == key) else {
+                continue;
+            };
+            let result = (|| -> Result<crate::TrackStream> {
+                for attempt in 0..2 {
+                    let resp = self.player_request(video_id, client)?;
+                    let Some((url, content_length)) = pick_video_format(&resp) else {
+                        let status = resp
+                            .pointer("/playabilityStatus/status")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("UNKNOWN");
+                        let reason = resp
+                            .pointer("/playabilityStatus/reason")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("no video stream returned");
+                        bail!("{status}: {reason}");
+                    };
+                    match self.probe_stream_url(&url, client, content_length) {
+                        Ok(()) => {
+                            return Ok(crate::TrackStream {
+                                url,
+                                user_agent: Some(client.user_agent.to_string()),
+                                referer: Some(client.referer.to_string()),
+                            });
+                        }
+                        Err(err) if attempt == 0 => {
+                            if self.refresh_visitor_data().is_none() {
+                                return Err(err);
+                            }
+                        }
+                        Err(err) => return Err(err),
+                    }
+                }
+                unreachable!("video player client attempt loop always returns")
+            })();
+            match result {
+                Ok(stream) => {
+                    if preferred.as_deref() != Some(client.key) {
+                        self.auth.update(|s| {
+                            s.youtube_preferred_client = Some(client.key.to_string());
+                        });
+                    }
+                    return Ok(stream);
+                }
+                Err(e) => errors.push(format!("{}: {}", client.key, e)),
+            }
+        }
+        bail!(
+            "No YouTube playback client returned a playable video stream ({})",
+            errors.join("; ")
+        )
+    }
+
 }
 
 /// Pick the best direct audio stream URL and its declared length from an
@@ -3027,6 +3103,52 @@ pub fn pick_audio_format_for_quality(
         }
     }
     best_capped.or(best).map(|(_, u, len)| (u, len))
+}
+
+pub fn pick_video_format(player_response: &Value) -> Option<(String, Option<u64>)> {
+    let formats = player_response
+        .pointer("/streamingData/formats")
+        .and_then(|v| v.as_array())?;
+    let mut best: Option<(bool, u64, String, Option<u64>)> = None;
+    for fmt in formats {
+        let mime = fmt.get("mimeType").and_then(|v| v.as_str()).unwrap_or("");
+        if !mime.starts_with("video/mp4") {
+            continue;
+        }
+        let Some(url) = fmt.get("url").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if url.is_empty() {
+            continue;
+        }
+        let audio_quality = fmt
+            .get("audioQuality")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let has_audio = !audio_quality.is_empty()
+            || fmt.get("audioChannels").is_some()
+            || fmt.get("audioSampleRate").is_some()
+            || mime.contains("mp4a");
+        if !has_audio {
+            continue;
+        }
+        let is_18 = fmt.get("itag").and_then(|v| v.as_u64()) == Some(18);
+        let bitrate = fmt.get("bitrate").and_then(|v| v.as_u64()).unwrap_or(0);
+        let content_length = fmt
+            .get("contentLength")
+            .and_then(|v| v.as_str())
+            .and_then(|v| v.parse::<u64>().ok());
+        let better = match &best {
+            None => true,
+            Some((best_18, best_bitrate, _, _)) => {
+                (is_18 && !*best_18) || (is_18 == *best_18 && bitrate > *best_bitrate)
+            }
+        };
+        if better {
+            best = Some((is_18, bitrate, url.to_string(), content_length));
+        }
+    }
+    best.map(|(_, _, url, len)| (url, len))
 }
 
 /// Pick the best direct audio stream URL from an InnerTube player response.
@@ -5396,5 +5518,111 @@ mod tests {
         let client = YouTubeMusic::anonymous();
         assert!(client.youtube_playlist_first_page("youtube:VL").is_err());
         assert!(client.youtube_playlist_first_page("VL").is_err());
+    }
+
+    #[test]
+    fn pick_video_format_prefers_itag_18() {
+        let resp = json!({
+            "streamingData": {
+                "formats": [
+                    {
+                        "itag": 22,
+                        "mimeType": "video/mp4; codecs=\"avc1.64001F, mp4a.40.2\"",
+                        "qualityLabel": "720p",
+                        "audioQuality": "AUDIO_QUALITY_MEDIUM",
+                        "bitrate": 2000000,
+                        "url": "https://example/itag22",
+                        "contentLength": "1234"
+                    },
+                    {
+                        "itag": 18,
+                        "mimeType": "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"",
+                        "qualityLabel": "360p",
+                        "audioQuality": "AUDIO_QUALITY_LOW",
+                        "audioChannels": 2,
+                        "audioSampleRate": "44100",
+                        "bitrate": 500000,
+                        "url": "https://example/itag18"
+                    }
+                ]
+            }
+        });
+        let picked = pick_video_format(&resp).expect("muxed format");
+        assert_eq!(picked.0, "https://example/itag18");
+        assert_eq!(picked.1, None);
+        let resp = json!({
+            "streamingData": {
+                "formats": [
+                    {
+                        "itag": 18,
+                        "mimeType": "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"",
+                        "audioQuality": "AUDIO_QUALITY_LOW",
+                        "url": "https://example/itag18",
+                        "contentLength": "5678"
+                    }
+                ]
+            }
+        });
+        assert_eq!(
+            pick_video_format(&resp),
+            Some(("https://example/itag18".to_string(), Some(5678)))
+        );
+    }
+
+    #[test]
+    fn pick_video_format_ignores_adaptive_formats() {
+        let resp = json!({
+            "streamingData": {
+                "adaptiveFormats": [
+                    {
+                        "itag": 137,
+                        "mimeType": "video/mp4; codecs=\"avc1.640028\"",
+                        "url": "https://example/video-only"
+                    },
+                    {
+                        "itag": 140,
+                        "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+                        "audioQuality": "AUDIO_QUALITY_MEDIUM",
+                        "url": "https://example/audio-only"
+                    }
+                ]
+            }
+        });
+        assert_eq!(pick_video_format(&resp), None);
+    }
+
+    #[test]
+    fn pick_video_format_ignores_audio_only_and_unmuxed() {
+        let resp = json!({
+            "streamingData": {
+                "formats": [
+                    {
+                        "itag": 140,
+                        "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+                        "audioQuality": "AUDIO_QUALITY_MEDIUM",
+                        "url": "https://example/audio-only"
+                    },
+                    {
+                        "itag": 137,
+                        "mimeType": "video/mp4; codecs=\"avc1.640028\"",
+                        "url": "https://example/video-only"
+                    },
+                    {
+                        "itag": 18,
+                        "mimeType": "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"",
+                        "audioQuality": "AUDIO_QUALITY_LOW",
+                        "signatureCipher": "s=abc"
+                    }
+                ]
+            }
+        });
+        assert_eq!(pick_video_format(&resp), None);
+    }
+
+    #[test]
+    fn get_video_stream_rejects_empty_id() {
+        let client = YouTubeMusic::anonymous();
+        let err = client.get_video_stream("youtube:").unwrap_err().to_string();
+        assert_eq!(err, "missing YouTube video id");
     }
 }
