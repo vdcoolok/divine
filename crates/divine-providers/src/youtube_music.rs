@@ -3126,7 +3126,7 @@ pub fn pick_video_format(player_response: &Value) -> Option<(String, Option<u64>
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .filter(|c| c.is_ascii_alphanumeric())
             .map(|c| c.to_ascii_uppercase())
             .collect();
         let has_audio_field = |key: &str| {
@@ -3136,10 +3136,13 @@ pub fn pick_video_format(player_response: &Value) -> Option<(String, Option<u64>
                         .is_some_and(|s| !s.trim().is_empty())
             })
         };
-        let has_audio = (!audio_quality.is_empty()
-            && audio_quality != "NONE"
-            && audio_quality != "AUDIO_QUALITY_NONE")
-            || has_audio_field("audioChannels")
+        let has_audio = matches!(
+            audio_quality.as_str(),
+            "AUDIOQUALITYULTRALOW"
+                | "AUDIOQUALITYLOW"
+                | "AUDIOQUALITYMEDIUM"
+                | "AUDIOQUALITYHIGH"
+        ) || has_audio_field("audioChannels")
             || has_audio_field("audioSampleRate")
             || mime.contains("mp4a");
         if !has_audio {

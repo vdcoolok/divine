@@ -107,7 +107,7 @@ fn youtube_music_repair2_audio_quality_rejects_none_after_normalization() {
 }
 
 #[test]
-fn youtube_music_repair2_audio_quality_residual_accepted_labels_are_bounded() {
+fn youtube_music_repair2_audio_quality_unknown_labels_are_rejected() {
     for quality in [
         "123",
         "___",
@@ -129,14 +129,14 @@ fn youtube_music_repair2_audio_quality_residual_accepted_labels_are_bounded() {
     ] {
         assert_eq!(
             quality_pick(quality),
-            Some((URL.to_string(), None)),
-            "residual malformed label {quality:?} is currently accepted as audio evidence"
+            None,
+            "unknown malformed label {quality:?} must be rejected as audio evidence"
         );
     }
 
     let huge_junk = format!("NONE{}", "a".repeat(100_000));
     let first = quality_pick(&huge_junk);
-    assert_eq!(first, Some((URL.to_string(), None)));
+    assert_eq!(first, None);
     assert_eq!(first, quality_pick(&huge_junk));
 }
 
@@ -224,7 +224,7 @@ fn youtube_music_repair2_evidence_interaction_and_malformed_containers() {
         "audioQuality": "AUDIO_QUALITY_NONEXISTENT",
         "url": URL
     }));
-    assert_eq!(malformed_quality_only, Some((URL.to_string(), None)));
+    assert_eq!(malformed_quality_only, None);
 
     let blank_quality_zero_channels = both_pick(json!({
         "itag": 137,

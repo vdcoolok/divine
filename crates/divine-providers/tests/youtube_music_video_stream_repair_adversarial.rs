@@ -226,7 +226,7 @@ fn youtube_music_repair_audio_channels_and_samplerate_require_positive_integer_s
 #[test]
 fn youtube_music_repair_long_audio_indicator_strings_are_bounded_and_deterministic() {
     let long = "9".repeat(100_000);
-    for key in ["audioChannels", "audioSampleRate", "audioQuality"] {
+    for key in ["audioChannels", "audioSampleRate"] {
         let resp = one_format(json!({
             "itag": 137,
             "mimeType": "video/mp4; codecs=\"avc1.640028\"",
@@ -241,6 +241,24 @@ fn youtube_music_repair_long_audio_indicator_strings_are_bounded_and_determinist
         );
         assert_eq!(first, pick_video_format(&resp), "long {key} deterministic");
     }
+
+    let quality_resp = one_format(json!({
+        "itag": 137,
+        "mimeType": "video/mp4; codecs=\"avc1.640028\"",
+        "url": "https://example/video-only",
+        "audioQuality": long.as_str()
+    }));
+    let quality_first = pick_video_format(&quality_resp);
+    assert_eq!(
+        quality_first,
+        None,
+        "long audioQuality is not an allow-listed label"
+    );
+    assert_eq!(
+        quality_first,
+        pick_video_format(&quality_resp),
+        "long audioQuality deterministic"
+    );
 }
 
 #[test]
