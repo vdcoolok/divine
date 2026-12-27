@@ -533,7 +533,7 @@
               >
                 <span class="artist-avatar" class:no-art={!artist.thumbnail}>
                   {#if artist.thumbnail}
-                    <img src={artist.thumbnail} alt="" draggable="false" loading="eager" />
+                    <img src={artist.thumbnail} alt="" draggable="false" loading="lazy" />
                   {:else}
                     <Icon name="user" size={22} />
                   {/if}
@@ -561,7 +561,7 @@
               >
                 <span class="album-art" class:no-art={!album.thumbnail}>
                   {#if album.thumbnail}
-                    <img src={album.thumbnail} alt="" draggable="false" loading="eager" />
+                    <img src={album.thumbnail} alt="" draggable="false" loading="lazy" />
                   {:else}
                     <Icon name="disc" size={28} />
                   {/if}
@@ -591,7 +591,7 @@
           >
             <span class="result-cover" data-mini-origin>
               {#if track.thumbnail}
-                <img src={track.thumbnail} alt="" draggable="false" loading="eager" />
+                <img src={track.thumbnail} alt="" draggable="false" loading="lazy" />
               {:else}
                 <Icon name="music" size={18} />
               {/if}

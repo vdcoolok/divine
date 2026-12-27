@@ -16,6 +16,8 @@ const MAX_SIDE = 2400
 const MAX_PIXELS = 800_000
 const SETTLE_MS = 180
 const MAX_WAIT_MS = 900
+const BAND_MARGIN = 320
+const SCROLL_SETTLE_MS = 200
 const EMPTY = { left: 1e9, top: 1e9, right: -1e9, bottom: -1e9 }
 const MUTATED = [
   'class',
@@ -51,6 +53,7 @@ let firstDirtyAt = 0
 let observer: MutationObserver | null = null
 let rootObserver: MutationObserver | null = null
 let resizeObserver: ResizeObserver | null = null
+let scrollTimer = 0
 let listening = false
 const listeners = new Set<() => void>()
 
@@ -75,6 +78,15 @@ function onNestedScroll(event: Event) {
   if (bound.contains(target)) invalidate()
 }
 
+function onBoundScroll() {
+  dirty = true
+  if (scrollTimer) clearTimeout(scrollTimer)
+  scrollTimer = window.setTimeout(() => {
+    scrollTimer = 0
+    if (dirty && !capturing) capture()
+  }, SCROLL_SETTLE_MS)
+}
+
 function ensureListeners() {
   if (listening) return
   listening = true
@@ -91,9 +103,15 @@ function ensureListeners() {
 }
 
 function bind(el: HTMLElement) {
+  if (bound) bound.removeEventListener('scroll', onBoundScroll)
+  if (scrollTimer) {
+    clearTimeout(scrollTimer)
+    scrollTimer = 0
+  }
   observer?.disconnect()
   resizeObserver?.disconnect()
   bound = el
+  el.addEventListener('scroll', onBoundScroll, { passive: true })
   ensureListeners()
   observer = new MutationObserver(invalidate)
   observer.observe(el, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: MUTATED })
@@ -142,7 +160,13 @@ function capture(): PagePicture | null {
     const scrollTop = el.scrollTop
     const originLeft = rect.left - scrollLeft
     const originTop = rect.top - scrollTop
-    eagerLoadImages(el)
+    const band = {
+      left: rect.left - BAND_MARGIN,
+      top: rect.top - BAND_MARGIN,
+      right: rect.right + BAND_MARGIN,
+      bottom: rect.bottom + BAND_MARGIN,
+    }
+    eagerLoadImages(el, band)
     ctx.setTransform(1, 0, 0, 1, 0, 0)
     ctx.clearRect(0, 0, pixelWidth, pixelHeight)
     ctx.setTransform(nextScale, 0, 0, nextScale, 0, 0)
@@ -154,7 +178,14 @@ function capture(): PagePicture | null {
       origin: { left: originLeft, top: originTop },
       region: { left: originLeft, top: originTop, right: originLeft + fullWidth, bottom: originTop + fullHeight },
       pinnedIn: EMPTY,
-      skip: (node) => node.hasAttribute('data-glass-skip') || !!node.closest('[data-glass-host]'),
+      skip: (node) => {
+        if (node.hasAttribute('data-glass-skip') || !!node.closest('[data-glass-host]')) return true
+        if (node instanceof HTMLImageElement) {
+          const r = node.getBoundingClientRect()
+          if (r.right < band.left || r.left > band.right || r.bottom < band.top || r.top > band.bottom) return true
+        }
+        return false
+      },
       onStale: () => {
         stale = true
       },

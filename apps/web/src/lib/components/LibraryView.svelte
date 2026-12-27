@@ -1302,7 +1302,7 @@
 {#snippet coverBox(entry: LibraryEntry, size: number)}
   {#if entry.thumb}
     <span class="cover-box" class:round={entry.kind === "artist"} style="width:{size}px;height:{size}px">
-      <img src={entry.thumb} alt="" draggable="false" loading="eager" />
+      <img src={entry.thumb} alt="" draggable="false" loading="lazy" />
     </span>
   {:else if entry.kind === "liked"}
     <span class="cover-box liked" style="width:{size}px;height:{size}px">
@@ -1480,7 +1480,7 @@
               </span>
               <span class="track-art" data-mini-origin>
                 {#if track.thumbnail}
-                  <img src={track.thumbnail} alt="" draggable="false" loading="eager" />
+                  <img src={track.thumbnail} alt="" draggable="false" loading="lazy" />
                 {:else}
                   <Icon name="music" size={16} />
                 {/if}

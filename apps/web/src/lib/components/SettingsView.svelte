@@ -2932,7 +2932,7 @@
                         {@const prog = displayProgress(entry, downloadState.progress[entry.track_id])}
                         <div class="download-item">
                           {#if entry.thumbnail}
-                            <img class="download-art" src={entry.thumbnail} alt="" loading="eager" />
+                            <img class="download-art" src={entry.thumbnail} alt="" loading="lazy" />
                           {:else}
                             <span class="download-art placeholder" aria-hidden="true"><Icon name="music" size={16} /></span>
                           {/if}

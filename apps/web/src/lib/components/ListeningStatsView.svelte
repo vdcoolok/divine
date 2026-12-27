@@ -652,7 +652,7 @@
                     <div class="day-top-row">
                       <span class="art art-md">
                         {#if topTrack.thumbnail}
-                          <img src={topTrack.thumbnail} alt="" loading="eager" draggable="false" />
+                          <img src={topTrack.thumbnail} alt="" loading="lazy" draggable="false" />
                         {:else}
                           <Icon name="music" size={16} />
                         {/if}
@@ -678,7 +678,7 @@
                           <span class="rank-num">{i + 1}</span>
                           <span class="art art-sm">
                             {#if track.thumbnail}
-                              <img src={track.thumbnail} alt="" loading="eager" draggable="false" />
+                              <img src={track.thumbnail} alt="" loading="lazy" draggable="false" />
                             {:else}
                               <Icon name="music" size={14} />
                             {/if}
@@ -805,7 +805,7 @@
                   <span class="rank-num">{i + 1}</span>
                   <span class="art art-md">
                     {#if track.thumbnail}
-                      <img src={track.thumbnail} alt="" loading="eager" draggable="false" />
+                      <img src={track.thumbnail} alt="" loading="lazy" draggable="false" />
                     {:else}
                       <Icon name="music" size={16} />
                     {/if}
@@ -842,7 +842,7 @@
                       <img
                         src={artist.thumbnail}
                         alt=""
-                        loading="eager"
+                        loading="lazy"
                         draggable="false"
                         onerror={() => (failedArtistImages[`img:${artist.name}`] = true)}
                       />
@@ -875,7 +875,7 @@
               <li class="recent-row">
                 <span class="art art-xs">
                   {#if play.thumbnail}
-                    <img src={play.thumbnail} alt="" loading="eager" draggable="false" />
+                    <img src={play.thumbnail} alt="" loading="lazy" draggable="false" />
                   {:else}
                     <Icon name="music" size={14} />
                   {/if}

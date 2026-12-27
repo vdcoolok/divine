@@ -16,6 +16,7 @@
     recordPlaylistPlayed,
   } from "../cache.ts";
   import Icon from "./Icon.svelte";
+  import ArtThumb from "./ArtThumb.svelte";
   import PlaylistToolsSheet from "./PlaylistToolsSheet.svelte";
   import { takePlaylistIntro, type PlaylistIntroFlight } from "../playlistIntro.svelte.ts";
   import { downloadState, refreshDownloads, removeTrackDownload } from "../downloads.svelte.ts";
@@ -1027,11 +1028,7 @@
               {/if}
             </span>
             <span class="pl-art" data-mini-origin>
-              {#if track.thumbnail}
-                <img src={track.thumbnail} alt="" draggable="false" loading="eager" />
-              {:else}
-                <Icon name="music" size={16} />
-              {/if}
+              <ArtThumb src={track.thumbnail} size={16} />
             </span>
             <span class="pl-track-info">
               <span class="pl-title-line">
@@ -1090,11 +1087,7 @@
             onclick={(e) => playTrackItem(track, i, e.currentTarget.querySelector(".pl-art"))}
           >
             <span class="pl-art land-art" data-mini-origin>
-              {#if track.thumbnail}
-                <img src={track.thumbnail} alt="" draggable="false" loading="eager" />
-              {:else}
-                <Icon name="music" size={18} />
-              {/if}
+              <ArtThumb src={track.thumbnail} size={18} />
             </span>
             <span class="pl-track-info">
               <span class="pl-title-line">
@@ -1164,11 +1157,7 @@
             {/if}
           </span>
           <span class="pl-art" data-mini-origin>
-            {#if track.thumbnail}
-              <img src={track.thumbnail} alt="" draggable="false" loading="eager" />
-            {:else}
-              <Icon name="music" size={16} />
-            {/if}
+            <ArtThumb src={track.thumbnail} size={16} />
           </span>
           <span class="pl-track-info">
             <span class="pl-title-line">
@@ -1266,11 +1255,7 @@
             onclick={(e) => playTrackItem(track, i, e.currentTarget.querySelector(".pl-art"))}
           >
             <span class="pl-art land-art" data-mini-origin>
-              {#if track.thumbnail}
-                <img src={track.thumbnail} alt="" draggable="false" loading="eager" />
-              {:else}
-                <Icon name="music" size={18} />
-              {/if}
+              <ArtThumb src={track.thumbnail} size={18} />
             </span>
             <span class="pl-track-info">
               <span class="pl-title-line">

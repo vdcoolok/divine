@@ -1,5 +1,23 @@
-export function eagerLoadImages(root: ParentNode = document) {
-  for (const img of root.querySelectorAll<HTMLImageElement>('img[loading="lazy"]')) img.loading = "eager";
+export interface VisibleBand {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+export function eagerLoadImages(root: ParentNode = document, within?: VisibleBand) {
+  const images = root.querySelectorAll<HTMLImageElement>('img[loading="lazy"]');
+  if (!within) {
+    for (const img of images) img.loading = "eager";
+    return;
+  }
+  for (const img of images) {
+    const rect = img.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) continue;
+    if (rect.bottom < within.top || rect.top > within.bottom) continue;
+    if (rect.right < within.left || rect.left > within.right) continue;
+    img.loading = "eager";
+  }
 }
 
 export function waitForImages(root: ParentNode = document, timeout = 2400): Promise<void> {

@@ -316,7 +316,7 @@
           </span>
           <span class="pl-art" data-mini-origin>
             {#if trackThumb(track)}
-              <img src={trackThumb(track)} alt="" draggable="false" loading="eager" />
+              <img src={trackThumb(track)} alt="" draggable="false" loading="lazy" />
             {:else}
               <Icon name="music" size={16} />
             {/if}
@@ -377,7 +377,7 @@
           >
             <span class="pl-art land-art" data-mini-origin>
               {#if trackThumb(track)}
-                <img src={trackThumb(track)} alt="" draggable="false" loading="eager" />
+                <img src={trackThumb(track)} alt="" draggable="false" loading="lazy" />
               {:else}
                 <Icon name="music" size={18} />
               {/if}

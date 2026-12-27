@@ -887,7 +887,7 @@
           >
             <div class="dl-art">
               {#if row.track.thumbnail}
-                <img src={row.track.thumbnail} alt="" loading="eager" draggable="false" />
+                <img src={row.track.thumbnail} alt="" loading="lazy" draggable="false" />
               {:else}
                 <Icon name="music" size={20} />
               {/if}

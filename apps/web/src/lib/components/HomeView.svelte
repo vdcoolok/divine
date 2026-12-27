@@ -1588,7 +1588,7 @@
                   >
                     <div class="recent-cover" data-mini-origin>
                       {#if track.thumbnail}
-                        <img src={track.thumbnail} alt="" draggable="false" loading="eager" />
+                        <img src={track.thumbnail} alt="" draggable="false" loading="lazy" />
                       {:else}
                         <span class="cover-placeholder"><Icon name="music" size={26} /></span>
                       {/if}
@@ -1655,7 +1655,7 @@
                 >
                   <div class="featured-cover" data-mini-origin>
                     {#if track.thumbnail}
-                      <img src={track.thumbnail} alt="" draggable="false" loading="eager" />
+                      <img src={track.thumbnail} alt="" draggable="false" loading="lazy" />
                     {:else}
                       <span class="cover-placeholder"><Icon name="music" size={28} /></span>
                     {/if}
@@ -1729,7 +1729,7 @@
                   >
                     <div class="recent-cover offline-cover" data-mini-origin>
                       {#if track.thumbnail}
-                        <img src={track.thumbnail} alt="" draggable="false" loading="eager" />
+                        <img src={track.thumbnail} alt="" draggable="false" loading="lazy" />
                       {:else}
                         <span class="cover-placeholder"><Icon name="music" size={26} /></span>
                       {/if}
