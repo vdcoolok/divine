@@ -2256,7 +2256,8 @@ impl YouTubeMusic {
     }
 
     fn fetch_youtube_oembed(&self, video_id: &str) -> Result<(String, String, Option<String>)> {
-        let watch_url = urlencoding::encode(&format!("https://www.youtube.com/watch?v={video_id}"));
+        let watch = format!("https://www.youtube.com/watch?v={video_id}");
+        let watch_url = urlencoding::encode(&watch);
         let url = format!("https://www.youtube.com/oembed?url={watch_url}&format=json");
         let resp = self
             .http
