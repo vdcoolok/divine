@@ -34,6 +34,8 @@ const CLIENT_TIMEOUT: Duration = Duration::from_secs(7);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 const TOTAL_PLAY_TIMEOUT: Duration = Duration::from_secs(25);
 const LIBRARY_COMPLETION_MAX_REQUESTS: usize = 500;
+const YOUTUBE_PLAYLIST_MAX_PAGES: usize = 50;
+const YOUTUBE_PLAYLIST_MAX_TRACKS: usize = 5000;
 
 
 #[derive(Debug, Clone, Copy)]
@@ -1638,6 +1640,298 @@ fn parse_library_continuation(response: &Value) -> Result<LibraryPage> {
     })
 }
 
+fn largest_thumbnail(thumbnails: &Value) -> Option<String> {
+    let arr = thumbnails.as_array()?;
+    arr.iter()
+        .filter_map(|entry| {
+            let url = entry.get("url").and_then(|v| v.as_str())?.trim();
+            if url.is_empty() {
+                return None;
+            }
+            let width = entry.get("width").and_then(|v| v.as_u64()).unwrap_or(0);
+            Some((width, normalize_thumb_url(url)))
+        })
+        .max_by_key(|(width, _)| *width)
+        .map(|(_, url)| url)
+}
+
+fn parse_youtube_lockup(lockup: &Value) -> Option<Track> {
+    if lockup.get("contentType").and_then(|v| v.as_str()) != Some("LOCKUP_CONTENT_TYPE_VIDEO") {
+        return None;
+    }
+    let video_id = lockup
+        .get("contentId")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let title = lockup
+        .pointer("/metadata/lockupMetadataViewModel/title")
+        .map(text_of)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if title.is_empty() {
+        return None;
+    }
+    let artist = lockup
+        .pointer("/metadata/lockupMetadataViewModel/metadata/contentMetadataViewModel/metadataRows/0/metadataParts/0/text")
+        .map(text_of)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let duration_ms = lockup
+        .pointer("/contentImage/thumbnailViewModel/overlays")
+        .and_then(|v| v.as_array())
+        .and_then(|overlays| {
+            overlays.iter().find_map(|overlay| {
+                overlay
+                    .pointer("/thumbnailBottomOverlayViewModel/badges")
+                    .and_then(|v| v.as_array())
+                    .and_then(|badges| {
+                        badges.iter().find_map(|badge| {
+                            let text = badge
+                                .pointer("/thumbnailBadgeViewModel/text")
+                                .map(text_of)
+                                .unwrap_or_default();
+                            if is_duration_text(&text) {
+                                Some(parse_duration_text(&text))
+                            } else {
+                                None
+                            }
+                        })
+                    })
+            })
+        })
+        .unwrap_or(0);
+    let thumbnail = lockup
+        .pointer("/contentImage/thumbnailViewModel/image/sources")
+        .and_then(|v| largest_thumbnail(v));
+    Some(Track {
+        id: format!("youtube:{video_id}"),
+        title,
+        artist,
+        album: String::new(),
+        duration_ms,
+        thumbnail,
+        color: None,
+        source: TrackSource::YouTube,
+        stream_url: None,
+    })
+}
+
+fn parse_youtube_lockup_tracks_in(roots: &[&Value]) -> Vec<Track> {
+    let mut lockups = Vec::new();
+    for root in roots {
+        find_all(*root, "lockupViewModel", &mut lockups);
+    }
+    let mut tracks = Vec::new();
+    let mut seen = HashSet::new();
+    for lockup in lockups {
+        if let Some(track) = parse_youtube_lockup(lockup) {
+            if seen.insert(track.id.clone()) {
+                tracks.push(track);
+            }
+        }
+    }
+    tracks
+}
+
+fn parse_youtube_lockup_tracks(resp: &Value) -> Vec<Track> {
+    parse_youtube_lockup_tracks_in(&[resp])
+}
+
+fn token_from_continuation_item_node(node: &Value) -> Option<String> {
+    node.pointer("/continuationCommand/innertubeCommand/continuationCommand/token")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn youtube_continuation_token_in(roots: &[&Value]) -> Option<String> {
+    for root in roots {
+        if let Some(token) = token_from_continuation_item_node(*root) {
+            return Some(token);
+        }
+        let mut nodes = Vec::new();
+        find_all(*root, "continuationItemViewModel", &mut nodes);
+        if let Some(token) = nodes.into_iter().find_map(token_from_continuation_item_node) {
+            return Some(token);
+        }
+    }
+    None
+}
+
+fn youtube_continuation_token(resp: &Value) -> Option<String> {
+    youtube_continuation_token_in(&[resp]).or_else(|| first_continuation_token(resp))
+}
+
+fn parse_video_count(text: &str) -> Option<u32> {
+    if !text.to_ascii_lowercase().contains("video") {
+        return None;
+    }
+    text.split_whitespace()
+        .map(|token| token.trim_matches(|c: char| !c.is_ascii_digit() && c != ','))
+        .find(|token| {
+            !token.is_empty() && token.chars().all(|c| c.is_ascii_digit() || c == ',')
+        })
+        .and_then(|token| token.replace(',', "").parse::<u32>().ok())
+}
+
+fn youtube_header_video_count(resp: &Value) -> Option<u32> {
+    let header = find_first(resp, "pageHeaderRenderer")?;
+    let mut parts_arrays = Vec::new();
+    find_all(header, "metadataParts", &mut parts_arrays);
+    for parts in parts_arrays {
+        let Some(part_items) = parts.as_array() else {
+            continue;
+        };
+        for part in part_items {
+            let text = part
+                .get("text")
+                .map(text_of)
+                .unwrap_or_else(|| text_of(part));
+            if let Some(count) = parse_video_count(&text) {
+                return Some(count);
+            }
+        }
+    }
+    None
+}
+
+fn parse_youtube_playlist_page(
+    raw_id: &str,
+    resp: &Value,
+) -> (Playlist, Vec<Track>, Option<String>) {
+    let clean = raw_id.strip_prefix("youtube:").unwrap_or(raw_id).trim();
+    let list_id = clean.strip_prefix("VL").unwrap_or(clean);
+    let header = find_first(resp, "pageHeaderRenderer");
+    let microformat = find_first(resp, "microformatDataRenderer");
+    let title = header
+        .and_then(|h| h.get("pageTitle"))
+        .map(text_of)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            microformat
+                .and_then(|m| m.get("title"))
+                .map(text_of)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| "YouTube Playlist".to_string());
+    let owner = header
+        .and_then(|h| {
+            h.pointer(
+                "/content/pageHeaderViewModel/metadata/contentMetadataViewModel/metadataRows/0/metadataParts/0/avatarStack/avatarStackViewModel/text",
+            )
+        })
+        .map(text_of)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.strip_prefix("by ").unwrap_or(&s).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "YouTube".to_string());
+    let description = microformat
+        .and_then(|m| m.get("description"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let thumbnail = microformat
+        .and_then(|m| m.pointer("/thumbnail/thumbnails"))
+        .and_then(|v| largest_thumbnail(v));
+    let tracks = parse_youtube_lockup_tracks(resp);
+    let continuation = youtube_continuation_token(resp);
+    let header_count = youtube_header_video_count(resp);
+    let playlist = Playlist {
+        id: format!("youtube:{list_id}"),
+        name: title,
+        description,
+        thumbnail,
+        track_count: header_count.unwrap_or(tracks.len() as u32),
+        source: TrackSource::YouTube,
+        owner,
+    };
+    (playlist, tracks, continuation)
+}
+
+fn youtube_continuation_items(resp: &Value) -> Vec<&Value> {
+    let mut out = Vec::new();
+    for key in ["onResponseReceivedActions", "onResponseReceivedEndpoints"] {
+        let Some(actions) = resp.get(key).and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for action in actions {
+            if let Some(items) = action
+                .pointer("/appendContinuationItemsAction/continuationItems")
+                .and_then(|v| v.as_array())
+            {
+                out.extend(items.iter());
+            }
+        }
+    }
+    out
+}
+
+fn parse_youtube_more_response(resp: &Value) -> (Vec<Track>, Option<String>) {
+    let items = youtube_continuation_items(resp);
+    let tracks = parse_youtube_lockup_tracks_in(&items);
+    let continuation = youtube_continuation_token_in(&items);
+    (tracks, continuation)
+}
+
+fn parse_youtube_video_rows(resp: &Value) -> Option<(String, String, u32, Option<String>)> {
+    let details = resp.get("videoDetails")?;
+    let title = details
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())?;
+    let author = details
+        .get("author")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let length_ms = {
+        let raw = details.get("lengthSeconds");
+        let seconds = raw
+            .and_then(|v| v.as_str())
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .or_else(|| raw.and_then(|v| v.as_u64()))
+            .unwrap_or(0);
+        seconds.saturating_mul(1000).min(u32::MAX as u64) as u32
+    };
+    let thumbnail = resp
+        .pointer("/thumbnail/thumbnails")
+        .and_then(|v| largest_thumbnail(v))
+        .or_else(|| {
+            details
+                .pointer("/thumbnail/thumbnails")
+                .and_then(|v| largest_thumbnail(v))
+        });
+    Some((title, author, length_ms, thumbnail))
+}
+
+fn parse_youtube_oembed(resp: &Value) -> Option<(String, String, Option<String>)> {
+    let title = resp
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())?;
+    let author = resp
+        .get("author_name")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let thumbnail = resp
+        .get("thumbnail_url")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(normalize_thumb_url);
+    Some((title, author, thumbnail))
+}
+
 impl YouTubeMusic {
     pub fn new(auth: Arc<AuthStore>) -> Self {
         let http = Client::builder()
@@ -1863,6 +2157,150 @@ impl YouTubeMusic {
         let tracks = Self::parse_playlist_rows(&resp);
         let next = first_continuation_token(&resp);
         Ok((tracks, next))
+    }
+
+    pub fn youtube_playlist_first_page(
+        &self,
+        raw_id: &str,
+    ) -> Result<(Playlist, Vec<Track>, Option<String>)> {
+        let clean = raw_id.strip_prefix("youtube:").unwrap_or(raw_id).trim();
+        if clean.is_empty() {
+            bail!("missing YouTube playlist id");
+        }
+        let list_id = clean.strip_prefix("VL").unwrap_or(clean);
+        let snapshot = self.auth.snapshot();
+        let ctx = snapshot.youtube_auth_context();
+        let login = ctx.has_login_cookie();
+        let body = json!({
+            "context": context_for_state(&WEB_SWITCHER, &ctx, login),
+            "browseId": format!("VL{list_id}"),
+        });
+        let resp = self.post_inner(&WEB_SWITCHER, "browse", &body, &ctx, login)?;
+        Ok(parse_youtube_playlist_page(list_id, &resp))
+    }
+
+    pub fn youtube_playlist_more(
+        &self,
+        continuation: &str,
+    ) -> Result<(Vec<Track>, Option<String>)> {
+        let token = continuation.trim();
+        if token.is_empty() {
+            return Ok((Vec::new(), None));
+        }
+        let snapshot = self.auth.snapshot();
+        let ctx = snapshot.youtube_auth_context();
+        let login = ctx.has_login_cookie();
+        let body = json!({
+            "context": context_for_state(&WEB_SWITCHER, &ctx, login),
+            "continuation": token,
+        });
+        let resp = self.post_inner(&WEB_SWITCHER, "browse", &body, &ctx, login)?;
+        Ok(parse_youtube_more_response(&resp))
+    }
+
+    pub fn youtube_playlist_bundle(&self, raw_id: &str) -> Result<(Playlist, Vec<Track>)> {
+        let (mut playlist, mut tracks, continuation) = self.youtube_playlist_first_page(raw_id)?;
+        let first_page_len = tracks.len() as u32;
+        let mut seen: HashSet<String> = tracks.iter().map(|track| track.id.clone()).collect();
+        let mut seen_continuations: HashSet<String> = HashSet::new();
+        let mut pages = 1usize;
+        let mut next = continuation;
+        while let Some(token) = next.take() {
+            let token = token.trim().to_string();
+            if token.is_empty() {
+                break;
+            }
+            if pages >= YOUTUBE_PLAYLIST_MAX_PAGES || tracks.len() >= YOUTUBE_PLAYLIST_MAX_TRACKS {
+                break;
+            }
+            if !seen_continuations.insert(token.clone()) {
+                break;
+            }
+            pages += 1;
+            let (more, next_token) = self.youtube_playlist_more(&token)?;
+            for track in more {
+                if tracks.len() >= YOUTUBE_PLAYLIST_MAX_TRACKS {
+                    break;
+                }
+                if seen.insert(track.id.clone()) {
+                    tracks.push(track);
+                }
+            }
+            next = next_token;
+        }
+        if playlist.track_count == first_page_len {
+            playlist.track_count = tracks.len() as u32;
+        }
+        Ok((playlist, tracks))
+    }
+
+    fn fetch_youtube_oembed(&self, video_id: &str) -> Result<(String, String, Option<String>)> {
+        let url = format!(
+            "https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v={video_id}&format=json"
+        );
+        let resp = self
+            .http
+            .get(&url)
+            .timeout(CLIENT_TIMEOUT)
+            .header(USER_AGENT, WEB_SWITCHER.user_agent)
+            .send()?;
+        let status = resp.status();
+        let text = resp.text().unwrap_or_default();
+        if !status.is_success() {
+            bail!(
+                "YouTube oEmbed request failed ({}): {}",
+                status.as_u16(),
+                text.chars().take(200).collect::<String>()
+            );
+        }
+        let value: Value = serde_json::from_str(&text)
+            .map_err(|e| anyhow!("YouTube oEmbed returned invalid JSON: {e}"))?;
+        parse_youtube_oembed(&value).ok_or_else(|| anyhow!("YouTube oEmbed response missing title"))
+    }
+
+    pub fn youtube_video_playlist(&self, video_id: &str) -> Result<(Playlist, Vec<Track>)> {
+        let clean = video_id.strip_prefix("youtube:").unwrap_or(video_id).trim();
+        let clean = clean.strip_prefix("video:").unwrap_or(clean).trim();
+        if clean.is_empty() {
+            bail!("missing YouTube video id");
+        }
+        let mut details = None;
+        for client in PLAYER_CLIENTS.iter() {
+            if let Ok(resp) = self.player_request(clean, client) {
+                if let Some(parsed) = parse_youtube_video_rows(&resp) {
+                    details = Some(parsed);
+                    break;
+                }
+            }
+        }
+        let (title, owner, duration_ms, thumbnail) = match details {
+            Some(parsed) => parsed,
+            None => {
+                let (title, owner, thumbnail) = self.fetch_youtube_oembed(clean)?;
+                (title, owner, 0, thumbnail)
+            }
+        };
+        let track = Track {
+            id: format!("youtube:{clean}"),
+            title: title.clone(),
+            artist: owner.clone(),
+            album: String::new(),
+            duration_ms,
+            thumbnail: thumbnail.clone(),
+            color: None,
+            source: TrackSource::YouTube,
+            stream_url: None,
+        };
+        let playlist = Playlist {
+            id: format!("youtube:video:{clean}"),
+            name: title,
+            description: None,
+            thumbnail,
+            track_count: 1,
+            source: TrackSource::YouTube,
+            owner,
+        };
+        Ok((playlist, vec![track]))
     }
 
     /// Fetch the YouTube Music radio / watch-next queue seeded by a track.
@@ -4579,5 +5017,290 @@ mod tests {
         assert_eq!(track.artist, "SharpTone Records");
         assert_eq!(track.album, "");
         assert_eq!(track.duration_ms, 207_000);
+    }
+
+    #[test]
+    fn parses_youtube_playlist_page_lockups_and_header() {
+        let resp = json!({
+            "header": {
+                "pageHeaderRenderer": {
+                    "pageTitle": "My YouTube Playlist",
+                    "content": {
+                        "pageHeaderViewModel": {
+                            "metadata": {
+                                "contentMetadataViewModel": {
+                                    "metadataRows": [{
+                                        "metadataParts": [
+                                            {
+                                                "avatarStack": {
+                                                    "avatarStackViewModel": {
+                                                        "text": {"content": "by Channel Owner"}
+                                                    }
+                                                }
+                                            },
+                                            {
+                                                "text": {"content": "2 videos"}
+                                            }
+                                        ]
+                                    }]
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "microformat": {
+                "microformatDataRenderer": {
+                    "title": "Microformat Title",
+                    "description": "Playlist description",
+                    "thumbnail": {
+                        "thumbnails": [
+                            {"url": "https://example/small.jpg", "width": 120, "height": 90},
+                            {"url": "https://example/large.jpg", "width": 1280, "height": 720}
+                        ]
+                    }
+                }
+            },
+            "contents": {
+                "lockups": [
+                    {
+                        "lockupViewModel": {
+                            "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                            "contentId": "vid111",
+                            "metadata": {
+                                "lockupMetadataViewModel": {
+                                    "title": {"content": "First Song"},
+                                    "metadata": {
+                                        "contentMetadataViewModel": {
+                                            "metadataRows": [{
+                                                "metadataParts": [{
+                                                    "text": {"content": "Artist One"}
+                                                }]
+                                            }]
+                                        }
+                                    }
+                                }
+                            },
+                            "contentImage": {
+                                "thumbnailViewModel": {
+                                    "image": {
+                                        "sources": [
+                                            {"url": "https://example/thumb-small.jpg", "width": 360, "height": 202},
+                                            {"url": "https://example/thumb-large.jpg", "width": 1280, "height": 720}
+                                        ]
+                                    },
+                                    "overlays": [{
+                                        "thumbnailBottomOverlayViewModel": {
+                                            "badges": [
+                                                {"thumbnailBadgeViewModel": {"text": "HD"}},
+                                                {"thumbnailBadgeViewModel": {"text": "4:13"}}
+                                            ]
+                                        }
+                                    }]
+                                }
+                            }
+                        }
+                    },
+                    {
+                        "lockupViewModel": {
+                            "contentType": "LOCKUP_CONTENT_TYPE_PLAYLIST",
+                            "contentId": "PLsuggested",
+                            "metadata": {
+                                "lockupMetadataViewModel": {
+                                    "title": {"content": "Suggested Playlist"}
+                                }
+                            }
+                        }
+                    },
+                    {
+                        "lockupViewModel": {
+                            "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                            "contentId": "vid111",
+                            "metadata": {
+                                "lockupMetadataViewModel": {
+                                    "title": {"content": "Duplicate First Song"}
+                                }
+                            }
+                        }
+                    },
+                    {
+                        "lockupViewModel": {
+                            "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                            "contentId": "vid222",
+                            "metadata": {
+                                "lockupMetadataViewModel": {
+                                    "title": {"content": "Second Song"},
+                                    "metadata": {
+                                        "contentMetadataViewModel": {
+                                            "metadataRows": [{
+                                                "metadataParts": [{
+                                                    "text": {"content": "Artist Two"}
+                                                }]
+                                            }]
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                ]
+            },
+            "onResponseReceivedEndpoints": [{
+                "appendContinuationItemsAction": {
+                    "continuationItems": [{
+                        "continuationItemViewModel": {
+                            "continuationCommand": {
+                                "innertubeCommand": {
+                                    "continuationCommand": {"token": "NEXT_TOKEN"}
+                                }
+                            }
+                        }
+                    }]
+                }
+            }]
+        });
+        let (playlist, tracks, continuation) = parse_youtube_playlist_page("youtube:PLtest", &resp);
+        assert_eq!(playlist.id, "youtube:PLtest");
+        assert_eq!(playlist.name, "My YouTube Playlist");
+        assert_eq!(playlist.owner, "Channel Owner");
+        assert_eq!(playlist.description.as_deref(), Some("Playlist description"));
+        assert_eq!(playlist.thumbnail.as_deref(), Some("https://example/large.jpg"));
+        assert_eq!(playlist.track_count, 2);
+        assert_eq!(playlist.source, TrackSource::YouTube);
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].id, "youtube:vid111");
+        assert_eq!(tracks[0].title, "First Song");
+        assert_eq!(tracks[0].artist, "Artist One");
+        assert_eq!(tracks[0].album, "");
+        assert_eq!(tracks[0].duration_ms, 253_000);
+        assert_eq!(tracks[0].thumbnail.as_deref(), Some("https://example/thumb-large.jpg"));
+        assert_eq!(tracks[0].color, None);
+        assert_eq!(tracks[0].stream_url, None);
+        assert_eq!(tracks[0].source, TrackSource::YouTube);
+        assert_eq!(tracks[1].id, "youtube:vid222");
+        assert_eq!(tracks[1].title, "Second Song");
+        assert_eq!(tracks[1].artist, "Artist Two");
+        assert_eq!(continuation.as_deref(), Some("NEXT_TOKEN"));
+    }
+
+    #[test]
+    fn parses_youtube_playlist_page_microformat_fallback() {
+        let resp = json!({
+            "microformat": {
+                "microformatDataRenderer": {
+                    "title": "Fallback Title",
+                    "description": "Fallback description",
+                    "thumbnail": {
+                        "thumbnails": [{"url": "https://example/fallback.jpg", "width": 640}]
+                    }
+                }
+            }
+        });
+        let (playlist, tracks, continuation) = parse_youtube_playlist_page("PLfallback", &resp);
+        assert_eq!(playlist.id, "youtube:PLfallback");
+        assert_eq!(playlist.name, "Fallback Title");
+        assert_eq!(playlist.description.as_deref(), Some("Fallback description"));
+        assert_eq!(playlist.thumbnail.as_deref(), Some("https://example/fallback.jpg"));
+        assert_eq!(playlist.source, TrackSource::YouTube);
+        assert!(tracks.is_empty());
+        assert_eq!(continuation, None);
+    }
+
+    #[test]
+    fn parses_youtube_playlist_continuation_page_without_next_token() {
+        let resp = json!({
+            "onResponseReceivedActions": [{
+                "appendContinuationItemsAction": {
+                    "continuationItems": [
+                        {
+                            "lockupViewModel": {
+                                "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                                "contentId": "vid333",
+                                "metadata": {
+                                    "lockupMetadataViewModel": {
+                                        "title": {"content": "Third Song"},
+                                        "metadata": {
+                                            "contentMetadataViewModel": {
+                                                "metadataRows": [{
+                                                    "metadataParts": [{
+                                                        "text": {"content": "Artist Three"}
+                                                    }]
+                                                }]
+                                            }
+                                        }
+                                    }
+                                },
+                                "contentImage": {
+                                    "thumbnailViewModel": {
+                                        "image": {
+                                            "sources": [{"url": "//example/third.jpg", "width": 720}]
+                                        },
+                                        "overlays": [{
+                                            "thumbnailBottomOverlayViewModel": {
+                                                "badges": [{"thumbnailBadgeViewModel": {"text": "3:05"}}]
+                                            }
+                                        }]
+                                    }
+                                }
+                            }
+                        },
+                        {
+                            "lockupViewModel": {
+                                "contentType": "LOCKUP_CONTENT_TYPE_PLAYLIST",
+                                "contentId": "PLsuggested",
+                                "metadata": {
+                                    "lockupMetadataViewModel": {
+                                        "title": {"content": "Playlist Suggester"}
+                                    }
+                                }
+                            }
+                        }
+                    ]
+                }
+            }]
+        });
+        let (tracks, continuation) = parse_youtube_more_response(&resp);
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].id, "youtube:vid333");
+        assert_eq!(tracks[0].title, "Third Song");
+        assert_eq!(tracks[0].artist, "Artist Three");
+        assert_eq!(tracks[0].duration_ms, 185_000);
+        assert_eq!(tracks[0].thumbnail.as_deref(), Some("https://example/third.jpg"));
+        assert_eq!(continuation, None);
+    }
+
+    #[test]
+    fn parses_youtube_video_playlist_metadata_fixture() {
+        let resp = json!({
+            "videoDetails": {
+                "title": "Standalone Video",
+                "author": "Video Channel",
+                "lengthSeconds": "245"
+            },
+            "thumbnail": {
+                "thumbnails": [
+                    {"url": "https://example/v-small.jpg", "width": 168},
+                    {"url": "https://example/v-large.jpg", "width": 1280}
+                ]
+            }
+        });
+        let (title, owner, duration_ms, thumbnail) = parse_youtube_video_rows(&resp).unwrap();
+        assert_eq!(title, "Standalone Video");
+        assert_eq!(owner, "Video Channel");
+        assert_eq!(duration_ms, 245_000);
+        assert_eq!(thumbnail.as_deref(), Some("https://example/v-large.jpg"));
+    }
+
+    #[test]
+    fn parses_youtube_oembed_fallback_metadata() {
+        let resp = json!({
+            "title": "OEmbed Video",
+            "author_name": "OEmbed Channel",
+            "thumbnail_url": "//example/oembed.jpg"
+        });
+        let (title, owner, thumbnail) = parse_youtube_oembed(&resp).unwrap();
+        assert_eq!(title, "OEmbed Video");
+        assert_eq!(owner, "OEmbed Channel");
+        assert_eq!(thumbnail.as_deref(), Some("https://example/oembed.jpg"));
     }
 }
