@@ -1648,7 +1648,10 @@ pub async fn get_playlists(
                 && playlist.source == TrackSource::YouTubeMusic)
                 || (spotify_failed && playlist.source == TrackSource::Spotify)
                 || (apple_failed && playlist.source == TrackSource::AppleMusic);
-            if matches_failed || playlist.source == TrackSource::Local {
+            if matches_failed
+                || playlist.source == TrackSource::Local
+                || playlist.source == TrackSource::YouTube
+            {
                 playlists.push(playlist);
             }
         }
@@ -1760,10 +1763,15 @@ pub async fn get_playlist_tracks(
     let db = db.inner().clone();
     let auth = auth.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let id = playlist_id.trim().to_string();
-        if id.is_empty() {
+        let raw = playlist_id.trim().to_string();
+        if raw.is_empty() {
             return Err("missing playlist id".to_string());
         }
+        let id = if raw.starts_with("youtube:") {
+            normalize_youtube_import_id(&raw).unwrap_or(raw)
+        } else {
+            raw
+        };
         if id.starts_with("ytmusic:") {
             match YouTubeMusic::new(auth.clone()).playlist_bundle(&id) {
                 Ok((mut playlist, tracks)) => {
@@ -1986,6 +1994,9 @@ fn normalize_youtube_import_id(raw: &str) -> Option<String> {
     }
     let stripped = strip_youtube_scheme(input);
     let Some((authority, tail)) = stripped.split_once('/') else {
+        if let Some(video) = valid_youtube_video_id(stripped) {
+            return Some(format!("youtube:video:{video}"));
+        }
         if let Some(rest) = stripped.strip_prefix("VL") {
             if let Some(list) = valid_youtube_list_id(rest) {
                 return Some(format!("youtube:{list}"));
@@ -1995,9 +2006,6 @@ fn normalize_youtube_import_id(raw: &str) -> Option<String> {
             if let Some(list) = valid_youtube_list_id(stripped) {
                 return Some(format!("youtube:{list}"));
             }
-        }
-        if let Some(video) = valid_youtube_video_id(stripped) {
-            return Some(format!("youtube:video:{video}"));
         }
         return None;
     };
@@ -3463,6 +3471,14 @@ mod tests {
         assert_eq!(
             normalize_youtube_import_id(VIDEO),
             Some(format!("youtube:video:{VIDEO}"))
+        );
+        assert_eq!(
+            normalize_youtube_import_id("PLabcdefghi"),
+            Some("youtube:video:PLabcdefghi".to_string())
+        );
+        assert_eq!(
+            normalize_youtube_import_id("VLabcdefghi"),
+            Some("youtube:video:VLabcdefghi".to_string())
         );
         assert_eq!(
             normalize_youtube_import_id(&format!("youtube:VL{LIST}")),
