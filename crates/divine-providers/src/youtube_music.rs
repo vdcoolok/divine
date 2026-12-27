@@ -3121,18 +3121,24 @@ pub fn pick_video_format(player_response: &Value) -> Option<(String, Option<u64>
         if url.is_empty() {
             continue;
         }
-        let audio_quality = fmt
+        let audio_quality: String = fmt
             .get("audioQuality")
             .and_then(|v| v.as_str())
-            .unwrap_or("");
+            .unwrap_or("")
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .map(|c| c.to_ascii_uppercase())
+            .collect();
         let has_audio_field = |key: &str| {
             fmt.get(key).is_some_and(|v| {
-                v.is_number()
+                v.as_u64().is_some_and(|n| n > 0)
                     || v.as_str()
                         .is_some_and(|s| !s.trim().is_empty())
             })
         };
-        let has_audio = (!audio_quality.is_empty() && audio_quality != "AUDIO_QUALITY_NONE")
+        let has_audio = (!audio_quality.is_empty()
+            && audio_quality != "NONE"
+            && audio_quality != "AUDIO_QUALITY_NONE")
             || has_audio_field("audioChannels")
             || has_audio_field("audioSampleRate")
             || mime.contains("mp4a");
