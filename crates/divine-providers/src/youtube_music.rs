@@ -3112,7 +3112,7 @@ pub fn pick_video_format(player_response: &Value) -> Option<(String, Option<u64>
     let mut best: Option<(bool, u64, String, Option<u64>)> = None;
     for fmt in formats {
         let mime = fmt.get("mimeType").and_then(|v| v.as_str()).unwrap_or("");
-        if !mime.starts_with("video/mp4") {
+        if mime.split(';').next().unwrap_or("").trim() != "video/mp4" {
             continue;
         }
         let Some(url) = fmt.get("url").and_then(|v| v.as_str()) else {
@@ -3125,9 +3125,16 @@ pub fn pick_video_format(player_response: &Value) -> Option<(String, Option<u64>
             .get("audioQuality")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        let has_audio = !audio_quality.is_empty()
-            || fmt.get("audioChannels").is_some()
-            || fmt.get("audioSampleRate").is_some()
+        let has_audio_field = |key: &str| {
+            fmt.get(key).is_some_and(|v| {
+                v.is_number()
+                    || v.as_str()
+                        .is_some_and(|s| !s.trim().is_empty())
+            })
+        };
+        let has_audio = (!audio_quality.is_empty() && audio_quality != "AUDIO_QUALITY_NONE")
+            || has_audio_field("audioChannels")
+            || has_audio_field("audioSampleRate")
             || mime.contains("mp4a");
         if !has_audio {
             continue;
