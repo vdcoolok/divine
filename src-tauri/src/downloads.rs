@@ -968,7 +968,11 @@ impl DownloadManager {
             let _ = fs::remove_file(&temp_path);
             return WorkerOutcome::Cancelled;
         }
-        let extension = resolve_download_extension(&content_type, &resolved.url, &sniff_sample);
+        let extension = if track.source == TrackSource::YouTube {
+            resolve_video_download_extension(&content_type, &resolved.url, &sniff_sample)
+        } else {
+            resolve_download_extension(&content_type, &resolved.url, &sniff_sample)
+        };
         let file_name = format!("{stem}-{generation}{extension}");
         let final_path = self.dir.join(&file_name);
         if final_path.exists() {
@@ -1532,6 +1536,30 @@ fn resolve_download_extension(content_type: &str, url: &str, sample: &[u8]) -> &
     ".m4a"
 }
 
+fn resolve_video_download_extension(content_type: &str, url: &str, sample: &[u8]) -> &'static str {
+    let base = content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if !is_generic_content_type(content_type) && base == "video/mp4" {
+        return ".mp4";
+    }
+    let no_fragment = url.split('#').next().unwrap_or(url);
+    let no_query = no_fragment.split('?').next().unwrap_or(no_fragment);
+    let segment = no_query.rsplit('/').next().unwrap_or(no_query);
+    if let Some((_, ext)) = segment.rsplit_once('.') {
+        if ext.eq_ignore_ascii_case("mp4") {
+            return ".mp4";
+        }
+    }
+    if sample.len() >= 12 && &sample[4..8] == b"ftyp" {
+        return ".mp4";
+    }
+    ".mp4"
+}
+
 
 #[derive(Debug, Deserialize)]
 pub struct QueueDownloadsPayload {
@@ -1922,6 +1950,34 @@ mod tests {
         );
         assert_eq!(
             resolve_download_extension("application/octet-stream", "https://cdn.example/blob", b"nope"),
+            ".m4a"
+        );
+    }
+
+    #[test]
+    fn video_download_extension_is_always_mp4() {
+        assert_eq!(
+            resolve_video_download_extension("video/mp4", "https://cdn.example/videoplayback", b""),
+            ".mp4"
+        );
+        assert_eq!(
+            resolve_video_download_extension("text/html", "https://cdn.example/file.mp4?x=1", b""),
+            ".mp4"
+        );
+        assert_eq!(
+            resolve_video_download_extension(
+                "application/octet-stream",
+                "https://cdn.example/blob",
+                b"\x00\x00\x00\x20ftypisom"
+            ),
+            ".mp4"
+        );
+        assert_eq!(
+            resolve_video_download_extension("", "https://cdn.example/blob", b""),
+            ".mp4"
+        );
+        assert_eq!(
+            resolve_download_extension("video/mp4", "https://cdn.example/blob", b""),
             ".m4a"
         );
     }

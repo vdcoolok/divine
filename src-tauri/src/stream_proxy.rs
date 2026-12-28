@@ -426,7 +426,8 @@ fn url_host(url: &str) -> String {
 
 fn audio_mime_for_extension(ext: &str) -> Option<&'static str> {
     match ext {
-        "m4a" | "mp4" | "m4b" => Some("audio/mp4"),
+        "m4a" | "m4b" => Some("audio/mp4"),
+        "mp4" => Some("video/mp4"),
         "webm" | "weba" => Some("audio/webm"),
         "mp3" => Some("audio/mpeg"),
         "ogg" | "oga" => Some("audio/ogg"),
@@ -709,6 +710,26 @@ mod tests {
     }
 
     #[test]
+    fn serves_local_mp4_as_video_mp4() {
+        let proxy = StreamProxy::start();
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir().join(format!("divine-proxy-{}-{stamp}.mp4", std::process::id()));
+        fs::write(&path, b"0123456789abcdef").expect("write fixture");
+        let url = proxy.register_file(&path);
+        let rest = url.strip_prefix("http://").expect("http url");
+        let (authority, path_part) = rest.split_once('/').expect("path");
+
+        let response = raw_request(authority, &format!("/{path_part}"), "");
+        assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+        assert!(response.contains("Content-Type: video/mp4"), "{response}");
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
     fn serves_local_flac_with_range_and_cors() {
         let proxy = StreamProxy::start();
         let stamp = SystemTime::now()
@@ -749,6 +770,8 @@ mod tests {
         assert_eq!(audio_content_type(Path::new("song.opus")), "audio/opus");
         assert_eq!(audio_content_type(Path::new("song.m4b")), "audio/mp4");
         assert_eq!(audio_content_type(Path::new("song.3gp")), "audio/3gpp");
+        assert_eq!(audio_content_type(Path::new("song.mp4")), "video/mp4");
+        assert_eq!(audio_content_type(Path::new("song.m4a")), "audio/mp4");
 
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
