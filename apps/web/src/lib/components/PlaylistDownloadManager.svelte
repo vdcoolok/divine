@@ -43,11 +43,8 @@
 
   const fluidTheme = $derived(settingsStore.value?.theme === "fluid");
   const hasMonochrome = $derived(tracks.some((track) => track.source === "monochrome"));
-  const downloadableTracks = $derived(tracks.filter((track) => track.source !== "local"));
   const hasYoutubeTracks = $derived(tracks.some((track) => track.source === "youtube"));
-  const videoOnly = $derived(
-    downloadableTracks.length > 0 && downloadableTracks.every((track) => track.source === "youtube"),
-  );
+  const videoOnly = $derived(tracks.length > 0 && tracks.every((track) => track.source === "youtube"));
   let quality = $state(
     normalizeQuality(settingsStore.value?.download_quality, hasMonochrome ? LOSSLESS_QUALITY : HIGH_QUALITY),
   );
