@@ -715,7 +715,6 @@
     active: false,
     delta: 0,
     durationMs: LYRIC_SETTLE_MS,
-    sinceMs: 0,
     focusLine: -1,
   });
 
@@ -1199,16 +1198,30 @@
     return pos;
   }
 
-  function lyricStaggerFor(index: number) {
-    if (!lyricRun.active || lyricRun.durationMs <= 0) return 0;
+  function lyricStaggerStep(index: number) {
+    if (!lyricRun.active) return 0;
     const behind = lyricRun.delta >= 0 ? index - lyricRun.focusLine : lyricRun.focusLine - index;
-    const delay = Math.max(0, Math.min(3, behind)) * 0.06 * lyricRun.durationMs;
-    if (delay <= 0) return 0;
-    const elapsed = lyricRun.sinceMs;
-    const dur = lyricRun.durationMs;
-    const e1 = lyricEase(Math.max(0, Math.min(1, elapsed / dur)));
-    const e2 = lyricEase(Math.max(0, Math.min(1, (elapsed - delay) / dur)));
-    return lyricRun.delta * (e1 - e2);
+    return Math.max(0, Math.min(STAGGER_STEPS, behind));
+  }
+
+  function resetLyricStagger(container: HTMLElement | undefined) {
+    if (!container) return;
+    for (let step = 0; step <= STAGGER_STEPS; step += 1) {
+      container.style.setProperty(`--lyric-stagger-${step}`, "0px");
+    }
+  }
+
+  function applyLyricStagger(container: HTMLElement, delta: number, durationMs: number, elapsed: number) {
+    if (durationMs <= 0) {
+      resetLyricStagger(container);
+      return;
+    }
+    const e1 = lyricEase(Math.max(0, Math.min(1, elapsed / durationMs)));
+    for (let step = 0; step <= STAGGER_STEPS; step += 1) {
+      const delay = step * STAGGER_FRACTION * durationMs;
+      const e2 = lyricEase(Math.max(0, Math.min(1, (elapsed - delay) / durationMs)));
+      container.style.setProperty(`--lyric-stagger-${step}`, `${delta * (e1 - e2)}px`);
+    }
   }
 
   function lyricContainer() {
@@ -1225,16 +1238,16 @@
     return node === ancestor ? top : el.getBoundingClientRect().top - ancestor.getBoundingClientRect().top + ancestor.scrollTop;
   }
 
-  function cancelLyricScrollAnimation() {
+  function cancelLyricScrollAnimation(container: HTMLElement | undefined = lyricContainer()) {
     lyricScrollAnimId += 1;
     cancelAnimationFrame(lyricScrollRaf);
     lyricScrollRaf = 0;
     lyricRun.active = false;
-    lyricRun.sinceMs = 0;
+    resetLyricStagger(container);
   }
 
   function animateLyricScroll(container: HTMLElement, target: number, durationMs: number) {
-    cancelLyricScrollAnimation();
+    cancelLyricScrollAnimation(container);
     if (lyricProgrammaticTimer) clearTimeout(lyricProgrammaticTimer);
     const from = container.scrollTop;
     const delta = target - from;
@@ -1248,7 +1261,6 @@
     lyricRun.active = true;
     lyricRun.delta = delta;
     lyricRun.durationMs = durationMs;
-    lyricRun.sinceMs = 0;
     lyricRun.focusLine = focusLine;
     let landed = false;
     const step = (ts: number) => {
@@ -1259,13 +1271,13 @@
         container.scrollTop = from + delta * lyricEase(t);
         if (t >= 1) landed = true;
       }
-      lyricRun.sinceMs = Math.min(elapsed, spanMs);
+      applyLyricStagger(container, delta, durationMs, Math.min(elapsed, spanMs));
       if (elapsed < spanMs) {
         lyricScrollRaf = requestAnimationFrame(step);
         return;
       }
       lyricRun.active = false;
-      lyricRun.sinceMs = 0;
+      resetLyricStagger(container);
       lyricScrollRaf = 0;
       lyricProgrammaticTimer = setTimeout(() => {
         lyricScrollSuppress = false;
@@ -1305,7 +1317,7 @@
       : rowTop - 30;
     const target = Math.max(0, Math.min(maxScroll, rawTarget));
     if (!smooth || reducedMotion) {
-      cancelLyricScrollAnimation();
+      cancelLyricScrollAnimation(container);
       if (lyricProgrammaticTimer) clearTimeout(lyricProgrammaticTimer);
       lyricScrollSuppress = true;
       container.scrollTop = target;
@@ -2762,7 +2774,7 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
         synced={lyricsSynced}
         alphaTarget={lyricRowAlpha(i, active)}
         blurTarget={lyricRowBlur(i, active)}
-        staggerPx={lyricStaggerFor(i)}
+        staggerStep={lyricStaggerStep(i)}
         nowMs={lyricRowClock(i, row)}
         playhead={lyricPlayhead}
         closeDelayMs={lyricRun.durationMs}

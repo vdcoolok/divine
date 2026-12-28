@@ -26,7 +26,7 @@
     synced,
     alphaTarget,
     blurTarget,
-    staggerPx,
+    staggerStep,
     closeDelayMs = 400,
     glowEnabled,
     reducedMotion,
@@ -48,7 +48,7 @@
     synced: boolean;
     alphaTarget: number;
     blurTarget: number;
-    staggerPx: number;
+    staggerStep: number;
     closeDelayMs?: number;
     glowEnabled: boolean;
     reducedMotion: boolean;
@@ -140,7 +140,7 @@
   const rowOpacity = $derived(alphaTarget);
   const rowFilter = $derived(blurTarget > 0 ? `blur(${blurTarget}px)` : "none");
   const rowStyle = $derived(
-    `opacity:${rowOpacity};filter:${rowFilter};--stagger:${staggerPx}px;--row-rest-scale:${active ? 1 : INACTIVE_SCALE};--row-origin:${centerAlign ? "center center" : "left center"};`,
+    `opacity:${rowOpacity};filter:${rowFilter};--stagger:var(--lyric-stagger-${staggerStep}, 0px);--row-rest-scale:${active ? 1 : INACTIVE_SCALE};--row-origin:${centerAlign ? "center center" : "left center"};`,
   );
 </script>
 
@@ -268,9 +268,9 @@
     translate: 0 var(--stagger, 0px);
     scale: var(--row-rest-scale, 1);
     transform-origin: var(--row-origin, left center);
+    will-change: transform;
     transition:
       opacity 400ms cubic-bezier(0.41, 0, 0.12, 0.99),
-      filter 400ms cubic-bezier(0.41, 0, 0.12, 0.99),
       scale 400ms cubic-bezier(0.41, 0, 0.12, 0.99);
   }
 
@@ -278,7 +278,6 @@
     scale: 0.96;
     transition:
       opacity 400ms cubic-bezier(0.41, 0, 0.12, 0.99),
-      filter 400ms cubic-bezier(0.41, 0, 0.12, 0.99),
       scale 120ms cubic-bezier(0.41, 0, 0.12, 0.99);
   }
 
@@ -426,15 +425,13 @@
     transform-origin: left center;
     transition:
       height 350ms cubic-bezier(0.41, 0, 0.12, 0.99),
-      opacity 400ms cubic-bezier(0.41, 0, 0.12, 0.99),
-      filter 400ms cubic-bezier(0.41, 0, 0.12, 0.99);
+      opacity 400ms cubic-bezier(0.41, 0, 0.12, 0.99);
   }
 
   .gap-row.active {
     transition:
       height 400ms cubic-bezier(0.41, 0, 0.12, 0.99),
-      opacity 400ms cubic-bezier(0.41, 0, 0.12, 0.99),
-      filter 400ms cubic-bezier(0.41, 0, 0.12, 0.99);
+      opacity 400ms cubic-bezier(0.41, 0, 0.12, 0.99);
   }
 
   .gap-row.gap-center {
