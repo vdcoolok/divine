@@ -1,3 +1,7 @@
+<script module lang="ts">
+  const playlistScrollMemory = new Map<string, number>();
+</script>
+
 <script lang="ts">
   import { flushSync, tick, untrack } from "svelte";
   import { appState, setRoute, goBack, hasRememberedGuest, isStartupRoot, onStateChange, setLandscape, setAuthStatus, setLoginError, setLikedTrackIds, setShowMiniPlayer, setReducedMotion, setRouteChangeHook, syncRouteFromHistory, isLandscapeViewport } from "./lib/state.ts";
@@ -458,14 +462,70 @@
     return () => window.removeEventListener("contextmenu", suppressNativeMenu, { capture: true });
   });
 
+  let playlistScrollFrame = 0;
+  let playlistScrollToken = 0;
+  let playlistScrollRestoring = false;
+
+  function cancelPlaylistScrollRestore() {
+    playlistScrollToken += 1;
+    if (playlistScrollFrame) {
+      cancelAnimationFrame(playlistScrollFrame);
+      playlistScrollFrame = 0;
+    }
+    playlistScrollRestoring = false;
+  }
+
+  function onContentScroll() {
+    if (!contentEl || !playlistId || playlistScrollRestoring) return;
+    playlistScrollMemory.set(playlistId, contentEl.scrollTop);
+  }
+
+  function restoreContentScroll(target: number, token: number) {
+    playlistScrollRestoring = true;
+    let frames = 0;
+    const step = () => {
+      if (token !== playlistScrollToken) return;
+      const el = contentEl;
+      if (!el) {
+        playlistScrollRestoring = false;
+        playlistScrollFrame = 0;
+        return;
+      }
+      const max = Math.max(0, el.scrollHeight - el.clientHeight);
+      const next = Math.min(target, max);
+      if (Math.abs(el.scrollTop - next) > 1) el.scrollTop = next;
+      if (max >= target || el.scrollTop >= target - 1 || frames >= 120) {
+        playlistScrollRestoring = false;
+        playlistScrollFrame = 0;
+        return;
+      }
+      frames += 1;
+      playlistScrollFrame = requestAnimationFrame(step);
+    };
+    void tick().then(() => {
+      if (token !== playlistScrollToken) return;
+      playlistScrollFrame = requestAnimationFrame(step);
+    });
+  }
+
   $effect(() => {
     void route;
-    if (contentEl) contentEl.scrollTop = 0;
+    const targetId = playlistId;
+    cancelPlaylistScrollRestore();
+    if (contentEl) {
+      const saved = targetId ? playlistScrollMemory.get(targetId) : undefined;
+      if (targetId && saved !== undefined && saved > 0) {
+        restoreContentScroll(saved, playlistScrollToken);
+      } else {
+        contentEl.scrollTop = 0;
+      }
+    }
     getGlassEngine()?.wake();
     window.dispatchEvent(new Event("glass-reveal"));
     try {
       (window as any).DivineNative?.setImmersive?.(true);
     } catch {}
+    return () => cancelPlaylistScrollRestore();
   });
 
   $effect(() => {
@@ -724,6 +784,7 @@
   <main
     bind:this={contentEl}
     class="content"
+    onscroll={onContentScroll}
     class:content-player={route === "/player"}
     class:content-login={route === "/login"}
     class:content-land={isLandscape && route !== "/login" && route !== "/player"}

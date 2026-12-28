@@ -1,3 +1,8 @@
+<script module lang="ts">
+  type PlaylistScroll = { left: number; right: number };
+  const playlistScrollMemory = new Map<string, PlaylistScroll>();
+</script>
+
 <script lang="ts">
   import { tick, untrack } from "svelte";
   import { appState, onStateChange, setRoute, goBack as historyGoBack, toggleLikedTrackId, openArtist } from "../state.ts";
@@ -63,6 +68,30 @@
   let toolsOpen = $state(false);
   let loadToken = 0;
   let sentinelEl: HTMLElement | undefined = $state();
+  let leftEl: HTMLElement | undefined = $state();
+  let rightEl: HTMLElement | undefined = $state();
+  let scrollRestoreToken = 0;
+  let scrollRestoreFrame = 0;
+  let scrollRestoring = false;
+
+  function captureScroller(el: HTMLElement | undefined, fallback: number) {
+    if (!el || !el.isConnected) return fallback;
+    return el.scrollTop;
+  }
+
+  function savePlaylistScroll(id: string, left: HTMLElement | undefined, right: HTMLElement | undefined) {
+    if (!id || (!left && !right)) return;
+    const previous = playlistScrollMemory.get(id);
+    playlistScrollMemory.set(id, {
+      left: captureScroller(left, previous?.left ?? 0),
+      right: captureScroller(right, previous?.right ?? 0),
+    });
+  }
+
+  function onPlaylistScroll() {
+    if (scrollRestoring) return;
+    savePlaylistScroll(playlistId, leftEl, rightEl);
+  }
 
   const isOfflinePage = $derived(isOfflinePlaylistId(playlistId));
   let offlineQuery = $state("");
@@ -255,6 +284,63 @@
       alive = false;
       off();
       if (toastTimer) clearTimeout(toastTimer);
+    };
+  });
+
+  $effect(() => {
+    const id = playlistId;
+    const trackCount = visibleTracks.length;
+    void trackCount;
+    const left = leftEl;
+    const right = rightEl;
+    scrollRestoreToken += 1;
+    const token = scrollRestoreToken;
+    if (scrollRestoreFrame) {
+      cancelAnimationFrame(scrollRestoreFrame);
+      scrollRestoreFrame = 0;
+    }
+    scrollRestoring = false;
+    const saved = id ? playlistScrollMemory.get(id) : undefined;
+    if (id && saved && (saved.left > 0 || saved.right > 0) && (left || right)) {
+      const leftTarget = saved.left;
+      const rightTarget = saved.right;
+      scrollRestoring = true;
+      let frames = 0;
+      const step = () => {
+        if (token !== scrollRestoreToken) return;
+        const applySide = (el: HTMLElement | undefined, target: number) => {
+          if (!el || target <= 0) return false;
+          const max = Math.max(0, el.scrollHeight - el.clientHeight);
+          const next = Math.min(target, max);
+          if (Math.abs(el.scrollTop - next) > 1) el.scrollTop = next;
+          return max < target && el.scrollTop < target - 1;
+        };
+        const leftPending = applySide(left, leftTarget);
+        const rightPending = applySide(right, rightTarget);
+        if ((leftPending || rightPending) && frames < 120) {
+          frames += 1;
+          scrollRestoreFrame = requestAnimationFrame(step);
+          return;
+        }
+        scrollRestoring = false;
+        scrollRestoreFrame = 0;
+      };
+      void tick().then(() => {
+        if (token !== scrollRestoreToken) return;
+        scrollRestoreFrame = requestAnimationFrame(step);
+      });
+    } else if (id) {
+      if (left) left.scrollTop = 0;
+      if (right) right.scrollTop = 0;
+    }
+    return () => {
+      scrollRestoreToken += 1;
+      if (scrollRestoreFrame) {
+        cancelAnimationFrame(scrollRestoreFrame);
+        scrollRestoreFrame = 0;
+      }
+      if (!scrollRestoring) savePlaylistScroll(id, left, right);
+      scrollRestoring = false;
     };
   });
 
@@ -1331,7 +1417,7 @@
   </div>
 
   {#if isLandscape}
-    <aside class="pl-left">
+    <aside class="pl-left" bind:this={leftEl} onscroll={onPlaylistScroll}>
       <div class="pl-left-inner">
         <header class="pl-left-top">
           {#if fluidTheme}
@@ -1385,7 +1471,7 @@
         {@render infoBlock()}
       </div>
     </aside>
-    <section class="pl-right">
+    <section class="pl-right" bind:this={rightEl} onscroll={onPlaylistScroll}>
       <div class="pl-right-inner">
         {@render landTracksBlock()}
       </div>
