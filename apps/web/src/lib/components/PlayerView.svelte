@@ -15,7 +15,7 @@
     playNow, togglePlayback, stopPlaybackNow, seekToMs, setVolumeLevel,
     setSpeed, set8D, setEqGains, setSpatialAudio, SPEED_RATES, currentPlaybackMs, loadMoreQueue,
     fadeOutAndPause, getPlaybackDiagnostics, resumePlayback, audioDspCapabilities,
-    isVideoTrack, setVideoStage,
+    isVideoTrack, isWebVideoPlaybackActive, setVideoStage,
   } from "../player.ts";
   import { saveSetting, settingsStore } from "../settings.svelte.ts";
   import {
@@ -160,7 +160,7 @@
   let foreground = $state(typeof document === "undefined" ? true : !document.hidden);
   let playerSettled = $state(isPlayerSettled());
   let currentTrack: any = $state.raw(appState.currentTrack);
-  const videoActive = $derived(isVideoTrack(currentTrack) && !audioDspCapabilities().native);
+  const videoActive = $derived(isVideoTrack(currentTrack) && isWebVideoPlaybackActive());
   let volume = $state(appState.volume ?? 1.0);
   let positionMs = $state(appState.positionMs ?? 0);
   let durationMs = $state(appState.durationMs ?? 0);

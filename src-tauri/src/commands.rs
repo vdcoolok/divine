@@ -996,7 +996,11 @@ pub async fn play_track(
         } else {
             None
         };
-        let native_path = local_source_path.clone().or_else(|| local_download.clone());
+        let native_path = if source == TrackSource::YouTube {
+            None
+        } else {
+            local_source_path.clone().or_else(|| local_download.clone())
+        };
         let playable_url = if let Some(path) = local_source_path {
             let proxied = proxy.register_file(&path);
             dlog!("DivineRust", "play_track {} local file={}", track.id, proxied);

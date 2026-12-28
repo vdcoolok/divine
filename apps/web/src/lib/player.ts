@@ -2597,6 +2597,10 @@ export function setVideoStage(stage: HTMLElement | null): void {
   }
 }
 
+export function isWebVideoPlaybackActive(): boolean {
+  return !rustNative && !audioDspCapabilities().native;
+}
+
 export function isVideoTrack(track: DivineTrack | null | undefined): boolean {
   if (!track || typeof track !== "object") return false;
   const candidate = track as { source?: unknown; id?: unknown };
