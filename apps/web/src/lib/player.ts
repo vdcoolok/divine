@@ -84,7 +84,7 @@ function describeMediaError(error: MediaError | null): string {
   return error.message ? `${name} (${error.code}): ${error.message}` : `${name} (${error.code})`;
 }
 
-function describeAudioElement(el: HTMLAudioElement | null): string {
+function describeAudioElement(el: HTMLMediaElement | null): string {
   if (!el) return "audio=missing";
   return [
     `src=${safeUrl(el.currentSrc || el.src)}`,
@@ -96,7 +96,28 @@ function describeAudioElement(el: HTMLAudioElement | null): string {
   ].join(" · ");
 }
 
+function activeMediaElement(): HTMLMediaElement | null {
+  return activeMedia ?? audio;
+}
+
+function isActiveMediaEvent(event: Event): boolean {
+  const active = activeMediaElement();
+  if (!active) return false;
+  return (event.currentTarget ?? event.target) === active;
+}
+
+function resetMediaElement(el: HTMLMediaElement | null): void {
+  if (!el) return;
+  try {
+    el.pause();
+    el.removeAttribute("src");
+    el.load();
+  } catch {}
+}
+
 let audio: HTMLAudioElement | null = null;
+let video: HTMLVideoElement | null = null;
+let activeMedia: HTMLMediaElement | null = null;
 let audioCtx: AudioContext | null = null;
 let sourceNode: MediaElementAudioSourceNode | null = null;
 let filterNodes: BiquadFilterNode[] = [];
@@ -1085,28 +1106,30 @@ function updateMediaSession(track: DivineTrack | null) {
 }
 
 function applySpeed() {
-  if (!audio) return;
+  const el = activeMediaElement();
+  if (!el) return;
   const rate = effectivePlaybackRate();
-  const anyAudio = audio as any;
+  const anyEl = el as any;
   // WebKitGTK keeps preservesPitch=true so GStreamer uses scaletempo for
   // smooth tempo changes; other engines use preservesPitch=false so their
   // native resampler changes pitch with speed like a tape player.
-  anyAudio.preservesPitch = IS_WEBKIT_GTK;
-  anyAudio.webkitPreservesPitch = IS_WEBKIT_GTK;
-  anyAudio.mozPreservesPitch = IS_WEBKIT_GTK;
-  audio.defaultPlaybackRate = rate;
-  audio.playbackRate = rate;
+  anyEl.preservesPitch = IS_WEBKIT_GTK;
+  anyEl.webkitPreservesPitch = IS_WEBKIT_GTK;
+  anyEl.mozPreservesPitch = IS_WEBKIT_GTK;
+  el.defaultPlaybackRate = rate;
+  el.playbackRate = rate;
 }
 
 function applyVolume() {
-  if (!audio) return;
+  const el = activeMediaElement();
+  if (!el) return;
   const volume = clamp01(appState.volume);
-  if (graphReady && gainNode) {
+  if (el === audio && graphReady && gainNode) {
     gainNode.gain.value = volume;
-    if (audio.volume !== 1) audio.volume = 1;
+    if (audio && audio.volume !== 1) audio.volume = 1;
     return;
   }
-  audio.volume = volume;
+  el.volume = volume;
 }
 
 function tonePadGains(): number[] {
@@ -1445,9 +1468,10 @@ export async function setOutputDevice(deviceId: string): Promise<boolean> {
 }
 
 export async function fadeOutAndPause(durationMs: number): Promise<void> {
-  if (!audio) return;
+  const el = activeMediaElement();
+  if (!el) return;
   const ms = Math.max(0, Math.min(30_000, Number(durationMs) || 0));
-  if (graphReady && gainNode && audioCtx) {
+  if (el === audio && graphReady && gainNode && audioCtx) {
     const now = audioCtx.currentTime;
     try {
       gainNode.gain.cancelScheduledValues(now);
@@ -1463,11 +1487,11 @@ export async function fadeOutAndPause(durationMs: number): Promise<void> {
     applyVolume();
     return;
   }
-  const startVolume = audio.volume;
+  const startVolume = el.volume;
   const steps = Math.max(1, Math.round(ms / 50));
   for (let step = 1; step <= steps; step += 1) {
     await new Promise((resolve) => setTimeout(resolve, 50));
-    audio.volume = Math.max(0, startVolume * (1 - step / steps));
+    el.volume = Math.max(0, startVolume * (1 - step / steps));
   }
   pausePlayback();
   applyVolume();
@@ -1665,6 +1689,7 @@ function dspGraphRequired(): boolean {
 }
 
 function ensureGraph(): boolean {
+  if (activeMediaElement() !== audio) return false;
   resumeAudioContext();
   if (graphReady) return true;
   if (!dspGraphRequired()) return false;
@@ -1729,18 +1754,20 @@ function ensureGraph(): boolean {
   }
 }
 
-function audioErrorFallback(): void {
-  if (!audio || !currentStreamUrl) return;
-  if (!hasPlayed && allowCors && !corsFallbackUsed) {
+function audioErrorFallback(event: Event): void {
+  if (!isActiveMediaEvent(event)) return;
+  const el = activeMediaElement();
+  if (!el || !currentStreamUrl) return;
+  if (!hasPlayed && el === audio && allowCors && !corsFallbackUsed) {
     corsFallbackUsed = true;
     allowCors = false;
     const token = loadToken;
-    log("warn", "Player", "audio load failed with CORS mode; retrying without crossorigin", describeAudioElement(audio));
+    log("warn", "Player", "audio load failed with CORS mode; retrying without crossorigin", describeAudioElement(el));
     try {
-      audio.removeAttribute("crossorigin");
-      audio.src = currentStreamUrl;
-      audio.load();
-      audio.play().then(() => {
+      el.removeAttribute("crossorigin");
+      el.src = currentStreamUrl;
+      el.load();
+      el.play().then(() => {
         if (token !== loadToken) return;
         log("info", "Player", "retry without crossorigin succeeded");
         setPlaying(true);
@@ -1754,34 +1781,38 @@ function audioErrorFallback(): void {
   }
   // Fatal stream error: drop the broken source so pressing play resolves a
   // fresh URL instead of replaying the same failed buffer from zero.
-  log("error", "Player", "stream failed; clearing audio source", describeAudioElement(audio));
+  log("error", "Player", "stream failed; clearing audio source", describeAudioElement(el));
   currentStreamUrl = "";
   currentStreamId = "";
   clearStreamQuality();
   hasPlayed = false;
   try {
-    audio.removeAttribute("src");
-    audio.load();
+    el.removeAttribute("src");
+    el.load();
   } catch {}
   setPlaying(false);
 }
 
-function onTimeUpdate() {
-  if (!audio) return;
-  const duration = Number.isFinite(audio.duration) && audio.duration > 0
-    ? audio.duration * 1000
+function onTimeUpdate(event: Event) {
+  if (!isActiveMediaEvent(event)) return;
+  const el = activeMediaElement();
+  if (!el) return;
+  const duration = Number.isFinite(el.duration) && el.duration > 0
+    ? el.duration * 1000
     : (appState.currentTrack?.duration_ms ?? appState.durationMs);
-  updateProgress(audio.currentTime * 1000, duration);
+  updateProgress(el.currentTime * 1000, duration);
 }
 
-function onLoadedMetadata() {
-  if (!audio) return;
-  if (audio.duration && Number.isFinite(audio.duration)) {
-    updateProgress(audio.currentTime * 1000, audio.duration * 1000);
+function onLoadedMetadata(event: Event) {
+  if (!isActiveMediaEvent(event)) return;
+  const el = activeMediaElement();
+  if (!el) return;
+  if (el.duration && Number.isFinite(el.duration)) {
+    updateProgress(el.currentTime * 1000, el.duration * 1000);
   }
   if (pendingSeekMs !== null) {
     try {
-      audio.currentTime = pendingSeekMs / 1000;
+      el.currentTime = pendingSeekMs / 1000;
     } catch {}
     pendingSeekMs = null;
   }
@@ -1789,25 +1820,29 @@ function onLoadedMetadata() {
   applyVolume();
 }
 
-function onPlaying() {
-  if (!audio || switchingTrack || audio.paused) return;
+function onPlaying(event: Event) {
+  if (!isActiveMediaEvent(event)) return;
+  const el = activeMediaElement();
+  if (!el || switchingTrack || el.paused) return;
   hasPlayed = true;
-  if (allowCors) ensureGraph();
+  if (el === audio && allowCors) ensureGraph();
   resumeAudioContext();
   applySpeed();
   setPlaying(true);
   updateMediaSession(appState.currentTrack);
 }
 
-async function onEnded() {
-  if (!audio || switchingTrack || !audio.ended) return;
+async function onEnded(event: Event) {
+  if (!isActiveMediaEvent(event)) return;
+  const el = activeMediaElement();
+  if (!el || switchingTrack || !el.ended) return;
   const endedTrack = appState.currentTrack;
   endListenSession(true);
   if (appState.repeat === "one") {
-    audio.currentTime = 0;
+    el.currentTime = 0;
     if (endedTrack) beginListen(endedTrack);
     try {
-      await audio.play();
+      await el.play();
     } catch {}
     return;
   }
@@ -1835,15 +1870,17 @@ async function onEnded() {
   apiStopTrack().catch(() => {});
 }
 
-function attachAudioEvents(el: HTMLAudioElement) {
+function attachAudioEvents(el: HTMLMediaElement) {
   el.addEventListener("timeupdate", onTimeUpdate);
   el.addEventListener("loadedmetadata", onLoadedMetadata);
   el.addEventListener("durationchange", onLoadedMetadata);
   el.addEventListener("playing", onPlaying);
-  el.addEventListener("loadstart", () => {
+  el.addEventListener("loadstart", (event) => {
+    if (!isActiveMediaEvent(event)) return;
     log("debug", "Player", "audio loadstart", describeAudioElement(el));
   });
-  el.addEventListener("loadedmetadata", () => {
+  el.addEventListener("loadedmetadata", (event) => {
+    if (!isActiveMediaEvent(event)) return;
     log(
       "info",
       "Player",
@@ -1851,26 +1888,33 @@ function attachAudioEvents(el: HTMLAudioElement) {
       describeAudioElement(el),
     );
   });
-  el.addEventListener("playing", () => {
+  el.addEventListener("playing", (event) => {
+    if (!isActiveMediaEvent(event)) return;
     log("info", "Player", `playback started · ${appState.currentTrack?.title ?? "unknown track"}`, describeAudioElement(el));
   });
-  el.addEventListener("pause", () => {
+  el.addEventListener("pause", (event) => {
+    if (!isActiveMediaEvent(event)) return;
+    const active = activeMediaElement();
     log("debug", "Player", "audio paused", describeAudioElement(el));
-    if (!audio || switchingTrack || !audio.paused || audio.ended) return;
+    if (!active || switchingTrack || !active.paused || active.ended) return;
     flushListenProgress();
     setPlaying(false);
   });
-  el.addEventListener("ended", () => {
+  el.addEventListener("ended", (event) => {
+    if (!isActiveMediaEvent(event)) return;
     log("info", "Player", `playback ended · ${appState.currentTrack?.title ?? "unknown track"}`);
-    onEnded().catch((err) => logError("Player", "queue advance failed after ended", err));
+    onEnded(event).catch((err) => logError("Player", "queue advance failed after ended", err));
   });
-  el.addEventListener("waiting", () => {
+  el.addEventListener("waiting", (event) => {
+    if (!isActiveMediaEvent(event)) return;
     log("warn", "Player", "audio waiting / buffering", describeAudioElement(el));
   });
-  el.addEventListener("stalled", () => {
+  el.addEventListener("stalled", (event) => {
+    if (!isActiveMediaEvent(event)) return;
     log("warn", "Player", "audio stalled", describeAudioElement(el));
   });
-  el.addEventListener("error", () => {
+  el.addEventListener("error", (event) => {
+    if (!isActiveMediaEvent(event)) return;
     log("error", "Player", `audio element error · ${describeMediaError(el.error)}`, describeAudioElement(el));
   });
   el.addEventListener("error", audioErrorFallback);
@@ -1908,7 +1952,12 @@ export function initPlayer(): void {
   audio = new Audio();
   audio.preload = "auto";
   audio.setAttribute("playsinline", "");
+  video = document.createElement("video");
+  video.preload = "auto";
+  video.setAttribute("playsinline", "");
+  activeMedia = audio;
   attachAudioEvents(audio);
+  attachAudioEvents(video);
   if (outputDevice) void setOutputDevice(outputDevice);
   applySpeed();
   applyVolume();
@@ -1934,13 +1983,10 @@ export function initPlayer(): void {
 
 function teardownCurrent() {
   endListenSession(false);
-  if (!audio) return;
+  if (!audio && !video) return;
   switchingTrack = true;
-  try {
-    audio.pause();
-    audio.removeAttribute("src");
-    audio.load();
-  } catch {}
+  resetMediaElement(audio);
+  resetMediaElement(video);
   currentStreamUrl = "";
   currentStreamId = "";
   clearStreamQuality();
@@ -2074,7 +2120,8 @@ export async function playNow(
 ): Promise<void> {
   if (!initialized) initPlayer();
   if (!track) return;
-  if (!nativeMode && !audio) return;
+  const useVideo = isVideoTrack(track);
+  if (!nativeMode && (useVideo ? !video : !audio)) return;
   if (queue && queue.length > 0) {
     const start = typeof index === "number" && index >= 0
       ? Math.min(index, queue.length - 1)
@@ -2113,7 +2160,7 @@ export async function playNow(
 
   stopRustNativePoll();
   rustNative = false;
-  const el = audio;
+  const el: HTMLMediaElement | null = useVideo ? video : audio;
   if (!el) return;
   const token = ++loadToken;
   teardownCurrent();
@@ -2157,6 +2204,25 @@ export async function playNow(
     beginListen(resolved);
     prefetchQueueTracks();
 
+    if (el === video) {
+      activeMedia = el;
+      resetMediaElement(audio);
+      el.removeAttribute("crossorigin");
+      log("info", "Player", "stream resolved", `url=${safeUrl(url)} mode=video id=${resolved.id}`);
+      applySpeed();
+      applyVolume();
+      el.src = url;
+      el.load();
+      switchingTrack = false;
+      await el.play();
+      if (token !== loadToken) return;
+      log("debug", "Player", "video.play() resolved", describeAudioElement(el));
+      if (!el.paused) setPlaying(true);
+      updateMediaSession(resolved);
+      return;
+    }
+    activeMedia = audio;
+    resetMediaElement(video);
     if (allowCors) {
       el.setAttribute("crossorigin", "anonymous");
     } else {
@@ -2187,7 +2253,7 @@ export async function playNow(
       "error",
       "Player",
       `playback failed: ${errorMessage(e)}`,
-      [errorDetail(e), describeAudioElement(audio), `stream=${safeUrl(currentStreamUrl)}`].join("\n"),
+      [errorDetail(e), describeAudioElement(activeMediaElement()), `stream=${safeUrl(currentStreamUrl)}`].join("\n"),
     );
     throw e;
   }
@@ -2214,32 +2280,33 @@ export async function togglePlayback(): Promise<void> {
     }
     return;
   }
-  if (!audio) return;
+  const el = activeMediaElement();
+  if (!el) return;
   const track = appState.currentTrack;
   if (!track) return;
-  if (currentStreamUrl && audio.src && currentStreamId === track.id) {
-    if (!audio.paused) {
-      audio.pause();
+  if (currentStreamUrl && el.src && currentStreamId === track.id) {
+    if (!el.paused) {
+      el.pause();
       setPlaying(false);
       flushListenProgress();
       apiPauseTrack().catch(() => {});
       return;
     }
     try {
-      if (allowCors) ensureGraph();
+      if (el === audio && allowCors) ensureGraph();
       resumeAudioContext();
-      await audio.play();
-      if (!audio.paused) setPlaying(true);
-      if (allowCors) ensureGraph();
+      await el.play();
+      if (!el.paused) setPlaying(true);
+      if (el === audio && allowCors) ensureGraph();
       resumeAudioContext();
       apiResumeTrack().catch(() => {});
     } catch (e) {
-      log("error", "Player", `resume failed; reloading stream: ${errorMessage(e)}`, [errorDetail(e), describeAudioElement(audio)].join("\n"));
+      log("error", "Player", `resume failed; reloading stream: ${errorMessage(e)}`, [errorDetail(e), describeAudioElement(el)].join("\n"));
       currentStreamUrl = "";
       currentStreamId = "";
       try {
-        audio.removeAttribute("src");
-        audio.load();
+        el.removeAttribute("src");
+        el.load();
       } catch {}
       setPlaying(false);
       await playNow(
@@ -2281,8 +2348,9 @@ export function pausePlayback(): void {
     apiPauseTrack().catch(() => {});
     return;
   }
-  if (!audio) return;
-  audio.pause();
+  const el = activeMediaElement();
+  if (!el) return;
+  el.pause();
   setPlaying(false);
   flushListenProgress();
   apiPauseTrack().catch(() => {});
@@ -2311,17 +2379,18 @@ export function resumePlayback(): void {
     startNativeTrack(track).catch((e) => logError("Player", "native resume failed", e));
     return;
   }
-  if (!audio) return;
-  if (!currentStreamUrl || !audio.src) {
+  const el = activeMediaElement();
+  if (!el) return;
+  if (!currentStreamUrl || !el.src) {
     togglePlayback().catch(() => {});
     return;
   }
-  if (allowCors) ensureGraph();
+  if (el === audio && allowCors) ensureGraph();
   resumeAudioContext();
-  audio.play().then(() => {
-    if (!audio || audio.paused) return;
+  el.play().then(() => {
+    if (el.paused) return;
     setPlaying(true);
-    if (allowCors) ensureGraph();
+    if (el === audio && allowCors) ensureGraph();
     resumeAudioContext();
     apiResumeTrack().catch(() => {});
   }).catch((e) => {
@@ -2360,16 +2429,13 @@ export function stopPlaybackNow(): void {
     apiStopTrack().catch(() => {});
     return;
   }
-  if (!audio) return;
+  const el = activeMediaElement();
+  if (!el) return;
   loadToken += 1;
   switchingTrack = false;
   hasPlayed = false;
   pendingSeekMs = null;
-  try {
-    audio.pause();
-    audio.removeAttribute("src");
-    audio.load();
-  } catch {}
+  resetMediaElement(el);
   currentStreamUrl = "";
   currentStreamId = "";
   clearStreamQuality();
@@ -2403,8 +2469,9 @@ export function currentPlaybackMs(): number {
     }
     return appState.positionMs ?? 0;
   }
-  if (audio && currentStreamUrl && currentStreamId === appState.currentTrack?.id && Number.isFinite(audio.currentTime)) {
-    return Math.max(0, audio.currentTime * 1000);
+  const el = activeMediaElement();
+  if (el && currentStreamUrl && currentStreamId === appState.currentTrack?.id && Number.isFinite(el.currentTime)) {
+    return Math.max(0, el.currentTime * 1000);
   }
   return appState.positionMs ?? 0;
 }
@@ -2432,12 +2499,13 @@ export function seekToMs(ms: number): void {
     apiSeek(Math.round(clamped)).catch(() => {});
     return;
   }
-  if (!audio) return;
+  const el = activeMediaElement();
+  if (!el) return;
   const duration = appState.durationMs || appState.currentTrack?.duration_ms || 0;
   const clamped = Math.max(0, Math.min(duration > 0 ? duration : ms, ms));
-  if (currentStreamUrl && audio.readyState >= 1) {
+  if (currentStreamUrl && el.readyState >= 1) {
     try {
-      audio.currentTime = clamped / 1000;
+      el.currentTime = clamped / 1000;
     } catch {
       pendingSeekMs = clamped;
     }
@@ -2473,7 +2541,7 @@ export function setSpeed(id: SpeedId): void {
     return;
   }
   applySpeed();
-  if (allowCors && dspGraphRequired()) ensureGraph();
+  if (activeMediaElement() === audio && allowCors && dspGraphRequired()) ensureGraph();
 }
 
 export function set8D(on: boolean): void {
@@ -2506,6 +2574,15 @@ export function setEqGains(gains: number[]): void {
 
 export function getAudioElement(): HTMLAudioElement | null {
   return audio;
+}
+
+export function getVideoElement(): HTMLVideoElement | null {
+  return video;
+}
+
+export function isVideoTrack(track: DivineTrack | null | undefined): boolean {
+  if (!track) return false;
+  return track.source === "youtube" || track.id.startsWith("youtube:");
 }
 
 export function getStreamUrl(): string {
