@@ -759,6 +759,9 @@ fn load_all_playlist_tracks(
             }
         }
     } else if playlist_id.starts_with("youtube:") {
+        let normalized = crate::commands::normalize_youtube_import_id(playlist_id)
+            .ok_or_else(|| format!("invalid YouTube playlist id: {playlist_id}"))?;
+        let playlist_id = normalized.as_str();
         let yt = YouTubeMusic::new(auth.clone());
         let result = if playlist_id.starts_with("youtube:video:") {
             yt.youtube_video_playlist(playlist_id)

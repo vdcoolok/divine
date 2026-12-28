@@ -1979,7 +1979,7 @@ fn strip_youtube_vl(raw: &str) -> &str {
     value.trim()
 }
 
-fn normalize_youtube_import_id(raw: &str) -> Option<String> {
+pub(crate) fn normalize_youtube_import_id(raw: &str) -> Option<String> {
     let input = raw.trim();
     if input.is_empty() {
         return None;

@@ -218,6 +218,12 @@ pub async fn get_playlist_tracks_page(
         if id.is_empty() {
             return Err("missing playlist id".to_string());
         }
+        let id = if id.starts_with("youtube:") {
+            crate::commands::normalize_youtube_import_id(&id)
+                .ok_or_else(|| format!("invalid YouTube playlist id: {id}"))?
+        } else {
+            id
+        };
         if id.starts_with("ytmusic:") {
             ytmusic_page(&db, &auth, &id, offset, limit, refresh)
         } else if id.starts_with("spotify:") {
@@ -345,15 +351,11 @@ fn youtube_page(
     limit: u32,
     refresh: bool,
 ) -> Result<PlaylistPage, String> {
-    if refresh {
-        let _ = db.clear_playlist_provider_tracks(id);
-        store_token(db, id, None);
-    }
     let yt = YouTubeMusic::new(auth.clone());
     let mut provider_cached = db.playlist_provider_track_count(id).unwrap_or(0);
     let mut fetch_error: Option<String> = None;
 
-    if offset == 0 && provider_cached == 0 {
+    if refresh || provider_cached == 0 {
         let first = if id.starts_with("youtube:video:") {
             yt.youtube_video_playlist(id)
                 .map(|(playlist, tracks)| (playlist, tracks, None::<String>))
@@ -363,17 +365,23 @@ fn youtube_page(
         match first {
             Ok((playlist, tracks, next)) => {
                 persist_playlist(db, &playlist);
+                if refresh {
+                    let _ = db.clear_playlist_provider_tracks(id);
+                }
                 let _ = db.append_playlist_tracks(id, &tracks);
                 let _ = db.sort_playlist_provider_before_local(id);
                 store_token(db, id, next.as_deref());
+                provider_cached = db.playlist_provider_track_count(id).unwrap_or(0);
             }
             Err(e) => {
                 fetch_error = Some(format!("YouTube playlist failed: {e}"));
             }
         }
-    } else if provider_cached < offset + limit {
+    }
+    let target = offset.saturating_add(limit);
+    if fetch_error.is_none() && provider_cached < target {
         let mut guard = 0;
-        while provider_cached < offset + limit && guard < 6 {
+        while provider_cached < target && guard < 6 {
             guard += 1;
             let Some(token) = load_token(db, id) else {
                 break;
@@ -408,7 +416,8 @@ fn youtube_page(
             return Err(e);
         }
     }
-    let has_more = (offset + tracks.len() as u32) < cached_after || load_token(db, id).is_some();
+    let has_more = offset.saturating_add(tracks.len() as u32) < cached_after
+        || load_token(db, id).is_some();
     let mut playlist = db.get_playlist(id).ok().flatten();
     if let Some(p) = playlist.as_mut() {
         if cached_after > p.track_count {
