@@ -11,7 +11,7 @@ import {
   usesBrowserSignIn,
 } from "./providerSignIn.svelte.ts";
 
-export type TrackSource = "local" | "spotify" | "youtube_music" | "monochrome" | "apple_music";
+export type TrackSource = "local" | "spotify" | "youtube_music" | "monochrome" | "apple_music" | "youtube";
 
 export interface MonochromeSessionStatus {
   has_session: boolean;
