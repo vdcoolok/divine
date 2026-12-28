@@ -43,6 +43,11 @@
 
   const fluidTheme = $derived(settingsStore.value?.theme === "fluid");
   const hasMonochrome = $derived(tracks.some((track) => track.source === "monochrome"));
+  const downloadableTracks = $derived(tracks.filter((track) => track.source !== "local"));
+  const hasYoutubeTracks = $derived(tracks.some((track) => track.source === "youtube"));
+  const videoOnly = $derived(
+    downloadableTracks.length > 0 && downloadableTracks.every((track) => track.source === "youtube"),
+  );
   let quality = $state(
     normalizeQuality(settingsStore.value?.download_quality, hasMonochrome ? LOSSLESS_QUALITY : HIGH_QUALITY),
   );
@@ -390,32 +395,40 @@
     </header>
 
     <div class="dlm-controls">
-      <div class="dlm-control-block">
-        <span class="dlm-control-label">Quality</span>
-        {#if fluidTheme}
-          <FluidGlassTabs
-            ariaLabel="Download quality"
-            value={quality}
-            options={QUALITY_OPTIONS.map((option) => ({ value: option.value, label: option.short }))}
-            onChange={(value) => void pickQuality(value)}
-          />
-        {:else}
-          <div class="dlm-segmented" role="group" aria-label="Download quality">
-            {#each QUALITY_OPTIONS as option (option.value)}
-              <button
-                type="button"
-                class="dlm-segment"
-                class:active={quality === option.value}
-                aria-pressed={quality === option.value}
-                onclick={() => void pickQuality(option.value)}
-              >
-                <span>{option.short}</span>
-                <small>{option.detail}</small>
-              </button>
-            {/each}
-          </div>
-        {/if}
-      </div>
+      {#if hasYoutubeTracks}
+        <div class="dlm-note">
+          <Icon name="info" size={14} />
+          <span>YouTube videos download as MP4.</span>
+        </div>
+      {/if}
+      {#if !videoOnly}
+        <div class="dlm-control-block">
+          <span class="dlm-control-label">Quality</span>
+          {#if fluidTheme}
+            <FluidGlassTabs
+              ariaLabel="Download quality"
+              value={quality}
+              options={QUALITY_OPTIONS.map((option) => ({ value: option.value, label: option.short }))}
+              onChange={(value) => void pickQuality(value)}
+            />
+          {:else}
+            <div class="dlm-segmented" role="group" aria-label="Download quality">
+              {#each QUALITY_OPTIONS as option (option.value)}
+                <button
+                  type="button"
+                  class="dlm-segment"
+                  class:active={quality === option.value}
+                  aria-pressed={quality === option.value}
+                  onclick={() => void pickQuality(option.value)}
+                >
+                  <span>{option.short}</span>
+                  <small>{option.detail}</small>
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </div>
+      {/if}
       <div class="dlm-control-block dlm-filters-block">
         <span class="dlm-control-label">Show</span>
         {#if fluidTheme}
@@ -677,7 +690,9 @@
       <div class="dlm-footer-copy">
         {#if selectedCount > 0}
           <strong>{selectedCount} selected</strong>
-          <span>Estimated ~{formatBytes(estimatedBytes)} at {quality.replace(/\s*\(.*\)/, "").toLowerCase()} quality</span>
+          {#if !videoOnly}
+            <span>Estimated ~{formatBytes(estimatedBytes)} at {quality.replace(/\s*\(.*\)/, "").toLowerCase()} quality</span>
+          {/if}
         {:else}
           <strong>Offline listening</strong>
           <span>Pick songs above, or use “Select all missing”.</span>
@@ -893,6 +908,20 @@
     flex-direction: column;
     gap: 6px;
     min-width: 0;
+  }
+
+  .dlm-note {
+    flex-basis: 100%;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 8px 11px;
+    border-radius: 12px;
+    border: 1px solid var(--chrome-fill-strong);
+    background: var(--chrome-fill);
+    color: var(--ink-soft);
+    font-size: 12px;
+    font-weight: 600;
   }
 
   .dlm-control-label {
