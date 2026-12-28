@@ -3020,7 +3020,11 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
       aria-hidden={!showLyrics}
       tabindex={showLyrics ? 0 : -1}
       onscroll={markLyricBrowse}
-      style="top:{geo.yLow1 + 26}px; bottom:{winH - geo.iconsTop + 2}px; opacity:{Math.max(0, Math.min(1, (lyricsTween - 0.3) / 0.7))}; transform:translateY({(1 - lyricsTween) * 90}px); pointer-events:{showLyrics ? 'auto' : 'none'};"
+      style:top={`${geo.yLow1 + 26}px`}
+      style:bottom={`${winH - geo.iconsTop + 2}px`}
+      style:opacity={Math.max(0, Math.min(1, (lyricsTween - 0.3) / 0.7))}
+      style:transform={`translateY(${(1 - lyricsTween) * 90}px)`}
+      style:pointer-events={showLyrics ? 'auto' : 'none'}
     >
       {@render lyricRowsView()}
     </div>
