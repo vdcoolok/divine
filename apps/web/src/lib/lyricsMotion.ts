@@ -268,8 +268,12 @@ export function revealedChars(line: MotionLine, positionMs: number) {
     if (start < 0) start = offset;
     const end = start + word.text.length;
     if (positionMs < word.startMs) return start;
-    if (positionMs < word.endMs) return start + charsSungAt(word, positionMs);
     const next = line.words[index + 1];
+    const cap = next && next.startMs < word.endMs ? Math.max(word.startMs, next.startMs) : word.endMs;
+    if (positionMs < cap) {
+      const span = Math.max(1, cap - word.startMs);
+      return start + ((positionMs - word.startMs) / span) * word.text.length;
+    }
     if (next && positionMs < next.startMs) {
       let gapStart = line.text.indexOf(next.text, end);
       if (gapStart < 0) gapStart = end;

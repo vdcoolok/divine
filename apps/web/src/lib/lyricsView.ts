@@ -66,7 +66,15 @@ function toMotionWords(words: LyricWord[], fallbackEndMs?: number): MotionWord[]
     const startMs = Math.max(0, word.t * 1000);
     const rawEnd = typeof word.end === "number" && Number.isFinite(word.end) ? word.end * 1000 : startMs;
     let endMs = rawEnd;
-    if (!(endMs > startMs)) {
+    const punctuationOnly = !/[\p{L}\p{N}]/u.test(word.text);
+    if (punctuationOnly) {
+      const next = words[index + 1];
+      const nextStart = next ? Math.max(0, next.t * 1000) : null;
+      if (!(rawEnd > startMs)) endMs = startMs;
+      else if (nextStart != null && nextStart <= startMs) endMs = startMs;
+      else if (nextStart != null && nextStart < rawEnd) endMs = nextStart;
+      else endMs = rawEnd;
+    } else if (!(endMs > startMs)) {
       const next = words[index + 1];
       const nextStart = next ? Math.max(0, next.t * 1000) : 0;
       if (nextStart > startMs) endMs = nextStart;
