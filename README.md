@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>All the love for music, in one app.</b><br/>
-  YouTube, YouTube Music, Spotify, and your downloads in a single, native-feeling player.
+  YouTube Music, Spotify, and your downloads in a single, native-feeling player.
 </p>
 
 <p align="center">
@@ -30,7 +30,7 @@
 
 ## Why Divine
 
-Divine puts every place you listen into one player. Search and play from YouTube Music and Spotify, import your Spotify and YouTube Music playlists, like what you love, and take it all offline — with synced lyrics, a real equalizer, and a mini player that follows you across desktop and mobile.
+Divine puts every place you listen into one player. Search and play from YouTube Music and Spotify, import your Spotify and YouTube Music playlists, like what you love, and take it all offline — with synced lyrics, a real equalizer, and a mini player that follows you across desktop and mobile. YouTube video source support is landing in phases, starting with backend playlist and stream resolution.
 
 It's built on **Tauri 2**, **Svelte 5**, and **Rust**: a small native shell, a fast web UI, and one shared codebase for every platform.
 
