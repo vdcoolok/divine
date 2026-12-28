@@ -10,7 +10,7 @@ fn format_with_mime(mime: &str) -> Value {
         "itag": 137,
         "mimeType": mime,
         "audioQuality": "AUDIO_QUALITY_LOW",
-        "url": "https://example/video"
+        "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/video"
     })
 }
 
@@ -18,7 +18,7 @@ fn video_only_entry(mime: &str) -> Value {
     json!({
         "itag": 137,
         "mimeType": mime,
-        "url": "https://example/video"
+        "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/video"
     })
 }
 
@@ -38,7 +38,7 @@ fn youtube_music_repair_mime_accepts_delimited_mp4_without_mp4a_codec() {
         let first = pick_video_format(&resp);
         assert_eq!(
             first,
-            Some(("https://example/video".to_string(), None)),
+            Some(("https://rr1---sn-4g5e6nsr.googlevideo.com/video".to_string(), None)),
             "mime {mime:?} must be accepted as a delimited video/mp4"
         );
         assert_eq!(first, pick_video_format(&resp), "mime {mime:?} must be deterministic");
@@ -85,7 +85,7 @@ fn youtube_music_repair_mime_trim_leniency_documented_for_newline_and_unicode_wh
         let first = pick_video_format(&resp);
         assert_eq!(
             first,
-            Some(("https://example/video".to_string(), None)),
+            Some(("https://rr1---sn-4g5e6nsr.googlevideo.com/video".to_string(), None)),
             "mime {mime:?} currently accepted through str::trim unicode whitespace"
         );
         assert_eq!(first, pick_video_format(&resp), "mime {mime:?} must be deterministic");
@@ -97,7 +97,7 @@ fn youtube_music_repair_mime_codec_fallback_accepts_mp4a_codec_and_parameter_occ
     let codec_only = one_format(video_only_entry("video/mp4; codecs=\"mp4a.40.2\""));
     assert_eq!(
         pick_video_format(&codec_only),
-        Some(("https://example/video".to_string(), None)),
+        Some(("https://rr1---sn-4g5e6nsr.googlevideo.com/video".to_string(), None)),
         "mp4a inside codecs must count as audio evidence"
     );
 
@@ -106,7 +106,7 @@ fn youtube_music_repair_mime_codec_fallback_accepts_mp4a_codec_and_parameter_occ
     ));
     assert_eq!(
         pick_video_format(&parameter_note),
-        Some(("https://example/video".to_string(), None)),
+        Some(("https://rr1---sn-4g5e6nsr.googlevideo.com/video".to_string(), None)),
         "parameter occurrence of mp4a is accepted by the substring fallback"
     );
 
@@ -114,11 +114,11 @@ fn youtube_music_repair_mime_codec_fallback_accepts_mp4a_codec_and_parameter_occ
         "itag": 18,
         "mimeType": "video/mp4; codecs=\"avc1, mp4a.40.2\"",
         "audioQuality": "AUDIO_QUALITY_NONE",
-        "url": "https://example/itag18"
+        "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/itag18"
     }));
     assert_eq!(
         pick_video_format(&none_label_with_mp4a),
-        Some(("https://example/itag18".to_string(), None)),
+        Some(("https://rr1---sn-4g5e6nsr.googlevideo.com/itag18".to_string(), None)),
         "mp4a codec overrides an AUDIO_QUALITY_NONE label"
     );
 
@@ -126,7 +126,7 @@ fn youtube_music_repair_mime_codec_fallback_accepts_mp4a_codec_and_parameter_occ
         "itag": 18,
         "mimeType": "video/mp4; codecs=\"avc1.42001E\"",
         "audioQuality": "AUDIO_QUALITY_NONE",
-        "url": "https://example/video-only"
+        "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/video-only"
     }));
     assert_eq!(pick_video_format(&none_label_no_mp4a), None);
 }
@@ -136,7 +136,7 @@ fn youtube_music_repair_mime_extremely_long_inputs_are_bounded_and_deterministic
     let huge_parameter = format!("video/mp4; codecs=\"avc1\"; pad={}", "a".repeat(100_000));
     let resp = one_format(format_with_mime(&huge_parameter));
     let first = pick_video_format(&resp);
-    assert_eq!(first, Some(("https://example/video".to_string(), None)));
+    assert_eq!(first, Some(("https://rr1---sn-4g5e6nsr.googlevideo.com/video".to_string(), None)));
     assert_eq!(first, pick_video_format(&resp));
 
     let huge_invalid = format!("video/mp4{}", "x".repeat(100_000));
@@ -147,7 +147,7 @@ fn youtube_music_repair_mime_extremely_long_inputs_are_bounded_and_deterministic
     embedded_mp4a.push_str("mp4a");
     assert_eq!(
         pick_video_format(&one_format(video_only_entry(&embedded_mp4a))),
-        Some(("https://example/video".to_string(), None)),
+        Some(("https://rr1---sn-4g5e6nsr.googlevideo.com/video".to_string(), None)),
         "mp4a substring fallback scans the entire mime value"
     );
 }
@@ -161,7 +161,7 @@ fn youtube_music_repair_audio_channels_and_samplerate_require_positive_integer_s
             let resp = one_format(json!({
                 "itag": 137,
                 "mimeType": "video/mp4; codecs=\"avc1.640028\"",
-                "url": "https://example/video-only",
+                "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/video-only",
                 (key): value
             }));
             let got = pick_video_format(&resp);
@@ -173,7 +173,7 @@ fn youtube_music_repair_audio_channels_and_samplerate_require_positive_integer_s
             let resp = one_format(json!({
                 "itag": 137,
                 "mimeType": "video/mp4; codecs=\"avc1.640028\"",
-                "url": "https://example/video-only",
+                "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/video-only",
                 (key): value
             }));
             let got = pick_video_format(&resp);
@@ -195,7 +195,7 @@ fn youtube_music_repair_audio_channels_and_samplerate_require_positive_integer_s
             let resp = one_format(json!({
                 "itag": 137,
                 "mimeType": "video/mp4; codecs=\"avc1.640028\"",
-                "url": "https://example/video-only",
+                "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/video-only",
                 (key): value
             }));
             let got = pick_video_format(&resp);
@@ -207,11 +207,11 @@ fn youtube_music_repair_audio_channels_and_samplerate_require_positive_integer_s
             let resp = one_format(json!({
                 "itag": 137,
                 "mimeType": "video/mp4; codecs=\"avc1.640028\"",
-                "url": "https://example/video-only",
+                "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/video-only",
                 (key): value.clone()
             }));
             let got = pick_video_format(&resp);
-            if got != Some(("https://example/video-only".to_string(), None)) {
+            if got != Some(("https://rr1---sn-4g5e6nsr.googlevideo.com/video-only".to_string(), None)) {
                 mismatches.push(format!("{key}={value} rejected as audio evidence"));
             }
         }
@@ -230,13 +230,13 @@ fn youtube_music_repair_long_audio_indicator_strings_are_bounded_and_determinist
         let resp = one_format(json!({
             "itag": 137,
             "mimeType": "video/mp4; codecs=\"avc1.640028\"",
-            "url": "https://example/video-only",
+            "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/video-only",
             (key): long.as_str()
         }));
         let first = pick_video_format(&resp);
         assert_eq!(
             first,
-            Some(("https://example/video-only".to_string(), None)),
+            Some(("https://rr1---sn-4g5e6nsr.googlevideo.com/video-only".to_string(), None)),
             "non-empty long {key} is currently accepted without panic"
         );
         assert_eq!(first, pick_video_format(&resp), "long {key} deterministic");
@@ -245,7 +245,7 @@ fn youtube_music_repair_long_audio_indicator_strings_are_bounded_and_determinist
     let quality_resp = one_format(json!({
         "itag": 137,
         "mimeType": "video/mp4; codecs=\"avc1.640028\"",
-        "url": "https://example/video-only",
+        "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/video-only",
         "audioQuality": long.as_str()
     }));
     let quality_first = pick_video_format(&quality_resp);
@@ -282,7 +282,7 @@ fn youtube_music_repair_audio_quality_none_variants_and_whitespace_are_rejected(
             "itag": 137,
             "mimeType": "video/mp4; codecs=\"avc1.640028\"",
             "audioQuality": quality,
-            "url": "https://example/video-only"
+            "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/video-only"
         }));
         let got = pick_video_format(&resp);
         if got.is_some() {
@@ -294,10 +294,10 @@ fn youtube_music_repair_audio_quality_none_variants_and_whitespace_are_rejected(
             "itag": 137,
             "mimeType": "video/mp4; codecs=\"avc1.640028\"",
             "audioQuality": quality,
-            "url": "https://example/video-only"
+            "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/video-only"
         }));
         let got = pick_video_format(&resp);
-        if got != Some(("https://example/video-only".to_string(), None)) {
+        if got != Some(("https://rr1---sn-4g5e6nsr.googlevideo.com/video-only".to_string(), None)) {
             mismatches.push(format!("audioQuality={quality:?} rejected"));
         }
     }
@@ -306,7 +306,7 @@ fn youtube_music_repair_audio_quality_none_variants_and_whitespace_are_rejected(
             "itag": 137,
             "mimeType": "video/mp4; codecs=\"avc1.640028\"",
             "audioQuality": quality.clone(),
-            "url": "https://example/video-only"
+            "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/video-only"
         }));
         let got = pick_video_format(&resp);
         if got.is_some() {
@@ -329,25 +329,25 @@ fn youtube_music_repair_audio_and_mime_evidence_combine_and_select_deterministic
                     "itag": 137,
                     "mimeType": "video/mp4; codecs=\"avc1.640028\"",
                     "audioQuality": "AUDIO_QUALITY_NONE",
-                    "url": "https://example/video-only"
+                    "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/video-only"
                 },
                 {
                     "itag": 137,
                     "mimeType": "video/mp4; codecs=\"avc1.640028\"",
                     "audioChannels": 2,
-                    "url": "https://example/channels"
+                    "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/channels"
                 },
                 {
                     "itag": 140,
                     "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
                     "audioQuality": "AUDIO_QUALITY_MEDIUM",
-                    "url": "https://example/audio-only"
+                    "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/audio-only"
                 },
                 {
                     "itag": 18,
                     "mimeType": "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"",
                     "audioQuality": "AUDIO_QUALITY_LOW",
-                    "url": "https://example/itag18"
+                    "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/itag18"
                 }
             ]
         }
@@ -355,7 +355,7 @@ fn youtube_music_repair_audio_and_mime_evidence_combine_and_select_deterministic
     let first = pick_video_format(&resp);
     assert_eq!(
         first,
-        Some(("https://example/itag18".to_string(), None)),
+        Some(("https://rr1---sn-4g5e6nsr.googlevideo.com/itag18".to_string(), None)),
         "first invalid entry must be skipped and itag 18 preferred"
     );
     for _ in 0..10 {
@@ -369,13 +369,13 @@ fn youtube_music_repair_audio_and_mime_evidence_combine_and_select_deterministic
                     "itag": 18,
                     "mimeType": "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"",
                     "audioQuality": "AUDIO_QUALITY_LOW",
-                    "url": "https://example/itag18"
+                    "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/itag18"
                 },
                 {
                     "itag": 137,
                     "mimeType": "video/mp4; codecs=\"avc1.640028\"",
                     "audioQuality": "AUDIO_QUALITY_NONE",
-                    "url": "https://example/video-only"
+                    "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/video-only"
                 }
             ]
         }
@@ -387,11 +387,11 @@ fn youtube_music_repair_audio_and_mime_evidence_combine_and_select_deterministic
         "mimeType": "video/mp4; codecs=\"avc1.640028\"",
         "audioQuality": "AUDIO_QUALITY_NONE",
         "audioChannels": 2,
-        "url": "https://example/channels"
+        "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/channels"
     }));
     assert_eq!(
         pick_video_format(&none_label_with_channels),
-        Some(("https://example/channels".to_string(), None)),
+        Some(("https://rr1---sn-4g5e6nsr.googlevideo.com/channels".to_string(), None)),
         "valid audioChannels overrides AUDIO_QUALITY_NONE"
     );
 }
@@ -399,18 +399,18 @@ fn youtube_music_repair_audio_and_mime_evidence_combine_and_select_deterministic
 #[test]
 fn youtube_music_repair_type_confusion_shapes_do_not_panic() {
     let hostile = [
-        json!({"mimeType": ["video/mp4"], "url": "https://example/a"}),
-        json!({"mimeType": {"value": "video/mp4"}, "url": "https://example/a"}),
-        json!({"mimeType": 5, "url": "https://example/a"}),
-        json!({"mimeType": null, "url": "https://example/a"}),
-        json!({"mimeType": "video/mp4; codecs=\"avc1, mp4a.40.2\"", "url": ["https://example/a"]}),
-        json!({"mimeType": "video/mp4; codecs=\"avc1, mp4a.40.2\"", "url": {"href": "https://example/a"}}),
+        json!({"mimeType": ["video/mp4"], "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/a"}),
+        json!({"mimeType": {"value": "video/mp4"}, "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/a"}),
+        json!({"mimeType": 5, "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/a"}),
+        json!({"mimeType": null, "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/a"}),
+        json!({"mimeType": "video/mp4; codecs=\"avc1, mp4a.40.2\"", "url": ["https://rr1---sn-4g5e6nsr.googlevideo.com/a"]}),
+        json!({"mimeType": "video/mp4; codecs=\"avc1, mp4a.40.2\"", "url": {"href": "https://rr1---sn-4g5e6nsr.googlevideo.com/a"}}),
         json!({"mimeType": "video/mp4; codecs=\"avc1, mp4a.40.2\"", "url": 42}),
         json!({"mimeType": "video/mp4; codecs=\"avc1, mp4a.40.2\"", "url": null}),
-        json!({"mimeType": "video/mp4", "audioQuality": "AUDIO_QUALITY_LOW", "url": "https://example/a", "itag": 1e300}),
-        json!({"mimeType": "video/mp4", "audioQuality": "AUDIO_QUALITY_LOW", "url": "https://example/a", "itag": -1, "bitrate": 1e300}),
-        json!({"mimeType": "video/mp4", "audioQuality": "AUDIO_QUALITY_LOW", "url": "https://example/a", "bitrate": "not-a-number"}),
-        json!({"mimeType": "video/mp4", "audioQuality": "AUDIO_QUALITY_LOW", "url": "https://example/a", "contentLength": "999999999999999999999999999"}),
+        json!({"mimeType": "video/mp4", "audioQuality": "AUDIO_QUALITY_LOW", "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/a", "itag": 1e300}),
+        json!({"mimeType": "video/mp4", "audioQuality": "AUDIO_QUALITY_LOW", "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/a", "itag": -1, "bitrate": 1e300}),
+        json!({"mimeType": "video/mp4", "audioQuality": "AUDIO_QUALITY_LOW", "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/a", "bitrate": "not-a-number"}),
+        json!({"mimeType": "video/mp4", "audioQuality": "AUDIO_QUALITY_LOW", "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/a", "contentLength": "999999999999999999999999999"}),
     ];
     for (idx, entry) in hostile.iter().enumerate() {
         let resp = one_format(entry.clone());
@@ -420,9 +420,9 @@ fn youtube_music_repair_type_confusion_shapes_do_not_panic() {
     assert_eq!(
         pick_video_format(&one_format(json!({
             "mimeType": "video/mp4; codecs=\"avc1, mp4a.40.2\"",
-            "url": "https://example/ok",
+            "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/ok",
             "contentLength": "999999999999999999999999999"
         }))),
-        Some(("https://example/ok".to_string(), None))
+        Some(("https://rr1---sn-4g5e6nsr.googlevideo.com/ok".to_string(), None))
     );
 }

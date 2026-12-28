@@ -1906,50 +1906,50 @@ mod tests {
 
     #[test]
     fn resolves_extension_from_url_and_magic_bytes() {
-        assert_eq!(extension_for_url("https://cdn.example/track.flac?token=1"), Some(".flac"));
-        assert_eq!(extension_for_url("https://cdn.example/stream?id=42"), None);
+        assert_eq!(extension_for_url("https://audio-ak-spotify-com.akamaized.net/track.flac?token=1"), Some(".flac"));
+        assert_eq!(extension_for_url("https://audio-ak-spotify-com.akamaized.net/stream?id=42"), None);
         assert_eq!(
-            resolve_download_extension("application/octet-stream", "https://cdn.example/a.m4b", b""),
+            resolve_download_extension("application/octet-stream", "https://audio-ak-spotify-com.akamaized.net/a.m4b", b""),
             ".m4b"
         );
         assert_eq!(
-            resolve_download_extension("audio/ogg; codecs=opus", "https://cdn.example/blob", b""),
+            resolve_download_extension("audio/ogg; codecs=opus", "https://audio-ak-spotify-com.akamaized.net/blob", b""),
             ".ogg"
         );
         assert_eq!(
-            resolve_download_extension("application/octet-stream", "https://cdn.example/blob", b"\x00\x00\x00\x20ftypM4A "),
+            resolve_download_extension("application/octet-stream", "https://audio-ak-spotify-com.akamaized.net/blob", b"\x00\x00\x00\x20ftypM4A "),
             ".m4a"
         );
         assert_eq!(
-            resolve_download_extension("", "https://cdn.example/blob", b"\x1a\x45\xdf\xa3webm"),
+            resolve_download_extension("", "https://audio-ak-spotify-com.akamaized.net/blob", b"\x1a\x45\xdf\xa3webm"),
             ".webm"
         );
         assert_eq!(
-            resolve_download_extension("", "https://cdn.example/blob", b"OggS\x00\x02"),
+            resolve_download_extension("", "https://audio-ak-spotify-com.akamaized.net/blob", b"OggS\x00\x02"),
             ".ogg"
         );
         assert_eq!(
-            resolve_download_extension("", "https://cdn.example/blob", b"RIFF\x24\x00\x00\x00WAVEfmt "),
+            resolve_download_extension("", "https://audio-ak-spotify-com.akamaized.net/blob", b"RIFF\x24\x00\x00\x00WAVEfmt "),
             ".wav"
         );
         assert_eq!(
-            resolve_download_extension("", "https://cdn.example/blob", b"fLaC\x00\x00\x00\x22"),
+            resolve_download_extension("", "https://audio-ak-spotify-com.akamaized.net/blob", b"fLaC\x00\x00\x00\x22"),
             ".flac"
         );
         assert_eq!(
-            resolve_download_extension("", "https://cdn.example/blob", b"ID3\x04\x00\x00"),
+            resolve_download_extension("", "https://audio-ak-spotify-com.akamaized.net/blob", b"ID3\x04\x00\x00"),
             ".mp3"
         );
         assert_eq!(
-            resolve_download_extension("", "https://cdn.example/blob", b"\xff\xfb\x90\x64"),
+            resolve_download_extension("", "https://audio-ak-spotify-com.akamaized.net/blob", b"\xff\xfb\x90\x64"),
             ".mp3"
         );
         assert_eq!(
-            resolve_download_extension("", "https://cdn.example/blob", b"\xff\xf1\x50\x80"),
+            resolve_download_extension("", "https://audio-ak-spotify-com.akamaized.net/blob", b"\xff\xf1\x50\x80"),
             ".aac"
         );
         assert_eq!(
-            resolve_download_extension("application/octet-stream", "https://cdn.example/blob", b"nope"),
+            resolve_download_extension("application/octet-stream", "https://audio-ak-spotify-com.akamaized.net/blob", b"nope"),
             ".m4a"
         );
     }
@@ -1957,27 +1957,27 @@ mod tests {
     #[test]
     fn video_download_extension_is_always_mp4() {
         assert_eq!(
-            resolve_video_download_extension("video/mp4", "https://cdn.example/videoplayback", b""),
+            resolve_video_download_extension("video/mp4", "https://rr1---sn-4g5e6nsr.googlevideo.com/videoplayback", b""),
             ".mp4"
         );
         assert_eq!(
-            resolve_video_download_extension("text/html", "https://cdn.example/file.mp4?x=1", b""),
+            resolve_video_download_extension("text/html", "https://rr1---sn-4g5e6nsr.googlevideo.com/file.mp4?x=1", b""),
             ".mp4"
         );
         assert_eq!(
             resolve_video_download_extension(
                 "application/octet-stream",
-                "https://cdn.example/blob",
+                "https://rr1---sn-4g5e6nsr.googlevideo.com/blob",
                 b"\x00\x00\x00\x20ftypisom"
             ),
             ".mp4"
         );
         assert_eq!(
-            resolve_video_download_extension("", "https://cdn.example/blob", b""),
+            resolve_video_download_extension("", "https://rr1---sn-4g5e6nsr.googlevideo.com/blob", b""),
             ".mp4"
         );
         assert_eq!(
-            resolve_download_extension("video/mp4", "https://cdn.example/blob", b""),
+            resolve_download_extension("video/mp4", "https://audio-ak-spotify-com.akamaized.net/blob", b""),
             ".m4a"
         );
     }

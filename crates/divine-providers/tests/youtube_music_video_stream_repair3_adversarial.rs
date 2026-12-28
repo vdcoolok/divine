@@ -1,7 +1,7 @@
 use divine_providers::youtube_music::pick_video_format;
 use serde_json::{json, Value};
 
-const URL: &str = "https://example/repair3";
+const URL: &str = "https://rr1---sn-4g5e6nsr.googlevideo.com/repair3";
 const ALLOWED_QUALITIES: [&str; 4] = [
     "AUDIO_QUALITY_ULTRALOW",
     "AUDIO_QUALITY_LOW",
@@ -438,14 +438,14 @@ fn youtube_music_repair3_allowed_quality_itag18_preference_and_ordering() {
         "mimeType": "video/mp4; codecs=\"avc1.64001F\"",
         "audioQuality": "AUDIO_QUALITY_HIGH",
         "bitrate": 9_000_000,
-        "url": "https://example/itag22"
+        "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/itag22"
     });
     let eighteen = json!({
         "itag": 18,
         "mimeType": "video/mp4; codecs=\"avc1.42001E\"",
         "audioQuality": "AUDIO_QUALITY_ULTRALOW",
         "bitrate": 1,
-        "url": "https://example/itag18"
+        "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/itag18"
     });
     for order in [
         vec![high.clone(), eighteen.clone()],
@@ -453,7 +453,7 @@ fn youtube_music_repair3_allowed_quality_itag18_preference_and_ordering() {
     ] {
         let resp = json!({ "streamingData": { "formats": order } });
         let first = pick_video_format(&resp);
-        assert_eq!(first, Some(("https://example/itag18".to_string(), None)));
+        assert_eq!(first, Some(("https://rr1---sn-4g5e6nsr.googlevideo.com/itag18".to_string(), None)));
         for _ in 0..5 {
             assert_eq!(pick_video_format(&resp), first);
         }
@@ -463,7 +463,7 @@ fn youtube_music_repair3_allowed_quality_itag18_preference_and_ordering() {
         "itag": 18,
         "mimeType": "video/mp4; codecs=\"avc1.42001E\"",
         "audioQuality": "AUDIO_QUALITY_LOW_EXTRA",
-        "url": "https://example/bad-itag18"
+        "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/bad-itag18"
     }));
     assert_eq!(
         malformed_eighteen, None,
@@ -475,18 +475,18 @@ fn youtube_music_repair3_allowed_quality_itag18_preference_and_ordering() {
             "itag": 18,
             "mimeType": "video/mp4; codecs=\"avc1.42001E\"",
             "audioQuality": "AUDIO_QUALITY_LOW_EXTRA",
-            "url": "https://example/bad-itag18"
+            "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/bad-itag18"
         },
         {
             "itag": 22,
             "mimeType": "video/mp4; codecs=\"avc1.64001F\"",
             "audioQuality": "AUDIO_QUALITY_LOW",
-            "url": "https://example/good-itag22"
+            "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/good-itag22"
         }
     ] } });
     assert_eq!(
         pick_video_format(&mixed),
-        Some(("https://example/good-itag22".to_string(), None)),
+        Some(("https://rr1---sn-4g5e6nsr.googlevideo.com/good-itag22".to_string(), None)),
         "malformed itag 18 label must not shadow a valid muxed format"
     );
 
@@ -495,11 +495,11 @@ fn youtube_music_repair3_allowed_quality_itag18_preference_and_ordering() {
         "mimeType": "video/mp4; codecs=\"avc1.42001E\"",
         "audioQuality": "AUDIO_QUALITY_NONE",
         "audioChannels": 2,
-        "url": "https://example/itag18-channels"
+        "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/itag18-channels"
     }));
     assert_eq!(
         eighteen_with_channels,
-        Some(("https://example/itag18-channels".to_string(), None)),
+        Some(("https://rr1---sn-4g5e6nsr.googlevideo.com/itag18-channels".to_string(), None)),
         "itag 18 with AUDIO_QUALITY_NONE but positive audioChannels remains selectable"
     );
 
@@ -508,7 +508,7 @@ fn youtube_music_repair3_allowed_quality_itag18_preference_and_ordering() {
         "mimeType": "video/mp4; codecs=\"avc1.42001E\"",
         "audioQuality": "AUDIO_QUALITY_NONE",
         "audioChannels": 0,
-        "url": "https://example/itag18-none"
+        "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/itag18-none"
     }));
     assert_eq!(eighteen_none_zero, None);
 }

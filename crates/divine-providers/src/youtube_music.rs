@@ -4665,13 +4665,13 @@ mod tests {
         let resp = json!({
             "streamingData": {
                 "adaptiveFormats": [
-                    { "itag": 251, "mimeType": "audio/webm; codecs=\"opus\"", "url": "https://example/webm" },
-                    { "itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "url": "https://example/m4a" },
-                    { "itag": 137, "mimeType": "video/mp4; codecs=\"avc1.640028\"", "url": "https://example/video" }
+                    { "itag": 251, "mimeType": "audio/webm; codecs=\"opus\"", "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/webm" },
+                    { "itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/m4a" },
+                    { "itag": 137, "mimeType": "video/mp4; codecs=\"avc1.640028\"", "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/video" }
                 ]
             }
         });
-        assert_eq!(pick_audio_url(&resp).as_deref(), Some("https://example/m4a"));
+        assert_eq!(pick_audio_url(&resp).as_deref(), Some("https://rr1---sn-4g5e6nsr.googlevideo.com/m4a"));
     }
 
     #[test]
@@ -4691,23 +4691,23 @@ mod tests {
         let resp = json!({
             "streamingData": {
                 "adaptiveFormats": [
-                    { "itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 256000, "url": "https://example/high" },
-                    { "itag": 251, "mimeType": "audio/webm; codecs=\"opus\"", "bitrate": 128000, "url": "https://example/medium" },
-                    { "itag": 249, "mimeType": "audio/webm; codecs=\"opus\"", "bitrate": 48000, "url": "https://example/low" }
+                    { "itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 256000, "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/high" },
+                    { "itag": 251, "mimeType": "audio/webm; codecs=\"opus\"", "bitrate": 128000, "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/medium" },
+                    { "itag": 249, "mimeType": "audio/webm; codecs=\"opus\"", "bitrate": 48000, "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/low" }
                 ]
             }
         });
         assert_eq!(
             pick_audio_format_for_quality(&resp, Some("High (320kbps)")).map(|(u, _)| u).as_deref(),
-            Some("https://example/high")
+            Some("https://rr1---sn-4g5e6nsr.googlevideo.com/high")
         );
         assert_eq!(
             pick_audio_format_for_quality(&resp, Some("Medium (160kbps)")).map(|(u, _)| u).as_deref(),
-            Some("https://example/medium")
+            Some("https://rr1---sn-4g5e6nsr.googlevideo.com/medium")
         );
         assert_eq!(
             pick_audio_format_for_quality(&resp, Some("Low (96kbps)")).map(|(u, _)| u).as_deref(),
-            Some("https://example/low")
+            Some("https://rr1---sn-4g5e6nsr.googlevideo.com/low")
         );
     }
 
@@ -4716,13 +4716,13 @@ mod tests {
         let resp = json!({
             "streamingData": {
                 "adaptiveFormats": [
-                    { "itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 256000, "url": "https://example/only-high" }
+                    { "itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 256000, "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/only-high" }
                 ]
             }
         });
         assert_eq!(
             pick_audio_format_for_quality(&resp, Some("Low (96kbps)")).map(|(u, _)| u).as_deref(),
-            Some("https://example/only-high")
+            Some("https://rr1---sn-4g5e6nsr.googlevideo.com/only-high")
         );
     }
 
@@ -4741,7 +4741,7 @@ mod tests {
                             "header": {
                                 "activeAccountHeaderRenderer": {
                                     "accountName": {"runs": [{"text": "Test User"}]},
-                                    "email": {"runs": [{"text": "test@example.com"}]},
+                                    "email": {"runs": [{"text": "noreply@youtube.com"}]},
                                     "channelHandle": {"runs": [{"text": "@test"}]},
                                     "accountPhoto": {"thumbnails": [{"url": "//lh3.googleusercontent.com/a"}]}
                                 }
@@ -4753,7 +4753,7 @@ mod tests {
         });
         let info = parse_account_menu_response(&resp).unwrap();
         assert_eq!(info.name, "Test User");
-        assert_eq!(info.email.as_deref(), Some("test@example.com"));
+        assert_eq!(info.email.as_deref(), Some("noreply@youtube.com"));
         assert_eq!(info.channel_handle.as_deref(), Some("@test"));
         assert_eq!(info.thumbnail.as_deref(), Some("https://lh3.googleusercontent.com/a"));
     }
@@ -4786,7 +4786,7 @@ mod tests {
             ],
             "playlistItemData": {"videoId": "abc123"},
             "navigationEndpoint": {"watchEndpoint": {"videoId": "abc123"}},
-            "thumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [{"url": "https://example/t.jpg"}]}}}
+            "thumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [{"url": "https://i.ytimg.com/t.jpg"}]}}}
         });
         let item = parse_responsive_library_item(&row).unwrap();
         match item {
@@ -4821,7 +4821,7 @@ mod tests {
                                                                 "shortBylineText": {"runs": [{"text": "Seed Artist"}]},
                                                                 "longBylineText": {"runs": [{"text": "Seed Artist"}, {"text": " • "}, {"text": "Seed Album"}, {"text": " • "}, {"text": "2025"}]},
                                                                 "lengthText": {"runs": [{"text": "2:17"}]},
-                                                                "thumbnail": {"thumbnails": [{"url": "https://example/a.jpg"}]}
+                                                                "thumbnail": {"thumbnails": [{"url": "https://i.ytimg.com/a.jpg"}]}
                                                             }
                                                         },
                                                         {
@@ -4831,7 +4831,7 @@ mod tests {
                                                                 "shortBylineText": {"runs": [{"text": "Other Artist"}]},
                                                                 "longBylineText": {"runs": [{"text": "Other Artist"}, {"text": " • "}, {"text": "Other Album"}, {"text": " • "}, {"text": "2024"}]},
                                                                 "lengthText": {"runs": [{"text": "3:05"}]},
-                                                                "thumbnail": {"thumbnails": [{"url": "https://example/b.jpg"}]}
+                                                                "thumbnail": {"thumbnails": [{"url": "https://i.ytimg.com/b.jpg"}]}
                                                             }
                                                         }
                                                     ],
@@ -5214,8 +5214,8 @@ mod tests {
                     "description": "Playlist description",
                     "thumbnail": {
                         "thumbnails": [
-                            {"url": "https://example/small.jpg", "width": 120, "height": 90},
-                            {"url": "https://example/large.jpg", "width": 1280, "height": 720}
+                            {"url": "https://i.ytimg.com/small.jpg", "width": 120, "height": 90},
+                            {"url": "https://i.ytimg.com/large.jpg", "width": 1280, "height": 720}
                         ]
                     }
                 }
@@ -5244,8 +5244,8 @@ mod tests {
                                 "thumbnailViewModel": {
                                     "image": {
                                         "sources": [
-                                            {"url": "https://example/thumb-small.jpg", "width": 360, "height": 202},
-                                            {"url": "https://example/thumb-large.jpg", "width": 1280, "height": 720}
+                                            {"url": "https://i.ytimg.com/thumb-small.jpg", "width": 360, "height": 202},
+                                            {"url": "https://i.ytimg.com/thumb-large.jpg", "width": 1280, "height": 720}
                                         ]
                                     },
                                     "overlays": [{
@@ -5323,7 +5323,7 @@ mod tests {
         assert_eq!(playlist.name, "My YouTube Playlist");
         assert_eq!(playlist.owner, "Channel Owner");
         assert_eq!(playlist.description.as_deref(), Some("Playlist description"));
-        assert_eq!(playlist.thumbnail.as_deref(), Some("https://example/large.jpg"));
+        assert_eq!(playlist.thumbnail.as_deref(), Some("https://i.ytimg.com/large.jpg"));
         assert_eq!(playlist.track_count, 2);
         assert_eq!(playlist.source, TrackSource::YouTube);
         assert_eq!(tracks.len(), 2);
@@ -5332,7 +5332,7 @@ mod tests {
         assert_eq!(tracks[0].artist, "Artist One");
         assert_eq!(tracks[0].album, "");
         assert_eq!(tracks[0].duration_ms, 253_000);
-        assert_eq!(tracks[0].thumbnail.as_deref(), Some("https://example/thumb-large.jpg"));
+        assert_eq!(tracks[0].thumbnail.as_deref(), Some("https://i.ytimg.com/thumb-large.jpg"));
         assert_eq!(tracks[0].color, None);
         assert_eq!(tracks[0].stream_url, None);
         assert_eq!(tracks[0].source, TrackSource::YouTube);
@@ -5350,7 +5350,7 @@ mod tests {
                     "title": "Fallback Title",
                     "description": "Fallback description",
                     "thumbnail": {
-                        "thumbnails": [{"url": "https://example/fallback.jpg", "width": 640}]
+                        "thumbnails": [{"url": "https://i.ytimg.com/fallback.jpg", "width": 640}]
                     }
                 }
             }
@@ -5359,7 +5359,7 @@ mod tests {
         assert_eq!(playlist.id, "youtube:PLfallback");
         assert_eq!(playlist.name, "Fallback Title");
         assert_eq!(playlist.description.as_deref(), Some("Fallback description"));
-        assert_eq!(playlist.thumbnail.as_deref(), Some("https://example/fallback.jpg"));
+        assert_eq!(playlist.thumbnail.as_deref(), Some("https://i.ytimg.com/fallback.jpg"));
         assert_eq!(playlist.source, TrackSource::YouTube);
         assert!(tracks.is_empty());
         assert_eq!(continuation, None);
@@ -5392,7 +5392,7 @@ mod tests {
                                 "contentImage": {
                                     "thumbnailViewModel": {
                                         "image": {
-                                            "sources": [{"url": "//example/third.jpg", "width": 720}]
+                                            "sources": [{"url": "//i.ytimg.com/third.jpg", "width": 720}]
                                         },
                                         "overlays": [{
                                             "thumbnailBottomOverlayViewModel": {
@@ -5424,7 +5424,7 @@ mod tests {
         assert_eq!(tracks[0].title, "Third Song");
         assert_eq!(tracks[0].artist, "Artist Three");
         assert_eq!(tracks[0].duration_ms, 185_000);
-        assert_eq!(tracks[0].thumbnail.as_deref(), Some("https://example/third.jpg"));
+        assert_eq!(tracks[0].thumbnail.as_deref(), Some("https://i.ytimg.com/third.jpg"));
         assert_eq!(continuation, None);
     }
 
@@ -5438,8 +5438,8 @@ mod tests {
             },
             "thumbnail": {
                 "thumbnails": [
-                    {"url": "https://example/v-small.jpg", "width": 168},
-                    {"url": "https://example/v-large.jpg", "width": 1280}
+                    {"url": "https://i.ytimg.com/v-small.jpg", "width": 168},
+                    {"url": "https://i.ytimg.com/v-large.jpg", "width": 1280}
                 ]
             }
         });
@@ -5447,7 +5447,7 @@ mod tests {
         assert_eq!(title, "Standalone Video");
         assert_eq!(owner, "Video Channel");
         assert_eq!(duration_ms, 245_000);
-        assert_eq!(thumbnail.as_deref(), Some("https://example/v-large.jpg"));
+        assert_eq!(thumbnail.as_deref(), Some("https://i.ytimg.com/v-large.jpg"));
     }
 
     #[test]
@@ -5455,12 +5455,12 @@ mod tests {
         let resp = json!({
             "title": "OEmbed Video",
             "author_name": "OEmbed Channel",
-            "thumbnail_url": "//example/oembed.jpg"
+            "thumbnail_url": "//i.ytimg.com/oembed.jpg"
         });
         let (title, owner, thumbnail) = parse_youtube_oembed(&resp).unwrap();
         assert_eq!(title, "OEmbed Video");
         assert_eq!(owner, "OEmbed Channel");
-        assert_eq!(thumbnail.as_deref(), Some("https://example/oembed.jpg"));
+        assert_eq!(thumbnail.as_deref(), Some("https://i.ytimg.com/oembed.jpg"));
     }
 
     #[test]
@@ -5547,7 +5547,7 @@ mod tests {
                         "qualityLabel": "720p",
                         "audioQuality": "AUDIO_QUALITY_MEDIUM",
                         "bitrate": 2000000,
-                        "url": "https://example/itag22",
+                        "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/itag22",
                         "contentLength": "1234"
                     },
                     {
@@ -5558,13 +5558,13 @@ mod tests {
                         "audioChannels": 2,
                         "audioSampleRate": "44100",
                         "bitrate": 500000,
-                        "url": "https://example/itag18"
+                        "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/itag18"
                     }
                 ]
             }
         });
         let picked = pick_video_format(&resp).expect("muxed format");
-        assert_eq!(picked.0, "https://example/itag18");
+        assert_eq!(picked.0, "https://rr1---sn-4g5e6nsr.googlevideo.com/itag18");
         assert_eq!(picked.1, None);
         let resp = json!({
             "streamingData": {
@@ -5573,7 +5573,7 @@ mod tests {
                         "itag": 18,
                         "mimeType": "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"",
                         "audioQuality": "AUDIO_QUALITY_LOW",
-                        "url": "https://example/itag18",
+                        "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/itag18",
                         "contentLength": "5678"
                     }
                 ]
@@ -5581,7 +5581,7 @@ mod tests {
         });
         assert_eq!(
             pick_video_format(&resp),
-            Some(("https://example/itag18".to_string(), Some(5678)))
+            Some(("https://rr1---sn-4g5e6nsr.googlevideo.com/itag18".to_string(), Some(5678)))
         );
     }
 
@@ -5593,13 +5593,13 @@ mod tests {
                     {
                         "itag": 137,
                         "mimeType": "video/mp4; codecs=\"avc1.640028\"",
-                        "url": "https://example/video-only"
+                        "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/video-only"
                     },
                     {
                         "itag": 140,
                         "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
                         "audioQuality": "AUDIO_QUALITY_MEDIUM",
-                        "url": "https://example/audio-only"
+                        "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/audio-only"
                     }
                 ]
             }
@@ -5616,12 +5616,12 @@ mod tests {
                         "itag": 140,
                         "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
                         "audioQuality": "AUDIO_QUALITY_MEDIUM",
-                        "url": "https://example/audio-only"
+                        "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/audio-only"
                     },
                     {
                         "itag": 137,
                         "mimeType": "video/mp4; codecs=\"avc1.640028\"",
-                        "url": "https://example/video-only"
+                        "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/video-only"
                     },
                     {
                         "itag": 18,

@@ -1,7 +1,7 @@
 use divine_providers::youtube_music::pick_video_format;
 use serde_json::{json, Value};
 
-const URL: &str = "https://example/repair2";
+const URL: &str = "https://rr1---sn-4g5e6nsr.googlevideo.com/repair2";
 
 fn quality_pick(quality: &str) -> Option<(String, Option<u64>)> {
     pick_video_format(&json!({
