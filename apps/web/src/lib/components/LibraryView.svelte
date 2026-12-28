@@ -117,7 +117,7 @@
   let filterOpen = $state(false);
   let accountOpen = $state(false);
   let importOpen = $state(false);
-  let importTab = $state<"link" | "empty" | "m3u" | "local">("link");
+  let importTab = $state<"link" | "youtube" | "empty" | "m3u" | "local">("link");
   let importValue = $state("");
   let importBusy = $state(false);
   let importError = $state("");
@@ -377,7 +377,7 @@
   }
 
   function sourceLabel(source: string) {
-    return source === "youtube_music" ? "YouTube Music" : source === "spotify" ? "Spotify" : source === "monochrome" ? "Monochrome" : source === "apple_music" ? "Apple Music" : "Local";
+    return source === "youtube_music" ? "YouTube Music" : source === "youtube" ? "YouTube" : source === "spotify" ? "Spotify" : source === "monochrome" ? "Monochrome" : source === "apple_music" ? "Apple Music" : "Local";
   }
 
   function formatTime(ms: number) {
@@ -958,8 +958,40 @@
     return value.includes(":") ? value : `ytmusic:${value}`;
   }
 
-  async function submitImport() {
-    const id = resolveImportId(importValue);
+  function resolveYouTubeImportId(raw: string): string {
+    const value = raw.trim();
+    if (!value) return "";
+    if (value.startsWith("youtube:")) return value;
+    try {
+      const url = new URL(value);
+      const host = url.hostname.toLowerCase();
+      if (host === "music.youtube.com") return resolveImportId(value);
+      const isYouTubeHost = host === "youtube.com" || host === "www.youtube.com" || host === "m.youtube.com" || host === "youtu.be";
+      if (isYouTubeHost) {
+        const segs = url.pathname.split("/").filter(Boolean);
+        const list = url.searchParams.get("list");
+        const playlistId = list || (segs[0] === "playlist" ? segs[1] : "");
+        if (playlistId) {
+          const cleaned = playlistId.startsWith("VL") ? playlistId.slice(2) : playlistId;
+          return `youtube:${cleaned}`;
+        }
+        const videoId = url.searchParams.get("v")
+          || ((segs[0] === "shorts" || segs[0] === "embed") ? segs[1] : "")
+          || (host === "youtu.be" ? segs[0] : "");
+        if (videoId) return `youtube:video:${videoId}`;
+        return value;
+      }
+    } catch {}
+    if (/^(PL|VL|OLAK5uy_)[A-Za-z0-9_-]+$/.test(value)) {
+      const cleaned = value.startsWith("VL") ? value.slice(2) : value;
+      return `youtube:${cleaned}`;
+    }
+    if (/^[A-Za-z0-9_-]{11}$/.test(value)) return `youtube:video:${value}`;
+    return resolveImportId(value);
+  }
+
+  async function submitImport(resolve: (raw: string) => string = resolveImportId) {
+    const id = resolve(importValue);
     if (!id) {
       importError = "Paste a playlist link or id.";
       return;
@@ -1497,7 +1529,7 @@
                   >{track.artist}</span>{track.album ? ` · ${track.album}` : ""}
                 </span>
               </span>
-              <span class="track-source">{track.source === "youtube_music" ? "YT" : track.source === "spotify" ? "SP" : track.source === "monochrome" ? "MONO" : track.source === "apple_music" ? "AM" : "LOC"}</span>
+              <span class="track-source">{track.source === "youtube_music" ? "YT" : track.source === "youtube" ? "YTV" : track.source === "spotify" ? "SP" : track.source === "monochrome" ? "MONO" : track.source === "apple_music" ? "AM" : "LOC"}</span>
               <span class="track-duration">{formatTime(track.duration_ms)}</span>
             </button>
           {/each}
@@ -1688,6 +1720,7 @@
             value={importTab}
             options={[
               { value: "link", label: "Link" },
+              { value: "youtube", label: "YouTube" },
               { value: "empty", label: "Empty" },
               { value: "m3u", label: ".m3u file" },
               { value: "local", label: "Local files" },
@@ -1697,6 +1730,7 @@
         {:else}
           <div class="import-tabs" role="tablist" aria-label="Playlist source">
             <button type="button" role="tab" class:active={importTab === "link"} aria-selected={importTab === "link"} onclick={() => { importTab = "link"; importError = ""; }}>Link</button>
+            <button type="button" role="tab" class:active={importTab === "youtube"} aria-selected={importTab === "youtube"} onclick={() => { importTab = "youtube"; importError = ""; }}>YouTube</button>
             <button type="button" role="tab" class:active={importTab === "empty"} aria-selected={importTab === "empty"} onclick={() => { importTab = "empty"; importError = ""; }}>Empty</button>
             <button type="button" role="tab" class:active={importTab === "m3u"} aria-selected={importTab === "m3u"} onclick={() => { importTab = "m3u"; importError = ""; }}>.m3u file</button>
             <button type="button" role="tab" class:active={importTab === "local"} aria-selected={importTab === "local"} onclick={() => { importTab = "local"; importError = ""; }}>Local files</button>
@@ -1711,6 +1745,30 @@
               bind:value={importValue}
               placeholder="https://open.spotify.com/playlist/…"
               aria-label="Playlist link"
+              autocomplete="off"
+              autocorrect="off"
+              spellcheck="false"
+            />
+            {#if importError}
+              <div class="import-error" role="alert">{importError}</div>
+            {/if}
+            <div class="import-actions">
+              <button type="button" class="secondary-action" onclick={() => { importOpen = false; importError = ""; }}>
+                Cancel
+              </button>
+              <button type="submit" class="primary-action" disabled={importBusy}>
+                {importBusy ? "Importing…" : "Import"}
+              </button>
+            </div>
+          </form>
+        {:else if importTab === "youtube"}
+          <p class="sheet-hint">Paste a YouTube playlist or video link.</p>
+          <form class="import-form" onsubmit={(e) => { e.preventDefault(); submitImport(resolveYouTubeImportId); }}>
+            <input
+              type="text"
+              bind:value={importValue}
+              placeholder="https://www.youtube.com/playlist?list=…"
+              aria-label="YouTube playlist or video link"
               autocomplete="off"
               autocorrect="off"
               spellcheck="false"
