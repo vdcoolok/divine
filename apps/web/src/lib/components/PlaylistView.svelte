@@ -309,16 +309,16 @@
       const step = () => {
         if (token !== scrollRestoreToken) return;
         const applySide = (el: HTMLElement | undefined, target: number) => {
-          if (!el || target <= 0) {
-            return 0;
-          }
-          const max = Math.max(0, el.scrollHeight - el.clientHeight);
+          const usable = Boolean(el) && target > 0;
+          const max = usable && el ? Math.max(0, el.scrollHeight - el.clientHeight) : 0;
           const next = Math.min(target, max);
-          if (Math.abs(el.scrollTop - next) > 1) el.scrollTop = next;
-          return max < target && el.scrollTop < target - 1 ? 1 : 0;
+          if (usable && el && Math.abs(el.scrollTop - next) > 1) {
+            el.scrollTop = next;
+          }
+          return usable && el ? max < target && el.scrollTop < target - 1 : false;
         };
-        const leftPending = applySide(left, leftTarget) !== 0;
-        const rightPending = applySide(right, rightTarget) !== 0;
+        const leftPending = applySide(left, leftTarget);
+        const rightPending = applySide(right, rightTarget);
         if ((leftPending || rightPending) && frames < 120) {
           frames += 1;
           scrollRestoreFrame = requestAnimationFrame(step);
