@@ -758,6 +758,33 @@ fn load_all_playlist_tracks(
                 }
             }
         }
+    } else if playlist_id.starts_with("youtube:") {
+        let yt = YouTubeMusic::new(auth.clone());
+        let result = if playlist_id.starts_with("youtube:video:") {
+            yt.youtube_video_playlist(playlist_id)
+        } else {
+            yt.youtube_playlist_bundle(playlist_id)
+        };
+        match result {
+            Ok((mut playlist, tracks)) => {
+                if !tracks.is_empty() {
+                    playlist.track_count = tracks.len() as u32;
+                }
+                let _ = db.insert_playlist(&playlist);
+                let local_added = local_additions_for(db, playlist_id);
+                let mut combined = tracks;
+                combined.extend(local_added);
+                Ok(dedupe_tracks(combined))
+            }
+            Err(e) => {
+                let cached = db.get_playlist_tracks(playlist_id).unwrap_or_default();
+                if cached.is_empty() {
+                    Err(format!("YouTube playlist failed: {e}"))
+                } else {
+                    Ok(cached)
+                }
+            }
+        }
     } else {
         db.get_playlist_tracks(playlist_id).map_err(|e| e.to_string())
     }

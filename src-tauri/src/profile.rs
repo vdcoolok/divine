@@ -222,6 +222,8 @@ pub async fn get_playlist_tracks_page(
             ytmusic_page(&db, &auth, &id, offset, limit, refresh)
         } else if id.starts_with("spotify:") {
             spotify_page(&db, &auth, &id, offset, limit, refresh)
+        } else if id.starts_with("youtube:") {
+            youtube_page(&db, &auth, &id, offset, limit, refresh)
         } else {
             let mut tracks = db
                 .get_playlist_tracks_range(&id, offset, limit)
@@ -314,6 +316,98 @@ fn ytmusic_page(
         .get_playlist_tracks_range(id, offset, limit)
         .map_err(|e| e.to_string())?;
     let cached_after = db.playlist_track_count(id).unwrap_or(0);
+    let has_more = (offset + tracks.len() as u32) < cached_after || load_token(db, id).is_some();
+    let mut playlist = db.get_playlist(id).ok().flatten();
+    if let Some(p) = playlist.as_mut() {
+        if cached_after > p.track_count {
+            p.track_count = cached_after;
+            let _ = db.insert_playlist(p);
+        }
+        let _ = db.apply_playlist_edit(p);
+    }
+    if db.is_playlist_deleted(id) {
+        playlist = None;
+    }
+    Ok(PlaylistPage {
+        playlist,
+        tracks,
+        has_more,
+        loaded: cached_after,
+        total: None,
+    })
+}
+
+fn youtube_page(
+    db: &Database,
+    auth: &Arc<AuthStore>,
+    id: &str,
+    offset: u32,
+    limit: u32,
+    refresh: bool,
+) -> Result<PlaylistPage, String> {
+    if refresh {
+        let _ = db.clear_playlist_provider_tracks(id);
+        store_token(db, id, None);
+    }
+    let yt = YouTubeMusic::new(auth.clone());
+    let mut provider_cached = db.playlist_provider_track_count(id).unwrap_or(0);
+    let mut fetch_error: Option<String> = None;
+
+    if offset == 0 && provider_cached == 0 {
+        let first = if id.starts_with("youtube:video:") {
+            yt.youtube_video_playlist(id)
+                .map(|(playlist, tracks)| (playlist, tracks, None::<String>))
+        } else {
+            yt.youtube_playlist_first_page(id)
+        };
+        match first {
+            Ok((playlist, tracks, next)) => {
+                persist_playlist(db, &playlist);
+                let _ = db.append_playlist_tracks(id, &tracks);
+                let _ = db.sort_playlist_provider_before_local(id);
+                store_token(db, id, next.as_deref());
+            }
+            Err(e) => {
+                fetch_error = Some(format!("YouTube playlist failed: {e}"));
+            }
+        }
+    } else if provider_cached < offset + limit {
+        let mut guard = 0;
+        while provider_cached < offset + limit && guard < 6 {
+            guard += 1;
+            let Some(token) = load_token(db, id) else {
+                break;
+            };
+            match yt.youtube_playlist_more(&token) {
+                Ok((tracks, next)) => {
+                    if tracks.is_empty() && next.is_none() {
+                        store_token(db, id, None);
+                        break;
+                    }
+                    let _ = db.append_playlist_tracks(id, &tracks);
+                    let _ = db.sort_playlist_provider_before_local(id);
+                    store_token(db, id, next.as_deref());
+                    let new_provider = db.playlist_provider_track_count(id).unwrap_or(0);
+                    if new_provider == provider_cached && next.is_none() {
+                        break;
+                    }
+                    provider_cached = new_provider;
+                }
+                Err(_) => break,
+            }
+        }
+    }
+    let _ = db.sort_playlist_provider_before_local(id);
+
+    let tracks = db
+        .get_playlist_tracks_range(id, offset, limit)
+        .map_err(|e| e.to_string())?;
+    let cached_after = db.playlist_track_count(id).unwrap_or(0);
+    if let Some(e) = fetch_error {
+        if cached_after == 0 {
+            return Err(e);
+        }
+    }
     let has_more = (offset + tracks.len() as u32) < cached_after || load_token(db, id).is_some();
     let mut playlist = db.get_playlist(id).ok().flatten();
     if let Some(p) = playlist.as_mut() {
