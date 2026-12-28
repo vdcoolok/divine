@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { onMount } from "svelte";
   import Icon from "./Icon.svelte";
   import FluidGlassTabs from "./FluidGlassTabs.svelte";
   import FluidGlassSelect from "./FluidGlassSelect.svelte";
@@ -26,7 +26,6 @@
     rememberDownloadListPath,
   } from "../downloads.svelte.ts";
   import { goBack } from "../state.ts";
-  import { eagerLoadImages, waitForImages } from "../loadPageImages.ts";
   import { settingsStore, loadSettings, saveSetting } from "../settings.svelte.ts";
   import {
     exportTrackFiles,
@@ -84,6 +83,7 @@
   let exportPromptOpen = $state(false);
   let exportOpenError = $state("");
   let lastExport = $state<ExportOutcome | null>(null);
+  let failedArt = $state<Set<string>>(new Set());
 
   const entriesById = $derived.by(() => {
     const map = new Map<string, DownloadEntry>();
@@ -250,6 +250,12 @@
     return fallback;
   }
 
+  function markArtFailed(trackId: string) {
+    const next = new Set(failedArt);
+    next.add(trackId);
+    failedArt = next;
+  }
+
   function flash(message: string) {
     notice = message;
     if (noticeTimer) clearTimeout(noticeTimer);
@@ -271,13 +277,8 @@
         if (!page.has_more || page.tracks.length === 0) break;
       }
       meta = pageMeta;
+      failedArt = new Set();
       tracks = all.slice();
-      await tick();
-      const root = document.querySelector(".downloads-page");
-      if (root) {
-        eagerLoadImages(root);
-        await waitForImages(root);
-      }
     } catch (e) {
       loadError = errorMessage(e, "Could not load this playlist.");
     } finally {
@@ -886,8 +887,14 @@
             class:is-local={row.isLocal}
           >
             <div class="dl-art">
-              {#if row.track.thumbnail}
-                <img src={row.track.thumbnail} alt="" loading="lazy" draggable="false" />
+              {#if row.track.thumbnail && !failedArt.has(row.track.id)}
+                <img
+                  src={row.track.thumbnail}
+                  alt=""
+                  loading="lazy"
+                  draggable="false"
+                  onerror={() => markArtFailed(row.track.id)}
+                />
               {:else}
                 <Icon name="music" size={20} />
               {/if}
