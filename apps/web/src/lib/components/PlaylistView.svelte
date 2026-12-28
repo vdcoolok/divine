@@ -2318,12 +2318,12 @@
     color: var(--accent, #ffffff);
   }
 
-  .pl-art-bars {
+  .pl-art .pl-art-bars {
     height: 18px;
     gap: 3px;
   }
 
-  .pl-art-bars i {
+  .pl-art .pl-art-bars i {
     width: 4px;
   }
 
@@ -2449,16 +2449,6 @@
     .offline-spin {
       animation: none;
     }
-
-    .pl-art-bars i {
-      animation: none;
-      transform: none;
-    }
-  }
-
-  :global([data-reduced-motion="on"]) .pl-art-bars i {
-    animation: none;
-    transform: none;
   }
 
   .pl-track-title {
@@ -2571,6 +2561,18 @@
     50% {
       transform: scaleY(1);
     }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .pl-art .pl-art-bars i {
+      animation: none;
+      transform: none;
+    }
+  }
+
+  :global([data-reduced-motion="on"]) .pl-art .pl-art-bars i {
+    animation: none;
+    transform: none;
   }
 
   .pl-skeleton {
