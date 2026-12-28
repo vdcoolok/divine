@@ -386,6 +386,7 @@ export function prefetchQueueTracks(): void {
 }
 
 function clamp01(v: number) {
+  if (!Number.isFinite(v)) return 0;
   return Math.max(0, Math.min(1, v));
 }
 
@@ -1795,6 +1796,7 @@ function audioErrorFallback(event: Event): void {
 
 function onTimeUpdate(event: Event) {
   if (!isActiveMediaEvent(event)) return;
+  if (switchingTrack) return;
   const el = activeMediaElement();
   if (!el) return;
   const duration = Number.isFinite(el.duration) && el.duration > 0
@@ -1805,6 +1807,7 @@ function onTimeUpdate(event: Event) {
 
 function onLoadedMetadata(event: Event) {
   if (!isActiveMediaEvent(event)) return;
+  if (switchingTrack) return;
   const el = activeMediaElement();
   if (!el) return;
   if (el.duration && Number.isFinite(el.duration)) {
@@ -2477,6 +2480,7 @@ export function currentPlaybackMs(): number {
 }
 
 export function seekToMs(ms: number): void {
+  if (typeof ms !== "number" || !Number.isFinite(ms)) return;
   if (rustNative) {
     const duration = appState.durationMs || appState.currentTrack?.duration_ms || 0;
     const clamped = Math.max(0, Math.min(duration > 0 ? duration : ms, ms));
@@ -2534,8 +2538,9 @@ export function setVolumeLevel(v: number): void {
 }
 
 export function setSpeed(id: SpeedId): void {
-  setSpeedMode(id);
-  livePlaybackRate = clampPlaybackRate(SPEED_RATES[id] ?? 1);
+  const normalized = Object.prototype.hasOwnProperty.call(SPEED_RATES, id) ? id : "normal";
+  setSpeedMode(normalized);
+  livePlaybackRate = clampPlaybackRate(SPEED_RATES[normalized]);
   if (nativeMode) {
     applyNativeSpeed();
     return;
@@ -2581,8 +2586,10 @@ export function getVideoElement(): HTMLVideoElement | null {
 }
 
 export function isVideoTrack(track: DivineTrack | null | undefined): boolean {
-  if (!track) return false;
-  return track.source === "youtube" || track.id.startsWith("youtube:");
+  if (!track || typeof track !== "object") return false;
+  const candidate = track as { source?: unknown; id?: unknown };
+  if (candidate.source === "youtube") return true;
+  return typeof candidate.id === "string" && candidate.id.startsWith("youtube:");
 }
 
 export function getStreamUrl(): string {
