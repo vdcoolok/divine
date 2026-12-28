@@ -15,7 +15,7 @@
     playNow, togglePlayback, stopPlaybackNow, seekToMs, setVolumeLevel,
     setSpeed, set8D, setEqGains, setSpatialAudio, SPEED_RATES, currentPlaybackMs, loadMoreQueue,
     fadeOutAndPause, getPlaybackDiagnostics, resumePlayback, audioDspCapabilities,
-    isVideoTrack, getVideoElement,
+    isVideoTrack, setVideoStage,
   } from "../player.ts";
   import { saveSetting, settingsStore } from "../settings.svelte.ts";
   import {
@@ -160,7 +160,7 @@
   let foreground = $state(typeof document === "undefined" ? true : !document.hidden);
   let playerSettled = $state(isPlayerSettled());
   let currentTrack: any = $state.raw(appState.currentTrack);
-  const videoActive = $derived(isVideoTrack(currentTrack));
+  const videoActive = $derived(isVideoTrack(currentTrack) && !audioDspCapabilities().native);
   let volume = $state(appState.volume ?? 1.0);
   let positionMs = $state(appState.positionMs ?? 0);
   let durationMs = $state(appState.durationMs ?? 0);
@@ -465,21 +465,12 @@
   let volTrackEl: HTMLDivElement | undefined = $state();
 
   $effect(() => {
-    if (!videoActive || !videoStageEl) {
+    if (!videoActive) {
       return;
     }
-    const stage = videoStageEl;
-    const el = getVideoElement();
-    if (!el) {
-      return;
-    }
-    if (el.parentElement !== stage) {
-      stage.appendChild(el);
-    }
+    setVideoStage(videoStageEl ?? null);
     return () => {
-      if (el.parentElement === stage) {
-        el.remove();
-      }
+      setVideoStage(null);
     };
   });
   let volPointer: number | null = null;

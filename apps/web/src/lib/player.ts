@@ -117,6 +117,7 @@ function resetMediaElement(el: HTMLMediaElement | null): void {
 
 let audio: HTMLAudioElement | null = null;
 let video: HTMLVideoElement | null = null;
+let videoStage: HTMLElement | null = null;
 let activeMedia: HTMLMediaElement | null = null;
 let audioCtx: AudioContext | null = null;
 let sourceNode: MediaElementAudioSourceNode | null = null;
@@ -1958,6 +1959,7 @@ export function initPlayer(): void {
   video = document.createElement("video");
   video.preload = "auto";
   video.setAttribute("playsinline", "");
+  if (videoStage) videoStage.appendChild(video);
   activeMedia = audio;
   attachAudioEvents(audio);
   attachAudioEvents(video);
@@ -2583,6 +2585,16 @@ export function getAudioElement(): HTMLAudioElement | null {
 
 export function getVideoElement(): HTMLVideoElement | null {
   return video;
+}
+
+export function setVideoStage(stage: HTMLElement | null): void {
+  if (video && video.parentElement && video.parentElement !== stage) {
+    video.remove();
+  }
+  videoStage = stage;
+  if (video && stage && video.parentElement !== stage) {
+    stage.appendChild(video);
+  }
 }
 
 export function isVideoTrack(track: DivineTrack | null | undefined): boolean {
