@@ -15,6 +15,7 @@
     playNow, togglePlayback, stopPlaybackNow, seekToMs, setVolumeLevel,
     setSpeed, set8D, setEqGains, setSpatialAudio, SPEED_RATES, currentPlaybackMs, loadMoreQueue,
     fadeOutAndPause, getPlaybackDiagnostics, resumePlayback, audioDspCapabilities,
+    isVideoTrack, getVideoElement,
   } from "../player.ts";
   import { saveSetting, settingsStore } from "../settings.svelte.ts";
   import {
@@ -159,6 +160,7 @@
   let foreground = $state(typeof document === "undefined" ? true : !document.hidden);
   let playerSettled = $state(isPlayerSettled());
   let currentTrack: any = $state.raw(appState.currentTrack);
+  const videoActive = $derived(isVideoTrack(currentTrack));
   let volume = $state(appState.volume ?? 1.0);
   let positionMs = $state(appState.positionMs ?? 0);
   let durationMs = $state(appState.durationMs ?? 0);
@@ -459,7 +461,27 @@
   let probeEl: HTMLDivElement | undefined = $state();
   let discLayerEl: HTMLDivElement | undefined = $state();
   let labelEl: HTMLDivElement | undefined = $state();
+  let videoStageEl: HTMLDivElement | undefined = $state();
   let volTrackEl: HTMLDivElement | undefined = $state();
+
+  $effect(() => {
+    if (!videoActive || !videoStageEl) {
+      return;
+    }
+    const stage = videoStageEl;
+    const el = getVideoElement();
+    if (!el) {
+      return;
+    }
+    if (el.parentElement !== stage) {
+      stage.appendChild(el);
+    }
+    return () => {
+      if (el.parentElement === stage) {
+        el.remove();
+      }
+    };
+  });
   let volPointer: number | null = null;
   let lastTrackId: string | null = null;
   let lastTrack: any = null;
@@ -563,6 +585,37 @@
   }
 
   const wide = $derived(geo.land && winW >= 1200 && winW >= winH * 1.35);
+
+  const videoStageRect = $derived.by(() => {
+    const margin = 16;
+    if (geo.land) {
+      const rightEdge = geo.cx + geo.R;
+      const maxWidth = Math.max(0, rightEdge - margin * 2);
+      const maxHeight = Math.max(0, geo.H - margin * 2);
+      const width = Math.min(maxWidth, maxHeight * (16 / 9));
+      const height = width * (9 / 16);
+      return {
+        left: margin,
+        top: (geo.H - height) / 2,
+        width,
+        height,
+      };
+    }
+    const topBound = geo.yLow1 + 16;
+    const bottomBound = Math.min(
+      geo.iconsTop,
+      geo.H - (geo.ctlBottom + 68 + 12 + PILL + 16 + 56),
+    );
+    const available = Math.max(0, bottomBound - topBound);
+    const width = Math.max(0, Math.min(geo.W - margin * 2, available * (16 / 9)));
+    const height = width * (9 / 16);
+    return {
+      left: (geo.W - width) / 2,
+      top: topBound + Math.max(0, (available - height) / 2),
+      width,
+      height,
+    };
+  });
 
   let lyricsTween = $state(0);
   let lyricsRaf = 0;
@@ -2843,54 +2896,65 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
 
   <div class="inset-probe" bind:this={probeEl} aria-hidden="true"></div>
 
-  <div class="disc-layer" bind:this={discLayerEl} style="--cx:{anim.cx}px; --cy:{anim.cy}px;" aria-hidden="true">
-    {@render discUnder()}
+  {#if videoActive}
     <div
-      class="disc-label"
-      bind:this={labelEl}
-      style:left={`${-labelR}px`}
-      style:top={`${-labelR}px`}
-      style:width={`${labelR * 2}px`}
-      style:height={`${labelR * 2}px`}
-      style:border-radius="50%"
-    >
-      {#key trackKey}
-        <div class="label-content" style:background-color={currentTrack?.color ?? "#333333"}>
-          {#if currentTrack?.thumbnail}
-            <img src={currentTrack.thumbnail} alt="" draggable="false" />
-          {/if}
-        </div>
-      {/key}
-    </div>
-    {@render discOver()}
-  </div>
+      class="video-stage"
+      bind:this={videoStageEl}
+      style="left:{videoStageRect.left}px; top:{videoStageRect.top}px; width:{videoStageRect.width}px; height:{videoStageRect.height}px;"
+      aria-hidden="true"
+    ></div>
+  {/if}
 
-  {#if ghost && !reducedMotion}
-    {#key ghost.nonce}
+  {#if !videoActive}
+    <div class="disc-layer" bind:this={discLayerEl} style="--cx:{anim.cx}px; --cy:{anim.cy}px;" aria-hidden="true">
+      {@render discUnder()}
       <div
-        class="disc-layer disc-ghost"
-        style="--cx:{ghost.x0}px; --cy:{ghost.y0}px;"
-        use:ghostMotion={ghost}
-        aria-hidden="true"
+        class="disc-label"
+        bind:this={labelEl}
+        style:left={`${-labelR}px`}
+        style:top={`${-labelR}px`}
+        style:width={`${labelR * 2}px`}
+        style:height={`${labelR * 2}px`}
+        style:border-radius="50%"
       >
-        {@render discUnder()}
-        <div
-          class="disc-label"
-          style:left={`${-labelR}px`}
-          style:top={`${-labelR}px`}
-          style:width={`${labelR * 2}px`}
-          style:height={`${labelR * 2}px`}
-          style:border-radius="50%"
-        >
-          <div class="label-content" style:background-color={ghost.track?.color ?? "#333333"}>
-            {#if ghost.track?.thumbnail}
-              <img src={ghost.track.thumbnail} alt="" draggable="false" />
+        {#key trackKey}
+          <div class="label-content" style:background-color={currentTrack?.color ?? "#333333"}>
+            {#if currentTrack?.thumbnail}
+              <img src={currentTrack.thumbnail} alt="" draggable="false" />
             {/if}
           </div>
-        </div>
-        {@render discOver()}
+        {/key}
       </div>
-    {/key}
+      {@render discOver()}
+    </div>
+
+    {#if ghost && !reducedMotion}
+      {#key ghost.nonce}
+        <div
+          class="disc-layer disc-ghost"
+          style="--cx:{ghost.x0}px; --cy:{ghost.y0}px;"
+          use:ghostMotion={ghost}
+          aria-hidden="true"
+        >
+          {@render discUnder()}
+          <div
+            class="disc-label"
+            style:left={`${-labelR}px`}
+            style:top={`${-labelR}px`}
+            style:width={`${labelR * 2}px`}
+            style:height={`${labelR * 2}px`}
+            style:border-radius="50%"
+          >
+            <div class="label-content" style:background-color={ghost.track?.color ?? "#333333"}>
+              {#if ghost.track?.thumbnail}
+                <img src={ghost.track.thumbnail} alt="" draggable="false" />
+              {/if}
+            </div>
+          </div>
+          {@render discOver()}
+        </div>
+      {/key}
+    {/if}
   {/if}
 
   {#if playerPrefs.showProgressArc}
@@ -3586,6 +3650,39 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
     pointer-events: none;
     padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px)
       env(safe-area-inset-left, 0px);
+  }
+
+  .video-stage {
+    position: absolute;
+    z-index: 2;
+    max-width: calc(100% - 32px);
+    max-height: calc(100% - 32px);
+    aspect-ratio: 16 / 9;
+    background: #000;
+    border: 1px solid var(--chrome-border-strong, rgba(255, 255, 255, 0.12));
+    border-radius: calc(16px * var(--disc-scale, 1));
+    overflow: hidden;
+    pointer-events: none;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+    animation: fadeIn 320ms ease-out both;
+  }
+
+  .player-view.landscape .video-stage {
+    border-radius: calc(18px * var(--disc-scale, 1));
+  }
+
+  .player-view.wide .video-stage {
+    border-radius: calc(22px * var(--disc-scale, 1));
+  }
+
+  .video-stage :global(video) {
+    width: 100%;
+    height: 100%;
+    display: block;
+    object-fit: contain;
+    background: #000;
+    border-radius: inherit;
+    pointer-events: none;
   }
 
   /* --- Disc --- */
