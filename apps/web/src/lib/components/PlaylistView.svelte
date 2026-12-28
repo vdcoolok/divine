@@ -1117,6 +1117,15 @@
             </span>
             <span class="pl-art" data-mini-origin>
               <ArtThumb src={track.thumbnail} size={16} />
+              {#if activeTrackId === track.id}
+                <span class="pl-art-active" aria-hidden="true">
+                  {#if isPlaying}
+                    <span class="eq-bars pl-art-bars" aria-hidden="true"><i></i><i></i><i></i></span>
+                  {:else}
+                    <Icon name="play" size={16} />
+                  {/if}
+                </span>
+              {/if}
             </span>
             <span class="pl-track-info">
               <span class="pl-title-line">
@@ -1176,6 +1185,15 @@
           >
             <span class="pl-art land-art" data-mini-origin>
               <ArtThumb src={track.thumbnail} size={18} />
+              {#if activeTrackId === track.id}
+                <span class="pl-art-active" aria-hidden="true">
+                  {#if isPlaying}
+                    <span class="eq-bars pl-art-bars" aria-hidden="true"><i></i><i></i><i></i></span>
+                  {:else}
+                    <Icon name="play" size={16} />
+                  {/if}
+                </span>
+              {/if}
             </span>
             <span class="pl-track-info">
               <span class="pl-title-line">
@@ -1246,6 +1264,15 @@
           </span>
           <span class="pl-art" data-mini-origin>
             <ArtThumb src={track.thumbnail} size={16} />
+            {#if activeTrackId === track.id}
+              <span class="pl-art-active" aria-hidden="true">
+                {#if isPlaying}
+                  <span class="eq-bars pl-art-bars" aria-hidden="true"><i></i><i></i><i></i></span>
+                {:else}
+                  <Icon name="play" size={16} />
+                {/if}
+              </span>
+            {/if}
           </span>
           <span class="pl-track-info">
             <span class="pl-title-line">
@@ -1344,6 +1371,15 @@
           >
             <span class="pl-art land-art" data-mini-origin>
               <ArtThumb src={track.thumbnail} size={18} />
+              {#if activeTrackId === track.id}
+                <span class="pl-art-active" aria-hidden="true">
+                  {#if isPlaying}
+                    <span class="eq-bars pl-art-bars" aria-hidden="true"><i></i><i></i><i></i></span>
+                  {:else}
+                    <Icon name="play" size={16} />
+                  {/if}
+                </span>
+              {/if}
             </span>
             <span class="pl-track-info">
               <span class="pl-title-line">
@@ -2251,6 +2287,7 @@
   }
 
   .pl-art {
+    position: relative;
     width: 44px;
     height: 44px;
     flex-shrink: 0;
@@ -2269,6 +2306,25 @@
     height: 100%;
     object-fit: cover;
     display: block;
+  }
+
+  .pl-art-active {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(0, 0, 0, 0.52);
+    color: var(--accent, #ffffff);
+  }
+
+  .pl-art-bars {
+    height: 18px;
+    gap: 3px;
+  }
+
+  .pl-art-bars i {
+    width: 4px;
   }
 
   .pl-track-info {
@@ -2393,6 +2449,16 @@
     .offline-spin {
       animation: none;
     }
+
+    .pl-art-bars i {
+      animation: none;
+      transform: none;
+    }
+  }
+
+  :global([data-reduced-motion="on"]) .pl-art-bars i {
+    animation: none;
+    transform: none;
   }
 
   .pl-track-title {
