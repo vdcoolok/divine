@@ -1974,7 +1974,7 @@ fn youtube_query_param(query: &str, key: &str) -> Option<String> {
 fn strip_youtube_vl(raw: &str) -> &str {
     let mut value = raw.trim();
     while let Some(rest) = value.strip_prefix("VL") {
-        value = rest;
+        value = rest.trim();
     }
     value.trim()
 }
@@ -3522,6 +3522,29 @@ mod tests {
         assert_eq!(
             normalize_youtube_import_id(&format!("youtube:{}", "a".repeat(129))),
             None
+        );
+        assert_eq!(
+            normalize_youtube_import_id("youtube:VL VLPL123"),
+            Some("youtube:PL123".to_string())
+        );
+        assert_eq!(normalize_youtube_import_id("youtube:VL VL"), None);
+        assert_eq!(
+            normalize_youtube_import_id("VL VLPL123"),
+            Some("youtube:PL123".to_string())
+        );
+        assert_eq!(
+            normalize_youtube_import_id("VL VL"),
+            None
+        );
+        assert_eq!(
+            normalize_youtube_import_id(
+                "https://www.youtube.com/playlist?list=VL VLPL123"
+            ),
+            Some("youtube:PL123".to_string())
+        );
+        assert_eq!(
+            normalize_youtube_import_id("youtube:VL\tVLPL123"),
+            Some("youtube:PL123".to_string())
         );
     }
 }
