@@ -30,7 +30,7 @@
 
 ## Why Divine
 
-Divine puts every place you listen into one player. Search and play from YouTube Music and Spotify, import your Spotify and YouTube Music playlists, like what you love, and take it all offline — with synced lyrics, a real equalizer, and a mini player that follows you across desktop and mobile. YouTube video source support is landing in phases, starting with backend playlist and stream resolution.
+Divine puts every place you listen into one player. Search and play from YouTube Music and Spotify, import your Spotify and YouTube Music playlists, like what you love, and take it all offline — with synced lyrics, a real equalizer, and a mini player that follows you across desktop and mobile. You can also import regular YouTube playlists and single videos, play them in-app, and download them offline as MP4.
 
 It's built on **Tauri 2**, **Svelte 5**, and **Rust**: a small native shell, a fast web UI, and one shared codebase for every platform.
 
@@ -39,7 +39,7 @@ It's built on **Tauri 2**, **Svelte 5**, and **Rust**: a small native shell, a f
 | | |
 |---|---|
 | **All your music in one queue** | Sign in to YouTube Music and Spotify, import playlists, and play across sources without switching apps. |
-| **YouTube videos** | Backend support is in place for regular YouTube playlists and single-video IDs (`youtube:`), including 360p muxed MP4 stream and download resolution; the in-app import and video playback UI is still landing. |
+| **YouTube videos** | Import regular YouTube playlists and single videos, play them in-app with a video stage, and download them offline as MP4. Video downloads are muxed 360p MP4 (audio+video combined); the 96/160/320 kbps quality setting applies to audio tracks. |
 | **Offline downloads** | Save individual tracks or an entire playlist at 96, 160, or 320 kbps. Pause, resume, retry, and clear downloads from the built-in manager — downloaded tracks play from disk with no connection. |
 | **Lyrics that keep up** | Time-synced lyrics, word-by-word highlighting, per-track offset tuning, and multiple lyric sources. |
 | **Real player controls** | 10-band equalizer with 17 presets, tone pad, channel balance, playback speed, 8D audio, queue management, and skip and play controls. |
@@ -126,7 +126,7 @@ cargo build --release -p divine --features tauri/custom-protocol
 ## Scope & known limits
 
 - **Spotify streams** use Spotify preview URLs when available and fall back to a matched YouTube Music stream.
-- **YouTube videos (backend)** resolve and download as muxed 360p MP4 (audio+video combined); the 96/160/320 kbps download quality setting applies to audio tracks. The end-user import/playback UI for YouTube videos is not wired up yet.
+- **YouTube videos** import from regular YouTube playlists or single video links/IDs (`youtube:`), play in-app with a video stage, and download offline as muxed 360p MP4 (audio+video combined). The 96/160/320 kbps quality setting applies to audio tracks.
 - **Local files**: the local provider crate scans MP3, FLAC, OGG, WAV, M4A, and AAC directories, but the app does not expose a folder picker yet.
 - **iOS builds** are unsigned IPAs; signing is up to you (AltStore, Sideloadly, or your Apple ID).
 
