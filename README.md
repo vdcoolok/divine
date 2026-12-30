@@ -123,10 +123,34 @@ Single manual build:
 cargo build --release -p divine --features tauri/custom-protocol
 ```
 
+## Live YouTube video playback
+
+Live YouTube video playback uses the `yt-dlp` CLI. Divine looks for it in this order:
+
+1. The `DIVINE_YTDLP` environment variable, pointing at a `yt-dlp` executable.
+2. A `yt-dlp` binary (`yt-dlp.exe` on Windows) placed beside the Divine executable.
+3. `yt-dlp` on `PATH`.
+
+Install commands per platform:
+
+```bash
+# Linux and macOS
+pipx install yt-dlp        # or: pip install yt-dlp
+
+# macOS (Homebrew)
+brew install yt-dlp
+
+# Windows
+winget install yt-dlp      # or: choco install yt-dlp
+scoop install yt-dlp
+```
+
+Without yt-dlp — or if yt-dlp fails or its returned URL fails probing — Divine falls back to its built-in InnerTube resolver, which may fail for some videos. Live playback is therefore not guaranteed without yt-dlp.
+
 ## Scope & known limits
 
 - **Spotify streams** use Spotify preview URLs when available and fall back to a matched YouTube Music stream.
-- **YouTube videos** import from regular YouTube playlists or single video links/IDs (`youtube:`), play in-app with a video stage, and download offline as muxed MP4 (prefers 360p, audio+video combined). The 96/160/320 kbps quality setting applies to audio tracks.
+- **YouTube videos** import from regular YouTube playlists or single video links/IDs (`youtube:`), play in-app with a video stage, and download offline as muxed MP4 (prefers 360p, audio+video combined). Live playback relies on `yt-dlp` and is not guaranteed without it — see [Live YouTube video playback](#live-youtube-video-playback). The 96/160/320 kbps quality setting applies to audio tracks.
 - **Local files**: the local provider crate scans MP3, FLAC, OGG, WAV, M4A, and AAC directories, but the app does not expose a folder picker yet.
 - **iOS builds** are unsigned IPAs; signing is up to you (AltStore, Sideloadly, or your Apple ID).
 
