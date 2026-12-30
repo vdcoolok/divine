@@ -3290,7 +3290,7 @@ fn validate_ytdlp_stream_url(raw: &str) -> Result<String> {
     if trimmed.is_empty() {
         bail!("yt-dlp stream url is empty");
     }
-    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control() || c == '\\') {
         bail!("yt-dlp stream url contains invalid characters");
     }
     let Some(scheme_end) = trimmed.find("://") else {
@@ -6226,6 +6226,8 @@ mod tests {
             "https://rr1.googlevideo.com:abc/videoplayback",
             "https://rr1.googlevideo.com/videoplayback path",
             "https:///videoplayback",
+            "https://evil.com\\.googlevideo.com/videoplayback",
+            "https://169.254.169.254\\.googlevideo.com/latest/meta-data",
         ] {
             assert!(
                 validate_ytdlp_stream_url(url).is_err(),
