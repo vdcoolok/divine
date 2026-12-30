@@ -988,17 +988,43 @@ function snapshotLive() {
   for (const f of LIVE_FILES) {
     const p = path.join(LIVE_DIR, f);
     if (!fs.existsSync(p)) {
-      out[f] = { present: false, sha256: null, size: null };
+      out[f] = { present: false, sha256: null, size: null, error: "absent" };
     } else {
-      const buf = fs.readFileSync(p);
-      out[f] = {
-        present: true,
-        sha256: crypto.createHash("sha256").update(buf).digest("hex"),
-        size: buf.length,
-      };
+      try {
+        const buf = fs.readFileSync(p);
+        out[f] = {
+          present: true,
+          sha256: crypto.createHash("sha256").update(buf).digest("hex"),
+          size: buf.length,
+        };
+      } catch (err) {
+        out[f] = { present: false, sha256: null, size: null, error: String((err && err.message) || err) };
+      }
     }
   }
   return out;
+}
+
+function compareLive(before, after) {
+  const problems = [];
+  for (const f of LIVE_FILES) {
+    const b = before && before[f];
+    const a = after && after[f];
+    const beforeOk = !!(b && b.present === true && typeof b.sha256 === "string" && b.sha256);
+    const afterOk = !!(a && a.present === true && typeof a.sha256 === "string" && a.sha256);
+    if (!beforeOk) {
+      const reason = b && b.error ? b.error : b && b.present === true ? "missing sha256" : "absent";
+      problems.push(`${f}: missing or unreadable before (${reason})`);
+    }
+    if (!afterOk) {
+      const reason = a && a.error ? a.error : a && a.present === true ? "missing sha256" : "absent";
+      problems.push(`${f}: missing or unreadable after (${reason})`);
+    }
+    if (beforeOk && afterOk && b.sha256 !== a.sha256) {
+      problems.push(`${f}: sha256 mismatch before=${b.sha256} after=${a.sha256}`);
+    }
+  }
+  return { unchanged: problems.length === 0, error: problems.length ? problems.join("; ") : null };
 }
 
 // ---------------------------------------------------------------------------
@@ -2361,12 +2387,17 @@ async function runViewport(cfg, liveBefore) {
     height: cfg.height,
     scenarios,
     overallPass: false,
-    liveData: { before: liveBefore, after: null, unchanged: null },
+    liveData: { before: liveBefore, after: null, unchanged: false, guardError: null },
     generatedAt: new Date().toISOString(),
   };
   const writeSummary = () => {
     summary.generatedAt = new Date().toISOString();
-    summary.overallPass = scenarios.length === 7 && scenarios.every((s) => s.pass);
+    summary.overallPass =
+      scenarios.length === 7 &&
+      scenarios.every((s) => s.pass) &&
+      summary.liveData.unchanged === true &&
+      !summary.liveData.guardError &&
+      !summary.bootError;
     fs.writeFileSync(path.join(outDir, "summary.json"), JSON.stringify(summary, null, 2));
     fs.writeFileSync(
       path.join(outDir, "observations.jsonl"),
@@ -2460,8 +2491,10 @@ async function runViewport(cfg, liveBefore) {
   }
 
   const liveAfter = snapshotLive();
+  const liveGuard = compareLive(liveBefore, liveAfter);
   summary.liveData.after = liveAfter;
-  summary.liveData.unchanged = JSON.stringify(liveBefore) === JSON.stringify(liveAfter);
+  summary.liveData.unchanged = liveGuard.unchanged;
+  summary.liveData.guardError = liveGuard.error;
   summary.mock = {
     unknown: (mockInfo && mockInfo.unknown) || [],
     imported: (mockInfo && mockInfo.imported) || {},
@@ -2507,6 +2540,17 @@ async function main() {
     await new Promise((resolve) => server.close(resolve));
   }
   const liveAfter = snapshotLive();
+  const liveGuard = compareLive(liveBefore, liveAfter);
+  const viewports = results.map((s) => ({
+    viewport: s.viewport,
+    overallPass: s.overallPass,
+    scenarios: s.scenarios.map((x) => ({ id: x.id, pass: x.pass })),
+  }));
+  const overallPass =
+    liveGuard.unchanged === true &&
+    liveGuard.error === null &&
+    viewports.length > 0 &&
+    viewports.every((v) => v.overallPass === true);
   fs.writeFileSync(
     path.join(OUT_ROOT, "run-summary.json"),
     JSON.stringify(
@@ -2514,18 +2558,32 @@ async function main() {
         generatedAt: new Date().toISOString(),
         liveBefore,
         liveAfter,
-        liveUnchanged: JSON.stringify(liveBefore) === JSON.stringify(liveAfter),
-        viewports: results.map((s) => ({
-          viewport: s.viewport,
-          overallPass: s.overallPass,
-          scenarios: s.scenarios.map((x) => ({ id: x.id, pass: x.pass })),
-        })),
+        liveUnchanged: liveGuard.unchanged,
+        liveGuardError: liveGuard.error,
+        overallPass,
+        viewports,
       },
       null,
       2,
     ),
   );
-  process.exit(0);
+  if (overallPass) {
+    process.exit(0);
+  }
+  const reasons = [];
+  if (liveGuard.error) reasons.push(`live guard: ${liveGuard.error}`);
+  else if (liveGuard.unchanged !== true) reasons.push("live data changed or was not verified");
+  if (!viewports.length) reasons.push("no viewports ran");
+  for (const v of viewports) {
+    if (v.overallPass === true) continue;
+    const failed = v.scenarios.filter((s) => !s.pass).map((s) => s.id);
+    reasons.push(
+      `viewport ${v.viewport}: overallPass=false` +
+        (failed.length ? ` (failed scenarios: ${failed.join(", ")})` : " (scenarios incomplete or live/boot check failed)"),
+    );
+  }
+  console.error(`[qa-3-1] FAIL: ${reasons.join("; ")}`);
+  process.exit(1);
 }
 
 main().catch((err) => {
