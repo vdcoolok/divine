@@ -8,10 +8,13 @@ use divine_core::auth::{
 };
 use divine_core::models::{Album, Artist, Playlist, Track, TrackSource};
 use reqwest::blocking::Client;
-use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE, USER_AGENT};
+use reqwest::header::{HeaderMap, HeaderValue, CONTENT_RANGE, CONTENT_TYPE, USER_AGENT};
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
 use std::collections::HashSet;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -33,6 +36,11 @@ const ARTIST_SEARCH_PARAMS: &str = "EgWKAQIgAQ%3D%3D";
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(7);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 const TOTAL_PLAY_TIMEOUT: Duration = Duration::from_secs(25);
+const YTDLP_ENV_VAR: &str = "DIVINE_YTDLP";
+const YTDLP_TIMEOUT: Duration = Duration::from_secs(25);
+const YTDLP_AVAILABLE_AT_MAX_SLEEP: Duration = Duration::from_secs(15);
+const YTDLP_AVAILABLE_AT_MAX_TOTAL_SLEEP: Duration = Duration::from_secs(30);
+const YTDLP_FORMAT_SELECTOR: &str = "18/best[ext=mp4][acodec!=none][vcodec!=none]";
 const LIBRARY_COMPLETION_MAX_REQUESTS: usize = 500;
 const YOUTUBE_PLAYLIST_MAX_PAGES: usize = 50;
 const YOUTUBE_PLAYLIST_MAX_TRACKS: usize = 5000;
@@ -2869,6 +2877,46 @@ impl YouTubeMusic {
         }
     }
 
+    fn probe_ytdlp_stream_url(&self, url: &str, user_agent: &str) -> Result<()> {
+        let start = self
+            .http
+            .get(url)
+            .timeout(PROBE_TIMEOUT)
+            .header(USER_AGENT, user_agent)
+            .header("Range", "bytes=0-1")
+            .send()?;
+        let start_status = start.status().as_u16();
+        if start_status != 206 {
+            bail!("yt-dlp stream start probe returned HTTP {start_status}");
+        }
+        let total = start
+            .headers()
+            .get(CONTENT_RANGE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(parse_content_range_total)
+            .ok_or_else(|| anyhow!("yt-dlp stream start probe missing content length"))?;
+        if total == 0 {
+            bail!("yt-dlp stream start probe reported empty stream");
+        }
+        let mid = total / 2;
+        let tail = total.saturating_sub(1);
+        for (label, position) in [("mid", mid), ("tail", tail)] {
+            let range = format!("bytes={position}-{position}");
+            let resp = self
+                .http
+                .get(url)
+                .timeout(PROBE_TIMEOUT)
+                .header(USER_AGENT, user_agent)
+                .header("Range", range)
+                .send()?;
+            let status = resp.status().as_u16();
+            if status != 206 {
+                bail!("yt-dlp stream {label} probe returned HTTP {status}");
+            }
+        }
+        Ok(())
+    }
+
     fn resolve_track_stream(&self, id: &str) -> Result<crate::TrackStream> {
         self.resolve_track_stream_with_quality(id, None)
     }
@@ -2952,14 +3000,33 @@ impl YouTubeMusic {
         )
     }
 
-    pub fn get_video_stream(&self, track_id: &str) -> Result<crate::TrackStream> {
-        let video_id = track_id
-            .strip_prefix("youtube:")
-            .unwrap_or(track_id)
-            .trim();
-        if video_id.is_empty() {
-            bail!("missing YouTube video id");
-        }
+    fn resolve_video_stream_via_ytdlp(&self, video_id: &str) -> Result<crate::TrackStream> {
+        let binary = locate_ytdlp().ok_or_else(|| {
+            anyhow!(
+                "yt-dlp not found (install yt-dlp, set {YTDLP_ENV_VAR}, or place yt-dlp beside the executable)"
+            )
+        })?;
+        let info = run_ytdlp_json(&binary, video_id)?;
+        let current_unix = || {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0)
+        };
+        wait_and_probe_ytdlp_stream(
+            &info,
+            current_unix,
+            |duration| std::thread::sleep(duration),
+            |url, user_agent| self.probe_ytdlp_stream_url(url, user_agent),
+        )?;
+        Ok(crate::TrackStream {
+            url: info.url,
+            user_agent: Some(info.user_agent),
+            referer: Some(YOUTUBE_REFERER.to_string()),
+        })
+    }
+
+    fn resolve_video_stream_via_innertube(&self, video_id: &str) -> Result<crate::TrackStream> {
         let snapshot = self.auth.snapshot();
         let preferred = snapshot.youtube_preferred_client.clone();
         let mut order: Vec<&'static str> = PLAYER_CLIENTS.iter().map(|c| c.key).collect();
@@ -3025,6 +3092,21 @@ impl YouTubeMusic {
         bail!(
             "No YouTube playback client returned a playable video stream ({})",
             errors.join("; ")
+        )
+    }
+
+    pub fn get_video_stream(&self, track_id: &str) -> Result<crate::TrackStream> {
+        let video_id = track_id
+            .strip_prefix("youtube:")
+            .unwrap_or(track_id)
+            .trim();
+        if video_id.is_empty() {
+            bail!("missing YouTube video id");
+        }
+        resolve_video_stream_with_fallback(
+            video_id,
+            |id| self.resolve_video_stream_via_ytdlp(id),
+            |id| self.resolve_video_stream_via_innertube(id),
         )
     }
 
