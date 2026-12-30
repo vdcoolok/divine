@@ -12,6 +12,7 @@ use reqwest::header::{HeaderMap, HeaderValue, CONTENT_RANGE, CONTENT_TYPE, USER_
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -3096,6 +3097,23 @@ impl YouTubeMusic {
     }
 
     pub fn get_video_stream(&self, track_id: &str) -> Result<crate::TrackStream> {
+        self.get_video_stream_with_resolvers(
+            track_id,
+            |id| self.resolve_video_stream_via_ytdlp(id),
+            |id| self.resolve_video_stream_via_innertube(id),
+        )
+    }
+
+    fn get_video_stream_with_resolvers<Ytdlp, InnerTube>(
+        &self,
+        track_id: &str,
+        ytdlp_fn: Ytdlp,
+        innertube_fn: InnerTube,
+    ) -> Result<crate::TrackStream>
+    where
+        Ytdlp: FnOnce(&str) -> Result<crate::TrackStream>,
+        InnerTube: FnOnce(&str) -> Result<crate::TrackStream>,
+    {
         let video_id = track_id
             .strip_prefix("youtube:")
             .unwrap_or(track_id)
@@ -3103,13 +3121,314 @@ impl YouTubeMusic {
         if video_id.is_empty() {
             bail!("missing YouTube video id");
         }
-        resolve_video_stream_with_fallback(
-            video_id,
-            |id| self.resolve_video_stream_via_ytdlp(id),
-            |id| self.resolve_video_stream_via_innertube(id),
-        )
+        resolve_video_stream_with_fallback(video_id, ytdlp_fn, innertube_fn)
     }
+}
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct YtdlpStreamInfo {
+    url: String,
+    user_agent: String,
+    available_at: u64,
+}
+
+fn parse_content_range_total(value: &str) -> Option<u64> {
+    let trimmed = value.trim();
+    let (range_part, total_part) = trimmed.rsplit_once('/')?;
+    let mut parts = range_part.split_whitespace();
+    let unit = parts.next()?;
+    if !unit.eq_ignore_ascii_case("bytes") {
+        return None;
+    }
+    let range = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let (start, end) = range.split_once('-')?;
+    start.parse::<u64>().ok()?;
+    end.parse::<u64>().ok()?;
+    total_part.trim().parse::<u64>().ok()
+}
+
+fn ytdlp_binary_name() -> &'static str {
+    if cfg!(windows) {
+        "yt-dlp.exe"
+    } else {
+        "yt-dlp"
+    }
+}
+
+fn locate_ytdlp_in(
+    env_override: Option<&Path>,
+    exe_dir: Option<&Path>,
+    path_var: Option<&OsStr>,
+    binary_name: &str,
+    is_file: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    if let Some(path) = env_override {
+        if !path.as_os_str().to_string_lossy().trim().is_empty() && is_file(path) {
+            return Some(path.to_path_buf());
+        }
+    }
+    if let Some(dir) = exe_dir {
+        let candidate = dir.join(binary_name);
+        if is_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    if let Some(path_var) = path_var {
+        for dir in std::env::split_paths(path_var) {
+            let candidate = dir.join(binary_name);
+            if is_file(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn locate_ytdlp() -> Option<PathBuf> {
+    let env_override = std::env::var_os(YTDLP_ENV_VAR)
+        .map(PathBuf::from)
+        .filter(|path| !path.as_os_str().to_string_lossy().trim().is_empty());
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let path_var = std::env::var_os("PATH");
+    locate_ytdlp_in(
+        env_override.as_deref(),
+        exe_dir.as_deref(),
+        path_var.as_deref(),
+        ytdlp_binary_name(),
+        |path| path.is_file(),
+    )
+}
+
+fn ytdlp_command(binary: &Path, video_id: &str) -> Command {
+    let mut command = Command::new(binary);
+    command
+        .arg("-J")
+        .arg("--no-playlist")
+        .arg("--no-warnings")
+        .arg("-f")
+        .arg(YTDLP_FORMAT_SELECTOR)
+        .arg(format!("https://www.youtube.com/watch?v={video_id}"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
+fn run_ytdlp_json(binary: &Path, video_id: &str) -> Result<YtdlpStreamInfo> {
+    run_ytdlp_json_with_timeout(binary, video_id, YTDLP_TIMEOUT)
+}
+
+fn run_ytdlp_json_with_timeout(
+    binary: &Path,
+    video_id: &str,
+    timeout: Duration,
+) -> Result<YtdlpStreamInfo> {
+    let mut child = ytdlp_command(binary, video_id)
+        .spawn()
+        .map_err(|err| anyhow!("failed to start yt-dlp ({}): {err}", binary.display()))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| anyhow!("failed to capture yt-dlp stdout"))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| anyhow!("failed to capture yt-dlp stderr"))?;
+    let stdout_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut reader = stdout;
+        let _ = reader.read_to_end(&mut buf);
+        buf
+    });
+    let stderr_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut reader = stderr;
+        let _ = reader.read_to_end(&mut buf);
+        buf
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    bail!("yt-dlp timed out after {timeout:?}");
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(anyhow!("failed while waiting for yt-dlp: {err}"));
+            }
+        }
+    };
+    let stdout = stdout_reader.join().unwrap_or_default();
+    let stderr = stderr_reader.join().unwrap_or_default();
+    if !status.success() {
+        let stderr_text = String::from_utf8_lossy(&stderr);
+        let snippet: String = stderr_text.trim().chars().take(300).collect();
+        if snippet.is_empty() {
+            bail!("yt-dlp exited with status {status}");
+        }
+        bail!("yt-dlp exited with status {status}: {snippet}");
+    }
+    let stdout_text =
+        String::from_utf8(stdout).map_err(|err| anyhow!("yt-dlp output was not valid UTF-8: {err}"))?;
+    parse_ytdlp_json(&stdout_text)
+}
+
+fn validate_ytdlp_stream_url(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("yt-dlp stream url is empty");
+    }
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        bail!("yt-dlp stream url contains invalid characters");
+    }
+    let Some(scheme_end) = trimmed.find("://") else {
+        bail!("yt-dlp stream url is not https");
+    };
+    if !trimmed[..scheme_end].eq_ignore_ascii_case("https") {
+        bail!("yt-dlp stream url is not https");
+    }
+    let rest = &trimmed[scheme_end + 3..];
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if authority.is_empty() {
+        bail!("yt-dlp stream url missing host");
+    }
+    if authority.contains('@') {
+        bail!("yt-dlp stream url must not contain user info");
+    }
+    let host = if let Some((host, port)) = authority.rsplit_once(':') {
+        if port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) {
+            bail!("yt-dlp stream url has invalid port");
+        }
+        host
+    } else {
+        authority
+    };
+    if host.is_empty() || host.starts_with('[') || host.contains(':') {
+        bail!("yt-dlp stream url has invalid host");
+    }
+    let host = host.to_ascii_lowercase();
+    let allowed = host == "googlevideo.com"
+        || (host.ends_with(".googlevideo.com")
+            && !host.starts_with('.')
+            && !host.contains(".."));
+    if !allowed {
+        bail!("yt-dlp stream url host is not googlevideo.com: {host}");
+    }
+    Ok(trimmed.to_string())
+}
+
+fn parse_ytdlp_json(stdout: &str) -> Result<YtdlpStreamInfo> {
+    let value: Value = serde_json::from_str(stdout)
+        .map_err(|err| anyhow!("yt-dlp output was not valid JSON: {err}"))?;
+    let raw_url = value
+        .get("url")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("yt-dlp output missing stream url"))?;
+    let url = validate_ytdlp_stream_url(raw_url)?;
+    let user_agent = value
+        .pointer("/http_headers/User-Agent")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|ua| !ua.is_empty())
+        .ok_or_else(|| anyhow!("yt-dlp output missing http_headers.User-Agent"))?;
+    if user_agent.chars().any(char::is_control) {
+        bail!("yt-dlp output http_headers.User-Agent contains control characters");
+    }
+    let available_at = match value.get("available_at") {
+        None => 0,
+        Some(Value::Number(number)) => {
+            if let Some(n) = number.as_u64() {
+                n
+            } else if let Some(f) = number.as_f64() {
+                if !f.is_finite() || f < 0.0 || f > u64::MAX as f64 {
+                    bail!("yt-dlp output available_at is out of range");
+                }
+                f.floor() as u64
+            } else {
+                bail!("yt-dlp output available_at must be a non-negative number");
+            }
+        }
+        Some(_) => bail!("yt-dlp output available_at must be a non-negative number"),
+    };
+    Ok(YtdlpStreamInfo {
+        url,
+        user_agent: user_agent.to_string(),
+        available_at,
+    })
+}
+
+fn wait_and_probe_ytdlp_stream<Now, Sleep, Probe>(
+    info: &YtdlpStreamInfo,
+    mut now_fn: Now,
+    mut sleep_fn: Sleep,
+    mut probe_fn: Probe,
+) -> Result<()>
+where
+    Now: FnMut() -> u64,
+    Sleep: FnMut(Duration),
+    Probe: FnMut(&str, &str) -> Result<()>,
+{
+    let mut total_slept = Duration::ZERO;
+    let now = now_fn();
+    if info.available_at > now {
+        let delay = Duration::from_secs(info.available_at - now);
+        let sleep_for = delay.min(YTDLP_AVAILABLE_AT_MAX_SLEEP);
+        if !sleep_for.is_zero() {
+            sleep_fn(sleep_for);
+            total_slept = total_slept.saturating_add(sleep_for);
+        }
+    }
+    let first_error = match probe_fn(&info.url, &info.user_agent) {
+        Ok(()) => return Ok(()),
+        Err(err) => err,
+    };
+    let now = now_fn();
+    if now >= info.available_at {
+        return Err(first_error);
+    }
+    let remaining =
+        Duration::from_secs(info.available_at - now).min(YTDLP_AVAILABLE_AT_MAX_SLEEP);
+    let budget_left = YTDLP_AVAILABLE_AT_MAX_TOTAL_SLEEP.saturating_sub(total_slept);
+    let second_sleep = remaining.min(budget_left);
+    if second_sleep.is_zero() {
+        return Err(first_error);
+    }
+    sleep_fn(second_sleep);
+    probe_fn(&info.url, &info.user_agent)
+}
+
+fn resolve_video_stream_with_fallback<Ytdlp, InnerTube>(
+    video_id: &str,
+    ytdlp_fn: Ytdlp,
+    innertube_fn: InnerTube,
+) -> Result<crate::TrackStream>
+where
+    Ytdlp: FnOnce(&str) -> Result<crate::TrackStream>,
+    InnerTube: FnOnce(&str) -> Result<crate::TrackStream>,
+{
+    let ytdlp_error = match ytdlp_fn(video_id) {
+        Ok(stream) => return Ok(stream),
+        Err(err) => err,
+    };
+    match innertube_fn(video_id) {
+        Ok(stream) => Ok(stream),
+        Err(innertube_error) => Err(anyhow!(
+            "{innertube_error}; YouTube video playback requires yt-dlp (install yt-dlp, set {YTDLP_ENV_VAR}, or place yt-dlp beside the executable; yt-dlp: {ytdlp_error})"
+        )),
+    }
 }
 
 /// Pick the best direct audio stream URL and its declared length from an
@@ -5722,5 +6041,498 @@ mod tests {
         let client = YouTubeMusic::anonymous();
         let err = client.get_video_stream("youtube:").unwrap_err().to_string();
         assert_eq!(err, "missing YouTube video id");
+    }
+
+    #[test]
+    fn parse_content_range_total_accepts_only_byte_totals() {
+        assert_eq!(parse_content_range_total("bytes 0-1/5678"), Some(5678));
+        assert_eq!(parse_content_range_total("bytes 0-0/1"), Some(1));
+        assert_eq!(parse_content_range_total("bytes 0-1/0"), Some(0));
+        assert_eq!(parse_content_range_total("BYTES 0-1/42"), Some(42));
+        assert_eq!(parse_content_range_total("  bytes 10-11/900  "), Some(900));
+        for invalid in [
+            "",
+            "bytes 0-1",
+            "bytes 0-1/*",
+            "bytes */42",
+            "bytes 0-1/12abc",
+            "bytes a-b/42",
+            "bytes -1-1/42",
+            "octets 0-1/42",
+            "bytes 0-1/42 extra",
+            "bytes 0-1/42/5",
+            "bytes 0-1/18446744073709551616",
+        ] {
+            assert_eq!(parse_content_range_total(invalid), None, "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn locate_ytdlp_prefers_env_then_exe_dir_then_path() {
+        let env_path = PathBuf::from("env-yt-dlp");
+        let exe_dir = PathBuf::from("exe-dir");
+        let path_var = std::env::join_paths([
+            PathBuf::from("first-dir"),
+            PathBuf::from("second-dir"),
+        ])
+        .unwrap();
+        let exe_candidate = exe_dir.join("yt-dlp");
+        let first_candidate = PathBuf::from("first-dir").join("yt-dlp");
+        let second_candidate = PathBuf::from("second-dir").join("yt-dlp");
+        let available = |path: &Path| {
+            path == env_path.as_path()
+                || path == exe_candidate.as_path()
+                || path == first_candidate.as_path()
+                || path == second_candidate.as_path()
+        };
+        assert_eq!(
+            locate_ytdlp_in(
+                Some(env_path.as_path()),
+                Some(exe_dir.as_path()),
+                Some(path_var.as_os_str()),
+                "yt-dlp",
+                &available
+            ),
+            Some(env_path.clone())
+        );
+        assert_eq!(
+            locate_ytdlp_in(
+                None,
+                Some(exe_dir.as_path()),
+                Some(path_var.as_os_str()),
+                "yt-dlp",
+                &available
+            ),
+            Some(exe_candidate.clone())
+        );
+        let path_only = |path: &Path| {
+            path == first_candidate.as_path() || path == second_candidate.as_path()
+        };
+        assert_eq!(
+            locate_ytdlp_in(
+                None,
+                Some(exe_dir.as_path()),
+                Some(path_var.as_os_str()),
+                "yt-dlp",
+                &path_only
+            ),
+            Some(first_candidate.clone())
+        );
+        assert_eq!(
+            locate_ytdlp_in(
+                None,
+                None,
+                Some(path_var.as_os_str()),
+                "yt-dlp",
+                &path_only
+            ),
+            Some(first_candidate)
+        );
+        assert_eq!(
+            locate_ytdlp_in(Some(Path::new("   ")), None, None, "yt-dlp", |_| true),
+            None
+        );
+        assert_eq!(
+            locate_ytdlp_in(None, None, None, "yt-dlp", |_| false),
+            None
+        );
+    }
+
+    #[test]
+    fn ytdlp_command_builds_expected_arguments_without_shell() {
+        let command = ytdlp_command(Path::new("yt-dlp"), "abc123");
+        assert_eq!(command.get_program().to_string_lossy(), "yt-dlp");
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            vec![
+                "-J",
+                "--no-playlist",
+                "--no-warnings",
+                "-f",
+                YTDLP_FORMAT_SELECTOR,
+                "https://www.youtube.com/watch?v=abc123"
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_ytdlp_json_validates_stream_fields() {
+        let valid_url = "https://rr1---sn-4g5e6nsr.googlevideo.com/videoplayback?expire=1";
+        let parsed = parse_ytdlp_json(
+            &json!({
+                "url": valid_url,
+                "http_headers": {"User-Agent": "Mozilla/5.0 Test"},
+                "available_at": 1_900_000_000
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            parsed,
+            YtdlpStreamInfo {
+                url: valid_url.to_string(),
+                user_agent: "Mozilla/5.0 Test".to_string(),
+                available_at: 1_900_000_000,
+            }
+        );
+
+        let without_available_at = parse_ytdlp_json(
+            &json!({
+                "url": "https://googlevideo.com/videoplayback",
+                "http_headers": {"User-Agent": "Mozilla/5.0 Test"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(without_available_at.available_at, 0);
+        let zero_available_at = parse_ytdlp_json(
+            &json!({
+                "url": "https://googlevideo.com/videoplayback",
+                "http_headers": {"User-Agent": "Mozilla/5.0 Test"},
+                "available_at": 0
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(zero_available_at.available_at, 0);
+
+        for invalid in [
+            "not json",
+            "",
+            "{}",
+            r#"{"http_headers":{"User-Agent":"UA"}}"#,
+            r#"{"url":123,"http_headers":{"User-Agent":"UA"}}"#,
+            r#"{"url":"https://googlevideo.com/x","http_headers":{}}"#,
+            r#"{"url":"https://googlevideo.com/x","http_headers":{"User-Agent":42}}"#,
+        ] {
+            assert!(parse_ytdlp_json(invalid).is_err(), "{invalid}");
+        }
+        for url in [
+            "",
+            "   ",
+            "http://rr1---sn-4g5e6nsr.googlevideo.com/videoplayback",
+            "ftp://googlevideo.com/videoplayback",
+            "https://evilgooglevideo.com/videoplayback",
+            "https://googlevideo.com.evil.com/videoplayback",
+            "https://evil.googlevideo.com.evil.com/videoplayback",
+            "https://googlevideo.com@evil.com/videoplayback",
+            "https://user:pass@rr1.googlevideo.com/videoplayback",
+            "https://.googlevideo.com/videoplayback",
+            "https://a..googlevideo.com/videoplayback",
+            "https://rr1.googlevideo.com:abc/videoplayback",
+            "https://rr1.googlevideo.com/videoplayback path",
+            "https:///videoplayback",
+        ] {
+            assert!(
+                validate_ytdlp_stream_url(url).is_err(),
+                "url must be rejected: {url:?}"
+            );
+        }
+        for url in [
+            "https://googlevideo.com/videoplayback",
+            "https://rr1---sn-4g5e6nsr.googlevideo.com/videoplayback?expire=1",
+            "https://RR1.GOOGLEVIDEO.COM/videoplayback",
+            "https://rr1.googlevideo.com:443/videoplayback",
+        ] {
+            assert_eq!(
+                validate_ytdlp_stream_url(url).unwrap(),
+                url,
+                "url must be accepted: {url:?}"
+            );
+        }
+        for user_agent in [
+            Value::Null,
+            json!(""),
+            json!("   "),
+            json!(42),
+            json!({"nested": true}),
+            json!("UA\nInjected"),
+        ] {
+            let payload = json!({
+                "url": valid_url,
+                "http_headers": {"User-Agent": user_agent}
+            });
+            assert!(
+                parse_ytdlp_json(&payload.to_string()).is_err(),
+                "user agent must be rejected: {user_agent}"
+            );
+        }
+        for available_at in [json!(-1), json!("1700000000"), json!(true), json!(null), json!({})] {
+            let payload = json!({
+                "url": valid_url,
+                "http_headers": {"User-Agent": "UA"},
+                "available_at": available_at
+            });
+            assert!(
+                parse_ytdlp_json(&payload.to_string()).is_err(),
+                "available_at must be rejected: {available_at}"
+            );
+        }
+    }
+
+    #[test]
+    fn wait_and_probe_ytdlp_stream_caps_sleep_and_retries_probe_once() {
+        use std::cell::{Cell, RefCell};
+
+        let info = YtdlpStreamInfo {
+            url: "https://rr1.googlevideo.com/videoplayback".to_string(),
+            user_agent: "Mozilla/5.0 Test".to_string(),
+            available_at: 100,
+        };
+        let now = Cell::new(0u64);
+        let sleeps = RefCell::new(Vec::new());
+        let probes = Cell::new(0);
+        let result = wait_and_probe_ytdlp_stream(
+            &info,
+            || now.get(),
+            |duration| {
+                sleeps.borrow_mut().push(duration);
+                now.set(now.get() + duration.as_secs());
+            },
+            |url, user_agent| -> Result<()> {
+                assert_eq!(url, info.url.as_str());
+                assert_eq!(user_agent, info.user_agent.as_str());
+                probes.set(probes.get() + 1);
+                if probes.get() == 1 {
+                    bail!("stream not ready");
+                }
+                Ok(())
+            },
+        );
+        assert!(result.is_ok());
+        assert_eq!(
+            *sleeps.borrow(),
+            vec![Duration::from_secs(15), Duration::from_secs(15)]
+        );
+        assert_eq!(probes.get(), 2);
+
+        let now = Cell::new(0u64);
+        let sleeps = RefCell::new(Vec::new());
+        let probes = Cell::new(0);
+        let result = wait_and_probe_ytdlp_stream(
+            &info,
+            || now.get(),
+            |duration| {
+                sleeps.borrow_mut().push(duration);
+                now.set(now.get() + duration.as_secs());
+            },
+            |_, _| -> Result<()> {
+                probes.set(probes.get() + 1);
+                bail!("still blocked");
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(
+            *sleeps.borrow(),
+            vec![Duration::from_secs(15), Duration::from_secs(15)]
+        );
+        assert_eq!(probes.get(), 2);
+
+        let short_info = YtdlpStreamInfo {
+            available_at: 10,
+            ..info.clone()
+        };
+        let now = Cell::new(0u64);
+        let sleeps = RefCell::new(Vec::new());
+        let probes = Cell::new(0);
+        let result = wait_and_probe_ytdlp_stream(
+            &short_info,
+            || now.get(),
+            |duration| {
+                sleeps.borrow_mut().push(duration);
+                now.set(now.get() + duration.as_secs());
+            },
+            |_, _| -> Result<()> {
+                probes.set(probes.get() + 1);
+                bail!("not ready");
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(*sleeps.borrow(), vec![Duration::from_secs(10)]);
+        assert_eq!(probes.get(), 1);
+
+        let sleeps = RefCell::new(Vec::new());
+        let probes = Cell::new(0);
+        let result = wait_and_probe_ytdlp_stream(
+            &YtdlpStreamInfo {
+                available_at: 5,
+                ..info
+            },
+            || 10,
+            |duration| sleeps.borrow_mut().push(duration),
+            |_, _| -> Result<()> {
+                probes.set(probes.get() + 1);
+                Ok(())
+            },
+        );
+        assert!(result.is_ok());
+        assert!(sleeps.borrow().is_empty());
+        assert_eq!(probes.get(), 1);
+    }
+
+    #[test]
+    fn get_video_stream_falls_back_to_innertube_and_does_not_persist_failed_clients() {
+        use std::cell::Cell;
+
+        let client = YouTubeMusic::anonymous();
+        let inner_called = Cell::new(false);
+        let result = client.get_video_stream_with_resolvers(
+            "youtube:abc123",
+            |video_id| -> Result<crate::TrackStream> {
+                assert_eq!(video_id, "abc123");
+                Err(anyhow!("yt-dlp stream start probe returned HTTP 403"))
+            },
+            |video_id| -> Result<crate::TrackStream> {
+                assert_eq!(video_id, "abc123");
+                inner_called.set(true);
+                Err(anyhow!(
+                    "No YouTube playback client returned a playable video stream"
+                ))
+            },
+        );
+        let error = result.unwrap_err().to_string();
+        assert!(inner_called.get());
+        assert!(error.contains("install yt-dlp"), "{error}");
+        assert!(error.contains(YTDLP_ENV_VAR), "{error}");
+        assert!(error.contains("place yt-dlp beside the executable"), "{error}");
+        assert!(
+            error.contains("No YouTube playback client returned a playable video stream"),
+            "{error}"
+        );
+        assert!(error.contains("start probe returned HTTP 403"), "{error}");
+        assert_eq!(client.auth.snapshot().youtube_preferred_client, None);
+
+        let result = client.get_video_stream_with_resolvers(
+            "youtube:abc123",
+            |_| -> Result<crate::TrackStream> { Err(anyhow!("yt-dlp URL probe failed")) },
+            |_| -> Result<crate::TrackStream> { Err(anyhow!("InnerTube failed")) },
+        );
+        assert!(result.is_err());
+        assert_eq!(client.auth.snapshot().youtube_preferred_client, None);
+
+        let client = YouTubeMusic::anonymous();
+        client
+            .auth
+            .update(|state| state.youtube_preferred_client = Some("IOS".to_string()));
+        let result = client.get_video_stream_with_resolvers(
+            "youtube:abc123",
+            |_| -> Result<crate::TrackStream> { Err(anyhow!("yt-dlp URL probe failed")) },
+            |_| -> Result<crate::TrackStream> { Err(anyhow!("InnerTube failed")) },
+        );
+        assert!(result.is_err());
+        assert_eq!(
+            client.auth.snapshot().youtube_preferred_client.as_deref(),
+            Some("IOS")
+        );
+
+        let ytdlp_stream = crate::TrackStream {
+            url: "https://rr1.googlevideo.com/ytdlp".to_string(),
+            user_agent: Some("Mozilla/5.0 Test".to_string()),
+            referer: Some(YOUTUBE_REFERER.to_string()),
+        };
+        let inner_called = Cell::new(false);
+        let result = resolve_video_stream_with_fallback(
+            "abc123",
+            |_| -> Result<crate::TrackStream> { Ok(ytdlp_stream.clone()) },
+            |_| -> Result<crate::TrackStream> {
+                inner_called.set(true);
+                Err(anyhow!("InnerTube must not be called"))
+            },
+        );
+        assert_eq!(result.unwrap().url, ytdlp_stream.url);
+        assert!(!inner_called.get());
+
+        let inner_stream = crate::TrackStream {
+            url: "https://rr1.googlevideo.com/innertube".to_string(),
+            user_agent: Some("Mozilla/5.0 InnerTube".to_string()),
+            referer: Some(YOUTUBE_REFERER.to_string()),
+        };
+        let result = resolve_video_stream_with_fallback(
+            "abc123",
+            |_| -> Result<crate::TrackStream> { Err(anyhow!("yt-dlp unavailable")) },
+            |_| -> Result<crate::TrackStream> { Ok(inner_stream.clone()) },
+        );
+        assert_eq!(result.unwrap().url, inner_stream.url);
+    }
+
+    #[cfg(unix)]
+    fn ytdlp_test_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "divine-ytdlp-{label}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("create yt-dlp test dir");
+        dir
+    }
+
+    #[cfg(unix)]
+    fn write_ytdlp_test_script(dir: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = dir.join("fake-yt-dlp");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write fake yt-dlp");
+        let mut permissions = std::fs::metadata(&path)
+            .expect("fake yt-dlp metadata")
+            .permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&path, permissions).expect("chmod fake yt-dlp");
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_ytdlp_json_handles_script_success_malformed_output_and_nonzero_exit() {
+        let dir = ytdlp_test_dir("success");
+        let script = write_ytdlp_test_script(
+            &dir,
+            r#"printf '%s' '{"url":"https://rr1.googlevideo.com/videoplayback","http_headers":{"User-Agent":"Mozilla/5.0 Test"},"available_at":12}'"#,
+        );
+        let info = run_ytdlp_json_with_timeout(&script, "abc", Duration::from_secs(5)).unwrap();
+        assert_eq!(info.url, "https://rr1.googlevideo.com/videoplayback");
+        assert_eq!(info.available_at, 12);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let dir = ytdlp_test_dir("malformed");
+        let script = write_ytdlp_test_script(&dir, "printf '%s' 'not json'");
+        let error = run_ytdlp_json_with_timeout(&script, "abc", Duration::from_secs(5))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("not valid JSON"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let dir = ytdlp_test_dir("nonzero");
+        let script = write_ytdlp_test_script(&dir, "echo 'yt-dlp exploded' >&2\nexit 3");
+        let error = run_ytdlp_json_with_timeout(&script, "abc", Duration::from_secs(5))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("exited with status"), "{error}");
+        assert!(error.contains("yt-dlp exploded"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_ytdlp_json_kills_child_on_timeout() {
+        let dir = ytdlp_test_dir("timeout");
+        let script = write_ytdlp_test_script(&dir, "exec sleep 5");
+        let started = Instant::now();
+        let error = run_ytdlp_json_with_timeout(&script, "abc", Duration::from_millis(150))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("timed out"), "{error}");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "timeout did not bound wait: {:?}",
+            started.elapsed()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
