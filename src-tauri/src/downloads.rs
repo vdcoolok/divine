@@ -1925,7 +1925,7 @@ pub struct QueueDownloadsPayload {
     #[serde(default)]
     pub quality: Option<String>,
     #[serde(default)]
-    pub include_music_videos: bool,
+    pub include_music_videos: Option<bool>,
 }
 
 #[tauri::command]
@@ -1950,7 +1950,7 @@ pub fn queue_downloads(
         .quality
         .filter(|q| !q.trim().is_empty())
         .unwrap_or_else(|| "High (320kbps)".to_string());
-    let include_music_videos = payload.include_music_videos;
+    let include_music_videos = payload.include_music_videos.unwrap_or(false);
     let mut pending = Vec::new();
     for item in payload.tracks {
         if item.track_id.trim().is_empty() {
@@ -2459,5 +2459,28 @@ mod tests {
         let (base, ext) = export_base_name(&reserved);
         assert_eq!(ext, ".mp3");
         assert_eq!(base, "CON - Track_ One");
+    }
+
+    #[test]
+    fn queue_downloads_payload_deserializes_include_music_videos() {
+        let base = r#""tracks":[{"track_id":"t1","title":"T","artist":"A","album":"Al","duration_ms":1000,"thumbnail":null,"source":"youtube"}]"#;
+        let omitted: QueueDownloadsPayload =
+            serde_json::from_str(&format!("{{{base}}}")).expect("omitted deserializes");
+        assert_eq!(omitted.include_music_videos.unwrap_or(false), false);
+        let null: QueueDownloadsPayload = serde_json::from_str(&format!(
+            "{{{base},\"include_music_videos\":null}}"
+        ))
+        .expect("null deserializes");
+        assert_eq!(null.include_music_videos.unwrap_or(false), false);
+        let enabled: QueueDownloadsPayload = serde_json::from_str(&format!(
+            "{{{base},\"include_music_videos\":true}}"
+        ))
+        .expect("true deserializes");
+        assert_eq!(enabled.include_music_videos.unwrap_or(false), true);
+        let disabled: QueueDownloadsPayload = serde_json::from_str(&format!(
+            "{{{base},\"include_music_videos\":false}}"
+        ))
+        .expect("false deserializes");
+        assert_eq!(disabled.include_music_videos.unwrap_or(false), false);
     }
 }
