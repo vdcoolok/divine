@@ -5,6 +5,7 @@
   import FluidGlassSelect from "./FluidGlassSelect.svelte";
   import FluidGlassButton from "./FluidGlassButton.svelte";
   import FluidGlassInput from "./FluidGlassInput.svelte";
+  import FluidSwitch from "./FluidSwitch.svelte";
   import {
     getPlaylistTracksPage,
     type DivinePlaylist,
@@ -74,6 +75,7 @@
   let sort = $state<SortId>("playlist");
   let quality = $state(normalizeQuality(settingsStore.value?.download_quality));
   let qualityTouched = $state(false);
+  let includeMusicVideos = $state(false);
   const hasMonochrome = $derived(tracks.some((track) => track.source === "monochrome"));
   let busy = $state("");
   let notice = $state("");
@@ -337,7 +339,7 @@
     busy = "queue";
     error = "";
     try {
-      const queued = await queueTracks(list, quality);
+      const queued = await queueTracks(list, quality, includeMusicVideos);
       if (queued.length > 0) {
         filter = "active";
         query = "";
@@ -390,7 +392,7 @@
       else if (kind === "cancel") { await cancelTrackDownload(track.id); flash("Download stopped"); }
       else if (kind === "remove") { await removeTrackDownload(track.id); flash("Removed download"); }
       else if (kind === "retry") {
-        const queued = await queueTracks([track], quality);
+        const queued = await queueTracks([track], quality, includeMusicVideos);
         if (queued.length > 0) flash(`Queued ${track.title}`);
         else error = "Track is already queued or offline.";
       }
@@ -607,6 +609,14 @@
             {/each}
           </div>
         {/if}
+      </div>
+      <div class="dl-switch-row">
+        <span class="dl-label">Include music videos</span>
+        <FluidSwitch
+          checked={includeMusicVideos}
+          onChange={(value) => { includeMusicVideos = value; }}
+          label="Include music videos"
+        />
       </div>
       <div class="dl-cta">
         {#if fluidTheme}
@@ -1459,6 +1469,13 @@
   }
 
   .dl-quality {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .dl-switch-row {
     display: flex;
     flex-direction: column;
     gap: 6px;

@@ -186,7 +186,11 @@ function isAndroidClient(): boolean {
   return typeof (window as any).DivineNative === "object" || /Android/i.test(navigator.userAgent);
 }
 
-export async function queueTracks(tracks: (Partial<DivineTrack> & { id?: string })[], quality?: string | null): Promise<string[]> {
+export async function queueTracks(
+  tracks: (Partial<DivineTrack> & { id?: string })[],
+  quality?: string | null,
+  includeMusicVideos: boolean = false,
+): Promise<string[]> {
   const eligible = tracks.filter(
     (track) => track && track.id && String(track.id).trim() && track.source !== "local",
   );
@@ -218,7 +222,7 @@ export async function queueTracks(tracks: (Partial<DivineTrack> & { id?: string 
   }
   const queued: string[] = [];
   for (const [groupQuality, list] of effectiveGroups) {
-    const ids = await queueDownloads(list, groupQuality);
+    const ids = await queueDownloads(list, groupQuality, includeMusicVideos);
     if (ids.length > 0) queued.push(...ids);
   }
   if (queued.length > 0) {

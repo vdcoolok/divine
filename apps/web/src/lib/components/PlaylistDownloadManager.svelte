@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import Icon from "./Icon.svelte";
   import FluidGlassTabs from "./FluidGlassTabs.svelte";
+  import FluidSwitch from "./FluidSwitch.svelte";
   import type { DivineTrack, DownloadEntry, DownloadStatus } from "../api.ts";
   import {
     downloadState,
@@ -56,6 +57,7 @@
   let closeBtn: HTMLButtonElement | undefined = $state();
   let panelEl: HTMLElement | undefined = $state();
   let qualityTouched = $state(false);
+  let includeMusicVideos = $state(false);
   const loading = $derived(downloadState.loading);
 
   const entriesById = $derived.by(() => {
@@ -232,7 +234,7 @@
     busy = true;
     localError = "";
     try {
-      const queued = await queueTracks(selectedTracks, quality);
+      const queued = await queueTracks(selectedTracks, quality, includeMusicVideos);
       if (queued.length === 0) {
         localError = "Those tracks are already downloading or offline.";
       } else {
@@ -251,7 +253,7 @@
     rowBusy = track.id;
     localError = "";
     try {
-      const queued = await queueTracks([track], quality);
+      const queued = await queueTracks([track], quality, includeMusicVideos);
       if (queued.length === 0) localError = "That track is already downloading or offline.";
     } catch (error) {
       localError = errorMessage(error, "Could not queue this track.");
@@ -395,9 +397,17 @@
       {#if hasYoutubeTracks}
         <div class="dlm-note">
           <Icon name="info" size={14} />
-          <span>YouTube videos download as MP4.</span>
+          <span>{includeMusicVideos ? "YouTube videos download as MP4 with audio." : "YouTube tracks download as audio only."}</span>
         </div>
       {/if}
+      <div class="dlm-control-block">
+        <span class="dlm-control-label">Include music videos</span>
+        <FluidSwitch
+          checked={includeMusicVideos}
+          onChange={(value) => { includeMusicVideos = value; }}
+          label="Include music videos"
+        />
+      </div>
       {#if !videoOnly}
         <div class="dlm-control-block">
           <span class="dlm-control-label">Quality</span>

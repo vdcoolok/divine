@@ -552,11 +552,13 @@ export function getDownloads(): Promise<DownloadEntry[]> {
 export function queueDownloads(
   tracks: Partial<DivineTrack>[],
   quality?: string | null,
+  includeMusicVideos: boolean = false,
 ): Promise<string[]> {
   return invoke("queue_downloads", {
     payload: {
       tracks: tracks.map(trackPlayPayload),
       quality: quality ?? null,
+      include_music_videos: includeMusicVideos,
     },
   });
 }
