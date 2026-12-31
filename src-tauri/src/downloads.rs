@@ -3,6 +3,7 @@
 
 use crate::commands::{
     PlayTrackPayload, requested_quality_is_lossless, resolve_track_stream_with_options,
+    resolve_youtube_audio_track_stream,
 };
 use divine_core::auth::AuthStore;
 use divine_core::db::Database;
@@ -159,6 +160,7 @@ pub type ResolveFn = Box<dyn FnOnce() -> Result<ResolvedDownload, String> + Send
 pub struct PendingDownload {
     pub track: Track,
     pub quality: String,
+    pub include_music_videos: bool,
     pub resolve: ResolveFn,
 }
 
@@ -166,6 +168,7 @@ struct DownloadJob {
     track_id: String,
     track: Track,
     quality: String,
+    include_music_videos: bool,
     control: Arc<DownloadControl>,
     resolve: ResolveFn,
 }
@@ -391,6 +394,7 @@ impl DownloadManager {
                 let PendingDownload {
                     track,
                     quality,
+                    include_music_videos,
                     resolve,
                 } = item;
                 let track_id = track.id.trim().to_string();
@@ -453,6 +457,7 @@ impl DownloadManager {
                     track_id: track_id.clone(),
                     track,
                     quality,
+                    include_music_videos,
                     control,
                     resolve,
                 });
@@ -496,6 +501,7 @@ impl DownloadManager {
         let item = PendingDownload {
             track: track.clone(),
             quality: quality.to_string(),
+            include_music_videos: false,
             resolve: Box::new(resolve),
         };
         !self.enqueue_batch(app, vec![item]).is_empty()
@@ -540,6 +546,7 @@ impl DownloadManager {
                 track_id,
                 track,
                 quality,
+                include_music_videos,
                 control,
                 resolve,
             } = job;
@@ -557,6 +564,7 @@ impl DownloadManager {
                             track_id: track_id.clone(),
                             track,
                             quality,
+                            include_music_videos,
                             control,
                             resolve,
                         },
@@ -581,7 +589,14 @@ impl DownloadManager {
                                 }
                             };
                             control.mark_started();
-                            Some((track, quality, control, resolve, payload))
+                            Some((
+                                track,
+                                quality,
+                                control,
+                                resolve,
+                                include_music_videos,
+                                payload,
+                            ))
                         }
                         Some(DownloadStatus::Paused) => {
                             inner.paused_jobs.insert(
@@ -590,6 +605,7 @@ impl DownloadManager {
                                     track_id: track_id.clone(),
                                     track,
                                     quality,
+                                    include_music_videos,
                                     control,
                                     resolve,
                                 },
@@ -600,12 +616,13 @@ impl DownloadManager {
                     }
                 }
             };
-            let Some((track, quality, control, resolve, payload)) = prepared else {
+            let Some((track, quality, control, resolve, include_music_videos, payload)) = prepared
+            else {
                 continue;
             };
             let _ = app.emit(DOWNLOAD_EVENT_PROGRESS, payload);
             #[cfg(target_os = "android")]
-            let outcome = if track.source == TrackSource::YouTube {
+            let outcome = if track.source == TrackSource::YouTube && include_music_videos {
                 let outcome = self.android_youtube_download(&app, &track, &control);
                 if matches!(outcome, WorkerOutcome::Paused) {
                     let mut inner = self.lock();
@@ -618,6 +635,7 @@ impl DownloadManager {
                                     track_id: track_id.clone(),
                                     track,
                                     quality,
+                                    include_music_videos,
                                     control,
                                     resolve,
                                 },
@@ -638,6 +656,7 @@ impl DownloadManager {
                                 track_id: track_id.clone(),
                                 track,
                                 quality,
+                                include_music_videos,
                                 control: new_control,
                                 resolve,
                             });
@@ -649,10 +668,24 @@ impl DownloadManager {
                 }
                 outcome
             } else {
-                self.download_inner(&app, &track, &quality, &control, resolve)
+                self.download_inner(
+                    &app,
+                    &track,
+                    &quality,
+                    &control,
+                    resolve,
+                    include_music_videos,
+                )
             };
             #[cfg(not(target_os = "android"))]
-            let outcome = self.download_inner(&app, &track, &quality, &control, resolve);
+            let outcome = self.download_inner(
+                &app,
+                &track,
+                &quality,
+                &control,
+                resolve,
+                include_music_videos,
+            );
             match outcome {
                 WorkerOutcome::Completed => {}
                 WorkerOutcome::Cancelled => self.finish_cancelled(&app, &track_id, &control),
@@ -1129,6 +1162,7 @@ impl DownloadManager {
         _quality: &str,
         control: &Arc<DownloadControl>,
         resolve: F,
+        include_music_videos: bool,
     ) -> WorkerOutcome
     where
         F: FnOnce() -> Result<ResolvedDownload, String>,
@@ -1262,11 +1296,12 @@ impl DownloadManager {
             let _ = fs::remove_file(&temp_path);
             return WorkerOutcome::Cancelled;
         }
-        let extension = if track.source == TrackSource::YouTube {
-            resolve_video_download_extension(&content_type, &resolved.url, &sniff_sample)
-        } else {
-            resolve_download_extension(&content_type, &resolved.url, &sniff_sample)
-        };
+        let extension =
+            if track.source == TrackSource::YouTube && include_music_videos {
+                resolve_video_download_extension(&content_type, &resolved.url, &sniff_sample)
+            } else {
+                resolve_download_extension(&content_type, &resolved.url, &sniff_sample)
+            };
         let file_name = format!("{stem}-{generation}{extension}");
         let final_path = self.dir.join(&file_name);
         if final_path.exists() {
@@ -1889,6 +1924,8 @@ pub struct QueueDownloadsPayload {
     pub tracks: Vec<PlayTrackPayload>,
     #[serde(default)]
     pub quality: Option<String>,
+    #[serde(default)]
+    pub include_music_videos: bool,
 }
 
 #[tauri::command]
@@ -1913,6 +1950,7 @@ pub fn queue_downloads(
         .quality
         .filter(|q| !q.trim().is_empty())
         .unwrap_or_else(|| "High (320kbps)".to_string());
+    let include_music_videos = payload.include_music_videos;
     let mut pending = Vec::new();
     for item in payload.tracks {
         if item.track_id.trim().is_empty() {
@@ -1940,15 +1978,24 @@ pub fn queue_downloads(
         let resolve_quality = quality.clone();
         let prefer_monochrome = requested_quality_is_lossless(Some(&resolve_quality));
         let resolve = Box::new(move || {
-            let stream = resolve_track_stream_with_options(
-                &resolve_track.source,
-                &resolve_track,
-                &resolve_db,
-                &resolve_auth,
-                &resolve_monochrome,
-                Some(&resolve_quality),
-                prefer_monochrome,
-            )?;
+            let stream = if resolve_track.source == TrackSource::YouTube && !include_music_videos
+            {
+                resolve_youtube_audio_track_stream(
+                    &resolve_track,
+                    &resolve_auth,
+                    Some(&resolve_quality),
+                )?
+            } else {
+                resolve_track_stream_with_options(
+                    &resolve_track.source,
+                    &resolve_track,
+                    &resolve_db,
+                    &resolve_auth,
+                    &resolve_monochrome,
+                    Some(&resolve_quality),
+                    prefer_monochrome,
+                )?
+            };
             Ok(ResolvedDownload {
                 url: stream.url,
                 user_agent: stream.user_agent,
@@ -1959,6 +2006,7 @@ pub fn queue_downloads(
         pending.push(PendingDownload {
             track,
             quality: quality.clone(),
+            include_music_videos,
             resolve,
         });
     }
