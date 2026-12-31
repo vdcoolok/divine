@@ -33,7 +33,7 @@ import { readPlaylistTracks, writePlaylistTracks } from "./cache.ts";
 import type { DivineTrack, PlaybackInfo } from "./api.ts";
 import type { QueueSource, SpeedId } from "./state.ts";
 import { log, logError, errorMessage, errorDetail } from "./logger.ts";
-import { maybeAutoDownload } from "./downloads.svelte.ts";
+import { entryFor, maybeAutoDownload } from "./downloads.svelte.ts";
 import { withMonochromeSession } from "./monochromeSession.svelte.ts";
 import { clearStreamQuality, refreshStreamQuality } from "./streamQuality.svelte.ts";
 
@@ -2125,7 +2125,7 @@ export async function playNow(
 ): Promise<void> {
   if (!initialized) initPlayer();
   if (!track) return;
-  const useVideo = isVideoTrack(track);
+  const useVideo = videoModeOn && isVideoTrack(track) && hasDownloadedVideo(track);
   if (!nativeMode && (useVideo ? !video : !audio)) return;
   if (queue && queue.length > 0) {
     const start = typeof index === "number" && index >= 0
@@ -2606,6 +2606,18 @@ export function isVideoTrack(track: DivineTrack | null | undefined): boolean {
   const candidate = track as { source?: unknown; id?: unknown };
   if (candidate.source === "youtube") return true;
   return typeof candidate.id === "string" && candidate.id.startsWith("youtube:");
+}
+
+let videoModeOn = false;
+
+export function setVideoPlaybackMode(on: boolean): void {
+  videoModeOn = on;
+}
+
+export function hasDownloadedVideo(track: DivineTrack | null | undefined): boolean {
+  if (!track || !track.id) return false;
+  const entry = entryFor(track.id);
+  return entry?.status === "completed" && /\.(mp4|webm)$/i.test(entry.file_name || "");
 }
 
 export function getStreamUrl(): string {

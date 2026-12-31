@@ -5,7 +5,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import {
-    appState, onStateChange, openArtist,
+    appState, onStateChange, openArtist, setRoute,
     toggleLikedTrackId, setQueue,
     selectQueueIndex, setShuffle, cycleRepeat as cycleRepeatState,
     nextQueueIndex, removeQueueIndex, moveQueueIndex, clearUpNext,
@@ -16,6 +16,7 @@
     setSpeed, set8D, setEqGains, setSpatialAudio, SPEED_RATES, currentPlaybackMs, loadMoreQueue,
     fadeOutAndPause, getPlaybackDiagnostics, resumePlayback, audioDspCapabilities,
     isVideoTrack, isWebVideoPlaybackActive, setVideoStage,
+    hasDownloadedVideo, setVideoPlaybackMode,
   } from "../player.ts";
   import { saveSetting, settingsStore } from "../settings.svelte.ts";
   import {
@@ -160,7 +161,10 @@
   let foreground = $state(typeof document === "undefined" ? true : !document.hidden);
   let playerSettled = $state(isPlayerSettled());
   let currentTrack: any = $state.raw(appState.currentTrack);
-  const videoActive = $derived(isVideoTrack(currentTrack) && isWebVideoPlaybackActive());
+  let showVideo = $state(false);
+  let videoHint = $state(false);
+  let videoHintTimer: ReturnType<typeof setTimeout> | null = null;
+  const videoActive = $derived(isVideoTrack(currentTrack) && isWebVideoPlaybackActive() && showVideo && hasDownloadedVideo(currentTrack));
   let volume = $state(appState.volume ?? 1.0);
   let positionMs = $state(appState.positionMs ?? 0);
   let durationMs = $state(appState.durationMs ?? 0);
@@ -1457,6 +1461,7 @@
       if (lyricProgrammaticTimer) clearTimeout(lyricProgrammaticTimer);
       cancelLyricScrollAnimation();
       if (lyricsMenuHoldTimer) clearTimeout(lyricsMenuHoldTimer);
+      if (videoHintTimer) clearTimeout(videoHintTimer);
     };
   });
   const anyOverlay = $derived(showEffects || showEqualizer);
@@ -1925,6 +1930,24 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
       toggleLikedTrackId(currentTrack.id, !next);
       likedIds = appState.likedTrackIds.slice();
     });
+  }
+
+  function onVideoClick() {
+    if (!currentTrack) return;
+    if (!hasDownloadedVideo(currentTrack)) {
+      if (videoHintTimer) clearTimeout(videoHintTimer);
+      videoHint = true;
+      videoHintTimer = setTimeout(() => {
+        videoHint = false;
+        videoHintTimer = null;
+      }, 1400);
+      const playlist = appState.queueSource?.playlistId ?? appState.openPlaylistId;
+      setRoute(playlist ? `/downloads/${encodeURIComponent(playlist)}` : "/library");
+      return;
+    }
+    showVideo = !showVideo;
+    setVideoPlaybackMode(showVideo);
+    void playNow(currentTrack, undefined, undefined, appState.queueSource ?? null);
   }
 
   function setVol(v: number) {
@@ -2732,6 +2755,9 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
     <button class="pill-cell like-cell" class:on={isLiked} aria-label={isLiked ? "Unlike" : "Like"} aria-pressed={isLiked} onclick={toggleLike}>
       <Icon name="heart" size={wide ? 32 : 22} filled={isLiked} />
     </button>
+    <button class="pill-cell video-cell" class:on={showVideo && hasDownloadedVideo(currentTrack)} aria-label="Music video" aria-pressed={showVideo && hasDownloadedVideo(currentTrack)} onclick={onVideoClick}>
+      <Icon name="video" size={wide ? 32 : 22} />
+    </button>
     <span class="pill-sep" aria-hidden="true"></span>
     <button
       class="pill-cell fx-cell"
@@ -2886,6 +2912,10 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
   </div>
 
   <div class="inset-probe" bind:this={probeEl} aria-hidden="true"></div>
+
+  {#if videoHint}
+    <div class="video-hint" role="status">Download a youtube playlist to view music videos</div>
+  {/if}
 
   {#if videoActive}
     <div
@@ -3643,6 +3673,25 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
       env(safe-area-inset-left, 0px);
   }
 
+  .video-hint {
+    position: fixed;
+    left: 50%;
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 172px);
+    transform: translateX(-50%);
+    z-index: 40;
+    max-width: calc(100vw - 32px);
+    padding: 8px 14px;
+    border-radius: 999px;
+    background: rgba(12, 12, 16, 0.92);
+    color: #f2f2ee;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.3;
+    text-align: center;
+    pointer-events: none;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  }
+
   .video-stage {
     position: absolute;
     z-index: 2;
@@ -4176,6 +4225,10 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
 
   .pill-cell.on,
   .pill-cell.active {
+    color: var(--accent, #f2f2ee);
+  }
+
+  .video-cell.on {
     color: var(--accent, #f2f2ee);
   }
 

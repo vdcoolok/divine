@@ -129,6 +129,9 @@
   {:else if name === "pencil"}
     <path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0 0-3L17 5a2.1 2.1 0 0 0-3 0L3.5 15.5V20H4Z" />
     <path d="m13.5 5.5 5 5" />
+  {:else if name === "video"}
+    <rect x="3" y="5" width="18" height="14" rx="3" />
+    <path d="m10 9 5 3-5 3Z" fill="currentColor" />
   {:else if name === "image"}
     <rect x="3" y="4" width="18" height="16" rx="3" />
     <circle cx="8.5" cy="9.5" r="1.6" fill="currentColor" stroke="none" />
