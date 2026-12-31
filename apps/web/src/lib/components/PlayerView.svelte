@@ -33,6 +33,8 @@
   import Icon from "./Icon.svelte";
   import FluidSwitch from "./FluidSwitch.svelte";
   import DynamicBackground from "./DynamicBackground.svelte";
+  import { downloadState } from "../downloads.svelte.ts";
+  import { showVideoNotice } from "../videoNotice.svelte.ts";
   import QualityBadge from "./QualityBadge.svelte";
   import LyricRowView from "./LyricRowView.svelte";
   import {
@@ -162,8 +164,6 @@
   let playerSettled = $state(isPlayerSettled());
   let currentTrack: any = $state.raw(appState.currentTrack);
   let showVideo = $state(false);
-  let videoHint = $state(false);
-  let videoHintTimer: ReturnType<typeof setTimeout> | null = null;
   let videoTrackEpoch: string | null | undefined = undefined;
   const videoActive = $derived(isVideoTrack(currentTrack) && isWebVideoPlaybackActive() && showVideo && hasDownloadedVideo(currentTrack));
   setVideoPlaybackMode(false);
@@ -1463,7 +1463,6 @@
       if (lyricProgrammaticTimer) clearTimeout(lyricProgrammaticTimer);
       cancelLyricScrollAnimation();
       if (lyricsMenuHoldTimer) clearTimeout(lyricsMenuHoldTimer);
-      if (videoHintTimer) clearTimeout(videoHintTimer);
       setVideoPlaybackMode(false);
     };
   });
@@ -1472,9 +1471,6 @@
     const trackId = currentTrack?.id ?? null;
     if (trackId === videoTrackEpoch) return;
     videoTrackEpoch = trackId;
-    if (videoHintTimer) clearTimeout(videoHintTimer);
-    videoHintTimer = null;
-    videoHint = false;
     const hasVideo = untrack(() => Boolean(trackId && isVideoTrack(currentTrack) && hasDownloadedVideo(currentTrack)));
     if (hasVideo) return;
     showVideo = false;
@@ -1961,19 +1957,14 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
 
   function onVideoClick() {
     if (!currentTrack) return;
-    if (videoHintTimer) clearTimeout(videoHintTimer);
-    videoHintTimer = null;
-    videoHint = false;
     if (!hasDownloadedVideo(currentTrack)) {
-      const startRoute = appState.route;
-      videoHint = true;
-      videoHintTimer = setTimeout(() => {
-        videoHint = false;
-        videoHintTimer = null;
-        if (appState.route !== startRoute) return;
-        const playlist = appState.queueSource?.playlistId ?? appState.openPlaylistId;
-        setRoute(playlist ? `/downloads/${encodeURIComponent(playlist)}` : "/library");
-      }, 1400);
+      const playlist = appState.queueSource?.playlistId ?? appState.openPlaylistId ?? null;
+      const entry = downloadState.entries.find((item) => item.track_id === currentTrack.id);
+      const kind: "audio-only" | "not-downloaded" =
+        currentTrack.source === "youtube" && entry?.status === "completed" && entry.has_video !== true
+          ? "audio-only"
+          : "not-downloaded";
+      showVideoNotice(kind, playlist);
       return;
     }
     const next = !showVideo;
@@ -2947,8 +2938,6 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
 
   <div class="inset-probe" bind:this={probeEl} aria-hidden="true"></div>
 
-  <div class="video-hint" class:show={videoHint} role="status" aria-live="polite">{videoHint ? "Download a youtube playlist to view music videos" : ""}</div>
-
   {#if videoActive}
     <div
       class="video-stage"
@@ -3703,32 +3692,6 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
     pointer-events: none;
     padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px)
       env(safe-area-inset-left, 0px);
-  }
-
-  .video-hint {
-    position: fixed;
-    left: 50%;
-    bottom: calc(env(safe-area-inset-bottom, 0px) + 172px);
-    transform: translateX(-50%);
-    z-index: 40;
-    max-width: calc(100vw - 32px);
-    padding: 8px 14px;
-    border-radius: 999px;
-    background: rgba(12, 12, 16, 0.92);
-    color: #f2f2ee;
-    font-size: 13px;
-    font-weight: 600;
-    line-height: 1.3;
-    text-align: center;
-    pointer-events: none;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
-    opacity: 0;
-    visibility: hidden;
-  }
-
-  .video-hint.show {
-    opacity: 1;
-    visibility: visible;
   }
 
   .video-stage {

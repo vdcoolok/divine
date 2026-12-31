@@ -23,6 +23,7 @@
   import PlaylistImportView from "./lib/components/PlaylistImportView.svelte";
   import DownloadsView from "./lib/components/DownloadsView.svelte";
   import GlobalDownloadToast from "./lib/components/GlobalDownloadToast.svelte";
+  import GlobalVideoNoticeToast from "./lib/components/GlobalVideoNoticeToast.svelte";
   import ProviderSignInOverlay from "./lib/components/ProviderSignInOverlay.svelte";
   import ArtistDownloadManager from "./lib/components/ArtistDownloadManager.svelte";
   import ArtistView from "./lib/components/ArtistView.svelte";
@@ -864,6 +865,7 @@
     <Dock {route} {playerUp} onReopen={reopenPlayer} />
     <TrackContextMenu />
     <GlobalDownloadToast />
+    <GlobalVideoNoticeToast />
   {/if}
   {/if}
 

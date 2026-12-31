@@ -76,11 +76,14 @@
       const active = status === "queued" || status === "downloading";
       const failed = status === "failed";
       const cancelled = status === "cancelled";
+      const audioOnly =
+        !isLocal && track.source === "youtube" && status === "completed" && entry?.has_video !== true;
+      const upgrade = audioOnly && includeMusicVideos;
       const downloaded = progress?.downloaded ?? entry?.downloaded ?? 0;
       const total = progress?.total ?? entry?.total ?? 0;
       const percent =
         status === "completed" ? 100 : total > 0 ? Math.max(0, Math.min(100, (downloaded / total) * 100)) : 0;
-      const selectable = !isLocal && !offline && !active;
+      const selectable = !isLocal && !active && (!offline || upgrade);
       return {
         track,
         index,
@@ -91,6 +94,8 @@
         active,
         failed,
         cancelled,
+        audioOnly,
+        upgrade,
         downloaded,
         total,
         percent,
@@ -102,6 +107,7 @@
   const offlineRows = $derived(rows.filter((row) => row.offline));
   const activeRows = $derived(rows.filter((row) => row.active));
   const missingRows = $derived(rows.filter((row) => row.selectable));
+  const hasAudioOnlyRows = $derived(rows.some((row) => row.audioOnly));
 
   const counts = $derived({
     all: rows.length,
@@ -292,6 +298,7 @@
 
   function statusLabel(row: (typeof rows)[number]): string {
     if (row.isLocal) return "On device";
+    if (row.audioOnly) return "Audio only";
     if (row.status === "completed") return "Offline";
     if (row.status === "failed") return "Failed";
     if (row.status === "cancelled") return "Cancelled";
@@ -397,7 +404,7 @@
       {#if hasYoutubeTracks}
         <div class="dlm-note">
           <Icon name="info" size={14} />
-          <span>{includeMusicVideos ? "YouTube videos download as MP4 with audio." : "YouTube tracks download as audio only."}</span>
+          <span>{includeMusicVideos ? (hasAudioOnlyRows ? "YouTube videos download as MP4 with audio. Audio-only tracks can be re-downloaded as video." : "YouTube videos download as MP4 with audio.") : "YouTube tracks download as audio only."}</span>
         </div>
       {/if}
       <div class="dlm-control-block">
@@ -544,23 +551,25 @@
               type="button"
               class="dlm-check hit"
               class:on={selectedIds.includes(track.id)}
-              class:done={row.offline}
+              class:done={row.offline && !row.selectable}
               class:spinning={row.active}
               role="checkbox"
-              aria-checked={row.offline ? true : selectedIds.includes(track.id)}
+              aria-checked={row.selectable ? selectedIds.includes(track.id) : row.offline ? true : false}
               aria-label={
                 row.isLocal
                   ? `${track.title} is stored on this device`
-                  : row.offline
-                    ? `${track.title} is available offline`
-                    : row.active
-                      ? `${track.title} is downloading`
-                      : `Select ${track.title}`
+                  : row.upgrade
+                    ? `${track.title} can be re-downloaded with video`
+                    : row.offline
+                      ? `${track.title} is available offline`
+                      : row.active
+                        ? `${track.title} is downloading`
+                        : `Select ${track.title}`
               }
               disabled={!row.selectable}
               onclick={() => toggleSelect(track.id)}
             >
-              {#if row.offline}
+              {#if row.offline && !row.selectable}
                 <Icon name="check" size={12} />
               {:else if row.active}
                 <span class="dlm-mini-spin" aria-hidden="true"></span>
@@ -580,7 +589,9 @@
             <div class="dlm-main">
               <div class="dlm-title-line">
                 <span class="dlm-title">{track.title}</span>
-                {#if row.offline && !row.isLocal}
+                {#if row.audioOnly}
+                  <span class="dlm-chip muted"><Icon name="music" size={10} /> Audio only</span>
+                {:else if row.offline && !row.isLocal}
                   <span class="dlm-chip done"><Icon name="download-done" size={10} /> Offline</span>
                 {:else if row.isLocal}
                   <span class="dlm-chip done">On device</span>
@@ -679,8 +690,8 @@
                 <button
                   type="button"
                   class="dlm-icon-btn"
-                  aria-label={`Download ${track.title}`}
-                  title="Download now"
+                  aria-label={row.upgrade ? `Download ${track.title} with video` : `Download ${track.title}`}
+                  title={row.upgrade ? "Download with video" : "Download now"}
                   disabled={rowBusy === track.id}
                   onclick={() => void retryRow(track)}
                 >

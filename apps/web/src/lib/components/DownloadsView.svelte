@@ -105,11 +105,14 @@
       const active = queued || downloading;
       const paused = status === "paused";
       const failed = status === "failed" || status === "cancelled";
+      const audioOnly =
+        !isLocal && track.source === "youtube" && status === "completed" && entry?.has_video !== true;
+      const upgrade = audioOnly && includeMusicVideos;
       const downloaded = progress?.downloaded ?? entry?.downloaded ?? 0;
       const total = progress?.total ?? entry?.total ?? 0;
       const percent =
         status === "completed" ? 100 : total > 0 ? Math.max(0, Math.min(100, (downloaded / total) * 100)) : 0;
-      const missing = !isLocal && !offline && !active && !paused && !failed;
+      const missing = !isLocal && !active && !paused && !failed && (!offline || upgrade);
       return {
         track,
         index,
@@ -122,6 +125,8 @@
         queued,
         paused,
         failed,
+        audioOnly,
+        upgrade,
         missing,
         downloaded,
         total,
@@ -405,6 +410,7 @@
 
   function statusText(row: (typeof rows)[number]): string {
     if (row.isLocal) return "Local file";
+    if (row.audioOnly) return "Audio only";
     if (row.status === "completed") return "Offline";
     if (row.status === "downloading") return "Downloading";
     if (row.status === "queued") return "Queued";
@@ -416,6 +422,7 @@
 
   function statusTone(row: (typeof rows)[number]): string {
     if (row.isLocal) return "local";
+    if (row.audioOnly) return "offline";
     if (row.status === "completed") return "offline";
     if (row.status === "downloading") return "active";
     if (row.status === "queued") return "queued";
@@ -969,8 +976,8 @@
                     size="sm"
                     material="tinted"
                     className="dl-glass-row-btn dl-glass-row-primary"
-                    ariaLabel={`Download ${row.track.title}`}
-                    title={`Download ${row.track.title}`}
+                    ariaLabel={row.upgrade ? `Download video for ${row.track.title}` : `Download ${row.track.title}`}
+                    title={row.upgrade ? `Download video for ${row.track.title}` : `Download ${row.track.title}`}
                     disabled={busy !== ""}
                     onClick={() => void rowAction("retry", row.track)}
                   />
@@ -978,14 +985,40 @@
                   <button
                     type="button"
                     class="dl-row-btn primary"
-                    title={`Download ${row.track.title}`}
-                    aria-label={`Download ${row.track.title}`}
+                    title={row.upgrade ? `Download video for ${row.track.title}` : `Download ${row.track.title}`}
+                    aria-label={row.upgrade ? `Download video for ${row.track.title}` : `Download ${row.track.title}`}
                     disabled={busy !== ""}
                     onclick={() => void rowAction("retry", row.track)}
                   >
                     <Icon name="download" size={15} />
-                    <span class="dl-action-label">Download</span>
+                    <span class="dl-action-label">{row.upgrade ? "Video" : "Download"}</span>
                   </button>
+                {/if}
+                {#if row.offline && !row.isLocal}
+                  {#if fluidTheme}
+                    <FluidGlassButton
+                      label=""
+                      icon="trash"
+                      size="sm"
+                      material="clear"
+                      className="dl-glass-icon-btn dl-glass-icon-danger"
+                      ariaLabel={`Delete download ${row.track.title}`}
+                      title="Delete download"
+                      disabled={busy !== ""}
+                      onClick={() => void rowAction("remove", row.track)}
+                    />
+                  {:else}
+                    <button
+                      type="button"
+                      class="dl-icon-btn danger"
+                      title="Delete download"
+                      aria-label={`Delete download ${row.track.title}`}
+                      disabled={busy !== ""}
+                      onclick={() => void rowAction("remove", row.track)}
+                    >
+                      <Icon name="trash" size={15} />
+                    </button>
+                  {/if}
                 {/if}
               {:else if row.active}
                 {#if fluidTheme}

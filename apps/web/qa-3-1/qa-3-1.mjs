@@ -640,10 +640,33 @@ const INIT_TEMPLATE = String.raw`(() => {
             const tid = t && (t.id || t.track_id);
             if (!tid) continue;
             const isYoutube = (t && t.source === "youtube") || String(tid).indexOf("youtube:") === 0;
+            const wantsVideo = isYoutube && includeMusicVideos;
+            const existing = state.downloads[tid];
+            if (existing && (existing.status === "queued" || existing.status === "downloading" || existing.status === "paused")) continue;
+            if (existing && existing.status === "completed" && !(wantsVideo && existing.has_video !== true)) continue;
             try {
+              state.downloads[tid] = {
+                track_id: tid,
+                title: t.title || "",
+                artist: t.artist || "",
+                album: t.album || "",
+                duration_ms: t.duration_ms || 0,
+                thumbnail: t.thumbnail || null,
+                source: (t && t.source) || (isYoutube ? "youtube" : "spotify"),
+                quality: quality,
+                has_video: wantsVideo,
+                file_name: "",
+                downloaded: 0,
+                total: 0,
+                status: "queued",
+                error: null,
+                created_at: Math.floor(Date.now() / 1000),
+              };
+              persist();
+              emitEvent("downloads-changed", downloadEntries());
               emitEvent("download-progress", { track_id: tid, status: "downloading", downloaded: 0, total: 0, error: null });
               const baseName = String(t.title || tid).replace(/[^A-Za-z0-9 ._-]+/g, "_").trim() || "track";
-              const fileName = baseName + (isYoutube && includeMusicVideos ? ".mp4" : ".m4a");
+              const fileName = baseName + (wantsVideo ? ".mp4" : ".m4a");
               const resp = await fetch("/__download", {
                 method: "POST",
                 headers: { "content-type": "application/json" },
@@ -661,7 +684,7 @@ const INIT_TEMPLATE = String.raw`(() => {
                 thumbnail: t.thumbnail || null,
                 source: (t && t.source) || (isYoutube ? "youtube" : "spotify"),
                 quality: quality,
-                has_video: isYoutube && includeMusicVideos,
+                has_video: wantsVideo,
                 file_name: fname,
                 downloaded: size,
                 total: size,
@@ -2602,40 +2625,58 @@ async function scenarioVideoHintRoute(ctx) {
     const cell = Q.qa(".pill-cell.video-cell").find(Q.vis.bind(Q)) || Q.q(".pill-cell.video-cell");
     if (!cell) throw new Error("no video pill cell");
     const beforeRoute = location.pathname;
-    const hintEl = Q.q(".video-hint");
-    const hintBefore = {
-      exists: !!hintEl,
-      show: !!hintEl && hintEl.classList.contains("show"),
-      text: Q.text(hintEl),
-      visible: hintEl ? Q.vis(hintEl) : false,
-    };
+    const legacyHint = Q.q(".video-hint");
+    function toastInfo() {
+      const el = Q.q(".dl-video-notice-toast");
+      if (!el || !Q.vis(el)) return null;
+      const titleEl = el.querySelector(".dl-video-notice-title");
+      const descEl = el.querySelector(".dl-video-notice-desc");
+      const actionEl = el.querySelector(".dl-video-notice-action");
+      return {
+        visible: true,
+        text: Q.text(el),
+        title: Q.text(titleEl),
+        description: Q.text(descEl),
+        action: Q.text(actionEl),
+        fluid: el.hasAttribute("data-glass-toast"),
+      };
+    }
     const t0 = performance.now();
     qaTap(cell);
-    let hint = null;
-    while (performance.now() - t0 < 1200) {
-      const h = Q.q(".video-hint");
-      if (h && h.classList.contains("show") && Q.vis(h)) {
-        hint = {
-          seenAtMs: Math.round(performance.now() - t0),
-          show: true,
-          visible: true,
-          text: Q.text(h),
-          role: h.getAttribute("role"),
-          routeAtHint: location.pathname,
-        };
-        break;
+    let toast = null;
+    while (performance.now() - t0 < 4000) {
+      toast = toastInfo();
+      if (toast) { toast.seenAtMs = Math.round(performance.now() - t0); break; }
+      await sleep(40);
+    }
+    const routeAtToast = location.pathname;
+    await sleep(2600);
+    const after2s = toastInfo();
+    let dismissed = false;
+    let actionRoute = location.pathname;
+    if (after2s) {
+      const el = Q.q(".dl-video-notice-toast");
+      const actionEl = el ? el.querySelector(".dl-video-notice-action") : null;
+      if (actionEl) qaTap(actionEl);
+      const t1 = performance.now();
+      while (performance.now() - t1 < 3000) {
+        if (!toastInfo()) { dismissed = true; break; }
+        await sleep(60);
       }
-      await sleep(30);
+      actionRoute = location.pathname;
     }
     return {
       beforeRoute: beforeRoute,
-      cellPressed: cell.getAttribute("aria-pressed"),
-      hintBefore: hintBefore,
-      hint: hint,
-      routeAtReturn: location.pathname,
+      routeAtToast: routeAtToast,
+      legacyHintPresent: !!legacyHint,
+      toast: toast,
+      stayedVisibleAfter2s: !!after2s,
+      after2sText: after2s ? after2s.text : "",
+      dismissedAfterAction: dismissed,
+      actionRoute: actionRoute,
     };
   })()`);
-  await page.screenshot(path.join(outDir, "09-video-hint.png"));
+  await page.screenshot(path.join(outDir, "09-video-notice.png"));
   const routeRes = await page.evaluate(`(async () => {
     const Q = window.__QA;
     const sleep = Q.sleep;
@@ -2644,49 +2685,57 @@ async function scenarioVideoHintRoute(ctx) {
       if (location.pathname.indexOf("/downloads/") === 0) break;
       await sleep(60);
     }
+    await Q.waitFor(function () { return Q.q(".downloads-page") || Q.qa(".dl-row").length > 0; }, 10000, "downloads page");
     return {
       route: location.pathname,
       elapsedMs: Math.round(performance.now() - t0),
       downloadsPage: !!document.querySelector(".downloads-page"),
+      toastAfterRoute: !!document.querySelector(".dl-video-notice-toast"),
     };
   })()`);
   await sleep(500);
-  await page.screenshot(path.join(outDir, "09-video-hint-route.png"));
+  await page.screenshot(path.join(outDir, "09-video-notice-route.png"));
   const expectedPath = `/downloads/${encodeURIComponent(YT_PLAYLIST_ID)}`;
   let decodedRoute = routeRes.route;
   try { decodedRoute = decodeURIComponent(routeRes.route); } catch {}
-  const routeOk =
-    routeRes.route === expectedPath ||
-    decodedRoute === `/downloads/${YT_PLAYLIST_ID}`;
+  const routeOk = routeRes.route === expectedPath || decodedRoute === `/downloads/${YT_PLAYLIST_ID}`;
   const metrics = {
     beforeRoute: clickRes.beforeRoute,
-    cellPressed: clickRes.cellPressed,
-    hintBefore: clickRes.hintBefore,
-    hint: clickRes.hint,
+    routeAtToast: clickRes.routeAtToast,
+    legacyHintPresent: clickRes.legacyHintPresent,
+    toast: clickRes.toast,
+    stayedVisibleAfter2s: clickRes.stayedVisibleAfter2s,
+    after2sText: clickRes.after2sText,
+    dismissedAfterAction: clickRes.dismissedAfterAction,
+    actionRoute: clickRes.actionRoute,
     route: routeRes.route,
     expectedPath,
     decodedRoute,
     routeElapsedMs: routeRes.elapsedMs,
     downloadsPage: routeRes.downloadsPage,
+    toastAfterRoute: routeRes.toastAfterRoute,
   };
   obs("9-video-hint-route", "result", metrics);
-  const hint = clickRes.hint;
+  const toast = clickRes.toast;
   const pass =
-    clickRes.hintBefore.exists === true &&
-    clickRes.hintBefore.show === false &&
-    clickRes.hintBefore.text === "" &&
-    !!hint &&
-    hint.visible === true &&
-    hint.show === true &&
-    hint.text === "Download a youtube playlist to view music videos" &&
-    hint.role === "status" &&
+    clickRes.legacyHintPresent === false &&
+    !!toast &&
+    toast.fluid === true &&
+    toast.title === "Download a youtube playlist to view music videos" &&
+    toast.description === "Open the playlist download manager to save the music video." &&
+    toast.action === "Open downloads" &&
+    clickRes.stayedVisibleAfter2s === true &&
+    clickRes.after2sText === toast.text &&
+    clickRes.routeAtToast === clickRes.beforeRoute &&
+    clickRes.dismissedAfterAction === true &&
+    routeRes.downloadsPage === true &&
     routeOk === true;
   return {
     id: "9-video-hint-route",
-    name: "No-download video click shows exact hint then routes to playlist download manager",
+    name: "No-download video click shows persistent Fluid toast then opens playlist download manager",
     pass,
     metrics,
-    evidence: ["09-video-hint.png", "09-video-hint-route.png"],
+    evidence: ["09-video-notice.png", "09-video-notice-route.png"],
   };
 }
 
@@ -2695,18 +2744,8 @@ async function scenarioIncludeMusicVideos(ctx) {
   obs("10-include-music-videos", "start", {});
   await page.setBlockedURLs([]);
   const dlUrl = `${origin}/downloads/${encodeURIComponent(YT_PLAYLIST_ID)}`;
-  await page.navigate(dlUrl, { settle: 900 });
-  const res = await page.evaluate(`(async () => {
-    const Q = window.__QA;
-    const sleep = Q.sleep;
-    ${PLAY_ROW_HELPER}
-    await Q.waitFor(function () { return Q.q(".downloads-page") || Q.q(".dl-state"); }, 20000, "downloads page");
-    await Q.waitFor(function () { return Q.qa(".dl-row").length >= 3; }, 25000, "download rows");
-    await sleep(700);
-    const switchRow = Q.qa(".dl-switch-row").find(function (r) { return /include music videos/i.test(Q.text(r)); });
-    const switchEl = switchRow ? switchRow.querySelector('button[role="switch"]') : Q.q('.dl-switch-row button[role="switch"]');
-    if (!switchEl) throw new Error("no include music videos switch");
-    const switchBefore = switchEl.getAttribute("aria-checked");
+  const plUrl = `${origin}/playlist/${encodeURIComponent(YT_PLAYLIST_ID)}`;
+  const rowHelpers = String.raw`
     function findRow(title) {
       const rows = Q.qa(".dl-row");
       for (let i = 0; i < rows.length; i++) {
@@ -2720,15 +2759,28 @@ async function scenarioIncludeMusicVideos(ctx) {
       return null;
     }
     function rowButton(row) {
-      return row.querySelector('button[aria-label^="Download"]')
-        || row.querySelector('[aria-label^="Download"]')
+      return row.querySelector("button[aria-label^=Download]")
+        || row.querySelector("[aria-label^=Download]")
         || row.querySelector(".dl-glass-row-primary")
         || row.querySelector("button.dl-row-btn.primary");
     }
+  `;
+
+  await page.navigate(dlUrl, { settle: 900 });
+  const stage1 = await page.evaluate(`(async () => {
+    const Q = window.__QA;
+    const sleep = Q.sleep;
+    ${PLAY_ROW_HELPER}
+    ${rowHelpers}
+    await Q.waitFor(function () { return Q.q(".downloads-page") || Q.q(".dl-state"); }, 20000, "downloads page");
+    await Q.waitFor(function () { return Q.qa(".dl-row").length >= 3; }, 25000, "download rows");
+    await sleep(700);
+    const switchRow = Q.qa(".dl-switch-row").find(function (r) { return /include music videos/i.test(Q.text(r)); });
+    const switchEl = switchRow ? switchRow.querySelector("button[role=switch]") : Q.q(".dl-switch-row button[role=switch]");
+    if (!switchEl) throw new Error("no include music videos switch");
+    const switchBefore = switchEl.getAttribute("aria-checked");
     const row2 = findRow("Song 2");
-    const row3 = findRow("Song 3");
     if (!row2) throw new Error("no Song 2 row");
-    if (!row3) throw new Error("no Song 3 row");
     const btn2 = rowButton(row2);
     if (!btn2) throw new Error("no Song 2 download button");
     const qBefore = (window.__mockState.queueCalls || []).length;
@@ -2742,14 +2794,135 @@ async function scenarioIncludeMusicVideos(ctx) {
     }
     if (!entry2) throw new Error("Song 2 download did not complete");
     const queueAfterOff = JSON.parse(JSON.stringify(window.__mockState.queueCalls || []));
+    return {
+      switchBefore: switchBefore,
+      entry2: JSON.parse(JSON.stringify(entry2)),
+      queueOff: queueAfterOff.slice(qBefore),
+    };
+  })()`);
+  await page.screenshot(path.join(outDir, "10-audio-only-download.png"));
+
+  await page.navigate(plUrl, { settle: 900 });
+  const stage2 = await page.evaluate(`(async () => {
+    const Q = window.__QA;
+    const sleep = Q.sleep;
+    ${PLAY_ROW_HELPER}
+    await Q.waitFor(function () { return Q.qa("button.pl-row, button.land-row-main").length > 0; }, 25000, "playlist rows");
+    await sleep(600);
+    const rows = Q.qa("button.pl-row, button.land-row-main");
+    let row = null;
+    for (let i = 0; i < rows.length; i++) {
+      const label = rows[i].getAttribute("aria-label") || "";
+      if (label.indexOf("Play Song 2 by ") === 0) { row = rows[i]; break; }
+    }
+    row = row || rows.find(function (r) { return /Play Song 2/.test(r.getAttribute("aria-label") || ""); });
+    if (!row) throw new Error("no Song 2 playable row");
+    row.click();
+    await sleep(600);
+    await qaEnsurePlayer();
+    await Q.waitFor(function () { return Q.qa(".pill-cell.video-cell").some(Q.vis.bind(Q)); }, 12000, "video pill cell");
+    await sleep(400);
+    const cell = Q.qa(".pill-cell.video-cell").find(Q.vis.bind(Q)) || Q.q(".pill-cell.video-cell");
+    if (!cell) throw new Error("no video pill cell");
+    function toastInfo() {
+      const el = Q.q(".dl-video-notice-toast");
+      if (!el || !Q.vis(el)) return null;
+      const titleEl = el.querySelector(".dl-video-notice-title");
+      const descEl = el.querySelector(".dl-video-notice-desc");
+      const actionEl = el.querySelector(".dl-video-notice-action");
+      return {
+        visible: true,
+        text: Q.text(el),
+        title: Q.text(titleEl),
+        description: Q.text(descEl),
+        action: Q.text(actionEl),
+        fluid: el.hasAttribute("data-glass-toast"),
+      };
+    }
+    const beforeRoute = location.pathname;
+    const t0 = performance.now();
+    qaTap(cell);
+    let toast = null;
+    while (performance.now() - t0 < 4000) {
+      toast = toastInfo();
+      if (toast) { toast.seenAtMs = Math.round(performance.now() - t0); break; }
+      await sleep(40);
+    }
+    const routeAtToast = location.pathname;
+    await sleep(2600);
+    const after2s = toastInfo();
+    let actionRoute = location.pathname;
+    let dismissed = false;
+    if (after2s) {
+      const el = Q.q(".dl-video-notice-toast");
+      const actionEl = el ? el.querySelector(".dl-video-notice-action") : null;
+      if (actionEl) qaTap(actionEl);
+      const t1 = performance.now();
+      while (performance.now() - t1 < 3000) {
+        if (!toastInfo()) { dismissed = true; break; }
+        await sleep(60);
+      }
+      actionRoute = location.pathname;
+    }
+    return {
+      beforeRoute: beforeRoute,
+      toast: toast,
+      routeAtToast: routeAtToast,
+      stayedVisibleAfter2s: !!after2s,
+      actionRoute: actionRoute,
+      dismissedAfterAction: dismissed,
+    };
+  })()`);
+  await page.screenshot(path.join(outDir, "10-audio-only-toast.png"));
+  await page.evaluate(`(async () => {
+    const Q = window.__QA;
+    const sleep = Q.sleep;
+    const t0 = Date.now();
+    while (Date.now() - t0 < 6000 && location.pathname.indexOf("/downloads/") !== 0) await sleep(60);
+    await Q.waitFor(function () { return Q.q(".downloads-page") || Q.qa(".dl-row").length > 0; }, 15000, "downloads page");
+    await sleep(700);
+  })()`);
+
+  const stage3 = await page.evaluate(`(async () => {
+    const Q = window.__QA;
+    const sleep = Q.sleep;
+    ${PLAY_ROW_HELPER}
+    ${rowHelpers}
+    await Q.waitFor(function () { return Q.qa(".dl-row").length >= 3; }, 25000, "download rows");
+    await sleep(700);
+    const switchRow = Q.qa(".dl-switch-row").find(function (r) { return /include music videos/i.test(Q.text(r)); });
+    const switchEl = switchRow ? switchRow.querySelector("button[role=switch]") : Q.q(".dl-switch-row button[role=switch]");
+    if (!switchEl) throw new Error("no include music videos switch");
+    const switchBefore = switchEl.getAttribute("aria-checked");
+    const qBeforeOn = (window.__mockState.queueCalls || []).length;
     qaTap(switchEl);
     const t2 = Date.now();
     while (Date.now() - t2 < 4000 && switchEl.getAttribute("aria-checked") !== "true") await sleep(80);
+    await sleep(300);
     const switchAfter = switchEl.getAttribute("aria-checked");
-    const row3Now = findRow("Song 3") || row3;
+    const row2AfterToggle = findRow("Song 2");
+    if (!row2AfterToggle) throw new Error("no Song 2 row after toggle");
+    const upgradeBtn = rowButton(row2AfterToggle);
+    const upgradeInfo = {
+      offline: row2AfterToggle.classList.contains("is-offline"),
+      text: Q.text(row2AfterToggle),
+      status: Q.text(row2AfterToggle.querySelector(".dl-status")),
+      buttonLabel: upgradeBtn ? (upgradeBtn.getAttribute("aria-label") || Q.text(upgradeBtn)) : "",
+    };
+    if (!upgradeBtn) throw new Error("no Song 2 upgrade button");
+    qaTap(upgradeBtn);
+    const tUp = Date.now();
+    let upgraded2 = null;
+    while (Date.now() - tUp < 20000) {
+      const e = (window.__mockState.downloads || {})["youtube:video:qavid000002"];
+      if (e && e.status === "completed" && String(e.file_name || "").toLowerCase().endsWith(".mp4") && e.has_video === true) { upgraded2 = e; break; }
+      await sleep(150);
+    }
+    if (!upgraded2) throw new Error("Song 2 upgrade did not complete");
+    const row3Now = findRow("Song 3");
+    if (!row3Now) throw new Error("no Song 3 row");
     const btn3 = rowButton(row3Now);
     if (!btn3) throw new Error("no Song 3 download button");
-    const qBeforeOn = (window.__mockState.queueCalls || []).length;
     qaTap(btn3);
     const t3 = Date.now();
     let entry3 = null;
@@ -2760,7 +2933,7 @@ async function scenarioIncludeMusicVideos(ctx) {
     }
     if (!entry3) throw new Error("Song 3 download did not complete");
     const queueAfterOn = JSON.parse(JSON.stringify(window.__mockState.queueCalls || []));
-    const row2Now = findRow("Song 2") || row2;
+    const row2Now = findRow("Song 2") || row2AfterToggle;
     const row3Final = findRow("Song 3") || row3Now;
     const rowStateNow = {};
     Q.qa(".dl-row").slice(0, 4).forEach(function (r) {
@@ -2770,57 +2943,81 @@ async function scenarioIncludeMusicVideos(ctx) {
       };
     });
     return {
-      switchFound: true,
       switchBefore: switchBefore,
       switchAfter: switchAfter,
+      upgradeInfo: upgradeInfo,
+      upgraded2: JSON.parse(JSON.stringify(upgraded2)),
+      entry3: JSON.parse(JSON.stringify(entry3)),
+      queueOn: queueAfterOn.slice(qBeforeOn),
       off2: row2Now.classList.contains("is-offline"),
       off3: row3Final.classList.contains("is-offline"),
       rowStateNow: rowStateNow,
-      entry2: JSON.parse(JSON.stringify(entry2)),
-      entry3: JSON.parse(JSON.stringify(entry3)),
-      queueOff: queueAfterOff.slice(qBefore),
-      queueOn: queueAfterOn.slice(qBeforeOn),
-      allQueueCalls: queueAfterOn,
     };
   })()`);
   await page.screenshot(path.join(outDir, "10-include-music-videos.png"));
-  const firstQueue = (res.queueOff || []).slice(-1)[0] || null;
-  const secondQueue = (res.queueOn || []).slice(-1)[0] || null;
+
+  const firstQueue = (stage1.queueOff || []).slice(-1)[0] || null;
+  const queueOn = stage3.queueOn || [];
+  const upgradeQueue = queueOn[0] || null;
+  const videoQueue = queueOn[queueOn.length - 1] || null;
+  const toast = stage2.toast;
   const metrics = {
-    switchFound: res.switchFound,
-    switchBefore: res.switchBefore,
-    switchAfter: res.switchAfter,
-    entry2: res.entry2,
-    entry3: res.entry3,
-    queueOff: res.queueOff,
-    queueOn: res.queueOn,
-    off2: res.off2,
-    off3: res.off3,
-    rowStateNow: res.rowStateNow,
+    switchBefore: stage1.switchBefore,
+    entry2: stage1.entry2,
+    queueOff: stage1.queueOff,
+    audioOnlyToast: stage2.toast,
+    routeAtToast: stage2.routeAtToast,
+    stayedVisibleAfter2s: stage2.stayedVisibleAfter2s,
+    actionRoute: stage2.actionRoute,
+    dismissedAfterAction: stage2.dismissedAfterAction,
+    switchAfter: stage3.switchAfter,
+    upgradeInfo: stage3.upgradeInfo,
+    upgraded2: stage3.upgraded2,
+    entry3: stage3.entry3,
+    queueOn: queueOn,
+    off2: stage3.off2,
+    off3: stage3.off3,
+    rowStateNow: stage3.rowStateNow,
   };
   obs("10-include-music-videos", "result", metrics);
   const pass =
-    res.switchFound === true &&
-    res.switchBefore === "false" &&
-    res.switchAfter === "true" &&
+    stage1.switchBefore === "false" &&
     !!firstQueue &&
     firstQueue.include_music_videos === false &&
-    !!res.entry2 &&
-    res.entry2.status === "completed" &&
-    /\.m4a$/i.test(String(res.entry2.file_name || "")) &&
-    !!secondQueue &&
-    secondQueue.include_music_videos === true &&
-    !!res.entry3 &&
-    res.entry3.status === "completed" &&
-    /\.mp4$/i.test(String(res.entry3.file_name || "")) &&
-    res.off2 === true &&
-    res.off3 === true;
+    stage1.entry2.status === "completed" &&
+    String(stage1.entry2.file_name || "").toLowerCase().endsWith(".m4a") &&
+    stage1.entry2.has_video === false &&
+    !!toast &&
+    toast.fluid === true &&
+    toast.title === "This playlist was downloaded as audio only" &&
+    toast.description === "Turn on Include music videos and re-download it to watch music videos." &&
+    toast.action === "Open downloads" &&
+    stage2.routeAtToast === stage2.beforeRoute &&
+    stage2.stayedVisibleAfter2s === true &&
+    stage2.dismissedAfterAction === true &&
+    stage3.switchAfter === "true" &&
+    stage3.upgradeInfo.offline === true &&
+    stage3.upgradeInfo.status === "Audio only" &&
+    /^Download video for Song 2/.test(stage3.upgradeInfo.buttonLabel) &&
+    !!stage3.upgraded2 &&
+    stage3.upgraded2.status === "completed" &&
+    String(stage3.upgraded2.file_name || "").toLowerCase().endsWith(".mp4") &&
+    stage3.upgraded2.has_video === true &&
+    !!upgradeQueue &&
+    upgradeQueue.include_music_videos === true &&
+    upgradeQueue.ids && upgradeQueue.ids.indexOf("youtube:video:qavid000002") >= 0 &&
+    !!videoQueue &&
+    videoQueue.include_music_videos === true &&
+    stage3.entry3.status === "completed" &&
+    String(stage3.entry3.file_name || "").toLowerCase().endsWith(".mp4") &&
+    stage3.off2 === true &&
+    stage3.off3 === true;
   return {
     id: "10-include-music-videos",
-    name: "Include music videos toggle controls m4a vs mp4 downloads",
+    name: "Include music videos toggle controls m4a vs mp4 downloads and audio-only re-download",
     pass,
     metrics,
-    evidence: ["10-include-music-videos.png"],
+    evidence: ["10-audio-only-download.png", "10-audio-only-toast.png", "10-include-music-videos.png"],
   };
 }
 
