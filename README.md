@@ -145,15 +145,15 @@ winget install yt-dlp      # or: choco install yt-dlp
 scoop install yt-dlp
 ```
 
-On Android, offline MP4 downloads run on-device through the bundled local downloader (`youtubedl-android` with FFmpeg). Android has no live in-app video playback: download a YouTube video track to watch it offline. The `yt-dlp` lookup above applies to desktop live playback.
+On Android, YouTube tracks stream audio in-app through the same YouTube audio resolver as YouTube Music, and offline MP4 downloads run on-device through the bundled local downloader (`youtubedl-android` with FFmpeg). Android has no live in-app video playback: download a YouTube video track to watch it offline. The `yt-dlp` lookup above applies to desktop live playback.
 
-Without yt-dlp — or if yt-dlp fails or its returned URL fails probing — Divine falls back to its built-in InnerTube resolver, which may fail for some videos. Live playback is therefore not guaranteed without yt-dlp.
+Without yt-dlp — or if yt-dlp fails or its returned URL fails probing — Divine falls back to its built-in InnerTube resolver and then to the YouTube audio stream, so playback continues audio-only even when video resolution fails. Live video playback is therefore not guaranteed without yt-dlp.
 
 ## Scope & known limits
 
 - **Spotify streams** use Spotify preview URLs when available and fall back to a matched YouTube Music stream.
-- **YouTube videos** import from regular YouTube playlists or single video links/IDs (`youtube:`), play in-app with a video stage, and download offline as muxed MP4 (prefers 360p, audio+video combined). Live playback relies on `yt-dlp` and is not guaranteed without it — see [Live YouTube video playback](#live-youtube-video-playback). The 96/160/320 kbps quality setting applies to audio tracks.
-- **Android downloads**: YouTube tracks download offline as MP4 using the bundled local downloader (`youtubedl-android` with FFmpeg). Android is downloads-only — there is no live in-app video stage; download a video track to watch it offline.
+- **YouTube videos** import from regular YouTube playlists or single video links/IDs (`youtube:`), play in-app with a video stage, and download offline as muxed MP4 (prefers 360p, audio+video combined). Live video playback relies on `yt-dlp`; without it Divine falls back to the InnerTube resolver and then to the audio stream — see [Live YouTube video playback](#live-youtube-video-playback). The 96/160/320 kbps quality setting applies to audio tracks.
+- **Android downloads**: YouTube tracks stream audio in-app and download offline as MP4 using the bundled local downloader (`youtubedl-android` with FFmpeg). Android has no live in-app video stage — download a video track to watch it offline.
 - **Local files**: the local provider crate scans MP3, FLAC, OGG, WAV, M4A, and AAC directories, but the app does not expose a folder picker yet.
 - **iOS builds** are unsigned IPAs; signing is up to you (AltStore, Sideloadly, or your Apple ID).
 

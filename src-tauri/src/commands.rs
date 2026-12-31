@@ -797,19 +797,44 @@ pub(crate) fn resolve_track_stream_with_options(
             })
         }
         TrackSource::YouTube => {
-            let stream = YouTubeMusic::new(auth.clone())
-                .get_video_stream(&track.id)
-                .map_err(|e| {
-                    derr!("DivineRust", "youtube video stream failed {}: {}", track.id, e);
-                    format!("YouTube video stream failed: {e}")
-                })?;
-            Ok(ResolvedTrackStream {
-                url: stream.url,
-                user_agent: stream.user_agent,
-                referer: stream.referer,
-                quality: "360p".to_string(),
-                via_monochrome: false,
-            })
+            let yt = YouTubeMusic::new(auth.clone());
+            let audio_stream = || {
+                yt.get_youtube_audio_stream_with_quality(&track.id, quality)
+                    .map(|stream| ResolvedTrackStream {
+                        url: stream.url,
+                        user_agent: stream.user_agent,
+                        referer: stream.referer,
+                        quality: quality.unwrap_or(HIGH_DOWNLOAD_QUALITY).to_string(),
+                        via_monochrome: false,
+                    })
+                    .map_err(|e| {
+                        derr!("DivineRust", "youtube audio stream failed {}: {}", track.id, e);
+                        format!("YouTube audio stream failed: {e}")
+                    })
+            };
+            if cfg!(target_os = "android") {
+                return audio_stream();
+            }
+            match yt.get_video_stream(&track.id) {
+                Ok(stream) => Ok(ResolvedTrackStream {
+                    url: stream.url,
+                    user_agent: stream.user_agent,
+                    referer: stream.referer,
+                    quality: "360p".to_string(),
+                    via_monochrome: false,
+                }),
+                Err(video_err) => {
+                    derr!(
+                        "DivineRust",
+                        "youtube video stream failed {}: {}; falling back to audio",
+                        track.id,
+                        video_err
+                    );
+                    audio_stream().map_err(|audio_err| {
+                        format!("{audio_err}; YouTube video stream failed: {video_err}")
+                    })
+                }
+            }
         }
         TrackSource::YouTubeMusic | TrackSource::Spotify | TrackSource::AppleMusic => {
             let wants_lossless = requested_quality_is_lossless(quality);

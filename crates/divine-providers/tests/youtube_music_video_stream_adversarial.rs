@@ -290,5 +290,14 @@ fn youtube_music_video_stream_id_guards_reject_empty_ids_without_network() {
             .err()
             .expect("empty video id must be rejected");
         assert_eq!(err.to_string(), "missing YouTube video id", "id {id:?}");
+        let audio_err = client
+            .get_youtube_audio_stream_with_quality(id, None)
+            .err()
+            .expect("empty video id must be rejected");
+        assert_eq!(
+            audio_err.to_string(),
+            "missing YouTube video id",
+            "audio id {id:?}"
+        );
     }
 }

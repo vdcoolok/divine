@@ -4533,6 +4533,21 @@ impl YouTubeMusic {
         self.resolve_track_stream_with_quality(id, quality)
     }
 
+    pub fn get_youtube_audio_stream_with_quality(
+        &self,
+        track_id: &str,
+        quality: Option<&str>,
+    ) -> Result<crate::TrackStream> {
+        let id = track_id
+            .strip_prefix("youtube:")
+            .unwrap_or(track_id)
+            .trim();
+        if id.is_empty() {
+            bail!("missing YouTube video id");
+        }
+        self.resolve_track_stream_with_quality(id, quality)
+    }
+
     pub fn artist_catalog(&self, name: &str) -> Result<(Artist, Vec<Album>, Vec<Track>)> {
         let display = name.trim();
         if display.is_empty() {
