@@ -354,6 +354,9 @@ const INIT_TEMPLATE = String.raw`(() => {
     prefetchCalls: [],
     pageCalls: [],
     queueCalls: [],
+    resumeCalls: [],
+    seekCalls: [],
+    idleEvents: [],
     fetchLyricsCalls: [],
     invokeLog: [],
     unknown: [],
@@ -428,7 +431,24 @@ const INIT_TEMPLATE = String.raw`(() => {
     return DATA.origin + "/media/audio.m4a";
   }
 
+  let nativeSim = false;
+  let nativeBasePos = 0;
+  let nativeLastPlayedAt = 0;
+  let nativeStallArmed = false;
   let lastPlayback = { state: "paused", track: null, volume: 100, position_ms: 0 };
+
+  function simPos() {
+    if (!nativeSim) return Number(lastPlayback.position_ms) || 0;
+    if (lastPlayback.state === "playing") {
+      return nativeBasePos + Math.max(0, Date.now() - nativeLastPlayedAt);
+    }
+    return nativeBasePos;
+  }
+  function playbackSnapshot() {
+    const snap = Object.assign({}, lastPlayback);
+    if (nativeSim) snap.position_ms = simPos();
+    return JSON.parse(JSON.stringify(snap));
+  }
 
   async function invoke(cmd, args) {
     logInvoke(cmd, args);
@@ -525,10 +545,16 @@ const INIT_TEMPLATE = String.raw`(() => {
           stream_url: url,
         };
         lastPlayback = { state: "playing", track: track, volume: 100, position_ms: 0 };
+        if (nativeSim) {
+          nativeBasePos = 0;
+          nativeLastPlayedAt = Date.now();
+          nativeStallArmed = false;
+          lastPlayback.native = true;
+        }
         state.playCalls.push({ track_id: tid, source: track.source, url: url, ts: Date.now() });
         if (state.playCalls.length > 40) state.playCalls.shift();
-        emitEvent("playback-state-changed", lastPlayback);
-        return JSON.parse(JSON.stringify(lastPlayback));
+        emitEvent("playback-state-changed", playbackSnapshot());
+        return playbackSnapshot();
       }
       case "prefetch_track_stream": {
         const payload = (args && args.payload) || {};
@@ -538,25 +564,51 @@ const INIT_TEMPLATE = String.raw`(() => {
         return url;
       }
       case "get_playback_state":
-        return JSON.parse(JSON.stringify(lastPlayback));
-      case "pause_track":
+        return playbackSnapshot();
+      case "pause_track": {
+        let wasPlaying = false;
+        if (nativeSim) {
+          wasPlaying = lastPlayback.state === "playing";
+          nativeBasePos = simPos();
+        }
         lastPlayback = Object.assign({}, lastPlayback, { state: "paused" });
-        return JSON.parse(JSON.stringify(lastPlayback));
-      case "resume_track":
+        if (nativeSim && wasPlaying && lastPlayback.track) nativeStallArmed = true;
+        return playbackSnapshot();
+      }
+      case "resume_track": {
+        const rec = { ts: Date.now(), stalled: false };
+        if (nativeSim && nativeStallArmed) {
+          nativeStallArmed = false;
+          lastPlayback = Object.assign({}, lastPlayback, { state: "paused" });
+          rec.stalled = true;
+          state.resumeCalls.push(rec);
+          if (state.resumeCalls.length > 40) state.resumeCalls.shift();
+          return playbackSnapshot();
+        }
         lastPlayback = Object.assign({}, lastPlayback, { state: "playing" });
-        return JSON.parse(JSON.stringify(lastPlayback));
+        if (nativeSim) nativeLastPlayedAt = Date.now();
+        state.resumeCalls.push(rec);
+        if (state.resumeCalls.length > 40) state.resumeCalls.shift();
+        return playbackSnapshot();
+      }
       case "stop_track":
         lastPlayback = { state: "stopped", track: null, volume: 100, position_ms: 0 };
-        return JSON.parse(JSON.stringify(lastPlayback));
+        nativeBasePos = 0;
+        nativeLastPlayedAt = 0;
+        nativeStallArmed = false;
+        return playbackSnapshot();
       case "seek": {
         const ms = Number(args && (args.ms != null ? args.ms : args.position_ms)) || 0;
         lastPlayback = Object.assign({}, lastPlayback, { position_ms: ms });
-        return JSON.parse(JSON.stringify(lastPlayback));
+        if (nativeSim) nativeBasePos = ms;
+        state.seekCalls.push({ ms: ms, ts: Date.now() });
+        if (state.seekCalls.length > 40) state.seekCalls.shift();
+        return playbackSnapshot();
       }
       case "set_volume": {
         const vol = Number(args && (args.volume != null ? args.volume : args.level));
         if (Number.isFinite(vol)) lastPlayback = Object.assign({}, lastPlayback, { volume: vol });
-        return JSON.parse(JSON.stringify(lastPlayback));
+        return playbackSnapshot();
       }
       case "record_listen":
       case "update_listen":
@@ -571,10 +623,12 @@ const INIT_TEMPLATE = String.raw`(() => {
         const payload = (args && args.payload) || args || {};
         const tracks = Array.isArray(payload.tracks) ? payload.tracks : [];
         const quality = payload.quality || settingsObj.download_quality || "High (320kbps)";
+        const includeMusicVideos = payload.include_music_videos === true;
         const ids = tracks.map(function (t) { return t && (t.id || t.track_id); }).filter(Boolean);
         state.queueCalls.push({
           argKeys: args && typeof args === "object" ? Object.keys(args) : [],
           payloadKeys: payload && typeof payload === "object" ? Object.keys(payload) : [],
+          include_music_videos: includeMusicVideos,
           tracks: tracks.map(function (t) { return { id: t && (t.id || t.track_id), source: t && t.source }; }),
           quality: quality,
           ids: ids,
@@ -585,10 +639,11 @@ const INIT_TEMPLATE = String.raw`(() => {
           for (const t of tracks) {
             const tid = t && (t.id || t.track_id);
             if (!tid) continue;
+            const isYoutube = (t && t.source === "youtube") || String(tid).indexOf("youtube:") === 0;
             try {
               emitEvent("download-progress", { track_id: tid, status: "downloading", downloaded: 0, total: 0, error: null });
               const baseName = String(t.title || tid).replace(/[^A-Za-z0-9 ._-]+/g, "_").trim() || "track";
-              const fileName = baseName + ".mp4";
+              const fileName = baseName + (isYoutube && includeMusicVideos ? ".mp4" : ".m4a");
               const resp = await fetch("/__download", {
                 method: "POST",
                 headers: { "content-type": "application/json" },
@@ -604,7 +659,7 @@ const INIT_TEMPLATE = String.raw`(() => {
                 album: t.album || "",
                 duration_ms: t.duration_ms || 0,
                 thumbnail: t.thumbnail || null,
-                source: t.source || "youtube",
+                source: (t && t.source) || (isYoutube ? "youtube" : "spotify"),
                 quality: quality,
                 file_name: fname,
                 downloaded: size,
@@ -705,6 +760,25 @@ const INIT_TEMPLATE = String.raw`(() => {
     metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
   };
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: function () {} };
+  window.qaSetNativeSim = function (v) {
+    nativeSim = !!v;
+    if (!nativeSim) {
+      nativeBasePos = 0;
+      nativeLastPlayedAt = 0;
+      nativeStallArmed = false;
+      if (lastPlayback && lastPlayback.track) {
+        lastPlayback = JSON.parse(JSON.stringify(lastPlayback));
+        delete lastPlayback.native;
+      }
+    }
+    return nativeSim;
+  };
+  window.__qaSimulateIdle = function (ms) {
+    const rec = { simulated: true, simulatedIdleMs: Number(ms) || 0, path: "rustNative stalled resume retry", ts: Date.now() };
+    state.idleEvents.push(rec);
+    if (state.idleEvents.length > 20) state.idleEvents.shift();
+    return rec;
+  };
   window.__mockState = state;
   window.__unknown = state.unknown;
   window.__mockInfo = function () {
@@ -716,6 +790,10 @@ const INIT_TEMPLATE = String.raw`(() => {
       prefetchCalls: state.prefetchCalls,
       pageCalls: state.pageCalls,
       queueCalls: state.queueCalls,
+      resumeCalls: state.resumeCalls,
+      seekCalls: state.seekCalls,
+      idleEvents: state.idleEvents,
+      nativeSim: nativeSim,
       fetchLyricsCalls: state.fetchLyricsCalls,
       invokeLog: state.invokeLog,
       unknown: state.unknown,
@@ -901,11 +979,11 @@ function startServer() {
               const payload = JSON.parse(body || "{}");
               let fileName = path.basename(String(payload.file_name || "download.mp4"));
               fileName = fileName.replace(/[^\w.\- ()]+/g, "_").replace(/\s+/g, " ").trim() || "download.mp4";
-              if (!/\.mp4$/i.test(fileName)) fileName += ".mp4";
+              if (!/\.(mp4|m4a|webm|mp3)$/i.test(fileName)) fileName += ".mp4";
               const destDir = path.join(activeOutDir, "offline");
               fs.mkdirSync(destDir, { recursive: true });
               const dest = path.join(destDir, fileName);
-              fs.copyFileSync(VIDEO_FIXTURE, dest);
+              fs.copyFileSync(/\.(mp4|webm)$/i.test(fileName) ? VIDEO_FIXTURE : AUDIO_FIXTURE, dest);
               const size = fs.statSync(dest).size;
               logReq(req, pathname, 200, { file_name: fileName, size, track_id: payload.track_id || null });
               res.writeHead(200, { "Content-Type": "application/json" });
@@ -1238,100 +1316,108 @@ const SAMPLE_VIDEO_EXPR = `(function () {
 })()`;
 
 async function scenarioVideoPlayback(ctx) {
-  const { page, obs } = ctx;
+  const { page, obs, origin } = ctx;
   obs("2-video-playback", "start", {});
-  const opened = await page.evaluate(`(async () => {
+  await page.setBlockedURLs([]);
+  const plUrl = `${origin}/playlist/${encodeURIComponent(YT_PLAYLIST_ID)}`;
+  await page.navigate(plUrl, { settle: 900 });
+  const res = await page.evaluate(`(async () => {
     const Q = window.__QA;
     const sleep = Q.sleep;
     ${PLAY_ROW_HELPER}
     await Q.waitFor(function () { return Q.q("button.pl-row") || Q.q(".land-row") || Q.q(".land-row-main"); }, 20000, "playlist rows");
-    await sleep(500);
-    const row = qaPlayRow();
+    await sleep(600);
+    const rows = Q.qa("button.pl-row").filter(Q.vis.bind(Q));
+    const row = rows[0] || qaPlayRow();
     if (!row) throw new Error("no visible playable row");
     const rowLabel = row.getAttribute("aria-label") || Q.text(row).slice(0, 90);
+    const downloads = (window.__mockState || {}).downloads || {};
+    const completedVideoIds = Object.keys(downloads).filter(function (k) {
+      const e = downloads[k];
+      return e && e.status === "completed" && /\\.(mp4|webm)$/i.test(String(e.file_name || ""));
+    });
     row.click();
-    await sleep(500);
+    await sleep(600);
     const openMethod = await qaEnsurePlayer();
-    return { rowLabel: rowLabel, openMethod: openMethod, route: location.pathname };
-  })()`);
-  await sleep(700);
-  const ready = await page.evaluate(`(async () => {
-    const Q = window.__QA;
-    const sleep = Q.sleep;
-    const t0 = Date.now();
-    while (Date.now() - t0 < 20000) {
-      const v = Q.q(".video-stage video") || Q.q(".player-view video") || Q.q("video");
-      if (v) {
-        if (v.error) throw new Error("video error " + v.error.code + " " + (v.error.message || ""));
-        if (v.readyState >= 2 && v.videoWidth > 0) {
-          return {
-            found: true,
-            src: (v.currentSrc || v.src || "").slice(0, 220),
-            readyState: v.readyState,
-            videoWidth: v.videoWidth,
-            videoHeight: v.videoHeight,
-            paused: v.paused,
-            inStage: !!Q.q(".video-stage video"),
-            stagePresent: !!Q.q(".video-stage"),
-            videosInDom: Q.qa("video").length,
-          };
-        }
+    function qaFindAudio() {
+      const list = window.__audios || [];
+      for (let i = list.length - 1; i >= 0; i--) {
+        const a = list[i];
+        if (a && (a.currentSrc || a.src)) return a;
       }
-      await sleep(150);
+      return list.length ? list[list.length - 1] : null;
     }
-    const v = Q.q("video");
+    let au = null;
+    const t0 = Date.now();
+    while (Date.now() - t0 < 15000) {
+      au = qaFindAudio();
+      if (au && au.error) throw new Error("audio error " + au.error.code + " " + (au.error.message || ""));
+      if (au && au.readyState >= 2 && (au.currentSrc || au.src)) break;
+      await sleep(200);
+    }
+    if (!au) throw new Error("no captured audio element; audios=" + (window.__audios || []).length);
+    const tA = au.currentTime;
+    const src = au.currentSrc || au.src;
+    await sleep(1700);
+    const au2 = qaFindAudio();
+    const tB = au2 ? au2.currentTime : -1;
+    const cell = Q.q(".pill-cell.video-cell");
+    const stage = Q.q(".video-stage");
+    const stageVideo = Q.q(".video-stage video");
+    const lastPlay = ((window.__mockState || {}).playCalls || []).slice(-1)[0] || null;
     return {
-      found: false,
-      src: v ? (v.currentSrc || v.src) : null,
-      readyState: v ? v.readyState : -1,
-      videoWidth: v ? v.videoWidth : 0,
-      error: v && v.error ? { code: v.error.code, message: v.error.message } : null,
+      rowLabel: rowLabel,
+      openMethod: openMethod,
+      route: location.pathname,
+      downloadsBefore: Object.keys(downloads).length,
+      completedVideoIds: completedVideoIds,
+      src: src,
+      tA: tA,
+      tB: tB,
+      advance: tB - tA,
+      paused: au2 ? au2.paused : null,
+      readyState: au2 ? au2.readyState : -1,
+      videoCellPresent: !!cell,
+      videoCellPressed: cell ? cell.getAttribute("aria-pressed") : null,
+      videoCellRect: cell ? (function () { const r = cell.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) }; })() : null,
+      videoStagePresent: !!stage,
+      stageVideoPresent: !!stageVideo,
       videosInDom: Q.qa("video").length,
-      stagePresent: !!Q.q(".video-stage"),
+      audiosCaptured: (window.__audios || []).length,
+      lastPlay: lastPlay,
     };
   })()`);
-  if (!ready.found) throw new Error("video not ready: " + JSON.stringify(ready));
-  const sampleA = await page.evaluate(SAMPLE_VIDEO_EXPR);
-  await page.screenshot(path.join(ctx.outDir, "02-video-a.png"));
-  await sleep(1500);
-  const sampleB = await page.evaluate(SAMPLE_VIDEO_EXPR);
-  await page.screenshot(path.join(ctx.outDir, "02-video-b.png"));
-  const frameDiff = gridDiff(sampleA.grid, sampleB.grid);
-  const advance = (sampleB.t || 0) - (sampleA.t || 0);
-  const playCalls = await page.evaluate(
-    "JSON.parse(JSON.stringify((window.__mockState && window.__mockState.playCalls || []).slice(-2)))",
-  );
-  const sA = pick(["t", "paused", "readyState", "videoWidth", "videoHeight", "inStage", "src", "meanLuma", "lumaStd"], sampleA);
-  const sB = pick(["t", "paused", "readyState", "videoWidth", "videoHeight", "inStage", "src", "meanLuma", "lumaStd"], sampleB);
+  await page.screenshot(path.join(ctx.outDir, "02-gated-audio.png"));
   const metrics = {
-    rowLabel: opened.rowLabel,
-    openMethod: opened.openMethod,
-    ready,
-    sampleA: sA,
-    sampleB: sB,
-    currentTimeAdvance: Math.round(advance * 1000) / 1000,
-    frameMeanAbsDiff: Math.round(frameDiff * 100) / 100,
-    thresholds: { luma: LUMA_THRESHOLD, frameDiff: FRAME_DIFF_THRESHOLD, advance: MEDIA_ADVANCE_MIN },
-    playCalls,
+    ...res,
+    thresholds: { advance: MEDIA_ADVANCE_MIN },
   };
   obs("2-video-playback", "result", metrics);
   const pass =
-    advance >= MEDIA_ADVANCE_MIN &&
-    sampleA.meanLuma > LUMA_THRESHOLD &&
-    sampleB.meanLuma > LUMA_THRESHOLD &&
-    frameDiff > FRAME_DIFF_THRESHOLD &&
-    sampleB.videoWidth > 0 &&
-    sampleB.videoHeight > 0 &&
-    !sampleB.paused &&
-    typeof sampleB.src === "string" &&
-    sampleB.src.indexOf("/media/video.mp4") >= 0 &&
-    ready.inStage === true;
+    res.downloadsBefore === 0 &&
+    res.completedVideoIds.length === 0 &&
+    typeof res.src === "string" &&
+    res.src.indexOf("/media/video.mp4") >= 0 &&
+    res.src.indexOf("/offline/") < 0 &&
+    res.advance >= MEDIA_ADVANCE_MIN &&
+    res.paused === false &&
+    res.readyState >= 2 &&
+    res.videoCellPresent === true &&
+    res.videoCellPressed === "false" &&
+    res.videoStagePresent === false &&
+    res.stageVideoPresent === false &&
+    res.videosInDom === 0 &&
+    res.audiosCaptured >= 1 &&
+    !!res.lastPlay &&
+    res.lastPlay.source === "youtube" &&
+    typeof res.lastPlay.url === "string" &&
+    res.lastPlay.url.indexOf("/media/video.mp4") >= 0;
   return {
     id: "2-video-playback",
-    name: "YouTube video playback renders frames in video stage",
+    name: "YouTube track without downloaded video plays audio-only (video gated off)",
     pass,
     metrics,
-    evidence: ["02-video-a.png", "02-video-b.png"],
+    evidence: ["02-gated-audio.png"],
   };
 }
 
@@ -1377,6 +1463,16 @@ async function scenarioOffline(ctx) {
       rect: (function () { const r = btn.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) }; })(),
       connected: btn.isConnected,
     };
+    const switchRow = Q.qa(".dl-switch-row").find(function (r) { return /include music videos/i.test(Q.text(r)); });
+    const switchEl = switchRow ? switchRow.querySelector('button[role="switch"]') : Q.q('.dl-switch-row button[role="switch"]');
+    const switchBefore = switchEl ? switchEl.getAttribute("aria-checked") : null;
+    let switchAfter = switchBefore;
+    if (switchEl) {
+      qaTap(switchEl);
+      const sw0 = Date.now();
+      while (Date.now() - sw0 < 3000 && switchEl.getAttribute("aria-checked") !== "true") await sleep(100);
+      switchAfter = switchEl.getAttribute("aria-checked");
+    }
     qaTap(btn);
     const t0 = Date.now();
     let doneEntry = null;
@@ -1407,6 +1503,9 @@ async function scenarioOffline(ctx) {
       queueSeenAt: queueSeenAt,
       clicks: clicks,
       btnInfo: btnInfo,
+      switchFound: !!switchEl,
+      switchBefore: switchBefore,
+      switchAfter: switchAfter,
       errorText: Q.text(Q.q(".dl-error") || Q.q("[role=alert]") || Q.q(".dl-state")).slice(0, 200),
       waitMs: Date.now() - t0,
       offlineRowCount: Q.qa(".dl-row.is-offline").length,
@@ -1451,6 +1550,21 @@ async function scenarioOffline(ctx) {
     row.click();
     await sleep(500);
     const openMethod = await qaEnsurePlayer();
+    let videoCellClicked = false;
+    let videoCellPressedBefore = null;
+    let videoCellPressedAfter = null;
+    const vc = Q.q(".pill-cell.video-cell");
+    if (vc) videoCellPressedBefore = vc.getAttribute("aria-pressed");
+    if (!Q.q(".video-stage video")) {
+      if (vc) {
+        qaTap(vc);
+        videoCellClicked = true;
+      }
+      const tv = Date.now();
+      while (Date.now() - tv < 6000 && !Q.q(".video-stage video")) await sleep(150);
+    }
+    const vcAfter = Q.q(".pill-cell.video-cell");
+    if (vcAfter) videoCellPressedAfter = vcAfter.getAttribute("aria-pressed");
     let v = null;
     const t0 = Date.now();
     while (Date.now() - t0 < 20000) {
@@ -1467,6 +1581,10 @@ async function scenarioOffline(ctx) {
     const tB = v2 ? v2.currentTime : -1;
     return {
       openMethod: openMethod,
+      videoCellClicked: videoCellClicked,
+      videoCellPressedBefore: videoCellPressedBefore,
+      videoCellPressedAfter: videoCellPressedAfter,
+      inStage: !!Q.q(".video-stage video"),
       tA: tA,
       tB: tB,
       advance: tB - tA,
@@ -1496,9 +1614,17 @@ async function scenarioOffline(ctx) {
       offlineFile: offlinePath,
       offlineFileSize: fileStat.size,
       storageInfo: dlRes.storageInfo,
+      switchFound: dlRes.switchFound,
+      switchBefore: dlRes.switchBefore,
+      switchAfter: dlRes.switchAfter,
+      queueIncludeFlags: (dlRes.queueCalls || []).map(function (q) { return q.include_music_videos; }),
     },
     playback: {
       openMethod: playRes.openMethod,
+      videoCellClicked: playRes.videoCellClicked,
+      videoCellPressedBefore: playRes.videoCellPressedBefore,
+      videoCellPressedAfter: playRes.videoCellPressedAfter,
+      inStage: playRes.inStage,
       tA: playRes.tA,
       tB: playRes.tB,
       advance: Math.round(playRes.advance * 1000) / 1000,
@@ -1525,6 +1651,11 @@ async function scenarioOffline(ctx) {
     offlineFileName.endsWith(".mp4") &&
     fileStat.size > 100000 &&
     doneEntry.status === "completed" &&
+    dlRes.switchFound === true &&
+    dlRes.switchBefore === "false" &&
+    dlRes.switchAfter === "true" &&
+    (dlRes.queueCalls || []).length > 0 &&
+    (dlRes.queueCalls || []).every((q) => q.include_music_videos === true) &&
     dlRes.offlineRowCount >= 1 &&
     typeof playRes.src === "string" &&
     playRes.src.indexOf("/offline/") >= 0 &&
@@ -1533,6 +1664,8 @@ async function scenarioOffline(ctx) {
     playRes.readyState >= 2 &&
     playRes.videoWidth > 0 &&
     !playRes.error &&
+    playRes.inStage === true &&
+    playRes.videoCellPressedAfter === "true" &&
     offline206.length >= 1 &&
     mediaAfter - mediaBeforeBlock === 0;
   await page.setBlockedURLs([]);
@@ -1638,7 +1771,13 @@ async function scenarioLazyArt(ctx) {
 }
 
 const LYRICS_SAMPLE_EXPR = String.raw`(function () {
-  const v = document.querySelector(".video-stage video") || document.querySelector(".player-view video") || document.querySelector("video");
+  const audios = window.__audios || [];
+  let audioEl = null;
+  for (let i = audios.length - 1; i >= 0; i--) {
+    const a = audios[i];
+    if (a && (a.currentSrc || a.src)) { audioEl = a; break; }
+  }
+  const v = document.querySelector(".video-stage video") || document.querySelector(".player-view video") || document.querySelector("video") || audioEl;
   const rows = Array.from(document.querySelectorAll(".lyric-row-view"));
   const row = rows.find(function (r) {
     const d = r.querySelector('[data-copy="dim"]');
@@ -1787,24 +1926,32 @@ async function scenarioLyrics(ctx) {
     row.click();
     await sleep(500);
     const openMethod = await qaEnsurePlayer();
-    await Q.waitFor(function () { return Q.q(".video-stage video") || Q.q(".player-view video") || Q.q("video"); }, 15000, "video element");
+    await Q.waitFor(function () {
+      const audios = (window.__audios || []).filter(function (a) { return a && (a.currentSrc || a.src) && a.readyState >= 2; });
+      return !!Q.q(".video-stage video") || audios.length > 0;
+    }, 15000, "media element");
     await Q.waitFor(function () { return Q.qa(".lyric-row-view").length >= 2; }, 15000, "lyric rows");
     await sleep(300);
     const rows = Q.qa(".lyric-row-view").map(function (r) {
       const d = r.querySelector('[data-copy="dim"]');
       return { idx: r.getAttribute("data-lyric-row"), text: Q.text(d || r).slice(0, 60), words: r.querySelectorAll('[data-copy="lit"] .word').length, chars: r.querySelectorAll('[data-copy="lit"] .lchar').length };
     });
-    const v = Q.q(".video-stage video") || Q.q(".player-view video") || Q.q("video");
-    if (v) {
-      try { v.currentTime = 1.6; } catch (e) {}
+    let media = Q.q(".video-stage video") || Q.q(".player-view video") || Q.q("video");
+    if (!media) {
+      const audios = (window.__audios || []).filter(function (a) { return a && (a.currentSrc || a.src); });
+      media = audios.length ? audios[audios.length - 1] : null;
+    }
+    if (media) {
+      try { media.currentTime = 1.6; } catch (e) {}
     }
     await sleep(350);
     return {
       openMethod: openMethod,
       lyricsContainer: Q.q(".lyrics-inline") ? "lyrics-inline" : (Q.q(".land-lyrics") ? "land-lyrics" : "other"),
       rows: rows,
-      videoT: v ? v.currentTime : -1,
-      videoPaused: v ? v.paused : null,
+      mediaKind: media ? media.tagName : null,
+      videoT: media ? media.currentTime : -1,
+      videoPaused: media ? media.paused : null,
       cachedKey: !!localStorage.getItem("divine:lyrics-cache:v4:${FIRST_TRACK_ID}::best"),
       fetchLyricsCalls: ((window.__mockState || {}).fetchLyricsCalls || []).slice(),
     };
@@ -2319,6 +2466,805 @@ async function scenarioAudioRegression(ctx) {
   };
 }
 
+async function scenarioVideoButton(ctx) {
+  const { page, obs, origin, outDir } = ctx;
+  obs("8-video-button", "start", {});
+  await page.setBlockedURLs([]);
+  const plUrl = `${origin}/playlist/${encodeURIComponent(YT_PLAYLIST_ID)}`;
+  await page.navigate(plUrl, { settle: 900 });
+  const res = await page.evaluate(`(async () => {
+    const Q = window.__QA;
+    const sleep = Q.sleep;
+    ${PLAY_ROW_HELPER}
+    await Q.waitFor(function () { return Q.qa("button.pl-row, button.land-row-main").length > 0; }, 25000, "playlist rows");
+    await sleep(600);
+    function findRow(title) {
+      const rows = Q.qa("button.pl-row, button.land-row-main");
+      for (let i = 0; i < rows.length; i++) {
+        const label = rows[i].getAttribute("aria-label") || "";
+        if (label.indexOf("Play " + title + " by ") === 0) return rows[i];
+      }
+      return null;
+    }
+    const row = findRow("Song 2") || Q.qa("button.pl-row, button.land-row-main")[1] || qaPlayRow();
+    if (!row) throw new Error("no playable row");
+    row.click();
+    await sleep(600);
+    const openMethod = await qaEnsurePlayer();
+    await Q.waitFor(function () { return Q.qa(".pill-cell.video-cell").some(Q.vis.bind(Q)); }, 12000, "video pill cell");
+    await sleep(500);
+    const allCells = Q.qa(".pill-cell.video-cell");
+    const cell = allCells.find(Q.vis.bind(Q)) || allCells[0];
+    const pill = cell ? cell.closest(".pill") : null;
+    const like = Q.q(".pill-cell.like-cell");
+    const fx = Q.q(".pill-cell.fx-cell");
+    function rectOf(el) {
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height), left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+    }
+    const cr = cell ? cell.getBoundingClientRect() : null;
+    const lr = like ? like.getBoundingClientRect() : null;
+    const fr = fx ? fx.getBoundingClientRect() : null;
+    function overlaps(a, b) {
+      if (!a || !b) return false;
+      return a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5;
+    }
+    let hit = null;
+    let hitOk = false;
+    if (cr) {
+      const cx = Math.round(cr.left + cr.width / 2);
+      const cy = Math.round(cr.top + cr.height / 2);
+      hit = document.elementFromPoint(cx, cy);
+      hitOk = !!hit && (hit === cell || cell.contains(hit));
+    }
+    return {
+      openMethod: openMethod,
+      route: location.pathname,
+      rowLabel: row.getAttribute("aria-label") || Q.text(row).slice(0, 80),
+      cellCount: allCells.length,
+      cellVisible: cell ? Q.vis(cell) : false,
+      cellRect: cr ? { x: Math.round(cr.x), y: Math.round(cr.y), w: Math.round(cr.width), h: Math.round(cr.height) } : null,
+      pillRect: rectOf(pill) ? { x: rectOf(pill).x, y: rectOf(pill).y, w: rectOf(pill).w, h: rectOf(pill).h } : null,
+      insidePill: !!(pill && cell && pill.contains(cell)),
+      likeRect: lr ? { x: Math.round(lr.x), y: Math.round(lr.y), w: Math.round(lr.width), h: Math.round(lr.height) } : null,
+      fxRect: fr ? { x: Math.round(fr.x), y: Math.round(fr.y), w: Math.round(fr.width), h: Math.round(fr.height) } : null,
+      overlapLike: overlaps(cr, lr),
+      overlapFx: overlaps(cr, fr),
+      hitTag: hit ? hit.tagName : null,
+      hitClass: hit && hit.className ? String(hit.className).slice(0, 80) : "",
+      hitOk: hitOk,
+      ariaLabel: cell ? cell.getAttribute("aria-label") : null,
+      ariaPressed: cell ? cell.getAttribute("aria-pressed") : null,
+      viewport: { w: window.innerWidth, h: window.innerHeight },
+      downloads: Object.keys((window.__mockState || {}).downloads || {}),
+      lastPlay: ((window.__mockState || {}).playCalls || []).slice(-1)[0] || null,
+    };
+  })()`);
+  await page.screenshot(path.join(outDir, "08-video-button.png"));
+  const vp = res.viewport;
+  const cr = res.cellRect;
+  const inViewport =
+    !!cr &&
+    cr.x >= -2 &&
+    cr.y >= -2 &&
+    cr.x + cr.w <= vp.w + 3 &&
+    cr.y + cr.h <= vp.h + 3 &&
+    cr.w >= 20 &&
+    cr.h >= 20;
+  const metrics = { ...res, inViewport };
+  obs("8-video-button", "result", metrics);
+  const pass =
+    res.cellCount >= 1 &&
+    res.cellVisible === true &&
+    res.insidePill === true &&
+    inViewport &&
+    res.overlapLike === false &&
+    res.overlapFx === false &&
+    res.hitOk === true &&
+    res.ariaLabel === "Music video" &&
+    res.ariaPressed === "false";
+  return {
+    id: "8-video-button",
+    name: "Player tools pill video button visible, hit-testable and inactive for non-downloaded track",
+    pass,
+    metrics,
+    evidence: ["08-video-button.png"],
+  };
+}
+
+async function scenarioVideoHintRoute(ctx) {
+  const { page, obs, origin, outDir } = ctx;
+  obs("9-video-hint-route", "start", {});
+  await page.setBlockedURLs([]);
+  const plUrl = `${origin}/playlist/${encodeURIComponent(YT_PLAYLIST_ID)}`;
+  await page.navigate(plUrl, { settle: 900 });
+  const clickRes = await page.evaluate(`(async () => {
+    const Q = window.__QA;
+    const sleep = Q.sleep;
+    ${PLAY_ROW_HELPER}
+    await Q.waitFor(function () { return Q.qa("button.pl-row, button.land-row-main").length > 0; }, 25000, "playlist rows");
+    await sleep(600);
+    const rows = Q.qa("button.pl-row, button.land-row-main");
+    let row = null;
+    for (let i = 0; i < rows.length; i++) {
+      const label = rows[i].getAttribute("aria-label") || "";
+      if (label.indexOf("Play Song 2 by ") === 0) { row = rows[i]; break; }
+    }
+    row = row || rows[1] || qaPlayRow();
+    if (!row) throw new Error("no playable row");
+    row.click();
+    await sleep(600);
+    await qaEnsurePlayer();
+    await Q.waitFor(function () { return Q.qa(".pill-cell.video-cell").some(Q.vis.bind(Q)); }, 12000, "video pill cell");
+    await sleep(400);
+    const cell = Q.qa(".pill-cell.video-cell").find(Q.vis.bind(Q)) || Q.q(".pill-cell.video-cell");
+    if (!cell) throw new Error("no video pill cell");
+    const beforeRoute = location.pathname;
+    const hintEl = Q.q(".video-hint");
+    const hintBefore = {
+      exists: !!hintEl,
+      show: !!hintEl && hintEl.classList.contains("show"),
+      text: Q.text(hintEl),
+      visible: hintEl ? Q.vis(hintEl) : false,
+    };
+    const t0 = performance.now();
+    qaTap(cell);
+    let hint = null;
+    while (performance.now() - t0 < 1200) {
+      const h = Q.q(".video-hint");
+      if (h && h.classList.contains("show") && Q.vis(h)) {
+        hint = {
+          seenAtMs: Math.round(performance.now() - t0),
+          show: true,
+          visible: true,
+          text: Q.text(h),
+          role: h.getAttribute("role"),
+          routeAtHint: location.pathname,
+        };
+        break;
+      }
+      await sleep(30);
+    }
+    return {
+      beforeRoute: beforeRoute,
+      cellPressed: cell.getAttribute("aria-pressed"),
+      hintBefore: hintBefore,
+      hint: hint,
+      routeAtReturn: location.pathname,
+    };
+  })()`);
+  await page.screenshot(path.join(outDir, "09-video-hint.png"));
+  const routeRes = await page.evaluate(`(async () => {
+    const Q = window.__QA;
+    const sleep = Q.sleep;
+    const t0 = performance.now();
+    while (performance.now() - t0 < 6000) {
+      if (location.pathname.indexOf("/downloads/") === 0) break;
+      await sleep(60);
+    }
+    return {
+      route: location.pathname,
+      elapsedMs: Math.round(performance.now() - t0),
+      downloadsPage: !!document.querySelector(".downloads-page"),
+    };
+  })()`);
+  await sleep(500);
+  await page.screenshot(path.join(outDir, "09-video-hint-route.png"));
+  const expectedPath = `/downloads/${encodeURIComponent(YT_PLAYLIST_ID)}`;
+  let decodedRoute = routeRes.route;
+  try { decodedRoute = decodeURIComponent(routeRes.route); } catch {}
+  const routeOk =
+    routeRes.route === expectedPath ||
+    decodedRoute === `/downloads/${YT_PLAYLIST_ID}`;
+  const metrics = {
+    beforeRoute: clickRes.beforeRoute,
+    cellPressed: clickRes.cellPressed,
+    hintBefore: clickRes.hintBefore,
+    hint: clickRes.hint,
+    route: routeRes.route,
+    expectedPath,
+    decodedRoute,
+    routeElapsedMs: routeRes.elapsedMs,
+    downloadsPage: routeRes.downloadsPage,
+  };
+  obs("9-video-hint-route", "result", metrics);
+  const hint = clickRes.hint;
+  const pass =
+    clickRes.hintBefore.exists === true &&
+    clickRes.hintBefore.show === false &&
+    clickRes.hintBefore.text === "" &&
+    !!hint &&
+    hint.visible === true &&
+    hint.show === true &&
+    hint.text === "Download a youtube playlist to view music videos" &&
+    hint.role === "status" &&
+    routeOk === true;
+  return {
+    id: "9-video-hint-route",
+    name: "No-download video click shows exact hint then routes to playlist download manager",
+    pass,
+    metrics,
+    evidence: ["09-video-hint.png", "09-video-hint-route.png"],
+  };
+}
+
+async function scenarioIncludeMusicVideos(ctx) {
+  const { page, obs, origin, outDir } = ctx;
+  obs("10-include-music-videos", "start", {});
+  await page.setBlockedURLs([]);
+  const dlUrl = `${origin}/downloads/${encodeURIComponent(YT_PLAYLIST_ID)}`;
+  await page.navigate(dlUrl, { settle: 900 });
+  const res = await page.evaluate(`(async () => {
+    const Q = window.__QA;
+    const sleep = Q.sleep;
+    ${PLAY_ROW_HELPER}
+    await Q.waitFor(function () { return Q.q(".downloads-page") || Q.q(".dl-state"); }, 20000, "downloads page");
+    await Q.waitFor(function () { return Q.qa(".dl-row").length >= 3; }, 25000, "download rows");
+    await sleep(700);
+    const switchRow = Q.qa(".dl-switch-row").find(function (r) { return /include music videos/i.test(Q.text(r)); });
+    const switchEl = switchRow ? switchRow.querySelector('button[role="switch"]') : Q.q('.dl-switch-row button[role="switch"]');
+    if (!switchEl) throw new Error("no include music videos switch");
+    const switchBefore = switchEl.getAttribute("aria-checked");
+    function findRow(title) {
+      const rows = Q.qa(".dl-row");
+      for (let i = 0; i < rows.length; i++) {
+        const t = Q.text(rows[i].querySelector(".dl-track-title") || rows[i]);
+        if (t === title) return rows[i];
+      }
+      for (let i = 0; i < rows.length; i++) {
+        const t = Q.text(rows[i].querySelector(".dl-track-title") || rows[i]);
+        if (t.indexOf(title) === 0) return rows[i];
+      }
+      return null;
+    }
+    function rowButton(row) {
+      return row.querySelector('button[aria-label^="Download"]')
+        || row.querySelector('[aria-label^="Download"]')
+        || row.querySelector(".dl-glass-row-primary")
+        || row.querySelector("button.dl-row-btn.primary");
+    }
+    const row2 = findRow("Song 2");
+    const row3 = findRow("Song 3");
+    if (!row2) throw new Error("no Song 2 row");
+    if (!row3) throw new Error("no Song 3 row");
+    const btn2 = rowButton(row2);
+    if (!btn2) throw new Error("no Song 2 download button");
+    const qBefore = (window.__mockState.queueCalls || []).length;
+    qaTap(btn2);
+    const t1 = Date.now();
+    let entry2 = null;
+    while (Date.now() - t1 < 20000) {
+      const e = (window.__mockState.downloads || {})["youtube:video:qavid000002"];
+      if (e && e.status === "completed") { entry2 = e; break; }
+      await sleep(150);
+    }
+    if (!entry2) throw new Error("Song 2 download did not complete");
+    const queueAfterOff = JSON.parse(JSON.stringify(window.__mockState.queueCalls || []));
+    qaTap(switchEl);
+    const t2 = Date.now();
+    while (Date.now() - t2 < 4000 && switchEl.getAttribute("aria-checked") !== "true") await sleep(80);
+    const switchAfter = switchEl.getAttribute("aria-checked");
+    const row3Now = findRow("Song 3") || row3;
+    const btn3 = rowButton(row3Now);
+    if (!btn3) throw new Error("no Song 3 download button");
+    const qBeforeOn = (window.__mockState.queueCalls || []).length;
+    qaTap(btn3);
+    const t3 = Date.now();
+    let entry3 = null;
+    while (Date.now() - t3 < 20000) {
+      const e = (window.__mockState.downloads || {})["youtube:video:qavid000003"];
+      if (e && e.status === "completed") { entry3 = e; break; }
+      await sleep(150);
+    }
+    if (!entry3) throw new Error("Song 3 download did not complete");
+    const queueAfterOn = JSON.parse(JSON.stringify(window.__mockState.queueCalls || []));
+    const row2Now = findRow("Song 2") || row2;
+    const row3Final = findRow("Song 3") || row3Now;
+    const rowStateNow = {};
+    Q.qa(".dl-row").slice(0, 4).forEach(function (r) {
+      rowStateNow[Q.text(r.querySelector(".dl-track-title") || r)] = {
+        offline: r.classList.contains("is-offline"),
+        text: Q.text(r).slice(0, 60),
+      };
+    });
+    return {
+      switchFound: true,
+      switchBefore: switchBefore,
+      switchAfter: switchAfter,
+      off2: row2Now.classList.contains("is-offline"),
+      off3: row3Final.classList.contains("is-offline"),
+      rowStateNow: rowStateNow,
+      entry2: JSON.parse(JSON.stringify(entry2)),
+      entry3: JSON.parse(JSON.stringify(entry3)),
+      queueOff: queueAfterOff.slice(qBefore),
+      queueOn: queueAfterOn.slice(qBeforeOn),
+      allQueueCalls: queueAfterOn,
+    };
+  })()`);
+  await page.screenshot(path.join(outDir, "10-include-music-videos.png"));
+  const firstQueue = (res.queueOff || []).slice(-1)[0] || null;
+  const secondQueue = (res.queueOn || []).slice(-1)[0] || null;
+  const metrics = {
+    switchFound: res.switchFound,
+    switchBefore: res.switchBefore,
+    switchAfter: res.switchAfter,
+    entry2: res.entry2,
+    entry3: res.entry3,
+    queueOff: res.queueOff,
+    queueOn: res.queueOn,
+    off2: res.off2,
+    off3: res.off3,
+    rowStateNow: res.rowStateNow,
+  };
+  obs("10-include-music-videos", "result", metrics);
+  const pass =
+    res.switchFound === true &&
+    res.switchBefore === "false" &&
+    res.switchAfter === "true" &&
+    !!firstQueue &&
+    firstQueue.include_music_videos === false &&
+    !!res.entry2 &&
+    res.entry2.status === "completed" &&
+    /\.m4a$/i.test(String(res.entry2.file_name || "")) &&
+    !!secondQueue &&
+    secondQueue.include_music_videos === true &&
+    !!res.entry3 &&
+    res.entry3.status === "completed" &&
+    /\.mp4$/i.test(String(res.entry3.file_name || "")) &&
+    res.off2 === true &&
+    res.off3 === true;
+  return {
+    id: "10-include-music-videos",
+    name: "Include music videos toggle controls m4a vs mp4 downloads",
+    pass,
+    metrics,
+    evidence: ["10-include-music-videos.png"],
+  };
+}
+
+async function scenarioDownloadedVideo(ctx) {
+  const { page, obs, origin, outDir } = ctx;
+  obs("11-downloaded-video-playback", "start", {});
+  await page.setBlockedURLs([]);
+  const plUrl = `${origin}/playlist/${encodeURIComponent(YT_PLAYLIST_ID)}`;
+  await page.navigate(plUrl, { settle: 900 });
+  const res = await page.evaluate(`(async () => {
+    const Q = window.__QA;
+    const sleep = Q.sleep;
+    ${PLAY_ROW_HELPER}
+    await Q.waitFor(function () { return Q.qa("button.pl-row, button.land-row-main").length > 0; }, 25000, "playlist rows");
+    await sleep(600);
+    const downloads = (window.__mockState || {}).downloads || {};
+    let videoEntry = null;
+    const preferred = downloads["youtube:video:qavid000003"];
+    if (preferred && preferred.status === "completed" && /\\.mp4$/i.test(String(preferred.file_name || ""))) {
+      videoEntry = preferred;
+    } else {
+      const keys = Object.keys(downloads);
+      for (let i = 0; i < keys.length; i++) {
+        const e = downloads[keys[i]];
+        if (e && e.status === "completed" && /\\.mp4$/i.test(String(e.file_name || "")) && keys[i].indexOf("youtube:video:") === 0) {
+          videoEntry = e;
+          break;
+        }
+      }
+    }
+    const title = videoEntry && videoEntry.title ? videoEntry.title : "Song 1";
+    function findRow(t) {
+      const rows = Q.qa("button.pl-row, button.land-row-main");
+      for (let i = 0; i < rows.length; i++) {
+        const label = rows[i].getAttribute("aria-label") || "";
+        if (label.indexOf("Play " + t + " by ") === 0) return rows[i];
+      }
+      return null;
+    }
+    const row = findRow(title) || qaPlayRow();
+    if (!row) throw new Error("no playable row for downloaded video");
+    row.click();
+    await sleep(600);
+    const openMethod = await qaEnsurePlayer();
+    let clicked = false;
+    if (!Q.q(".video-stage video")) {
+      const vc = Q.qa(".pill-cell.video-cell").find(Q.vis.bind(Q));
+      if (vc) { qaTap(vc); clicked = true; }
+    }
+    const tv = Date.now();
+    while (Date.now() - tv < 12000 && !Q.q(".video-stage video")) await sleep(150);
+    let v = null;
+    const t0 = Date.now();
+    while (Date.now() - t0 < 20000) {
+      v = Q.q(".video-stage video") || Q.q(".player-view video") || Q.q("video");
+      if (v && v.error) throw new Error("video error " + v.error.code + " " + (v.error.message || ""));
+      if (v && v.readyState >= 2 && (v.currentSrc || v.src)) break;
+      await sleep(150);
+    }
+    if (!v) throw new Error("no video element for downloaded video playback");
+    const tA = v.currentTime;
+    const srcA = v.currentSrc || v.src;
+    await sleep(1700);
+    const v2 = Q.q(".video-stage video") || Q.q(".player-view video") || Q.q("video");
+    const tB = v2 ? v2.currentTime : -1;
+    const vcNow = Q.qa(".pill-cell.video-cell").find(Q.vis.bind(Q)) || Q.q(".pill-cell.video-cell");
+    return {
+      title: title,
+      videoEntry: videoEntry,
+      openMethod: openMethod,
+      clicked: clicked,
+      inStage: !!Q.q(".video-stage video"),
+      src: srcA,
+      srcNow: v2 ? (v2.currentSrc || v2.src) : "",
+      tA: tA,
+      tB: tB,
+      advance: tB - tA,
+      readyState: v2 ? v2.readyState : -1,
+      paused: v2 ? v2.paused : null,
+      videoWidth: v2 ? v2.videoWidth : 0,
+      videoHeight: v2 ? v2.videoHeight : 0,
+      error: v2 && v2.error ? { code: v2.error.code, message: v2.error.message } : null,
+      ariaPressed: vcNow ? vcNow.getAttribute("aria-pressed") : null,
+      playCalls: JSON.parse(JSON.stringify(((window.__mockState || {}).playCalls || []).slice(-2))),
+    };
+  })()`);
+  await page.screenshot(path.join(outDir, "11-downloaded-video-playback.png"));
+  const metrics = { ...res, thresholds: { advance: MEDIA_ADVANCE_MIN } };
+  obs("11-downloaded-video-playback", "result", metrics);
+  const pass =
+    !!res.videoEntry &&
+    res.videoEntry.status === "completed" &&
+    /\.mp4$/i.test(String(res.videoEntry.file_name || "")) &&
+    typeof res.src === "string" &&
+    res.src.indexOf("/offline/") >= 0 &&
+    /\.mp4(?:\?|$)/i.test(res.src) &&
+    res.src.indexOf("/media/") < 0 &&
+    res.inStage === true &&
+    res.readyState >= 2 &&
+    res.videoWidth > 0 &&
+    res.paused === false &&
+    res.advance >= MEDIA_ADVANCE_MIN &&
+    !res.error &&
+    res.ariaPressed === "true";
+  return {
+    id: "11-downloaded-video-playback",
+    name: "Downloaded mp4 music video plays from offline source in player video stage",
+    pass,
+    metrics,
+    evidence: ["11-downloaded-video-playback.png"],
+  };
+}
+
+async function scenarioFluidHitTest(ctx) {
+  const { page, obs, origin, outDir } = ctx;
+  obs("12-fluid-hit-test", "start", {});
+  await page.setBlockedURLs([]);
+  async function testPage(label, url, scrollerSelectors, shotName) {
+    await page.navigate(url, { settle: 900 });
+    const res = await page.evaluate(`(async () => {
+      const Q = window.__QA;
+      const sleep = Q.sleep;
+      const selectors = ${JSON.stringify(scrollerSelectors)};
+      await Q.waitFor(function () { return Q.q(".downloads-page") || Q.q("button.pl-row") || Q.q(".pl-left") || Q.q(".pl-portrait"); }, 25000, "page ready");
+      await Q.waitFor(function () { return Q.qa("button").length > 3; }, 15000, "page buttons");
+      await sleep(900);
+      let scroller = null;
+      let bestMax = 0;
+      for (let i = 0; i < selectors.length; i++) {
+        const el = Q.q(selectors[i]);
+        if (!el) continue;
+        const max = el.scrollHeight - el.clientHeight;
+        if (max > bestMax && el.clientHeight > 100) { bestMax = max; scroller = el; }
+      }
+      const scrollEl = scroller || Q.q("main.content") || document.scrollingElement;
+      const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+      const candidates = [0, Math.min(140, maxScroll), Math.min(320, maxScroll), Math.round(maxScroll * 0.5), Math.round(maxScroll * 0.75), maxScroll];
+      const steps = [];
+      for (let i = 0; i < candidates.length; i++) {
+        if (steps.indexOf(candidates[i]) < 0) steps.push(candidates[i]);
+      }
+      steps.sort(function (a, b) { return a - b; });
+      const controlSel = 'button, [role="button"], [role="switch"], input, select, a[href]';
+      function fixedAncestor(el) {
+        let n = el;
+        while (n && n !== document.body) {
+          const p = getComputedStyle(n).position;
+          if (p === "fixed" || p === "sticky") return n;
+          n = n.parentElement;
+        }
+        return null;
+      }
+      const positions = [];
+      let totalTested = 0;
+      let totalFailed = 0;
+      let totalChromeOccluded = 0;
+      let glassTested = 0;
+      const failures = [];
+      const occluded = [];
+      for (let si = 0; si < steps.length; si++) {
+        const top = steps[si];
+        try { scrollEl.scrollTo({ top: top, behavior: "instant" }); } catch (e) { scrollEl.scrollTop = top; }
+        await sleep(450);
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const all = Q.qa(controlSel);
+        const tested = [];
+        for (let i = 0; i < all.length && tested.length < 80; i++) {
+          const el = all[i];
+          if (!el || !el.isConnected) continue;
+          const cs = getComputedStyle(el);
+          if (cs.pointerEvents === "none" || cs.visibility === "hidden" || cs.display === "none" || Number(cs.opacity) <= 0.01) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width < 10 || r.height < 10) continue;
+          const left = Math.max(r.left, 0);
+          const right = Math.min(r.right, vw);
+          const topY = Math.max(r.top, 0);
+          const bottom = Math.min(r.bottom, vh);
+          if (right - left < 8 || bottom - topY < 8) continue;
+          const cx = Math.round((left + right) / 2);
+          const cy = Math.round((topY + bottom) / 2);
+          if (cx < 1 || cy < 1 || cx >= vw - 1 || cy >= vh - 1) continue;
+          const hit = document.elementFromPoint(cx, cy);
+          const ok = !!hit && (hit === el || el.contains(hit));
+          const inStack = !!el.closest("[data-glass-stack]");
+          const isHost = !!el.closest("[data-glass-host]") || !!el.closest("[data-glass-anchor]");
+          const fluidClass = /dl-glass|pl-fluid|fluid/i.test(String(el.className || ""));
+          const glass = inStack || isHost || fluidClass;
+          if (glass) glassTested++;
+          const label = el.getAttribute("aria-label") || Q.text(el).slice(0, 30) || String(el.className).slice(0, 30);
+          let chromeHit = false;
+          if (!ok) {
+            const chrome = hit ? fixedAncestor(hit) : null;
+            chromeHit = !!chrome;
+            const rec = {
+              scrollTop: Math.round(top),
+              label: label,
+              className: String(el.className || "").slice(0, 80),
+              cx: cx,
+              cy: cy,
+              hitTag: hit ? hit.tagName : null,
+              hitClass: hit ? String(hit.className || "").slice(0, 80) : "",
+              hitText: hit ? Q.text(hit).slice(0, 40) : "",
+              inStack: inStack,
+              glass: glass,
+            };
+            if (chrome) {
+              rec.chrome = String(chrome.className || chrome.tagName).slice(0, 60);
+              occluded.push(rec);
+              totalChromeOccluded++;
+            } else {
+              failures.push(rec);
+              totalFailed++;
+            }
+          }
+          tested.push({ ok: ok, glass: glass, chrome: chromeHit });
+        }
+        totalTested += tested.length;
+        positions.push({
+          scrollTop: Math.round(top),
+          tested: tested.length,
+          glass: tested.filter(function (t) { return t.glass; }).length,
+          failed: tested.filter(function (t) { return !t.ok && !t.chrome; }).length,
+          chromeOccluded: tested.filter(function (t) { return !t.ok && t.chrome; }).length,
+        });
+      }
+      const cls = String(scrollEl.className || "").trim();
+      return {
+        scroller: scrollEl === document.scrollingElement ? "document.scrollingElement" : (scrollEl.tagName.toLowerCase() + (cls ? "." + cls.split(/\\s+/).slice(0, 2).join(".") : "")),
+        maxScroll: Math.round(maxScroll),
+        steps: steps,
+        positions: positions,
+        totalTested: totalTested,
+        totalFailed: totalFailed,
+        totalChromeOccluded: totalChromeOccluded,
+        glassTested: glassTested,
+        failures: failures.slice(0, 20),
+        occluded: occluded.slice(0, 10),
+        viewport: { w: window.innerWidth, h: window.innerHeight },
+      };
+    })()`);
+    await page.screenshot(path.join(outDir, shotName));
+    return { label, url, ...res };
+  }
+  const downloads = await testPage(
+    "downloads",
+    `${origin}/downloads/${encodeURIComponent(YT_PLAYLIST_ID)}`,
+    [".content", ".downloads-page"],
+    "12-fluid-hit-test.png",
+  );
+  const playlist = await testPage(
+    "playlist",
+    `${origin}/playlist/${encodeURIComponent(YT_PLAYLIST_ID)}`,
+    [".pl-left", ".pl-right", ".pl-portrait", ".content"],
+    "12-fluid-hit-test-playlist.png",
+  );
+  const pageOk = (p) =>
+    p.maxScroll > 50 &&
+    p.positions.length >= 2 &&
+    p.positions.every((x) => x.tested >= 1 && x.failed === 0) &&
+    p.totalTested >= 5 &&
+    p.glassTested >= 1 &&
+    p.totalFailed === 0;
+  const metrics = {
+    downloads: downloads,
+    playlist: playlist,
+    pagesOk: { downloads: pageOk(downloads), playlist: pageOk(playlist) },
+  };
+  obs("12-fluid-hit-test", "result", metrics);
+  const pass = pageOk(downloads) && pageOk(playlist);
+  return {
+    id: "12-fluid-hit-test",
+    name: "Fluid glass stacks start no overlay that steals pointer hits while scrolling",
+    pass,
+    metrics,
+    evidence: ["12-fluid-hit-test.png", "12-fluid-hit-test-playlist.png"],
+  };
+}
+
+async function scenarioIdleResume(ctx) {
+  const { page, obs, origin, outDir } = ctx;
+  obs("13-idle-resume", "start", {});
+  await page.setBlockedURLs([]);
+  const plUrl = `${origin}/playlist/${encodeURIComponent(AUDIO_PLAYLIST_ID)}`;
+  await page.navigate(plUrl, { settle: 900 });
+  const res = await page.evaluate(`(async () => {
+    const Q = window.__QA;
+    const sleep = Q.sleep;
+    ${PLAY_ROW_HELPER}
+    await Q.waitFor(function () { return Q.qa("button.pl-row").length > 0 || Q.q(".land-row") || Q.q(".land-row-main"); }, 25000, "audio playlist rows");
+    await sleep(600);
+    window.qaSetNativeSim(true);
+    const row = qaPlayRow();
+    if (!row) throw new Error("no audio row");
+    row.click();
+    await sleep(500);
+    const openMethod = await qaEnsurePlayer();
+    function playBtn() {
+      return Q.qa(".ctl-btn.play").find(Q.vis.bind(Q)) || Q.q(".ctl-btn.play");
+    }
+    function seekNow() {
+      const el = Q.q('.arc-hit[role="slider"][aria-label="Seek"]');
+      if (!el) return null;
+      const n = Number(el.getAttribute("aria-valuenow"));
+      return Number.isFinite(n) ? n : null;
+    }
+    await Q.waitFor(function () {
+      const b = playBtn();
+      const m = window.__mockState || {};
+      const st = (m.playCalls || []).slice(-1)[0];
+      return !!b && b.getAttribute("aria-label") === "Pause" && !!st;
+    }, 12000, "native playback playing");
+    await sleep(1300);
+    const beforePause = await window.__TAURI_INTERNALS__.invoke("get_playback_state", {});
+    const beforePauseUi = {
+      playLabel: playBtn() ? playBtn().getAttribute("aria-label") : null,
+      seekNow: seekNow(),
+      route: location.pathname,
+    };
+    const trackId = beforePause && beforePause.track ? beforePause.track.id : null;
+    qaTap(playBtn());
+    await Q.waitFor(function () {
+      const b = playBtn();
+      return !!b && b.getAttribute("aria-label") === "Play";
+    }, 5000, "paused state");
+    await sleep(350);
+    const paused = await window.__TAURI_INTERNALS__.invoke("get_playback_state", {});
+    const pausedUiSeek = seekNow();
+    const pausedAtMock = Number(paused.position_ms) || 0;
+    window.__qaSimulateIdle(60000);
+    await sleep(700);
+    const resumeBefore = (window.__mockState.resumeCalls || []).length;
+    const seekBefore = (window.__mockState.seekCalls || []).length;
+    qaTap(playBtn());
+    let finalState = null;
+    let finalSeek = null;
+    const t0 = Date.now();
+    while (Date.now() - t0 < 9000) {
+      const calls = window.__mockState.resumeCalls || [];
+      const st = await window.__TAURI_INTERNALS__.invoke("get_playback_state", {});
+      const b = playBtn();
+      const resumesAfter = calls.slice(resumeBefore);
+      const hasStall = resumesAfter.some(function (r) { return r && r.stalled === true; });
+      const hasSuccess = resumesAfter.some(function (r) { return r && r.stalled === false; });
+      const advanced = Number(st && st.position_ms) > pausedAtMock + 150;
+      if (st && st.state === "playing" && hasStall && hasSuccess && advanced && b && b.getAttribute("aria-label") === "Pause") {
+        finalState = JSON.parse(JSON.stringify(st));
+        finalSeek = seekNow();
+        break;
+      }
+      await sleep(150);
+    }
+    await sleep(500);
+    const endState = await window.__TAURI_INTERNALS__.invoke("get_playback_state", {});
+    const endUi = {
+      playLabel: playBtn() ? playBtn().getAttribute("aria-label") : null,
+      seekNow: seekNow(),
+      route: location.pathname,
+    };
+    const mock = window.__mockState;
+    const out = {
+      openMethod: openMethod,
+      nativeSim: window.__mockInfo().nativeSim,
+      beforePause: JSON.parse(JSON.stringify(beforePause)),
+      beforePauseUi: beforePauseUi,
+      paused: JSON.parse(JSON.stringify(paused)),
+      pausedUiSeek: pausedUiSeek,
+      pausedAtMock: pausedAtMock,
+      trackId: trackId,
+      resumeCalls: JSON.parse(JSON.stringify(mock.resumeCalls || [])),
+      seeks: JSON.parse(JSON.stringify(mock.seekCalls || [])),
+      idleEvents: JSON.parse(JSON.stringify(mock.idleEvents || [])),
+      finalState: finalState,
+      finalSeek: finalSeek,
+      endState: JSON.parse(JSON.stringify(endState)),
+      endUi: endUi,
+      resumeBefore: resumeBefore,
+      seekBefore: seekBefore,
+    };
+    window.qaSetNativeSim(false);
+    return out;
+  })()`);
+  await page.screenshot(path.join(outDir, "13-idle-resume.png"));
+  const resumesAfter = (res.resumeCalls || []).slice(res.resumeBefore);
+  const seeksAfter = (res.seeks || []).slice(res.seekBefore);
+  const stallIdx = resumesAfter.findIndex((r) => r && r.stalled === true);
+  const successIdx = resumesAfter.findIndex((r, i) => i > stallIdx && r && r.stalled === false);
+  const retrySeek =
+    seeksAfter.find(
+      (s) => s && Number(s.ms) >= res.pausedAtMock - 300 && Number(s.ms) <= res.pausedAtMock + 800,
+    ) || null;
+  const idleEvent =
+    (res.idleEvents || []).find(
+      (e) => e && e.simulated === true && Number(e.simulatedIdleMs) === 60000,
+    ) || null;
+  const endState = res.endState || {};
+  const endTrackId = endState.track ? endState.track.id : null;
+  const metrics = {
+    openMethod: res.openMethod,
+    route: res.endUi ? res.endUi.route : null,
+    beforePause: res.beforePause,
+    beforePauseUi: res.beforePauseUi,
+    paused: res.paused,
+    pausedUiSeek: res.pausedUiSeek,
+    pausedAtMock: res.pausedAtMock,
+    trackId: res.trackId,
+    resumesAfter: resumesAfter,
+    seeksAfter: seeksAfter,
+    stallIndex: stallIdx,
+    successIndex: successIdx,
+    retrySeek: retrySeek,
+    idleEvents: res.idleEvents,
+    finalState: res.finalState,
+    finalSeek: res.finalSeek,
+    endState: endState,
+    endUi: res.endUi,
+    idleSimulation: {
+      simulated: true,
+      simulatedIdleMs: 60000,
+      path: "rustNative stalled resume retry",
+    },
+  };
+  obs("13-idle-resume", "result", metrics);
+  const pass =
+    stallIdx >= 0 &&
+    successIdx > stallIdx &&
+    !!retrySeek &&
+    !!idleEvent &&
+    !!endState &&
+    Number.isFinite(Number(endState.position_ms)) &&
+    Number(endState.position_ms) > res.pausedAtMock - 50 &&
+    endState.state === "playing" &&
+    (!res.trackId || endTrackId === res.trackId) &&
+    !!res.endUi &&
+    res.endUi.playLabel === "Pause" &&
+    (res.endUi.seekNow == null || res.endUi.seekNow > res.pausedAtMock - 50);
+  return {
+    id: "13-idle-resume",
+    name: "Idle pause then resume recovers via stalled-resume retry without restarting track",
+    pass,
+    metrics,
+    evidence: ["13-idle-resume.png"],
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Per-viewport runner
 // ---------------------------------------------------------------------------
@@ -2393,7 +3339,7 @@ async function runViewport(cfg, liveBefore) {
   const writeSummary = () => {
     summary.generatedAt = new Date().toISOString();
     summary.overallPass =
-      scenarios.length === 7 &&
+      scenarios.length === 13 &&
       scenarios.every((s) => s.pass) &&
       summary.liveData.unchanged === true &&
       !summary.liveData.guardError &&
@@ -2428,6 +3374,12 @@ async function runViewport(cfg, liveBefore) {
       { id: "5-lyrics-punctuation", fn: scenarioLyrics },
       { id: "6-playlist-scroll-restore", fn: scenarioScrollRestore },
       { id: "7-audio-regression", fn: scenarioAudioRegression },
+      { id: "8-video-button", fn: scenarioVideoButton },
+      { id: "9-video-hint-route", fn: scenarioVideoHintRoute },
+      { id: "10-include-music-videos", fn: scenarioIncludeMusicVideos },
+      { id: "11-downloaded-video-playback", fn: scenarioDownloadedVideo },
+      { id: "12-fluid-hit-test", fn: scenarioFluidHitTest },
+      { id: "13-idle-resume", fn: scenarioIdleResume },
     ];
     const ctx = { page, obs, cfg, outDir, origin: serverUrl, port: serverPort };
     for (const def of defs) {
@@ -2502,6 +3454,10 @@ async function runViewport(cfg, liveBefore) {
     importCalls: (mockInfo && mockInfo.importCalls) || [],
     playCalls: (mockInfo && mockInfo.playCalls) || [],
     pageCalls: (mockInfo && mockInfo.pageCalls) || [],
+    queueCalls: (mockInfo && mockInfo.queueCalls) || [],
+    resumeCalls: (mockInfo && mockInfo.resumeCalls) || [],
+    seekCalls: (mockInfo && mockInfo.seekCalls) || [],
+    idleEvents: (mockInfo && mockInfo.idleEvents) || [],
   };
   writeSummary();
   const requestsDoc = { viewport: cfg.name, ...summarizeRequests(reqLog, mockInfo) };
