@@ -1,6 +1,6 @@
 [package]
 name = "divine"
-version = "1.156.55"
+version = "1.156.56"
 edition = "2024"
 
 [features]
@@ -20,7 +20,6 @@ tauri-plugin-store = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
 tauri-plugin-shell = "2"
-tauri-plugin-ytdl = { path = "../tauri-plugin-ytdl" }
 divine-core = { path = "../crates/divine-core" }
 divine-audio = { path = "../crates/divine-audio" }
 divine-providers = { path = "../crates/divine-providers" }

@@ -419,13 +419,6 @@ source_paths() {
     "$ROOT/src-tauri/icons" \
     "$ROOT/src-tauri/android" \
     "$ROOT/src-tauri/capabilities" \
-    "$ROOT/tauri-plugin-ytdl/Cargo.toml" \
-    "$ROOT/tauri-plugin-ytdl/build.rs" \
-    "$ROOT/tauri-plugin-ytdl/src" \
-    "$ROOT/tauri-plugin-ytdl/android/build.gradle.kts" \
-    "$ROOT/tauri-plugin-ytdl/android/settings.gradle" \
-    "$ROOT/tauri-plugin-ytdl/android/consumer-rules.pro" \
-    "$ROOT/tauri-plugin-ytdl/android/src" \
     "$ROOT/src-tauri/gen/android/app/build.gradle.kts" \
     "$ROOT/src-tauri/gen/android/build.gradle.kts" \
     "$ROOT/build.sh" \
