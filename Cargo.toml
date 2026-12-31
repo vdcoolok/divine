@@ -5,6 +5,7 @@ members = [
     "crates/divine-audio",
     "crates/divine-providers",
     "src-tauri",
+    "tauri-plugin-ytdl",
 ]
 
 [workspace.package]

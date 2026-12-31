@@ -419,6 +419,13 @@ source_paths() {
     "$ROOT/src-tauri/icons" \
     "$ROOT/src-tauri/android" \
     "$ROOT/src-tauri/capabilities" \
+    "$ROOT/tauri-plugin-ytdl/Cargo.toml" \
+    "$ROOT/tauri-plugin-ytdl/build.rs" \
+    "$ROOT/tauri-plugin-ytdl/src" \
+    "$ROOT/tauri-plugin-ytdl/android/build.gradle.kts" \
+    "$ROOT/tauri-plugin-ytdl/android/settings.gradle" \
+    "$ROOT/tauri-plugin-ytdl/android/consumer-rules.pro" \
+    "$ROOT/tauri-plugin-ytdl/android/src" \
     "$ROOT/src-tauri/gen/android/app/build.gradle.kts" \
     "$ROOT/src-tauri/gen/android/build.gradle.kts" \
     "$ROOT/build.sh" \
@@ -598,6 +605,13 @@ if "android:networkSecurityConfig" not in text:
         text,
         count=1,
     )
+if "android:extractNativeLibs" not in text:
+    text = re.sub(
+        r"<application\b",
+        '<application\n        android:extractNativeLibs="true"',
+        text,
+        count=1,
+    )
 if "android.permission.REQUEST_INSTALL_PACKAGES" not in text:
     text = text.replace(
         '<uses-permission android:name="android.permission.INTERNET" />',
@@ -652,6 +666,7 @@ import sys
 
 path = Path(sys.argv[1])
 text = path.read_text()
+original = text
 deps = [
     'implementation("androidx.media3:media3-exoplayer:1.9.1")',
     'implementation("androidx.media3:media3-session:1.9.1")',
@@ -664,6 +679,15 @@ if missing:
     else:
         idx = text.rfind('}')
         text = text[:idx] + "\n" + "\n".join("    " + d for d in missing) + "\n" + text[idx:]
+if "useLegacyPackaging" not in text:
+    packaging = "    packaging {\n        jniLibs.useLegacyPackaging = true\n    }\n"
+    anchor = "    buildFeatures {"
+    if anchor in text:
+        text = text.replace(anchor, packaging + anchor, 1)
+    else:
+        idx = text.rfind("\n}")
+        text = text[:idx] + "\n" + packaging + text[idx:]
+if text != original:
     path.write_text(text)
 PY
   fi

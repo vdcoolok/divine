@@ -18,6 +18,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
+#[cfg(target_os = "android")]
+use tauri::ipc::{Channel, InvokeResponseBody};
 
 pub const DOWNLOAD_EVENT_CHANGED: &str = "downloads-changed";
 pub const DOWNLOAD_EVENT_PROGRESS: &str = "download-progress";
@@ -380,6 +382,8 @@ impl DownloadManager {
     pub fn enqueue_batch(&self, app: &AppHandle, items: Vec<PendingDownload>) -> Vec<String> {
         let mut accepted = Vec::new();
         let mut spawn_count = 0usize;
+        #[cfg(target_os = "android")]
+        let mut cancel_generations: Vec<u64> = Vec::new();
         {
             let mut inner = self.lock();
             let mut new_jobs = 0usize;
@@ -405,6 +409,15 @@ impl DownloadManager {
                     }
                 }
                 if let Some(old) = inner.controls.remove(&track_id) {
+                    #[cfg(target_os = "android")]
+                    if inner
+                        .entries
+                        .get(&track_id)
+                        .map(|entry| entry.source == TrackSource::YouTube)
+                        .unwrap_or(false)
+                    {
+                        cancel_generations.push(old.generation);
+                    }
                     old.cancel();
                 }
                 inner.jobs.retain(|job| job.track_id != track_id);
@@ -455,6 +468,10 @@ impl DownloadManager {
             let capacity = MAX_CONCURRENT_DOWNLOADS.saturating_sub(active_workers);
             spawn_count = capacity.min(new_jobs);
             inner.workers = inner.workers.saturating_add(spawn_count);
+        }
+        #[cfg(target_os = "android")]
+        for generation in cancel_generations {
+            cancel_android_download(app, generation);
         }
         if !accepted.is_empty() {
             self.persist();
@@ -587,10 +604,60 @@ impl DownloadManager {
                 continue;
             };
             let _ = app.emit(DOWNLOAD_EVENT_PROGRESS, payload);
+            #[cfg(target_os = "android")]
+            let outcome = if track.source == TrackSource::YouTube {
+                let outcome = self.android_youtube_download(&app, &track, &control);
+                if matches!(outcome, WorkerOutcome::Paused) {
+                    let mut inner = self.lock();
+                    if Self::is_current(&inner, &track_id, &control) {
+                        if control.is_cancelled() {
+                        } else if control.is_paused() {
+                            inner.paused_jobs.insert(
+                                track_id.clone(),
+                                DownloadJob {
+                                    track_id: track_id.clone(),
+                                    track,
+                                    quality,
+                                    control,
+                                    resolve,
+                                },
+                            );
+                        } else {
+                            let old_generation = control.generation;
+                            inner.next_generation = inner.next_generation.saturating_add(1);
+                            let generation = inner.next_generation;
+                            let new_control = Arc::new(DownloadControl::new(generation));
+                            inner.controls.insert(track_id.clone(), new_control.clone());
+                            if let Some(entry) = inner.entries.get_mut(&track_id) {
+                                entry.status = DownloadStatus::Queued;
+                                entry.error = None;
+                                entry.downloaded = 0;
+                                entry.total = 0;
+                            }
+                            inner.jobs.push_back(DownloadJob {
+                                track_id: track_id.clone(),
+                                track,
+                                quality,
+                                control: new_control,
+                                resolve,
+                            });
+                            drop(inner);
+                            cancel_android_download(&app, old_generation);
+                        }
+                    }
+                    continue;
+                }
+                outcome
+            } else {
+                self.download_inner(&app, &track, &quality, &control, resolve)
+            };
+            #[cfg(not(target_os = "android"))]
             let outcome = self.download_inner(&app, &track, &quality, &control, resolve);
             match outcome {
                 WorkerOutcome::Completed => {}
                 WorkerOutcome::Cancelled => self.finish_cancelled(&app, &track_id, &control),
+                #[cfg(target_os = "android")]
+                WorkerOutcome::Paused => {}
                 WorkerOutcome::Failed(message) => {
                     if control.is_cancelled() {
                         self.finish_cancelled(&app, &track_id, &control);
@@ -604,6 +671,8 @@ impl DownloadManager {
 
     pub fn cancel(&self, app: &AppHandle, track_id: &str) -> bool {
         let mut changed = false;
+        #[cfg(target_os = "android")]
+        let mut cancel_generation: Option<u64> = None;
         {
             let mut inner = self.lock();
             if let Some(entry) = inner.entries.get_mut(track_id) {
@@ -620,10 +689,23 @@ impl DownloadManager {
                 }
             }
             if let Some(control) = inner.controls.remove(track_id) {
+                #[cfg(target_os = "android")]
+                if inner
+                    .entries
+                    .get(track_id)
+                    .map(|entry| entry.source == TrackSource::YouTube)
+                    .unwrap_or(false)
+                {
+                    cancel_generation = Some(control.generation);
+                }
                 control.cancel();
             }
             inner.jobs.retain(|job| job.track_id != track_id);
             inner.paused_jobs.remove(track_id);
+        }
+        #[cfg(target_os = "android")]
+        if let Some(generation) = cancel_generation {
+            cancel_android_download(app, generation);
         }
         if changed {
             self.persist();
@@ -637,6 +719,8 @@ impl DownloadManager {
     }
 
     pub fn pause_many(&self, app: &AppHandle, track_ids: Option<&[String]>) -> usize {
+        #[cfg(target_os = "android")]
+        let mut cancel_generations: Vec<u64> = Vec::new();
         let changed = {
             let mut inner = self.lock();
             let ids: Vec<String> = match track_ids {
@@ -654,6 +738,15 @@ impl DownloadManager {
                 };
                 if !matches!(status, DownloadStatus::Queued | DownloadStatus::Downloading) {
                     continue;
+                }
+                #[cfg(target_os = "android")]
+                if inner
+                    .entries
+                    .get(&id)
+                    .map(|entry| entry.source == TrackSource::YouTube)
+                    .unwrap_or(false)
+                {
+                    cancel_generations.push(control.generation);
                 }
                 control.pause();
                 if let Some(entry) = inner.entries.get_mut(&id) {
@@ -674,6 +767,10 @@ impl DownloadManager {
             }
             changed
         };
+        #[cfg(target_os = "android")]
+        for generation in cancel_generations {
+            cancel_android_download(app, generation);
+        }
         if changed > 0 {
             self.persist();
             self.emit_changed(app);
@@ -687,6 +784,8 @@ impl DownloadManager {
 
     pub fn resume_many(&self, app: &AppHandle, track_ids: Option<&[String]>) -> usize {
         let mut spawn_count = 0usize;
+        #[cfg(target_os = "android")]
+        let mut cancel_generations: Vec<u64> = Vec::new();
         let changed = {
             let mut inner = self.lock();
             let ids: Vec<String> = match track_ids {
@@ -709,6 +808,34 @@ impl DownloadManager {
                 };
                 if status != DownloadStatus::Paused {
                     continue;
+                }
+                #[cfg(target_os = "android")]
+                if inner.paused_jobs.contains_key(&id)
+                    && inner
+                        .entries
+                        .get(&id)
+                        .map(|entry| entry.source == TrackSource::YouTube)
+                        .unwrap_or(false)
+                {
+                    if let Some(mut job) = inner.paused_jobs.remove(&id) {
+                        control.cancel();
+                        cancel_generations.push(control.generation);
+                        inner.next_generation = inner.next_generation.saturating_add(1);
+                        let generation = inner.next_generation;
+                        let new_control = Arc::new(DownloadControl::new(generation));
+                        inner.controls.insert(id.clone(), new_control.clone());
+                        job.control = new_control;
+                        inner.jobs.push_back(job);
+                        if let Some(entry) = inner.entries.get_mut(&id) {
+                            entry.status = DownloadStatus::Queued;
+                            entry.error = None;
+                            entry.downloaded = 0;
+                            entry.total = 0;
+                        }
+                        queued_resumed += 1;
+                        changed += 1;
+                        continue;
+                    }
                 }
                 control.resume();
                 let started = control.is_started();
@@ -741,6 +868,10 @@ impl DownloadManager {
             }
             changed
         };
+        #[cfg(target_os = "android")]
+        for generation in cancel_generations {
+            cancel_android_download(app, generation);
+        }
         if changed > 0 {
             self.persist();
             self.emit_changed(app);
@@ -752,10 +883,21 @@ impl DownloadManager {
     }
 
     pub fn stop_all(&self, app: &AppHandle) -> usize {
+        #[cfg(target_os = "android")]
+        let mut cancel_generations: Vec<u64> = Vec::new();
         let count = {
             let mut inner = self.lock();
-            let controls: Vec<Arc<DownloadControl>> = inner.controls.drain().map(|(_, c)| c).collect();
-            for control in &controls {
+            let controls: Vec<(String, Arc<DownloadControl>)> = inner.controls.drain().collect();
+            for (_id, control) in &controls {
+                #[cfg(target_os = "android")]
+                if inner
+                    .entries
+                    .get(_id.as_str())
+                    .map(|entry| entry.source == TrackSource::YouTube)
+                    .unwrap_or(false)
+                {
+                    cancel_generations.push(control.generation);
+                }
                 control.cancel();
             }
             inner.jobs.clear();
@@ -776,6 +918,10 @@ impl DownloadManager {
             }
             count
         };
+        #[cfg(target_os = "android")]
+        for generation in cancel_generations {
+            cancel_android_download(app, generation);
+        }
         if count > 0 {
             self.persist();
             self.emit_changed(app);
@@ -784,16 +930,30 @@ impl DownloadManager {
     }
 
     pub fn remove(&self, app: &AppHandle, track_id: &str) -> bool {
+        #[cfg(target_os = "android")]
+        let mut cancel_generation: Option<u64> = None;
         let entry = {
             let mut inner = self.lock();
             let entry = inner.entries.remove(track_id);
             inner.order.retain(|id| id != track_id);
             if let Some(control) = inner.controls.remove(track_id) {
+                #[cfg(target_os = "android")]
+                if entry
+                    .as_ref()
+                    .map(|entry| entry.source == TrackSource::YouTube)
+                    .unwrap_or(false)
+                {
+                    cancel_generation = Some(control.generation);
+                }
                 control.cancel();
             }
             inner.jobs.retain(|job| job.track_id != track_id);
             entry
         };
+        #[cfg(target_os = "android")]
+        if let Some(generation) = cancel_generation {
+            cancel_android_download(app, generation);
+        }
         let Some(entry) = entry else {
             return false;
         };
@@ -806,8 +966,21 @@ impl DownloadManager {
     }
 
     pub fn remove_all(&self, app: &AppHandle) -> usize {
+        #[cfg(target_os = "android")]
+        let mut cancel_generations: Vec<u64> = Vec::new();
         let entries: Vec<DownloadEntry> = {
             let mut inner = self.lock();
+            #[cfg(target_os = "android")]
+            for (id, control) in inner.controls.iter() {
+                if inner
+                    .entries
+                    .get(id.as_str())
+                    .map(|entry| entry.source == TrackSource::YouTube)
+                    .unwrap_or(false)
+                {
+                    cancel_generations.push(control.generation);
+                }
+            }
             for control in inner.controls.values() {
                 control.cancel();
             }
@@ -817,6 +990,10 @@ impl DownloadManager {
             inner.order.clear();
             inner.entries.drain().map(|(_, entry)| entry).collect()
         };
+        #[cfg(target_os = "android")]
+        for generation in cancel_generations {
+            cancel_android_download(app, generation);
+        }
         for entry in &entries {
             if !entry.file_name.is_empty() {
                 let _ = fs::remove_file(self.dir.join(&entry.file_name));
@@ -826,6 +1003,123 @@ impl DownloadManager {
         self.persist();
         self.emit_changed(app);
         entries.len()
+    }
+
+    #[cfg(target_os = "android")]
+    fn android_youtube_download(
+        &self,
+        app: &AppHandle,
+        track: &Track,
+        control: &Arc<DownloadControl>,
+    ) -> WorkerOutcome {
+        let track_id = track.id.trim().to_string();
+        if control.is_cancelled() || !self.worker_is_active(&track_id, control) {
+            return WorkerOutcome::Cancelled;
+        }
+        if control.is_paused() {
+            return WorkerOutcome::Paused;
+        }
+        let Some(video_id) = android_youtube_video_id(&track_id) else {
+            return WorkerOutcome::Failed(format!("invalid YouTube track id: {track_id}"));
+        };
+        let url = format!("https://www.youtube.com/watch?v={video_id}");
+        let stem = safe_stem(&track_id);
+        let generation = control.generation;
+        let file_name = format!("{stem}-{generation}.mp4");
+        let output_path = self.dir.join(&file_name);
+        self.remove_android_download_artifacts(&file_name);
+        let process_id = android_download_process_id(generation);
+        let cancel_once = Arc::new(AtomicBool::new(false));
+        let on_progress: Channel<serde_json::Value> = {
+            let manager = self.clone();
+            let channel_app = app.clone();
+            let channel_track = track_id.clone();
+            let channel_control = control.clone();
+            let channel_process = process_id.clone();
+            let channel_cancel = cancel_once.clone();
+            Channel::new(move |body| {
+                let json = match body {
+                    InvokeResponseBody::Json(json) => json,
+                    InvokeResponseBody::Raw(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                };
+                let Ok(value) = serde_json::from_str::<serde_json::Value>(&json) else {
+                    return Ok(());
+                };
+                let Some(percent) = value.get("percent").and_then(|value| value.as_f64()) else {
+                    return Ok(());
+                };
+                let percent = percent.clamp(0.0, 100.0).round() as u64;
+                manager.update_progress(&channel_app, &channel_track, &channel_control, percent, 100);
+                if (channel_control.is_cancelled() || channel_control.is_paused())
+                    && !channel_cancel.swap(true, Ordering::SeqCst)
+                {
+                    let cancel_app = channel_app.clone();
+                    let cancel_process = channel_process.clone();
+                    let _ = std::thread::Builder::new()
+                        .name("divine-ytdl-cancel".into())
+                        .spawn(move || {
+                            let _ = tauri_plugin_ytdl::cancel_download(&cancel_app, cancel_process);
+                        });
+                }
+                Ok(())
+            })
+        };
+        let result = tauri_plugin_ytdl::download_mp4(
+            app,
+            url,
+            output_path.to_string_lossy().into_owned(),
+            process_id,
+            on_progress,
+        );
+        if control.is_cancelled() || !self.worker_is_active(&track_id, control) {
+            self.remove_android_download_artifacts(&file_name);
+            return WorkerOutcome::Cancelled;
+        }
+        if control.is_paused() {
+            self.remove_android_download_artifacts(&file_name);
+            return WorkerOutcome::Paused;
+        }
+        match result {
+            Ok(_) => match fs::metadata(&output_path) {
+                Ok(meta) if meta.len() > 0 => {
+                    let bytes = meta.len();
+                    if !self.finish_completed(app, &track_id, control, &file_name, bytes, bytes) {
+                        let _ = fs::remove_file(&output_path);
+                        return WorkerOutcome::Cancelled;
+                    }
+                    WorkerOutcome::Completed
+                }
+                _ => {
+                    self.remove_android_download_artifacts(&file_name);
+                    WorkerOutcome::Failed(
+                        "YouTube download produced an empty video file".to_string(),
+                    )
+                }
+            },
+            Err(error) => {
+                self.remove_android_download_artifacts(&file_name);
+                WorkerOutcome::Failed(format!("YouTube download failed: {error}"))
+            }
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    fn remove_android_download_artifacts(&self, file_name: &str) {
+        let _ = fs::remove_file(self.dir.join(file_name));
+        let base = file_name.strip_suffix(".mp4").unwrap_or(file_name);
+        let prefix = format!("{base}.");
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if name.starts_with(&prefix) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
     }
 
     fn download_inner<F>(
@@ -1230,7 +1524,36 @@ impl DownloadManager {
 enum WorkerOutcome {
     Completed,
     Cancelled,
+    #[cfg(target_os = "android")]
+    Paused,
     Failed(String),
+}
+
+#[cfg(target_os = "android")]
+fn android_youtube_video_id(track_id: &str) -> Option<&str> {
+    let rest = track_id.trim().strip_prefix("youtube:")?;
+    let rest = rest.strip_prefix("video:").unwrap_or(rest).trim();
+    if rest.is_empty() {
+        None
+    } else {
+        Some(rest)
+    }
+}
+
+#[cfg(target_os = "android")]
+fn android_download_process_id(generation: u64) -> String {
+    format!("divine-{generation}")
+}
+
+#[cfg(target_os = "android")]
+fn cancel_android_download(app: &AppHandle, generation: u64) {
+    let app = app.clone();
+    let process_id = android_download_process_id(generation);
+    let _ = std::thread::Builder::new()
+        .name("divine-ytdl-cancel".into())
+        .spawn(move || {
+            let _ = tauri_plugin_ytdl::cancel_download(&app, process_id);
+        });
 }
 
 fn cleanup_partial_files(dir: &Path) {
