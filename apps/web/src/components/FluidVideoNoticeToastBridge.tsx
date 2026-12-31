@@ -27,7 +27,6 @@ type VideoNoticePayload = {
 };
 
 const noticeToaster = createToaster<ReactNode>({ duration: Infinity });
-const TOAST_ID = "divine-video-notice-toast";
 
 export default function FluidVideoNoticeToastBridge({
   visible,
@@ -43,6 +42,7 @@ export default function FluidVideoNoticeToastBridge({
   const dismissRef = useRef<(() => void) | undefined>(onDismiss);
   dismissRef.current = onDismiss;
   const toastIdRef = useRef<string | null>(null);
+  const seqRef = useRef(0);
 
   useEffect(() => {
     if (!visible) {
@@ -58,8 +58,8 @@ export default function FluidVideoNoticeToastBridge({
       description,
       actionLabel,
     };
-    const options = {
-      id: TOAST_ID,
+    const makeOptions = (id: string) => ({
+      id,
       title,
       description,
       data: payload,
@@ -75,9 +75,10 @@ export default function FluidVideoNoticeToastBridge({
       onDismiss: () => {
         dismissRef.current?.();
       },
-    };
-    if (!toastIdRef.current || !noticeToaster.update(toastIdRef.current, options)) {
-      toastIdRef.current = noticeToaster(options);
+    });
+    const nextId = () => `divine-video-notice-toast-${++seqRef.current}`;
+    if (!toastIdRef.current || !noticeToaster.update(toastIdRef.current, makeOptions(toastIdRef.current))) {
+      toastIdRef.current = noticeToaster(makeOptions(nextId()));
     }
   }, [visible, kind, title, description, actionLabel]);
 
@@ -89,6 +90,8 @@ export default function FluidVideoNoticeToastBridge({
       }
     };
   }, []);
+
+  if (!visible) return null;
 
   return (
     <GlassToaster
