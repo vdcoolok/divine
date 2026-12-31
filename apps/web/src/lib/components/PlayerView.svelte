@@ -1469,6 +1469,9 @@
 
   $effect(() => {
     const trackId = currentTrack?.id;
+    if (videoHintTimer) clearTimeout(videoHintTimer);
+    videoHintTimer = null;
+    videoHint = false;
     if (trackId && isVideoTrack(currentTrack) && hasDownloadedVideo(currentTrack)) return;
     showVideo = false;
     setVideoPlaybackMode(false);
@@ -1943,6 +1946,9 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
 
   function onVideoClick() {
     if (!currentTrack) return;
+    if (videoHintTimer) clearTimeout(videoHintTimer);
+    videoHintTimer = null;
+    videoHint = false;
     if (!hasDownloadedVideo(currentTrack)) {
       if (videoHintTimer) clearTimeout(videoHintTimer);
       const startRoute = appState.route;
@@ -1958,7 +1964,7 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
     }
     showVideo = !showVideo;
     setVideoPlaybackMode(showVideo);
-    void playNow(currentTrack, undefined, undefined, appState.queueSource ?? null);
+    playNow(currentTrack, undefined, undefined, appState.queueSource ?? null).catch(() => {});
   }
 
   function setVol(v: number) {
