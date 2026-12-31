@@ -740,6 +740,26 @@ fn resolve_monochrome_fallback(
     })
 }
 
+pub(crate) fn resolve_youtube_audio_track_stream(
+    track: &Track,
+    auth: &Arc<AuthStore>,
+    quality: Option<&str>,
+) -> Result<ResolvedTrackStream, String> {
+    let yt = YouTubeMusic::new(auth.clone());
+    yt.get_youtube_audio_stream_with_quality(&track.id, quality)
+        .map(|stream| ResolvedTrackStream {
+            url: stream.url,
+            user_agent: stream.user_agent,
+            referer: stream.referer,
+            quality: quality.unwrap_or(HIGH_DOWNLOAD_QUALITY).to_string(),
+            via_monochrome: false,
+        })
+        .map_err(|e| {
+            derr!("DivineRust", "youtube audio stream failed {}: {}", track.id, e);
+            format!("YouTube audio stream failed: {e}")
+        })
+}
+
 pub(crate) fn resolve_track_stream_with_options(
     source: &TrackSource,
     track: &Track,
