@@ -1950,7 +1950,6 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
     videoHintTimer = null;
     videoHint = false;
     if (!hasDownloadedVideo(currentTrack)) {
-      if (videoHintTimer) clearTimeout(videoHintTimer);
       const startRoute = appState.route;
       videoHint = true;
       videoHintTimer = setTimeout(() => {
