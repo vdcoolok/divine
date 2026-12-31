@@ -2597,6 +2597,7 @@ export function seekToMs(ms: number): void {
   if (rustNative) {
     const duration = appState.durationMs || appState.currentTrack?.duration_ms || 0;
     const clamped = Math.max(0, Math.min(duration > 0 ? duration : ms, ms));
+    clearRustNativeResumeWatch();
     syncRustNativeClock(clamped);
     apiSeek(Math.round(clamped)).catch(() => {});
     updateProgress(clamped, duration);
