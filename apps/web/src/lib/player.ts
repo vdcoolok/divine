@@ -455,6 +455,10 @@ let rustNativePoll: ReturnType<typeof setInterval> | undefined;
 let rustNativeAdvanceBusy = false;
 let rustNativeClockMs = 0;
 let rustNativeClockAt = 0;
+let rustNativeResumeEpoch = 0;
+let rustNativeResumeTimer: ReturnType<typeof setTimeout> | undefined;
+
+const RUST_NATIVE_RESUME_VERIFY_MS = 1500;
 
 function syncRustNativeClock(positionMs: number): void {
   rustNativeClockMs = Math.max(0, positionMs);
@@ -979,10 +983,117 @@ function stopRustNativePoll(): void {
   }
 }
 
+function clearRustNativeResumeWatch(): void {
+  rustNativeResumeEpoch += 1;
+  if (rustNativeResumeTimer) {
+    clearTimeout(rustNativeResumeTimer);
+    rustNativeResumeTimer = undefined;
+  }
+}
+
 function stopRustNative(): void {
+  clearRustNativeResumeWatch();
   stopRustNativePoll();
   rustNative = false;
   rustNativeClockAt = 0;
+}
+
+function capRustNativePosition(positionMs: number): number {
+  const duration = appState.durationMs || appState.currentTrack?.duration_ms || 0;
+  const clamped = Math.max(0, positionMs);
+  return duration > 0 ? Math.min(clamped, duration) : clamped;
+}
+
+function rustNativeResumeStillPending(info: PlaybackInfo | null, pausedAt: number): boolean {
+  if (!info || info.ended) return false;
+  return info.state !== "playing" || (info.position_ms ?? 0) <= pausedAt;
+}
+
+function waitRustNativeAdvance(epoch: number, trackId: string, pausedAt: number, attempt: number): Promise<void> {
+  return new Promise((resolve) => {
+    rustNativeResumeTimer = setTimeout(() => {
+      rustNativeResumeTimer = undefined;
+      if (epoch !== rustNativeResumeEpoch || !rustNative || appState.currentTrack?.id !== trackId) {
+        resolve();
+        return;
+      }
+      getPlaybackState()
+        .then((playback) => {
+          if (epoch !== rustNativeResumeEpoch || !rustNative || appState.currentTrack?.id !== trackId) {
+            resolve();
+            return;
+          }
+          if (!rustNativeResumeStillPending(playback, pausedAt)) {
+            resolve();
+            return;
+          }
+          if (attempt >= 1) {
+            setPlaying(false);
+            apiPauseTrack().catch(() => {});
+            logError(
+              "Player",
+              `playback stalled after resume: track=${trackId} position=${playback?.position_ms ?? 0}ms pausedAt=${Math.round(pausedAt)}ms`,
+              `state=${playback?.state ?? "unknown"}`,
+            );
+            resolve();
+            return;
+          }
+          resolve(verifyRustNativeResume(epoch, trackId, pausedAt, attempt + 1));
+        })
+        .catch((err) => {
+          if (epoch !== rustNativeResumeEpoch || !rustNative || appState.currentTrack?.id !== trackId) {
+            resolve();
+            return;
+          }
+          if (attempt >= 1) {
+            setPlaying(false);
+            apiPauseTrack().catch(() => {});
+            logError("Player", "playback resume state unavailable", err);
+            resolve();
+            return;
+          }
+          resolve(verifyRustNativeResume(epoch, trackId, pausedAt, attempt + 1));
+        });
+    }, RUST_NATIVE_RESUME_VERIFY_MS);
+  });
+}
+
+async function verifyRustNativeResume(epoch: number, trackId: string, pausedAt: number, attempt: number): Promise<void> {
+  if (epoch !== rustNativeResumeEpoch || !rustNative || appState.currentTrack?.id !== trackId) return;
+  if (attempt > 0) {
+    try {
+      await apiSeek(Math.round(capRustNativePosition(pausedAt)));
+    } catch {}
+    if (epoch !== rustNativeResumeEpoch || !rustNative || appState.currentTrack?.id !== trackId) return;
+  }
+  try {
+    await apiResumeTrack();
+  } catch (err) {
+    if (epoch !== rustNativeResumeEpoch || !rustNative || appState.currentTrack?.id !== trackId) return;
+    if (attempt >= 1) {
+      setPlaying(false);
+      apiPauseTrack().catch(() => {});
+      logError("Player", "playback resume failed", err);
+      return;
+    }
+    await verifyRustNativeResume(epoch, trackId, pausedAt, attempt + 1);
+    return;
+  }
+  if (epoch !== rustNativeResumeEpoch || !rustNative || appState.currentTrack?.id !== trackId) return;
+  syncRustNativeClock(pausedAt);
+  setPlaying(true);
+  await waitRustNativeAdvance(epoch, trackId, pausedAt, attempt);
+}
+
+function startRustNativeResume(): void {
+  const track = appState.currentTrack;
+  if (!track || !rustNative) return;
+  clearRustNativeResumeWatch();
+  const epoch = rustNativeResumeEpoch;
+  const pausedAt = capRustNativePosition(appState.positionMs);
+  syncRustNativeClock(pausedAt);
+  setPlaying(true);
+  void verifyRustNativeResume(epoch, track.id, pausedAt, 0);
 }
 
 function startRustNativePoll(): void {
@@ -1013,6 +1124,7 @@ function startRustNativePoll(): void {
 
 async function handleRustNativeEnded(): Promise<void> {
   if (!rustNative || rustNativeAdvanceBusy) return;
+  clearRustNativeResumeWatch();
   rustNativeAdvanceBusy = true;
   const token = loadToken;
   endListenSession(true);
@@ -2163,6 +2275,7 @@ export async function playNow(
     return;
   }
 
+  clearRustNativeResumeWatch();
   stopRustNativePoll();
   rustNative = false;
   const el: HTMLMediaElement | null = useVideo ? video : audio;
@@ -2272,16 +2385,15 @@ export async function togglePlayback(): Promise<void> {
   }
   if (rustNative) {
     if (appState.isPlaying) {
-      const position = extrapolateRustNativeClock();
+      const position = capRustNativePosition(extrapolateRustNativeClock());
+      clearRustNativeResumeWatch();
       syncRustNativeClock(position);
       updateProgress(position, appState.durationMs);
       setPlaying(false);
       flushListenProgress();
       apiPauseTrack().catch(() => {});
     } else {
-      syncRustNativeClock(appState.positionMs);
-      setPlaying(true);
-      apiResumeTrack().catch(() => setPlaying(false));
+      startRustNativeResume();
     }
     return;
   }
@@ -2333,7 +2445,8 @@ export async function togglePlayback(): Promise<void> {
 
 export function pausePlayback(): void {
   if (rustNative) {
-    const position = extrapolateRustNativeClock();
+    const position = capRustNativePosition(extrapolateRustNativeClock());
+    clearRustNativeResumeWatch();
     syncRustNativeClock(position);
     updateProgress(position, appState.durationMs);
     setPlaying(false);
@@ -2363,9 +2476,7 @@ export function pausePlayback(): void {
 
 export function resumePlayback(): void {
   if (rustNative) {
-    syncRustNativeClock(appState.positionMs);
-    setPlaying(true);
-    apiResumeTrack().catch(() => setPlaying(false));
+    startRustNativeResume();
     return;
   }
   if (nativeMode) {

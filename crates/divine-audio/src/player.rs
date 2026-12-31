@@ -97,21 +97,23 @@ impl Player {
         self.engine.as_ref().and_then(|e| e.take_error())
     }
 
-    pub fn pause(&mut self) {
+    pub fn pause(&mut self) -> Result<(), String> {
         if let Some(engine) = &self.engine {
             engine.pause();
         }
         self.state.store(false, Ordering::SeqCst);
+        Ok(())
     }
 
-    pub fn resume(&mut self) {
+    pub fn resume(&mut self) -> Result<(), String> {
         if let Some(engine) = &self.engine {
             if engine.is_finished() {
                 engine.seek(0);
             }
-            engine.resume();
+            engine.resume().map_err(|e| e.to_string())?;
         }
         self.state.store(true, Ordering::SeqCst);
+        Ok(())
     }
 
     pub fn stop(&mut self) {

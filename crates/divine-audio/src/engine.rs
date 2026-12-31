@@ -182,16 +182,23 @@ impl NativeEngine {
 
     pub fn pause(&self) {
         self.shared.playing.store(false, Ordering::SeqCst);
-        if let Some(stream) = &self.stream {
-            let _ = stream.pause();
-        }
     }
 
-    pub fn resume(&self) {
-        self.shared.playing.store(true, Ordering::SeqCst);
-        if let Some(stream) = &self.stream {
-            let _ = stream.play();
+    pub fn resume(&self) -> anyhow::Result<()> {
+        if self.stream.is_none() {
+            anyhow::bail!("audio stream unavailable");
         }
+        let error = self
+            .shared
+            .error
+            .lock()
+            .map_err(|_| anyhow::anyhow!("audio error state unavailable"))?;
+        if let Some(message) = error.as_ref() {
+            anyhow::bail!("{message}");
+        }
+        drop(error);
+        self.shared.playing.store(true, Ordering::SeqCst);
+        Ok(())
     }
 
     pub fn set_volume(&self, volume: f32) {
@@ -378,52 +385,61 @@ fn build_typed<T>(
 where
     T: SizedSample + FromSample<f32>,
 {
-    let channels = shared.out_channels.max(1) as usize;
     let stream = device.build_output_stream::<T, _, _>(
         config.clone(),
-        move |output: &mut [T], _| {
-            let frames = output.len() / channels;
-            let mut state = match shared.state.lock() {
-                Ok(s) => s,
-                Err(_) => {
-                    output.fill(T::EQUILIBRIUM);
-                    return;
-                }
-            };
-            let available_frames = state.samples.len() / channels;
-            if state.eof && available_frames == 0 {
-                drop(state);
-                output.fill(T::EQUILIBRIUM);
-                shared.finished.store(true, Ordering::SeqCst);
-                return;
-            }
-            let volume = shared.volume();
-            let unity = (volume - 1.0).abs() < f32::EPSILON;
-            let frames_to_copy = frames.min(available_frames);
-            for frame in 0..frames_to_copy {
-                let base = frame * channels;
-                for ch in 0..channels {
-                    let sample = state.samples.pop_front().unwrap_or(0.0);
-                    let scaled = if unity { sample } else { sample * volume };
-                    output[base + ch] = T::from_sample(scaled.clamp(-1.0, 1.0));
-                }
-            }
-            for value in output.iter_mut().skip(frames_to_copy * channels) {
-                *value = T::EQUILIBRIUM;
-            }
-            let eof = state.eof;
-            let drained = state.samples.is_empty();
-            drop(state);
-            shared.played_frames.fetch_add(frames_to_copy as u64, Ordering::Relaxed);
-            shared.space_ready.notify_one();
-            if eof && drained {
-                shared.finished.store(true, Ordering::SeqCst);
-            }
-        },
+        move |output: &mut [T], _| render_callback(output, &shared),
         err_fn,
         Some(Duration::from_millis(500)),
     )?;
     Ok(stream)
+}
+
+fn render_callback<T>(output: &mut [T], shared: &Shared)
+where
+    T: SizedSample + FromSample<f32>,
+{
+    if !shared.playing.load(Ordering::SeqCst) {
+        output.fill(T::EQUILIBRIUM);
+        return;
+    }
+    let channels = shared.out_channels.max(1) as usize;
+    let frames = output.len() / channels;
+    let mut state = match shared.state.lock() {
+        Ok(s) => s,
+        Err(_) => {
+            output.fill(T::EQUILIBRIUM);
+            return;
+        }
+    };
+    let available_frames = state.samples.len() / channels;
+    if state.eof && available_frames == 0 {
+        drop(state);
+        output.fill(T::EQUILIBRIUM);
+        shared.finished.store(true, Ordering::SeqCst);
+        return;
+    }
+    let volume = shared.volume();
+    let unity = (volume - 1.0).abs() < f32::EPSILON;
+    let frames_to_copy = frames.min(available_frames);
+    for frame in 0..frames_to_copy {
+        let base = frame * channels;
+        for ch in 0..channels {
+            let sample = state.samples.pop_front().unwrap_or(0.0);
+            let scaled = if unity { sample } else { sample * volume };
+            output[base + ch] = T::from_sample(scaled.clamp(-1.0, 1.0));
+        }
+    }
+    for value in output.iter_mut().skip(frames_to_copy * channels) {
+        *value = T::EQUILIBRIUM;
+    }
+    let eof = state.eof;
+    let drained = state.samples.is_empty();
+    drop(state);
+    shared.played_frames.fetch_add(frames_to_copy as u64, Ordering::Relaxed);
+    shared.space_ready.notify_one();
+    if eof && drained {
+        shared.finished.store(true, Ordering::SeqCst);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -721,5 +737,44 @@ mod tests {
         let mut r = Resampler::new(1.0, 2);
         let input = vec![0.1, 0.2, 0.3, 0.4];
         assert_eq!(r.process(&input), input);
+    }
+
+    fn test_shared(samples: Vec<f32>, playing: bool) -> Arc<Shared> {
+        Arc::new(Shared {
+            state: Mutex::new(BufferState {
+                samples: VecDeque::from(samples),
+                capacity: 1024,
+                eof: false,
+                generation: 0,
+                pending_seek_ms: None,
+            }),
+            space_ready: Condvar::new(),
+            data_ready: Condvar::new(),
+            played_frames: AtomicU64::new(0),
+            playing: AtomicBool::new(playing),
+            finished: AtomicBool::new(false),
+            volume_bits: std::sync::atomic::AtomicU32::new(1.0f32.to_bits()),
+            error: Mutex::new(None),
+            out_rate: 48_000,
+            out_channels: 2,
+        })
+    }
+
+    #[test]
+    fn render_callback_gates_on_playing_without_consuming_samples() {
+        let shared = test_shared(vec![0.5, -0.5, 0.25, -0.25], false);
+        let mut output = [1.0f32; 4];
+
+        render_callback(&mut output, &shared);
+        assert_eq!(output, [0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(shared.state.lock().unwrap().samples.len(), 4);
+        assert_eq!(shared.played_frames.load(Ordering::SeqCst), 0);
+        assert!(!shared.finished.load(Ordering::SeqCst));
+
+        shared.playing.store(true, Ordering::SeqCst);
+        render_callback(&mut output, &shared);
+        assert_eq!(output, [0.5, -0.5, 0.25, -0.25]);
+        assert!(shared.state.lock().unwrap().samples.is_empty());
+        assert_eq!(shared.played_frames.load(Ordering::SeqCst), 2);
     }
 }

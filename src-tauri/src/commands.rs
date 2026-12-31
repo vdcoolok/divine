@@ -1192,7 +1192,7 @@ pub async fn prefetch_track_stream(
 pub fn pause_track(app: AppHandle, player: State<'_, AudioPlayerState>) -> Result<PlaybackInfo, String> {
     let info = {
         let mut p = player.player.lock().map_err(|e| e.to_string())?;
-        p.pause();
+        p.pause()?;
         playback_info(&p)
     };
     emit_playback(&app, &info);
@@ -1203,7 +1203,7 @@ pub fn pause_track(app: AppHandle, player: State<'_, AudioPlayerState>) -> Resul
 pub fn resume_track(app: AppHandle, player: State<'_, AudioPlayerState>) -> Result<PlaybackInfo, String> {
     let info = {
         let mut p = player.player.lock().map_err(|e| e.to_string())?;
-        p.resume();
+        p.resume()?;
         playback_info(&p)
     };
     emit_playback(&app, &info);
