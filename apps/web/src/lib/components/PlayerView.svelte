@@ -164,6 +164,7 @@
   let showVideo = $state(false);
   let videoHint = $state(false);
   let videoHintTimer: ReturnType<typeof setTimeout> | null = null;
+  let videoTrackEpoch: string | null | undefined = undefined;
   const videoActive = $derived(isVideoTrack(currentTrack) && isWebVideoPlaybackActive() && showVideo && hasDownloadedVideo(currentTrack));
   setVideoPlaybackMode(false);
   let volume = $state(appState.volume ?? 1.0);
@@ -1468,13 +1469,27 @@
   });
 
   $effect(() => {
-    const trackId = currentTrack?.id;
+    const trackId = currentTrack?.id ?? null;
+    if (trackId === videoTrackEpoch) return;
+    videoTrackEpoch = trackId;
     if (videoHintTimer) clearTimeout(videoHintTimer);
     videoHintTimer = null;
     videoHint = false;
-    if (trackId && isVideoTrack(currentTrack) && hasDownloadedVideo(currentTrack)) return;
+    const hasVideo = untrack(() => Boolean(trackId && isVideoTrack(currentTrack) && hasDownloadedVideo(currentTrack)));
+    if (hasVideo) return;
     showVideo = false;
     setVideoPlaybackMode(false);
+  });
+
+  $effect(() => {
+    const trackId = currentTrack?.id;
+    const downloaded = trackId ? hasDownloadedVideo(currentTrack) : false;
+    if (downloaded) return;
+    untrack(() => {
+      if (!showVideo) return;
+      showVideo = false;
+      setVideoPlaybackMode(false);
+    });
   });
   const anyOverlay = $derived(showEffects || showEqualizer);
 
