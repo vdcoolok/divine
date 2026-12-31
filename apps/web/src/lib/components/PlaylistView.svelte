@@ -1455,7 +1455,7 @@
   </div>
 
   {#if isLandscape}
-    <aside class="pl-left" bind:this={leftEl} onscroll={onPlaylistScroll}>
+    <aside class="pl-left" data-glass-stack bind:this={leftEl} onscroll={onPlaylistScroll}>
       <div class="pl-left-inner">
         <header class="pl-left-top">
           {#if fluidTheme}
@@ -1515,7 +1515,7 @@
       </div>
     </section>
   {:else}
-    <div class="pl-portrait">
+    <div class="pl-portrait" data-glass-stack>
       <header class="pl-top">
         {#if fluidTheme}
           <FluidGlassButtonGroup

@@ -18,3 +18,15 @@
   pointer-events: none;
   filter: grayscale(0.37);
 }
+
+[data-glass-stack] {
+  isolation: isolate;
+}
+
+[data-glass-stack] [data-glass-host] {
+  isolation: auto;
+}
+
+[data-glass-stack] [data-glass-host][data-glass-moving] {
+  isolation: isolate;
+}

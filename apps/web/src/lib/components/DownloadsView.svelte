@@ -535,7 +535,7 @@
     </div>
   </header>
 
-  <section class="dl-summary" aria-label="Download summary and filters">
+  <section class="dl-summary" data-glass-stack aria-label="Download summary and filters">
     <div
       class="dl-summary-track"
       role="progressbar"
@@ -579,7 +579,7 @@
     {/if}
   </section>
 
-  <section class="dl-controls" aria-label="Download controls">
+  <section class="dl-controls" data-glass-stack aria-label="Download controls">
     <div class="dl-controls-primary">
       <div class="dl-quality">
         <div class="dl-quality-head">
@@ -803,7 +803,7 @@
   </section>
 
   {#if lastExport}
-    <div class="dl-exported" role="status">
+    <div class="dl-exported" data-glass-stack role="status">
       <Icon name="check" size={15} />
       <span class="dl-exported-copy" title={lastExport.destination}>
         Exported {lastExport.exported} {lastExport.exported === 1 ? "track" : "tracks"} to
@@ -959,7 +959,7 @@
               {/if}
             </div>
 
-            <div class="dl-actions">
+            <div class="dl-actions" data-glass-stack>
               {#if row.missing}
                 {#if fluidTheme}
                   <FluidGlassButton
