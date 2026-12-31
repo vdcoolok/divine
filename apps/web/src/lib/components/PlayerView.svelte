@@ -165,6 +165,7 @@
   let videoHint = $state(false);
   let videoHintTimer: ReturnType<typeof setTimeout> | null = null;
   const videoActive = $derived(isVideoTrack(currentTrack) && isWebVideoPlaybackActive() && showVideo && hasDownloadedVideo(currentTrack));
+  setVideoPlaybackMode(false);
   let volume = $state(appState.volume ?? 1.0);
   let positionMs = $state(appState.positionMs ?? 0);
   let durationMs = $state(appState.durationMs ?? 0);
@@ -1462,7 +1463,15 @@
       cancelLyricScrollAnimation();
       if (lyricsMenuHoldTimer) clearTimeout(lyricsMenuHoldTimer);
       if (videoHintTimer) clearTimeout(videoHintTimer);
+      setVideoPlaybackMode(false);
     };
+  });
+
+  $effect(() => {
+    const trackId = currentTrack?.id;
+    if (trackId && isVideoTrack(currentTrack) && hasDownloadedVideo(currentTrack)) return;
+    showVideo = false;
+    setVideoPlaybackMode(false);
   });
   const anyOverlay = $derived(showEffects || showEqualizer);
 
@@ -1936,13 +1945,15 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
     if (!currentTrack) return;
     if (!hasDownloadedVideo(currentTrack)) {
       if (videoHintTimer) clearTimeout(videoHintTimer);
+      const startRoute = appState.route;
       videoHint = true;
       videoHintTimer = setTimeout(() => {
         videoHint = false;
         videoHintTimer = null;
+        if (appState.route !== startRoute) return;
+        const playlist = appState.queueSource?.playlistId ?? appState.openPlaylistId;
+        setRoute(playlist ? `/downloads/${encodeURIComponent(playlist)}` : "/library");
       }, 1400);
-      const playlist = appState.queueSource?.playlistId ?? appState.openPlaylistId;
-      setRoute(playlist ? `/downloads/${encodeURIComponent(playlist)}` : "/library");
       return;
     }
     showVideo = !showVideo;
@@ -2755,7 +2766,7 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
     <button class="pill-cell like-cell" class:on={isLiked} aria-label={isLiked ? "Unlike" : "Like"} aria-pressed={isLiked} onclick={toggleLike}>
       <Icon name="heart" size={wide ? 32 : 22} filled={isLiked} />
     </button>
-    <button class="pill-cell video-cell" class:on={showVideo && hasDownloadedVideo(currentTrack)} aria-label="Music video" aria-pressed={showVideo && hasDownloadedVideo(currentTrack)} onclick={onVideoClick}>
+    <button class="pill-cell video-cell" class:on={videoActive} aria-label="Music video" aria-pressed={videoActive} onclick={onVideoClick}>
       <Icon name="video" size={wide ? 32 : 22} />
     </button>
     <span class="pill-sep" aria-hidden="true"></span>
@@ -2913,9 +2924,7 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
 
   <div class="inset-probe" bind:this={probeEl} aria-hidden="true"></div>
 
-  {#if videoHint}
-    <div class="video-hint" role="status">Download a youtube playlist to view music videos</div>
-  {/if}
+  <div class="video-hint" class:show={videoHint} role="status" aria-live="polite">{videoHint ? "Download a youtube playlist to view music videos" : ""}</div>
 
   {#if videoActive}
     <div
@@ -3690,6 +3699,13 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
     text-align: center;
     pointer-events: none;
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    opacity: 0;
+    visibility: hidden;
+  }
+
+  .video-hint.show {
+    opacity: 1;
+    visibility: visible;
   }
 
   .video-stage {
