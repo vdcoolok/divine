@@ -760,6 +760,25 @@ pub(crate) fn resolve_youtube_audio_track_stream(
         })
 }
 
+pub(crate) fn resolve_youtube_video_track_stream(
+    track: &Track,
+    auth: &Arc<AuthStore>,
+) -> Result<ResolvedTrackStream, String> {
+    let yt = YouTubeMusic::new(auth.clone());
+    yt.get_video_stream(&track.id)
+        .map(|stream| ResolvedTrackStream {
+            url: stream.url,
+            user_agent: stream.user_agent,
+            referer: stream.referer,
+            quality: "360p".to_string(),
+            via_monochrome: false,
+        })
+        .map_err(|e| {
+            derr!("DivineRust", "youtube video stream failed {}: {}", track.id, e);
+            format!("YouTube video stream failed: {e}")
+        })
+}
+
 pub(crate) fn resolve_track_stream_with_options(
     source: &TrackSource,
     track: &Track,

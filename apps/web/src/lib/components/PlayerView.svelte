@@ -16,7 +16,7 @@
     setSpeed, set8D, setEqGains, setSpatialAudio, SPEED_RATES, currentPlaybackMs, loadMoreQueue,
     fadeOutAndPause, getPlaybackDiagnostics, resumePlayback, audioDspCapabilities,
     isVideoTrack, isWebVideoPlaybackActive, setVideoStage,
-    hasDownloadedVideo, setVideoPlaybackMode,
+    hasDownloadedVideo, setVideoPlaybackMode, switchVideoPlaybackMode,
   } from "../player.ts";
   import { saveSetting, settingsStore } from "../settings.svelte.ts";
   import {
@@ -1976,9 +1976,12 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
       }, 1400);
       return;
     }
-    showVideo = !showVideo;
-    setVideoPlaybackMode(showVideo);
-    playNow(currentTrack, undefined, undefined, appState.queueSource ?? null).catch(() => {});
+    const next = !showVideo;
+    showVideo = next;
+    switchVideoPlaybackMode(next).catch(() => {
+      showVideo = !next;
+      setVideoPlaybackMode(!next);
+    });
   }
 
   function setVol(v: number) {
@@ -3730,7 +3733,7 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
 
   .video-stage {
     position: absolute;
-    z-index: 2;
+    z-index: 5;
     max-width: calc(100% - 32px);
     max-height: calc(100% - 32px);
     aspect-ratio: 16 / 9;

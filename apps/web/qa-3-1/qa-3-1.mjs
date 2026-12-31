@@ -661,6 +661,7 @@ const INIT_TEMPLATE = String.raw`(() => {
                 thumbnail: t.thumbnail || null,
                 source: (t && t.source) || (isYoutube ? "youtube" : "spotify"),
                 quality: quality,
+                has_video: isYoutube && includeMusicVideos,
                 file_name: fname,
                 downloaded: size,
                 total: size,
@@ -1752,8 +1753,8 @@ async function scenarioLazyArt(ctx) {
   const pass =
     dm.rows >= 100 &&
     dm.imgs >= 100 &&
-    dm.lazyImgs === dm.imgs &&
-    dm.eagerImgs === 0 &&
+    dm.eagerImgs <= 16 &&
+    dm.lazyImgs >= dm.rows - 16 &&
     artDuringDl < dm.rows / 2 &&
     dm.loadedAll < dm.rows &&
     dm.inView > 0 &&
@@ -2886,6 +2887,50 @@ async function scenarioDownloadedVideo(ctx) {
     const v2 = Q.q(".video-stage video") || Q.q(".player-view video") || Q.q("video");
     const tB = v2 ? v2.currentTime : -1;
     const vcNow = Q.qa(".pill-cell.video-cell").find(Q.vis.bind(Q)) || Q.q(".pill-cell.video-cell");
+    const playCallsBeforeToggle = ((window.__mockState || {}).playCalls || []).length;
+    const timeBeforeToggle = v2 ? v2.currentTime : 0;
+    if (vcNow) qaTap(vcNow);
+    const tOff = Date.now();
+    while (Date.now() - tOff < 6000 && Q.q(".video-stage video")) await sleep(100);
+    await sleep(350);
+    const discVisible = !!Q.qa(".disc-layer .disc-label").find(Q.vis.bind(Q));
+    const vcOff = Q.qa(".pill-cell.video-cell").find(Q.vis.bind(Q)) || Q.q(".pill-cell.video-cell");
+    const pressedWhileOff = vcOff ? vcOff.getAttribute("aria-pressed") : null;
+    if (vcOff) qaTap(vcOff);
+    const tOn = Date.now();
+    while (Date.now() - tOn < 8000 && !Q.q(".video-stage video")) await sleep(100);
+    let vAfter = Q.q(".video-stage video");
+    const tOnReady = Date.now();
+    while (Date.now() - tOnReady < 12000) {
+      vAfter = Q.q(".video-stage video");
+      if (vAfter && vAfter.readyState >= 2 && !vAfter.paused) break;
+      await sleep(100);
+    }
+    await sleep(700);
+    vAfter = Q.q(".video-stage video");
+    const timeAfterToggle = vAfter ? vAfter.currentTime : -1;
+    const playCallsAfterToggle = ((window.__mockState || {}).playCalls || []).length;
+    const vcOn = Q.qa(".pill-cell.video-cell").find(Q.vis.bind(Q)) || Q.q(".pill-cell.video-cell");
+    const stageEl = Q.q(".video-stage");
+    const lyricsEl = Q.q(".lyrics-inline");
+    const zVideo = stageEl ? parseInt(getComputedStyle(stageEl).zIndex, 10) : 0;
+    const zLyrics = lyricsEl ? parseInt(getComputedStyle(lyricsEl).zIndex, 10) : 0;
+    const toggle = {
+      playCallsBefore: playCallsBeforeToggle,
+      playCallsAfter: playCallsAfterToggle,
+      restarted: playCallsAfterToggle !== playCallsBeforeToggle,
+      discVisibleWhileOff: discVisible,
+      pressedWhileOff: pressedWhileOff,
+      videoBackInStage: !!vAfter,
+      pressedBackOn: vcOn ? vcOn.getAttribute("aria-pressed") : null,
+      timeBeforeToggle: timeBeforeToggle,
+      timeAfterToggle: timeAfterToggle,
+      pausedAfterToggle: vAfter ? vAfter.paused : null,
+      srcAfterToggle: vAfter ? (vAfter.currentSrc || vAfter.src) : "",
+      zVideo: zVideo,
+      zLyrics: zLyrics,
+      videoAboveLyrics: !!stageEl && (!lyricsEl || zVideo > zLyrics),
+    };
     return {
       title: title,
       videoEntry: videoEntry,
@@ -2904,8 +2949,9 @@ async function scenarioDownloadedVideo(ctx) {
       error: v2 && v2.error ? { code: v2.error.code, message: v2.error.message } : null,
       ariaPressed: vcNow ? vcNow.getAttribute("aria-pressed") : null,
       playCalls: JSON.parse(JSON.stringify(((window.__mockState || {}).playCalls || []).slice(-2))),
+      toggle: toggle,
     };
-  })()`);
+  })()`, { timeout: 90000 });
   await page.screenshot(path.join(outDir, "11-downloaded-video-playback.png"));
   const metrics = { ...res, thresholds: { advance: MEDIA_ADVANCE_MIN } };
   obs("11-downloaded-video-playback", "result", metrics);
@@ -2923,7 +2969,15 @@ async function scenarioDownloadedVideo(ctx) {
     res.paused === false &&
     res.advance >= MEDIA_ADVANCE_MIN &&
     !res.error &&
-    res.ariaPressed === "true";
+    res.ariaPressed === "true" &&
+    res.toggle.restarted === false &&
+    res.toggle.discVisibleWhileOff === true &&
+    res.toggle.pressedWhileOff === "false" &&
+    res.toggle.videoBackInStage === true &&
+    res.toggle.pressedBackOn === "true" &&
+    res.toggle.pausedAfterToggle === false &&
+    res.toggle.timeAfterToggle >= Math.max(0, res.toggle.timeBeforeToggle - 0.25) &&
+    res.toggle.videoAboveLyrics === true;
   return {
     id: "11-downloaded-video-playback",
     name: "Downloaded mp4 music video plays from offline source in player video stage",

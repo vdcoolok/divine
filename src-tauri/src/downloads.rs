@@ -3,7 +3,7 @@
 
 use crate::commands::{
     PlayTrackPayload, requested_quality_is_lossless, resolve_track_stream_with_options,
-    resolve_youtube_audio_track_stream,
+    resolve_youtube_audio_track_stream, resolve_youtube_video_track_stream,
 };
 use divine_core::auth::AuthStore;
 use divine_core::db::Database;
@@ -50,6 +50,8 @@ pub struct DownloadEntry {
     pub source: TrackSource,
     pub quality: String,
     pub file_name: String,
+    #[serde(default)]
+    pub has_video: bool,
     pub downloaded: u64,
     pub total: u64,
     pub status: DownloadStatus,
@@ -402,13 +404,16 @@ impl DownloadManager {
                     continue;
                 }
                 if let Some(existing) = inner.entries.get(&track_id) {
+                    let wants_video =
+                        track.source == TrackSource::YouTube && include_music_videos;
                     if matches!(
                         existing.status,
                         DownloadStatus::Queued
                             | DownloadStatus::Downloading
                             | DownloadStatus::Paused
-                            | DownloadStatus::Completed
-                    ) {
+                    ) || (existing.status == DownloadStatus::Completed
+                        && !(wants_video && !existing.has_video))
+                    {
                         continue;
                     }
                 }
@@ -439,6 +444,7 @@ impl DownloadManager {
                     source: track.source.clone(),
                     quality: quality.clone(),
                     file_name: String::new(),
+                    has_video: track.source == TrackSource::YouTube && include_music_videos,
                     downloaded: 0,
                     total: 0,
                     status: DownloadStatus::Queued,
@@ -1985,6 +1991,8 @@ pub fn queue_downloads(
                     &resolve_auth,
                     Some(&resolve_quality),
                 )?
+            } else if resolve_track.source == TrackSource::YouTube && include_music_videos {
+                resolve_youtube_video_track_stream(&resolve_track, &resolve_auth)?
             } else {
                 resolve_track_stream_with_options(
                     &resolve_track.source,
@@ -2224,6 +2232,7 @@ mod tests {
             source: TrackSource::YouTubeMusic,
             quality: "High (320kbps)".to_string(),
             file_name: file_name.to_string(),
+            has_video: false,
             downloaded: if file_name.is_empty() { 0 } else { 1024 },
             total: if file_name.is_empty() { 0 } else { 1024 },
             status,

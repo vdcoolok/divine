@@ -3207,6 +3207,10 @@ fn locate_ytdlp() -> Option<PathBuf> {
 fn ytdlp_command(binary: &Path, video_id: &str) -> Command {
     let mut command = Command::new(binary);
     command
+        .env_remove("PYTHONHOME")
+        .env_remove("PYTHONPATH")
+        .env_remove("PYTHONSTARTUP")
+        .env_remove("VIRTUAL_ENV")
         .arg("-J")
         .arg("--no-playlist")
         .arg("--no-warnings")
@@ -6172,6 +6176,16 @@ mod tests {
                 "https://www.youtube.com/watch?v=abc123"
             ]
         );
+        let removed: Vec<String> = command
+            .get_envs()
+            .filter_map(|(key, value)| value.is_none().then(|| key.to_string_lossy().into_owned()))
+            .collect();
+        for key in ["PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP", "VIRTUAL_ENV"] {
+            assert!(
+                removed.iter().any(|k| k == key),
+                "missing env removal for {key}"
+            );
+        }
     }
 
     #[test]

@@ -356,6 +356,7 @@ export interface DownloadEntry {
   source: TrackSource;
   quality: string;
   file_name: string;
+  has_video: boolean;
   downloaded: number;
   total: number;
   status: DownloadStatus;

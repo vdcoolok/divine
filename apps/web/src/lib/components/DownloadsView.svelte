@@ -857,7 +857,7 @@
         {/each}
       </ul>
     {:else if loadError && rows.length === 0}
-      <div class="dl-state" role="alert">
+      <div class="dl-state" data-glass-stack role="alert">
         <span class="dl-state-icon error"><Icon name="info" size={22} /></span>
         <h2>Could not load this playlist</h2>
         <p>{loadError}</p>
@@ -868,13 +868,13 @@
         {/if}
       </div>
     {:else if rows.length === 0}
-      <div class="dl-state">
+      <div class="dl-state" data-glass-stack>
         <span class="dl-state-icon"><Icon name="cloud-download" size={24} /></span>
         <h2>Nothing to download yet</h2>
         <p>Add tracks to this playlist, then return here to save them offline.</p>
       </div>
     {:else if filteredRows.length === 0}
-      <div class="dl-state">
+      <div class="dl-state" data-glass-stack>
         <span class="dl-state-icon"><Icon name="filter" size={22} /></span>
         <h2>{query.trim() ? `No matches for "${query.trim()}"` : "No tracks in this view"}</h2>
         <p>Try a different search or show the whole playlist.</p>
@@ -1201,7 +1201,7 @@
         <p class="dl-export-note" role="alert">{exportOpenError}</p>
       {/if}
       <p class="dl-export-question">Open the file manager to see your files?</p>
-      <div class="dl-export-actions">
+      <div class="dl-export-actions" data-glass-stack>
         {#if fluidTheme}
           <FluidGlassButton
             label="Open file manager"

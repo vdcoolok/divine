@@ -2706,6 +2706,9 @@ export function setVideoStage(stage: HTMLElement | null): void {
   videoStage = stage;
   if (video && stage && video.parentElement !== stage) {
     stage.appendChild(video);
+    if (video === activeMedia && video.paused && appState.isPlaying) {
+      void video.play().catch(() => {});
+    }
   }
 }
 
@@ -2726,10 +2729,57 @@ export function setVideoPlaybackMode(on: boolean): void {
   videoModeOn = on;
 }
 
+export async function switchVideoPlaybackMode(on: boolean): Promise<void> {
+  videoModeOn = on;
+  if (nativeMode) return;
+  const track = appState.currentTrack;
+  if (!track) return;
+  const target = on ? video : audio;
+  if (!target) return;
+  if (!currentStreamUrl) {
+    if (on && isVideoTrack(track) && hasDownloadedVideo(track)) {
+      await playNow(track, undefined, undefined, appState.queueSource ?? null);
+    }
+    return;
+  }
+  const current = activeMediaElement();
+  if (current === target) return;
+  const position = current?.currentTime ?? (appState.positionMs ?? 0) / 1000;
+  const shouldPlay = current ? !current.paused : appState.isPlaying;
+  const token = ++loadToken;
+  switchingTrack = true;
+  resetMediaElement(current);
+  activeMedia = target;
+  if (target === video) {
+    target.removeAttribute("crossorigin");
+  } else if (allowCors) {
+    target.setAttribute("crossorigin", "anonymous");
+  } else {
+    target.removeAttribute("crossorigin");
+  }
+  applySpeed();
+  applyVolume();
+  if (position > 0) pendingSeekMs = position * 1000;
+  target.src = currentStreamUrl;
+  target.load();
+  switchingTrack = false;
+  if (target === audio) {
+    if (allowCors) ensureGraph();
+    resumeAudioContext();
+  }
+  if (shouldPlay) {
+    await target.play();
+    if (token !== loadToken) return;
+    if (!target.paused) setPlaying(true);
+  } else {
+    setPlaying(false);
+  }
+}
+
 export function hasDownloadedVideo(track: DivineTrack | null | undefined): boolean {
   if (!track || !track.id) return false;
   const entry = entryFor(track.id);
-  return entry?.status === "completed" && /\.(mp4|webm)$/i.test(entry.file_name || "");
+  return entry?.status === "completed" && entry.has_video === true;
 }
 
 export function getStreamUrl(): string {

@@ -393,7 +393,7 @@
       </div>
     </header>
 
-    <div class="dlm-controls">
+    <div class="dlm-controls" data-glass-stack>
       {#if hasYoutubeTracks}
         <div class="dlm-note">
           <Icon name="info" size={14} />

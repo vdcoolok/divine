@@ -810,7 +810,7 @@
     </div>
   </header>
 
-  <section class="dl-summary" aria-label="Download summary and filters">
+  <section class="dl-summary" data-glass-stack aria-label="Download summary and filters">
     <div
       class="dl-summary-track"
       role="progressbar"
@@ -854,7 +854,7 @@
     {/if}
   </section>
 
-  <section class="dl-controls" aria-label="Download controls">
+  <section class="dl-controls" data-glass-stack aria-label="Download controls">
     <div class="dl-controls-primary">
       <div class="dl-quality">
         <div class="dl-quality-head">
@@ -1125,7 +1125,7 @@
     </div>
   </section>
 
-  <div class="dl-select-bar" role="group" aria-label="Track selection">
+  <div class="dl-select-bar" data-glass-stack role="group" aria-label="Track selection">
     {#if fluidTheme}
       <FluidGlassButton
         label={allVisibleSelected ? "Clear shown" : `Select all shown (${filteredRows.length})`}
@@ -1219,7 +1219,7 @@
   </div>
 
   {#if lastExport}
-    <div class="dl-exported" role="status">
+    <div class="dl-exported" data-glass-stack role="status">
       <Icon name="check" size={15} />
       <span class="dl-exported-copy" title={lastExport.destination}>
         Exported {lastExport.exported} {lastExport.exported === 1 ? "track" : "tracks"} to
@@ -1282,7 +1282,7 @@
         {/each}
       </ul>
     {:else if loadError && rows.length === 0}
-      <div class="dl-state" role="alert">
+      <div class="dl-state" data-glass-stack role="alert">
         <span class="dl-state-icon error"><Icon name="info" size={22} /></span>
         <h2>Could not load this artist</h2>
         <p>{loadError}</p>
@@ -1299,13 +1299,13 @@
         {/if}
       </div>
     {:else if rows.length === 0}
-      <div class="dl-state">
+      <div class="dl-state" data-glass-stack>
         <span class="dl-state-icon"><Icon name="cloud-download" size={24} /></span>
         <h2>Nothing to download yet</h2>
         <p>This artist has no tracks available to save offline.</p>
       </div>
     {:else if filteredRows.length === 0}
-      <div class="dl-state">
+      <div class="dl-state" data-glass-stack>
         <span class="dl-state-icon"><Icon name="filter" size={22} /></span>
         <h2>{query.trim() ? `No matches for "${query.trim()}"` : "No tracks in this view"}</h2>
         <p>Try a different search or show all of this artist's tracks.</p>
@@ -1410,7 +1410,7 @@
               {/if}
             </div>
 
-            <div class="dl-actions">
+            <div class="dl-actions" data-glass-stack>
               {#if fluidTheme}
                 {#if row.missing}
                   <FluidGlassButton
@@ -1636,7 +1636,7 @@
     {/if}
   </section>
 
-  <section class="dl-controls dl-playlist-card" aria-label="Playlist actions">
+  <section class="dl-controls dl-playlist-card" data-glass-stack aria-label="Playlist actions">
     <div class="dl-playlist-head">
       <div class="dl-playlist-copy">
         <span class="dl-label">Playlist</span>
@@ -1858,7 +1858,7 @@
         <p class="dl-export-note" role="alert">{exportOpenError}</p>
       {/if}
       <p class="dl-export-question">Open the file manager to see your files?</p>
-      <div class="dl-export-actions">
+      <div class="dl-export-actions" data-glass-stack>
         {#if fluidTheme}
           <FluidGlassButton
             label="Open file manager"
