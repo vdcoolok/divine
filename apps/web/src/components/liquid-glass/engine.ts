@@ -2641,6 +2641,11 @@ function createEngine(): GlassEngine | null {
   const lights = new Map<GlassView, Lit>()
   let relit = false
   const hostOf = (v: GlassView) => v.canvas.parentElement
+  const rendered = (v: GlassView) => {
+    if (!v.visible) return false
+    const check = v.canvas.checkVisibility as ((options?: { visibilityProperty?: boolean; opacityProperty?: boolean }) => boolean) | undefined
+    return !check || check.call(v.canvas, { visibilityProperty: true, opacityProperty: false })
+  }
   /** The pointer is on this glass: inside its body, and on its host (not on something lying over it). */
   const onBlob = (s: Lit) => !!s.blob && Math.abs(beam.x - (s.sx - s.bodyX + s.blob.x)) <= s.blob.hx && Math.abs(beam.y - (s.sy + s.blob.y)) <= s.blob.hy
   const under = (v: GlassView, s: Lit) => {
@@ -2986,7 +2991,7 @@ function createEngine(): GlassEngine | null {
     const pool: Melt[] = []
     const showing = new Set<GlassView>()
     for (const v of views) {
-      if (v.button !== true || !v.visible) continue
+      if (v.button !== true || !rendered(v)) continue
       showing.add(v)
       let m = lensOf.get(v)
       if (m === undefined) lensOf.set(v, (m = v.lens(false)))
@@ -3674,14 +3679,13 @@ function createEngine(): GlassEngine | null {
       const glowing = lit || flashing
       if (moving || glowing) running = busy = true
       const melts = melting && v.button === true
-      if (melts && v.visible !== shownButtons.has(v)) regroup = true
+      const shownNow = rendered(v)
+      if (melts && shownNow !== shownButtons.has(v)) regroup = true
       // Its picture of the surroundings is on its way to the next (MIRROR.fade): it is drawn on
       // this frame too, and puts itself back for as long as that lasts. (Glass out of sight is
       // not drawn: its fade is over by the time it is seen again.)
       let fading = turning.delete(v)
-      if (!v.visible) continue
-      const checkVisibility = v.canvas.checkVisibility as ((options?: { visibilityProperty?: boolean; opacityProperty?: boolean }) => boolean) | undefined
-      if (checkVisibility && !checkVisibility.call(v.canvas, { visibilityProperty: true, opacityProperty: false })) continue
+      if (!shownNow) continue
       const again = v.repaint === true
       // What surrounds it has changed (`around`): its picture of that is due, and the glass is
       // drawn for it as for a fade, with the layers it has. Glass that mirrors nothing has none.
@@ -3723,7 +3727,7 @@ function createEngine(): GlassEngine | null {
       // A button whose neighbours moved is drawn again too; one that melts into other glass now (or
       // no longer) paints what lies behind it again, leaving that glass out (or taking it back in).
       for (const d of due) draw(d.v, d.refresh, d.repaint || regrouped.has(d.v), lensOf.get(d.v), d.kept, d.lightOnly && !changed.has(d.v) && !regrouped.has(d.v))
-      for (const v of changed) if (v.visible && !due.some((d) => d.v === v)) draw(v, false, regrouped.has(v), lensOf.get(v))
+      for (const v of changed) if (rendered(v) && !due.some((d) => d.v === v)) draw(v, false, regrouped.has(v), lensOf.get(v))
     }
     // A view may have woken the engine during this frame (a popup that has just gone back in
     // does): the next frame is then already asked for, and asking again would start a second

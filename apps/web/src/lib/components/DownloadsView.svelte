@@ -2191,7 +2191,8 @@
     .dl-filters { margin-top: 12px; flex-wrap: wrap; }
     .dl-filter { flex-shrink: 0; height: 29px; }
     .dl-controls { gap: 8px; }
-    .dl-controls-primary { flex-wrap: nowrap; }
+    .dl-controls-primary { flex-wrap: wrap; row-gap: 8px; }
+    .dl-quality { flex: 1 1 300px; }
     .dl-controls-secondary { flex-wrap: nowrap; }
     .dl-search { flex: 1 1 160px; height: 34px; }
     .dl-sort { height: 34px; }
