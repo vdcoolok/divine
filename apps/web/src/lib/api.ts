@@ -480,7 +480,7 @@ export async function startProviderSignIn(provider: "google" | "spotify" | "appl
     await invoke("open_provider_login", { provider });
     for (;;) {
       if (cancelled) return;
-      await new Promise((resolve) => setTimeout(resolve, 700));
+      await new Promise((resolve) => setTimeout(resolve, 300));
       if (cancelled) return;
       const result = await invoke<ProviderLoginPoll>("poll_provider_login", { provider });
       if (cancelled) return;

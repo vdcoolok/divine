@@ -164,6 +164,9 @@
   let playerSettled = $state(isPlayerSettled());
   let currentTrack: any = $state.raw(appState.currentTrack);
   let showVideo = $state(false);
+  let videoFullscreen = $state(false);
+  let videoControlsVisible = $state(true);
+  let fsScrubMs = $state<number | null>(null);
   let videoTrackEpoch: string | null | undefined = undefined;
   const videoActive = $derived(isVideoTrack(currentTrack) && isWebVideoPlaybackActive() && showVideo && hasDownloadedVideo(currentTrack));
   setVideoPlaybackMode(false);
@@ -583,9 +586,11 @@
 
   const wide = $derived(geo.land && winW >= 1200 && winW >= winH * 1.35);
 
+  const portraitVideo = $derived(videoActive && !geo.land && !videoFullscreen);
+
   const videoStageRect = $derived.by(() => {
-    const margin = 16;
     if (geo.land) {
+      const margin = 16;
       const rightEdge = geo.cx + geo.R;
       const maxWidth = Math.max(0, rightEdge - margin * 2);
       const maxHeight = Math.max(0, geo.H - margin * 2);
@@ -598,21 +603,21 @@
         height,
       };
     }
-    const topBound = geo.yLow1 + 16;
-    const bottomBound = Math.min(
-      geo.iconsTop,
-      geo.H - (geo.ctlBottom + 68 + 12 + PILL + 16 + 56),
-    );
-    const available = Math.max(0, bottomBound - topBound);
-    const width = Math.max(0, Math.min(geo.W - margin * 2, available * (16 / 9)));
+    const margin = 12;
+    const top = insetTop + 12;
+    const maxWidth = Math.max(0, geo.W - margin * 2);
+    const maxHeight = Math.max(0, geo.H * 0.34);
+    const width = Math.min(maxWidth, maxHeight * (16 / 9));
     const height = width * (9 / 16);
     return {
       left: (geo.W - width) / 2,
-      top: topBound + Math.max(0, (available - height) / 2),
+      top,
       width,
       height,
     };
   });
+
+  const lyricsTop = $derived(portraitVideo ? videoStageRect.top + videoStageRect.height + 70 : geo.yLow1 + 26);
 
   let lyricsTween = $state(0);
   let lyricsRaf = 0;
@@ -682,13 +687,36 @@
   const durMs = $derived(durationMs > 0 ? durationMs : (currentTrack?.duration_ms ?? 0));
   const shownMs = $derived(scrubbing ? scrubMs : positionMs);
   const progress = $derived(durMs > 0 ? Math.max(0, Math.min(1, shownMs / durMs)) : 0);
-  const arcTrack = $derived(svgArc(anim.cx, anim.cy, geo.r, anim.a0, anim.a1));
-  const arcEndAngle = $derived(anim.a0 + (anim.a1 - anim.a0) * progress);
-  const arcFill = $derived(svgArc(anim.cx, anim.cy, geo.r, anim.a0, arcEndAngle));
-  const knobX = $derived(anim.cx + geo.r * Math.cos(arcEndAngle));
-  const knobY = $derived(anim.cy + geo.r * Math.sin(arcEndAngle));
-  const leftLabelStyle = $derived(labelTransform(anim.ta0, geo.rt, anim.cx, anim.cy));
-  const rightLabelStyle = $derived(labelTransform(anim.ta1, geo.rt, anim.cx, anim.cy));
+  const arcGeom = $derived.by(() => {
+    if (portraitVideo) {
+      const bottom = videoStageRect.top + videoStageRect.height + 34;
+      return {
+        cx: geo.W / 2,
+        cy: bottom - geo.r,
+        a0: geo.b0,
+        a1: geo.b1,
+        ta0: geo.tb0,
+        ta1: geo.tb1,
+        rt: geo.rt,
+      };
+    }
+    return {
+      cx: anim.cx,
+      cy: anim.cy,
+      a0: anim.a0,
+      a1: anim.a1,
+      ta0: anim.ta0,
+      ta1: anim.ta1,
+      rt: geo.rt,
+    };
+  });
+  const arcTrack = $derived(svgArc(arcGeom.cx, arcGeom.cy, geo.r, arcGeom.a0, arcGeom.a1));
+  const arcEndAngle = $derived(arcGeom.a0 + (arcGeom.a1 - arcGeom.a0) * progress);
+  const arcFill = $derived(svgArc(arcGeom.cx, arcGeom.cy, geo.r, arcGeom.a0, arcEndAngle));
+  const knobX = $derived(arcGeom.cx + geo.r * Math.cos(arcEndAngle));
+  const knobY = $derived(arcGeom.cy + geo.r * Math.sin(arcEndAngle));
+  const leftLabelStyle = $derived(labelTransform(arcGeom.ta0, arcGeom.rt, arcGeom.cx, arcGeom.cy));
+  const rightLabelStyle = $derived(labelTransform(arcGeom.ta1, arcGeom.rt, arcGeom.cx, arcGeom.cy));
   const isLiked = $derived(currentTrack != null && likedIds.includes(currentTrack.id));
   const labelR = $derived(geo.R * LABEL_RATIO);
   const spindleVisible = $derived(Math.max(Math.abs(anim.cx), Math.abs(anim.cy)) > 32);
@@ -967,7 +995,7 @@
   function canStartCloseDrag(target: EventTarget | null) {
     if (!(target instanceof Element)) return true;
     if (target.closest(".grabber-btn")) return true;
-    if (target.closest("button, a, input, textarea, select, [role='slider'], svg, .lyrics-inline, .land-lyrics, .queue-panel, .queue-list, .lyrics-options-panel, .overlay-panel, .audio-stack, .land-bottom, .icons-col, .ctl-wrap, .info, .vol-rail, .land-top")) {
+    if (target.closest("button, a, input, textarea, select, [role='slider'], svg, .video-stage, .lyrics-inline, .land-lyrics, .queue-panel, .queue-list, .lyrics-options-panel, .overlay-panel, .audio-stack, .land-bottom, .icons-col, .ctl-wrap, .info, .vol-rail, .land-top")) {
       return false;
     }
     if (geo.land && !target.closest(".disc-layer, .player-view, .land-panel")) return false;
@@ -1955,6 +1983,48 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
     });
   }
 
+  function enterVideoFullscreen() {
+    if (!videoActive) return;
+    videoControlsVisible = true;
+    fsScrubMs = null;
+    videoFullscreen = true;
+    haptic(8);
+    try {
+      (window as any).DivineNative?.setImmersive?.(true);
+    } catch {}
+  }
+
+  function exitVideoFullscreen() {
+    if (!videoFullscreen) return;
+    videoFullscreen = false;
+    fsScrubMs = null;
+    haptic(8);
+  }
+
+  function toggleVideoControls() {
+    videoControlsVisible = !videoControlsVisible;
+  }
+
+  const fsShownMs = $derived(fsScrubMs ?? shownMs);
+
+  function onFsSeekInput(e: Event) {
+    const value = Number((e.currentTarget as HTMLInputElement).value);
+    if (Number.isFinite(value)) fsScrubMs = Math.max(0, Math.min(durMs || value, value));
+  }
+
+  function onFsSeekCommit(e: Event) {
+    const value = Number((e.currentTarget as HTMLInputElement).value);
+    fsScrubMs = null;
+    if (Number.isFinite(value)) seekTo(Math.max(0, Math.min(durMs || value, value)));
+  }
+
+  $effect(() => {
+    if (!videoActive || !visible) {
+      videoFullscreen = false;
+      fsScrubMs = null;
+    }
+  });
+
   function onVideoClick() {
     if (!currentTrack) return;
     if (!hasDownloadedVideo(currentTrack)) {
@@ -2033,18 +2103,18 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
     if (rect.width <= 0 || rect.height <= 0) return null;
     const sx = ((clientX - rect.left) / rect.width) * geo.W;
     const sy = ((clientY - rect.top) / rect.height) * geo.H;
-    let ang = Math.atan2(sy - anim.cy, sx - anim.cx);
-    const mid = (anim.a0 + anim.a1) / 2;
+    let ang = Math.atan2(sy - arcGeom.cy, sx - arcGeom.cx);
+    const mid = (arcGeom.a0 + arcGeom.a1) / 2;
     let diff = ang - mid;
     while (diff > Math.PI) diff -= 2 * Math.PI;
     while (diff < -Math.PI) diff += 2 * Math.PI;
     ang = mid + diff;
-    const lo = Math.min(anim.a0, anim.a1);
-    const hi = Math.max(anim.a0, anim.a1);
+    const lo = Math.min(arcGeom.a0, arcGeom.a1);
+    const hi = Math.max(arcGeom.a0, arcGeom.a1);
     const clamped = Math.max(lo, Math.min(hi, ang));
-    const span = anim.a1 - anim.a0;
+    const span = arcGeom.a1 - arcGeom.a0;
     if (Math.abs(span) < 1e-6) return 0;
-    const raw = (clamped - anim.a0) / span;
+    const raw = (clamped - arcGeom.a0) / span;
     return Math.max(0, Math.min(1, raw));
   }
 
@@ -2583,6 +2653,11 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
       if (e.defaultPrevented) return;
       if (e.key === "Escape") {
         if (appState.route !== "/player") return;
+        if (videoFullscreen) {
+          e.preventDefault();
+          exitVideoFullscreen();
+          return;
+        }
         if (showQueue || showEffects || showEqualizer || lyricsOptionsOpen || sleepOpen) {
           e.preventDefault();
           closeOverlays();
@@ -2941,10 +3016,91 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
   {#if videoActive}
     <div
       class="video-stage"
+      class:fullscreen={videoFullscreen}
       bind:this={videoStageEl}
-      style="left:{videoStageRect.left}px; top:{videoStageRect.top}px; width:{videoStageRect.width}px; height:{videoStageRect.height}px;"
-      aria-hidden="true"
-    ></div>
+      style={videoFullscreen
+        ? "left:0;top:0;width:100vw;height:100vh;"
+        : `left:${videoStageRect.left}px; top:${videoStageRect.top}px; width:${videoStageRect.width}px; height:${videoStageRect.height}px;`}
+    >
+      {#if !videoFullscreen}
+        <button
+          class="video-stage-hit"
+          type="button"
+          aria-label="Open video fullscreen"
+          onclick={enterVideoFullscreen}
+        ></button>
+      {:else}
+        <button
+          class="video-stage-hit"
+          type="button"
+          aria-label={videoControlsVisible ? "Hide video controls" : "Show video controls"}
+          onclick={toggleVideoControls}
+        ></button>
+        <div class="video-fs-ui" class:hidden={!videoControlsVisible}>
+          <div class="video-fs-top">
+            <button
+              class="video-fs-btn"
+              type="button"
+              aria-label="Exit fullscreen"
+              onclick={(e) => { e.stopPropagation(); exitVideoFullscreen(); }}
+            >
+              <Icon name="chevron-down" size={26} />
+            </button>
+            <div class="video-fs-meta">
+              <span class="video-fs-title">{currentTrack?.title ?? ""}</span>
+              <span class="video-fs-artist">{currentTrack?.artist ?? ""}</span>
+            </div>
+          </div>
+          <div class="video-fs-center">
+            <button
+              class="video-fs-btn big"
+              type="button"
+              aria-label="Previous"
+              onclick={(e) => { e.stopPropagation(); stepQueue(-1); }}
+            >
+              <Icon name="skip-back" size={34} />
+            </button>
+            <button
+              class="video-fs-btn big play"
+              type="button"
+              aria-label={isPlaying ? "Pause" : "Play"}
+              onclick={(e) => { e.stopPropagation(); togglePlay(); }}
+            >
+              {#if isPlaying}
+                <Icon name="pause" size={36} />
+              {:else}
+                <Icon name="play" size={36} />
+              {/if}
+            </button>
+            <button
+              class="video-fs-btn big"
+              type="button"
+              aria-label="Next"
+              onclick={(e) => { e.stopPropagation(); stepQueue(1); }}
+            >
+              <Icon name="skip-forward" size={34} />
+            </button>
+          </div>
+          <div class="video-fs-bottom">
+            <span class="video-fs-time">{formatTime(fsShownMs)}</span>
+            <input
+              class="video-fs-range"
+              type="range"
+              min="0"
+              max={Math.max(1, durMs)}
+              step="250"
+              value={Math.round(fsShownMs)}
+              aria-label="Video progress"
+              oninput={onFsSeekInput}
+              onchange={onFsSeekCommit}
+              onclick={(e) => e.stopPropagation()}
+              onpointerdown={(e) => e.stopPropagation()}
+            />
+            <span class="video-fs-time">{formatTime(durMs)}</span>
+          </div>
+        </div>
+      {/if}
+    </div>
   {/if}
 
   {#if !videoActive}
@@ -3126,7 +3282,7 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
       aria-hidden={!showLyrics}
       tabindex={showLyrics ? 0 : -1}
       onscroll={markLyricBrowse}
-      style:top={`${geo.yLow1 + 26}px`}
+      style:top={`${lyricsTop}px`}
       style:bottom={`${winH - geo.iconsTop + 2}px`}
       style:opacity={Math.max(0, Math.min(1, (lyricsTween - 0.3) / 0.7))}
       style:transform={`translateY(${(1 - lyricsTween) * 90}px)`}
@@ -3700,13 +3856,26 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
     max-width: calc(100% - 32px);
     max-height: calc(100% - 32px);
     aspect-ratio: 16 / 9;
+    box-sizing: border-box;
     background: #000;
     border: 1px solid var(--chrome-border-strong, rgba(255, 255, 255, 0.12));
     border-radius: calc(16px * var(--disc-scale, 1));
     overflow: hidden;
-    pointer-events: none;
+    pointer-events: auto;
     box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
     animation: fadeIn 320ms ease-out both;
+  }
+
+  .video-stage.fullscreen {
+    z-index: 70;
+    inset: 0;
+    max-width: none;
+    max-height: none;
+    aspect-ratio: auto;
+    border: none;
+    border-radius: 0;
+    background: #000;
+    box-shadow: none;
   }
 
   .player-view.landscape .video-stage {
@@ -3718,6 +3887,8 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
   }
 
   .video-stage :global(video) {
+    position: relative;
+    z-index: 0;
     width: 100%;
     height: 100%;
     display: block;
@@ -3725,6 +3896,162 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
     background: #000;
     border-radius: inherit;
     pointer-events: none;
+  }
+
+  .video-stage.fullscreen :global(video) {
+    border-radius: 0;
+  }
+
+  .video-stage-hit {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    border: none;
+    background: transparent;
+    cursor: pointer;
+    appearance: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .video-fs-ui {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    box-sizing: border-box;
+    color: #f7f7f4;
+    pointer-events: none;
+    opacity: 1;
+    transition: opacity 180ms ease;
+    background:
+      linear-gradient(to bottom, rgba(0, 0, 0, 0.62) 0%, rgba(0, 0, 0, 0) 26%, rgba(0, 0, 0, 0) 66%, rgba(0, 0, 0, 0.72) 100%);
+  }
+
+  .video-fs-ui.hidden {
+    opacity: 0;
+  }
+
+  .video-fs-ui.hidden .video-fs-btn,
+  .video-fs-ui.hidden .video-fs-range {
+    pointer-events: none;
+  }
+
+  .video-fs-top,
+  .video-fs-center,
+  .video-fs-bottom {
+    display: flex;
+    align-items: center;
+    pointer-events: none;
+  }
+
+  .video-fs-top {
+    gap: 12px;
+    padding: calc(14px + env(safe-area-inset-top, 0px)) 18px 0 calc(14px + env(safe-area-inset-left, 0px));
+  }
+
+  .video-fs-center {
+    justify-content: center;
+    gap: 26px;
+  }
+
+  .video-fs-bottom {
+    gap: 12px;
+    padding: 0 calc(18px + env(safe-area-inset-right, 0px)) calc(20px + env(safe-area-inset-bottom, 0px)) calc(18px + env(safe-area-inset-left, 0px));
+  }
+
+  .video-fs-meta {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .video-fs-title,
+  .video-fs-artist {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .video-fs-title {
+    font-size: 15px;
+    font-weight: 700;
+    line-height: 1.25;
+  }
+
+  .video-fs-artist {
+    font-size: 12px;
+    opacity: 0.72;
+    line-height: 1.25;
+  }
+
+  .video-fs-btn {
+    pointer-events: auto;
+    flex-shrink: 0;
+    width: 46px;
+    height: 46px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 50%;
+    background: rgba(18, 18, 20, 0.55);
+    color: #fff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    transition: transform 120ms cubic-bezier(0.2, 0, 0, 1), background-color 160ms ease;
+  }
+
+  .video-fs-btn:active {
+    transform: scale(0.92);
+  }
+
+  .video-fs-btn.big {
+    width: 64px;
+    height: 64px;
+  }
+
+  .video-fs-btn.big.play {
+    width: 76px;
+    height: 76px;
+    border-color: rgba(255, 255, 255, 0.24);
+    background: rgba(242, 242, 238, 0.94);
+    color: #111;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .video-fs-btn:hover {
+      background: rgba(40, 40, 44, 0.72);
+    }
+    .video-fs-btn.big.play:hover {
+      background: #fff;
+    }
+  }
+
+  .video-fs-time {
+    flex-shrink: 0;
+    width: 42px;
+    font-size: 12px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+    text-shadow: 0 1px 6px rgba(0, 0, 0, 0.6);
+  }
+
+  .video-fs-range {
+    pointer-events: auto;
+    flex: 1;
+    min-width: 0;
+    height: 28px;
+    accent-color: #f2f2ee;
+    cursor: pointer;
   }
 
   /* --- Disc --- */

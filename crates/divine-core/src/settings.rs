@@ -41,6 +41,58 @@ pub const LYRICS_SOURCE_ORDER: &[&str] = &[
     "lyricsovh",
 ];
 
+const COLOR_PALETTES: &[&str] = &[
+    "divine",
+    "soft-pink",
+    "soft-lavender",
+    "soft-mint",
+    "soft-peach",
+    "soft-sky",
+    "rose",
+    "coral",
+    "red",
+    "crimson",
+    "rust",
+    "orange",
+    "amber",
+    "gold",
+    "yellow",
+    "lemon",
+    "lime",
+    "green",
+    "emerald",
+    "forest",
+    "sage",
+    "olive",
+    "mint",
+    "teal",
+    "turquoise",
+    "cyan",
+    "ice",
+    "sky",
+    "azure",
+    "blue",
+    "ocean",
+    "indigo",
+    "periwinkle",
+    "violet",
+    "purple",
+    "orchid",
+    "magenta",
+    "fuchsia",
+    "plum",
+    "peach",
+    "apricot",
+    "rose-gold",
+    "sand",
+    "latte",
+    "cocoa",
+    "tan",
+    "slate",
+    "graphite",
+    "steel",
+];
+
 const EQ_PRESETS: &[&str] = &[
     "flat",
     "acoustic",
@@ -701,11 +753,7 @@ impl Settings {
 
         pick_enum(&mut self.theme, &["dot", "material", "pop", "fluid"], "dot");
         pick_enum(&mut self.theme_mode, &["system", "light", "dark"], "system");
-        pick_enum(
-            &mut self.color_palette,
-            &["soft-pink", "soft-lavender", "soft-mint", "soft-peach", "soft-sky", "divine"],
-            "divine",
-        );
+        pick_enum(&mut self.color_palette, COLOR_PALETTES, "divine");
         pick_enum(&mut self.app_font, &["default", "legacy"], "default");
         self.player_theme = "default".to_string();
         pick_enum(
@@ -1236,6 +1284,21 @@ mod tests {
         settings.sanitize();
         assert_eq!(settings.dock_mode, "divine");
         assert_eq!(Settings::new().dock_mode, "divine");
+    }
+
+    #[test]
+    fn color_palette_accepts_every_frontend_palette() {
+        for palette in COLOR_PALETTES {
+            let mut settings = Settings::new();
+            assert!(
+                settings.set("color_palette", &serde_json::json!(palette)),
+                "rejected {palette}"
+            );
+            assert_eq!(settings.color_palette, *palette);
+        }
+        let mut settings = Settings::new();
+        assert!(settings.set("color_palette", &serde_json::json!("not-a-palette")));
+        assert_eq!(settings.color_palette, "divine");
     }
 
     #[test]

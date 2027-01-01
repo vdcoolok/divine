@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
@@ -606,7 +606,144 @@ fn history_stamp(path: &Path) -> Option<Vec<(u64, SystemTime)>> {
     }
 }
 
+struct CachedSession {
+    path: PathBuf,
+    stamp: (u64, SystemTime),
+    events: Vec<(i64, u32)>,
+}
+
+fn session_selection_events(path: &Path, stamp: (u64, SystemTime)) -> Vec<(i64, u32)> {
+    {
+        let cache = SESSION_SCAN.get_or_init(|| std::sync::Mutex::new(Vec::new()));
+        let cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = cache
+            .iter()
+            .find(|entry| entry.path == path && entry.stamp == stamp)
+        {
+            return entry.events.clone();
+        }
+    }
+    let events = fs::read(path)
+        .map(|data| parse_session_selection_events(&data))
+        .unwrap_or_default();
+    {
+        let cache = SESSION_SCAN.get_or_init(|| std::sync::Mutex::new(Vec::new()));
+        let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache.retain(|entry| entry.path != path);
+        cache.push(CachedSession {
+            path: path.to_path_buf(),
+            stamp,
+            events: events.clone(),
+        });
+    }
+    events
+}
+
+static SESSION_SCAN: std::sync::OnceLock<std::sync::Mutex<Vec<CachedSession>>> =
+    std::sync::OnceLock::new();
+
+fn parse_session_selection_events(data: &[u8]) -> Vec<(i64, u32)> {
+    let mut events = Vec::new();
+    if data.len() < 8 || &data[..4] != b"SNSS" {
+        return events;
+    }
+    let mut pos = 8;
+    while pos + 2 <= data.len() {
+        let size = u16::from_le_bytes([data[pos], data[pos + 1]]) as usize;
+        if size == 0 || pos + 2 + size > data.len() {
+            break;
+        }
+        let id = data[pos + 2];
+        if id == 6 {
+            let payload = &data[pos + 3..pos + 2 + size];
+            if payload.len() >= 52 {
+                let offset = payload.len() - 52;
+                let ts = i64::from_le_bytes(
+                    payload[offset..offset + 8]
+                        .try_into()
+                        .unwrap_or([0; 8]),
+                );
+                let mut index = 0;
+                while index + 8 <= payload.len() {
+                    let tail = &payload[index..];
+                    let prefix_len = if tail.starts_with(b"https://") {
+                        Some(8)
+                    } else if tail.starts_with(b"http://") {
+                        Some(7)
+                    } else {
+                        None
+                    };
+                    let Some(prefix_len) = prefix_len else {
+                        index += 1;
+                        continue;
+                    };
+                    let mut end = index + prefix_len;
+                    while end < payload.len() {
+                        let byte = payload[end];
+                        if byte <= 0x20
+                            || byte >= 0x7f
+                            || matches!(byte, b'"' | b'<' | b'>' | b'\\')
+                        {
+                            break;
+                        }
+                        end += 1;
+                    }
+                    if let Ok(url) = std::str::from_utf8(&payload[index..end]) {
+                        if let Some(auth_user) = auth_user_from_selection_url(url) {
+                            events.push((ts, auth_user));
+                        }
+                    }
+                    index = end.max(index + 1);
+                }
+            }
+        }
+        pos += 2 + size;
+    }
+    events
+}
+
+fn session_auth_user(profile: &Profile, opened: SystemTime) -> Option<u32> {
+    if !matches!(profile.kind, StoreKind::Chromium { .. }) {
+        return None;
+    }
+    let sessions = profile.history.parent()?.join("Sessions");
+    let threshold = chromium_micros(opened);
+    let mut best: Option<(i64, u32)> = None;
+    for entry in fs::read_dir(sessions).ok()?.flatten() {
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with("Session_") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        if opened
+            .duration_since(modified)
+            .map(|age| age > Duration::from_secs(2))
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        let stamp = (meta.len(), modified);
+        for (ts, auth_user) in session_selection_events(&entry.path(), stamp) {
+            if ts >= threshold && best.map(|(latest, _)| ts >= latest).unwrap_or(true) {
+                best = Some((ts, auth_user));
+            }
+        }
+    }
+    best.map(|(_, auth_user)| auth_user)
+}
+
 fn selected_auth_user(profile: &Profile, opened: SystemTime) -> Option<u32> {
+    if let Some(auth_user) = session_auth_user(profile, opened) {
+        return Some(auth_user);
+    }
     if !profile.history.is_file() {
         return None;
     }
@@ -1219,6 +1356,53 @@ mod tests {
             .unwrap();
         drop(firefox_conn);
         assert_eq!(selected_auth_user(&firefox_profile, opened), Some(4));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn selected_auth_user_reads_chromium_session_before_history_commit() {
+        let base = std::env::temp_dir().join(format!(
+            "divine-session-test-{}-{}",
+            std::process::id(),
+            COOKIE_COPY.fetch_add(1, Ordering::Relaxed)
+        ));
+        let sessions = base.join("Sessions");
+        fs::create_dir_all(&sessions).unwrap();
+        let opened = SystemTime::now();
+        let build = |entries: &[(i64, u32)]| {
+            let mut out = b"SNSS".to_vec();
+            out.extend_from_slice(&3u32.to_le_bytes());
+            for &(ts, auth_user) in entries {
+                let mut payload = vec![0u8; 200];
+                let url = format!(
+                    "https://accounts.google.com/ServiceLogin?authuser={auth_user}&continue=https%3A%2F%2Fmusic.youtube.com"
+                );
+                payload[12..12 + url.len()].copy_from_slice(url.as_bytes());
+                let offset = payload.len() - 52;
+                payload[offset..offset + 8].copy_from_slice(&ts.to_le_bytes());
+                let size = (1 + payload.len()) as u16;
+                out.extend_from_slice(&size.to_le_bytes());
+                out.push(6);
+                out.extend_from_slice(&payload);
+            }
+            out
+        };
+        let old = chromium_micros(opened - Duration::from_secs(60));
+        let fresh = chromium_micros(opened + Duration::from_secs(1));
+        let session = sessions.join("Session_1");
+        fs::write(&session, build(&[(old, 2), (fresh, 1)])).unwrap();
+        let profile = Profile {
+            path: base.join("Cookies"),
+            history: base.join("History"),
+            modified: opened,
+            kind: StoreKind::Chromium {
+                root: base.clone(),
+                keyring: Vec::new(),
+            },
+        };
+        assert_eq!(selected_auth_user(&profile, opened), Some(1));
+        fs::write(&session, build(&[(old, 2)])).unwrap();
+        assert_eq!(selected_auth_user(&profile, opened), None);
         let _ = fs::remove_dir_all(&base);
     }
 }

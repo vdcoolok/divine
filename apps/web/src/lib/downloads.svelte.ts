@@ -125,12 +125,15 @@ function mergeEntries(entries: DownloadEntry[]): void {
     if (entry.status === "completed" && progress.status !== "completed") continue;
     if (entry.status === "failed" && progress.status !== "failed") continue;
     if (entry.status === "paused" && progress.status !== "paused") continue;
+    if (entry.status === "cancelled" && progress.status !== "cancelled") continue;
     pruned[id] = progress;
   }
   downloadState.progress = pruned;
 }
 
 function applyProgress(progress: DownloadProgress): void {
+  const entryStatus = entryIndex.get(progress.track_id)?.status;
+  if (entryStatus === "cancelled" && progress.status !== "cancelled") return;
   const current = downloadState.progress[progress.track_id];
   if (
     current &&

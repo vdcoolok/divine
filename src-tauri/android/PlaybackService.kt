@@ -1,15 +1,21 @@
 package com.divine.music
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -215,6 +221,8 @@ class PlaybackService : MediaSessionService() {
   private var player: ExoPlayer? = null
   private var session: MediaSession? = null
   private var speedRate: Float = 1f
+  private var commandsHandled = 0
+  private var contentIntent: PendingIntent? = null
 
   private fun applySpeed(p: ExoPlayer?) {
     val rate = if (speedRate > 0f && speedRate.isFinite()) speedRate else 1f
@@ -295,7 +303,7 @@ class PlaybackService : MediaSessionService() {
         .build()
     provider.setSmallIcon(R.drawable.ic_stat_divine)
     setMediaNotificationProvider(provider)
-    setShowNotificationForIdlePlayer(SHOW_NOTIFICATION_FOR_IDLE_PLAYER_AFTER_STOP_OR_ERROR)
+    setShowNotificationForIdlePlayer(SHOW_NOTIFICATION_FOR_IDLE_PLAYER_NEVER)
 
     val attrs =
       AudioAttributes.Builder()
@@ -317,7 +325,7 @@ class PlaybackService : MediaSessionService() {
     if (launch != null) {
       launch.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
     }
-    val contentIntent =
+    contentIntent =
       launch?.let {
         PendingIntent.getActivity(
           this,
@@ -327,7 +335,7 @@ class PlaybackService : MediaSessionService() {
         )
       }
     val builder = MediaSession.Builder(this, exo)
-    if (contentIntent != null) builder.setSessionActivity(contentIntent)
+    contentIntent?.let { builder.setSessionActivity(it) }
     session = builder.build()
     session?.let { addSession(it) }
 
@@ -338,6 +346,9 @@ class PlaybackService : MediaSessionService() {
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     val action = intent?.action
+    val freshInstance = commandsHandled == 0
+    commandsHandled += 1
+    if (action != null || freshInstance) ensureForeground()
     val result = super.onStartCommand(intent, flags, startId)
     when (action) {
       ACTION_SET_PLAYLIST,
@@ -356,7 +367,48 @@ class PlaybackService : MediaSessionService() {
         return START_NOT_STICKY
       }
     }
+    if (action == null) {
+      val p = player
+      if (p == null || p.mediaItemCount == 0) {
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+        return START_NOT_STICKY
+      }
+    }
     return result
+  }
+
+  private fun ensureForeground() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      val manager = getSystemService(NotificationManager::class.java)
+      if (manager != null && manager.getNotificationChannel(CHANNEL_ID) == null) {
+        val channel =
+          NotificationChannel(
+            CHANNEL_ID,
+            getString(R.string.app_name),
+            NotificationManager.IMPORTANCE_LOW,
+          )
+        channel.setShowBadge(false)
+        manager.createNotificationChannel(channel)
+      }
+    }
+    val notification =
+      NotificationCompat.Builder(this, CHANNEL_ID)
+        .setSmallIcon(R.drawable.ic_stat_divine)
+        .setContentTitle(getString(R.string.app_name))
+        .setContentText("Playback")
+        .setContentIntent(contentIntent)
+        .setOngoing(true)
+        .setOnlyAlertOnce(true)
+        .setShowWhen(false)
+        .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
+        .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+        .build()
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+    } else {
+      startForeground(NOTIFICATION_ID, notification)
+    }
   }
 
   fun postCommand(action: String, payload: String? = null) {
@@ -511,6 +563,10 @@ class PlaybackService : MediaSessionService() {
     } catch (_: Throwable) {
     }
     PlaybackBridge.setSnapshot("{}")
+    try {
+      stopForeground(Service.STOP_FOREGROUND_REMOVE)
+    } catch (_: Throwable) {
+    }
     stopSelf()
   }
 
