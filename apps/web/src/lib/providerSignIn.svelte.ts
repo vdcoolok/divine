@@ -6,16 +6,26 @@ import { invoke } from "@tauri-apps/api/core";
 
 export type SignInProvider = "google" | "spotify" | "apple_music";
 
+export interface ProviderLoginAccount {
+  name: string;
+  email: string | null;
+  thumbnail: string | null;
+}
+
 export const browserSignIn = $state<{
   active: boolean;
   provider: SignInProvider | null;
   reopening: boolean;
+  confirming: boolean;
   error: string;
+  account: ProviderLoginAccount | null;
 }>({
   active: false,
   provider: null,
   reopening: false,
+  confirming: false,
   error: "",
+  account: null,
 });
 
 let runCounter = 0;
@@ -37,14 +47,24 @@ export function usesBrowserSignIn(): boolean {
 }
 
 export function beginBrowserSignIn(provider: SignInProvider): number {
+  const previousCancel = cancelCurrent;
+  cancelCurrent = null;
+  previousCancel?.();
   const run = ++runCounter;
   activeRun = run;
-  cancelCurrent = null;
   browserSignIn.active = true;
   browserSignIn.provider = provider;
   browserSignIn.reopening = false;
+  browserSignIn.confirming = false;
   browserSignIn.error = "";
+  browserSignIn.account = null;
   return run;
+}
+
+function sameAccount(a: ProviderLoginAccount | null, b: ProviderLoginAccount | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.name === b.name && (a.email ?? "") === (b.email ?? "") && (a.thumbnail ?? "") === (b.thumbnail ?? "");
 }
 
 export function isBrowserSignInCurrent(run: number): boolean {
@@ -61,8 +81,17 @@ export function hideBrowserSignIn(run: number): void {
   browserSignIn.active = false;
   browserSignIn.provider = null;
   browserSignIn.reopening = false;
+  browserSignIn.confirming = false;
   browserSignIn.error = "";
+  browserSignIn.account = null;
   cancelCurrent = null;
+}
+
+export function setBrowserSignInAccount(account: ProviderLoginAccount | null): void {
+  if (!browserSignIn.active) return;
+  if (sameAccount(browserSignIn.account, account)) return;
+  browserSignIn.account = account;
+  browserSignIn.confirming = false;
 }
 
 export function setBrowserSignInError(message: string): void {
@@ -76,7 +105,9 @@ export function finishBrowserSignIn(run: number): void {
   browserSignIn.active = false;
   browserSignIn.provider = null;
   browserSignIn.reopening = false;
+  browserSignIn.confirming = false;
   browserSignIn.error = "";
+  browserSignIn.account = null;
   cancelCurrent = null;
 }
 
@@ -87,8 +118,25 @@ export function cancelBrowserSignIn(): void {
   browserSignIn.active = false;
   browserSignIn.provider = null;
   browserSignIn.reopening = false;
+  browserSignIn.confirming = false;
   browserSignIn.error = "";
+  browserSignIn.account = null;
   cancel?.();
+}
+
+export async function confirmBrowserSignIn(): Promise<void> {
+  const provider = browserSignIn.provider;
+  if (!provider || !browserSignIn.account || browserSignIn.confirming) return;
+  browserSignIn.confirming = true;
+  browserSignIn.error = "";
+  try {
+    await invoke("confirm_provider_login", { provider });
+  } catch (e: any) {
+    browserSignIn.error =
+      typeof e === "string" ? e : e?.message ?? "Could not confirm this account. Please try again.";
+  } finally {
+    browserSignIn.confirming = false;
+  }
 }
 
 export async function reopenBrowserSignIn(): Promise<void> {

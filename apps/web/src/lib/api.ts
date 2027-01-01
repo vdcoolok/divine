@@ -7,9 +7,11 @@ import {
   beginBrowserSignIn,
   finishBrowserSignIn,
   hideBrowserSignIn,
+  setBrowserSignInAccount,
   setBrowserSignInCancel,
   setBrowserSignInError,
   usesBrowserSignIn,
+  type ProviderLoginAccount,
 } from "./providerSignIn.svelte.ts";
 
 export type TrackSource = "local" | "spotify" | "youtube_music" | "monochrome" | "apple_music" | "youtube";
@@ -456,6 +458,7 @@ interface ProviderLoginPoll {
   payload: ProviderAuthPayload | null;
   done: boolean;
   error?: string | null;
+  account?: ProviderLoginAccount | null;
 }
 
 export async function startProviderSignIn(provider: "google" | "spotify" | "apple_music"): Promise<void> {
@@ -480,7 +483,10 @@ export async function startProviderSignIn(provider: "google" | "spotify" | "appl
         if (browserFlow) setBrowserSignInError(result.error);
         continue;
       }
-      if (browserFlow) setBrowserSignInError("");
+      if (browserFlow) {
+        setBrowserSignInError("");
+        if (provider === "google") setBrowserSignInAccount(result.account ?? null);
+      }
       if (result.payload) {
         const handler = (window as any).__divineAuth;
         if (browserFlow) {

@@ -5,11 +5,16 @@
   import {
     browserSignIn,
     cancelBrowserSignIn,
+    confirmBrowserSignIn,
     reopenBrowserSignIn,
   } from "../providerSignIn.svelte.ts";
 
   let dialogEl: HTMLDivElement | undefined = $state();
   let previousFocus: HTMLElement | null = null;
+
+  function onConfirm() {
+    void confirmBrowserSignIn();
+  }
 
   function onReopen() {
     void reopenBrowserSignIn();
@@ -89,7 +94,10 @@
         props={{
           provider: browserSignIn.provider ?? "google",
           reopening: browserSignIn.reopening,
+          confirming: browserSignIn.confirming,
           error: browserSignIn.error,
+          account: browserSignIn.account,
+          onConfirm,
           onReopen,
           onCancel,
         }}
@@ -527,6 +535,66 @@
     line-height: 1.35;
   }
 
+  :global(.signin-wait-account) {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    width: 100%;
+    max-width: 320px;
+    margin: 15px 0 0;
+    padding: 10px 12px;
+    border-radius: 16px;
+    background: color-mix(in srgb, var(--text, #f2f2ee) 8%, transparent);
+    text-align: left;
+  }
+
+  :global(.signin-wait-avatar) {
+    display: grid;
+    place-items: center;
+    flex: 0 0 auto;
+    width: 36px;
+    height: 36px;
+    overflow: hidden;
+    border-radius: 50%;
+    background: color-mix(in srgb, var(--sw-a, #4285f4) 34%, transparent);
+    color: var(--text, #f2f2ee);
+    font-size: 14px;
+    font-weight: 800;
+  }
+
+  :global(.signin-wait-avatar img) {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  :global(.signin-wait-account-copy) {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    gap: 2px;
+  }
+
+  :global(.signin-wait-account-copy strong) {
+    overflow: hidden;
+    color: var(--text, #f2f2ee);
+    font-size: 13px;
+    font-weight: 750;
+    line-height: 1.25;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  :global(.signin-wait-account-copy span) {
+    overflow: hidden;
+    color: color-mix(in srgb, var(--text, #f2f2ee) 62%, transparent);
+    font-size: 11.5px;
+    font-weight: 600;
+    line-height: 1.25;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   :global(.signin-wait-actions) {
     display: flex;
     align-items: center;
@@ -545,6 +613,10 @@
 
   :global(.signin-wait-card .signin-wait-btn-open) {
     background: color-mix(in srgb, var(--sw-a, #4285f4) 26%, transparent);
+  }
+
+  :global(.signin-wait-card .signin-wait-btn-confirm) {
+    background: color-mix(in srgb, var(--sw-a, #4285f4) 40%, transparent);
   }
 
   :global(.signin-wait-card .signin-wait-btn-cancel) {

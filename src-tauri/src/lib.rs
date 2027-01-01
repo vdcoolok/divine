@@ -87,6 +87,7 @@ pub fn run() {
             commands::complete_apple_music_login,
             provider_login::open_provider_login,
             provider_login::poll_provider_login,
+            provider_login::confirm_provider_login,
             commands::logout,
             commands::play_track,
             commands::prefetch_track_stream,
