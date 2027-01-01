@@ -5,6 +5,7 @@
   import {
     browserSignIn,
     cancelBrowserSignIn,
+    chooseBrowser,
     reopenBrowserSignIn,
   } from "../providerSignIn.svelte.ts";
 
@@ -17,6 +18,10 @@
 
   function onCancel() {
     cancelBrowserSignIn();
+  }
+
+  function onChoose(browser: string | null) {
+    chooseBrowser(browser);
   }
 
   $effect(() => {
@@ -80,7 +85,11 @@
           provider: browserSignIn.provider ?? "google",
           reopening: browserSignIn.reopening,
           error: browserSignIn.error,
+          choosing: browserSignIn.choosing,
+          browsers: browserSignIn.browsers,
+          warning: browserSignIn.warning,
           onReopen,
+          onChoose,
           onCancel,
         }}
       />
@@ -394,6 +403,19 @@
     line-height: 1.35;
   }
 
+  :global(.signin-browser-list) {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: 100%;
+    margin-top: 18px;
+  }
+
+  :global(.signin-browser-list .signin-wait-btn) {
+    width: 100%;
+    justify-content: center;
+  }
+
   :global(.signin-wait-actions) {
     display: flex;
     align-items: center;
@@ -423,7 +445,20 @@
       padding: 24px 20px 20px;
     }
 
-    :global(.signin-wait-actions) {
+    :global(.signin-browser-list) {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: 100%;
+    margin-top: 18px;
+  }
+
+  :global(.signin-browser-list .signin-wait-btn) {
+    width: 100%;
+    justify-content: center;
+  }
+
+  :global(.signin-wait-actions) {
       flex-direction: column;
       align-items: stretch;
     }

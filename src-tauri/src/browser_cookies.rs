@@ -139,6 +139,7 @@ fn profiles() -> Vec<Profile> {
                 home.join(".librewolf"),
                 home.join(".waterfox"),
                 home.join(".zen"),
+                home.join(".floorp"),
                 home.join("snap/firefox/common/.mozilla/firefox"),
                 home.join(".var/app/org.mozilla.firefox/.mozilla/firefox"),
             ] {
@@ -151,6 +152,7 @@ fn profiles() -> Vec<Profile> {
                 config.join("librewolf"),
                 config.join("waterfox"),
                 config.join("zen"),
+                config.join("floorp"),
                 config.join("net.mullvad.MullvadBrowser"),
             ] {
                 add_firefox_profiles(&root, &mut out);
@@ -176,6 +178,10 @@ fn profiles() -> Vec<Profile> {
                 config.join("Mozilla/Firefox/Profiles"),
                 config.join("LibreWolf/Profiles"),
                 config.join("Waterfox/Profiles"),
+                config.join("zen/Profiles"),
+                config.join("Zen Browser/Profiles"),
+                config.join("Floorp/Profiles"),
+                config.join("Mullvad/Mullvad Browser/Profiles"),
             ] {
                 add_firefox_profiles(&root, &mut out);
             }

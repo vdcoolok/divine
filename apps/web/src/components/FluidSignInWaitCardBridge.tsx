@@ -1,11 +1,22 @@
 import { GlassButton, GlassCard } from "./liquid-glass";
 import { fluidIcon } from "./FluidGlassIcons";
 
+export type SignInBrowserChoice = {
+  id: string;
+  name: string;
+  family: string;
+  recommended: boolean;
+};
+
 export type FluidSignInWaitCardBridgeProps = {
   provider: "google" | "spotify" | "apple_music";
   reopening: boolean;
   error: string;
+  choosing: boolean;
+  browsers: SignInBrowserChoice[];
+  warning: string;
   onReopen: () => void;
+  onChoose: (browser: string | null) => void;
   onCancel: () => void;
 };
 
@@ -36,11 +47,77 @@ export default function FluidSignInWaitCardBridge({
   provider,
   reopening,
   error,
+  choosing,
+  browsers,
+  warning,
   onReopen,
+  onChoose,
   onCancel,
 }: FluidSignInWaitCardBridgeProps) {
   const providerLabel =
     provider === "spotify" ? "Spotify" : provider === "apple_music" ? "Apple Music" : "Google";
+  if (choosing) {
+    return (
+      <GlassCard
+        surface="liquid"
+        tint={0.72}
+        blur={18}
+        className="signin-wait-card rounded-[32px]"
+        aria-labelledby="signin-wait-title"
+        aria-describedby="signin-wait-desc"
+      >
+        <div className="signin-wait-top">
+          <span className={`signin-wait-provider ${provider}`} aria-hidden="true">
+            {provider === "google"
+              ? <GoogleMark />
+              : fluidIcon(provider === "apple_music" ? "apple" : "spotify", 25, 2.1)}
+          </span>
+          <span className="signin-wait-kicker">Signing in to {providerLabel}</span>
+        </div>
+        <h2 className="signin-wait-title" id="signin-wait-title">
+          Choose a browser
+        </h2>
+        <p className="signin-wait-desc" id="signin-wait-desc">
+          {browsers.some((browser) => browser.family === "firefox")
+            ? "Pick a Firefox-based browser to open your sign-in page."
+            : "No Firefox-based browser was found. Pick a browser or use your default browser."}
+        </p>
+        {warning ? (
+          <p className="signin-wait-note" role="note">
+            {warning}
+          </p>
+        ) : null}
+        <div className="signin-browser-list">
+          {browsers.map((browser) => (
+            <GlassButton
+              key={browser.id}
+              material="clear"
+              onClick={() => onChoose(browser.id)}
+              icon={fluidIcon("monitor", 16, 2)}
+              iconPosition="start"
+              className="signin-wait-btn signin-wait-btn-open"
+            >
+              {browser.name}
+            </GlassButton>
+          ))}
+          <GlassButton
+            material="clear"
+            onClick={() => onChoose(null)}
+            icon={fluidIcon("monitor", 16, 2)}
+            iconPosition="start"
+            className="signin-wait-btn"
+          >
+            Use default browser
+          </GlassButton>
+        </div>
+        <div className="signin-wait-actions">
+          <GlassButton material="clear" onClick={onCancel} className="signin-wait-btn signin-wait-btn-cancel">
+            Cancel
+          </GlassButton>
+        </div>
+      </GlassCard>
+    );
+  }
   return (
     <GlassCard
       surface="liquid"
@@ -91,6 +168,12 @@ export default function FluidSignInWaitCardBridge({
           ? "Nothing is selected until you choose an account in your browser."
           : `Finish signing in on ${providerLabel} and Divine will bring you right back.`}
       </p>
+
+      {warning ? (
+        <p className="signin-wait-note" role="note">
+          {warning}
+        </p>
+      ) : null}
 
       {error ? (
         <p className="signin-wait-error" role="alert">

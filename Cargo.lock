@@ -849,7 +849,7 @@ dependencies = [
 
 [[package]]
 name = "divine"
-version = "1.156.60"
+version = "1.156.61"
 dependencies = [
  "aes",
  "aes-gcm",

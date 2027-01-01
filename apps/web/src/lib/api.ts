@@ -7,6 +7,7 @@ import {
   beginBrowserSignIn,
   finishBrowserSignIn,
   hideBrowserSignIn,
+  prepareBrowserSelection,
   setBrowserSignInCancel,
   setBrowserSignInError,
   usesBrowserSignIn,
@@ -477,7 +478,9 @@ export async function startProviderSignIn(provider: "google" | "spotify" | "appl
   }
   let overlayHidden = false;
   try {
-    await invoke("open_provider_login", { provider });
+    const browser = browserFlow ? await prepareBrowserSelection(run) : null;
+    if (cancelled || browser === undefined) return;
+    await invoke("open_provider_login", { provider, browser });
     for (;;) {
       if (cancelled) return;
       await new Promise((resolve) => setTimeout(resolve, 300));

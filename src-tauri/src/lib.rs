@@ -20,6 +20,7 @@ mod provider_login;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod browser_cookies;
 mod scrobble_cmds;
+mod signin_browsers;
 mod stream_proxy;
 mod updater;
 
@@ -85,6 +86,7 @@ pub fn run() {
             commands::complete_google_login,
             commands::complete_spotify_login,
             commands::complete_apple_music_login,
+            provider_login::list_signin_browsers,
             provider_login::open_provider_login,
             provider_login::poll_provider_login,
             commands::logout,

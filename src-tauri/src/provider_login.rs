@@ -186,7 +186,16 @@ pub(crate) fn apple_music_payload_from_cookies(cookies: &[(String, String)]) -> 
 // the WebView2 UI thread, so blocking there freezes the window (it paints white).
 // Keep these commands async so Tauri runs them on its worker pool instead.
 #[tauri::command]
-pub async fn open_provider_login(provider: String, app: AppHandle) -> Result<(), String> {
+pub fn list_signin_browsers() -> Result<Vec<crate::signin_browsers::SignInBrowser>, String> {
+    Ok(crate::signin_browsers::list_installed())
+}
+
+#[tauri::command]
+pub async fn open_provider_login(
+    provider: String,
+    browser: Option<String>,
+    app: AppHandle,
+) -> Result<(), String> {
     let url = provider_url(&provider)?;
     if let Some(existing) = app.get_webview_window(AUTH_WINDOW) {
         let _ = existing.close();
@@ -200,22 +209,32 @@ pub async fn open_provider_login(provider: String, app: AppHandle) -> Result<(),
         } else {
             reset_login_watch(&provider);
         }
-        crate::logging::push(
-            "info",
-            "auth",
-            format!("Opening {provider} sign-in in the default browser"),
-        );
-        return open::that_detached(url.as_str()).map_err(|e| {
-            crate::logging::push(
-                "error",
-                "auth",
-                format!("Could not open the default browser for {provider} sign-in: {e}"),
-            );
-            format!("Could not open your browser: {e}")
-        });
+        let opened = match browser.as_deref() {
+            Some(id) => crate::signin_browsers::open_browser(id, url.as_str()),
+            None => crate::signin_browsers::open_preferred(url.as_str()),
+        };
+        return match opened {
+            Ok(label) => {
+                crate::logging::push(
+                    "info",
+                    "auth",
+                    format!("Opening {provider} sign-in in {label}"),
+                );
+                Ok(())
+            }
+            Err(e) => {
+                crate::logging::push(
+                    "error",
+                    "auth",
+                    format!("Could not open browser for {provider} sign-in: {e}"),
+                );
+                Err(e)
+            }
+        };
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
+        let _ = &browser;
         crate::logging::push("info", "auth", format!("Opening {provider} sign-in window"));
         let builder = WebviewWindowBuilder::new(&app, AUTH_WINDOW, WebviewUrl::External(url))
             .title(AUTH_WINDOW_TITLE)
