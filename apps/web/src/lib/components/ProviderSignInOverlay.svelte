@@ -5,16 +5,11 @@
   import {
     browserSignIn,
     cancelBrowserSignIn,
-    confirmBrowserSignIn,
     reopenBrowserSignIn,
   } from "../providerSignIn.svelte.ts";
 
   let dialogEl: HTMLDivElement | undefined = $state();
   let previousFocus: HTMLElement | null = null;
-
-  function onConfirm() {
-    void confirmBrowserSignIn();
-  }
 
   function onReopen() {
     void reopenBrowserSignIn();
@@ -67,12 +62,7 @@
 
 {#if browserSignIn.active}
   <div class="signin-wait" role="presentation">
-    <div class="signin-wait-backdrop" aria-hidden="true">
-      <span class="signin-wait-lobe lobe-a"></span>
-      <span class="signin-wait-lobe lobe-b"></span>
-      <span class="signin-wait-lobe lobe-c"></span>
-      <span class="signin-wait-lobe lobe-d"></span>
-    </div>
+    <div class="signin-wait-scrim" aria-hidden="true"></div>
     <div
       class="signin-wait-shell"
       class:provider-google={(browserSignIn.provider ?? "google") === "google"}
@@ -84,20 +74,12 @@
       aria-describedby="signin-wait-desc"
       tabindex="-1"
     >
-      <div class="signin-wait-aura" aria-hidden="true">
-        <i class="aura-a"></i>
-        <i class="aura-b"></i>
-        <i class="aura-c"></i>
-      </div>
       <ReactIsland
         component={FluidSignInWaitCardBridge}
         props={{
           provider: browserSignIn.provider ?? "google",
           reopening: browserSignIn.reopening,
-          confirming: browserSignIn.confirming,
           error: browserSignIn.error,
-          account: browserSignIn.account,
-          onConfirm,
           onReopen,
           onCancel,
         }}
@@ -118,83 +100,11 @@
     overflow: hidden;
   }
 
-  .signin-wait-backdrop {
+  .signin-wait-scrim {
     position: absolute;
     inset: 0;
-    overflow: hidden;
     background: color-mix(in srgb, var(--bg, #0a0a0a) 68%, transparent);
     animation: signin-wait-scrim 260ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)) both;
-  }
-
-  .signin-wait-lobe {
-    position: absolute;
-    border-radius: 50%;
-    filter: blur(70px);
-    opacity: 0.35;
-    pointer-events: none;
-  }
-
-  .lobe-a {
-    width: 52vw;
-    height: 52vw;
-    max-width: 620px;
-    max-height: 620px;
-    left: -14vw;
-    top: -18vw;
-    background: #4285f4;
-  }
-
-  .lobe-b {
-    width: 44vw;
-    height: 44vw;
-    max-width: 540px;
-    max-height: 540px;
-    right: -12vw;
-    bottom: -16vw;
-    background: #ea4335;
-    opacity: 0.28;
-  }
-
-  .lobe-c {
-    width: 36vw;
-    height: 36vw;
-    max-width: 440px;
-    max-height: 440px;
-    right: 4vw;
-    top: -12vw;
-    background: #fbbc05;
-    opacity: 0.22;
-  }
-
-  .lobe-d {
-    width: 34vw;
-    height: 34vw;
-    max-width: 420px;
-    max-height: 420px;
-    left: 12vw;
-    bottom: -16vw;
-    background: #34a853;
-    opacity: 0.24;
-  }
-
-  .signin-wait:has(.provider-spotify) .lobe-a {
-    background: #1db954;
-    opacity: 0.42;
-  }
-
-  .signin-wait:has(.provider-spotify) .lobe-b {
-    background: #0ea5a0;
-    opacity: 0.32;
-  }
-
-  .signin-wait:has(.provider-spotify) .lobe-c {
-    background: #38bdf8;
-    opacity: 0.24;
-  }
-
-  .signin-wait:has(.provider-spotify) .lobe-d {
-    background: #84cc16;
-    opacity: 0.24;
   }
 
   .signin-wait-shell {
@@ -218,63 +128,12 @@
     --sw-d: #84cc16;
   }
 
-  .signin-wait-aura {
-    position: absolute;
-    inset: -76px -54px;
-    z-index: -1;
-    pointer-events: none;
-    filter: blur(34px);
-    opacity: 0.9;
-  }
-
-  .signin-wait-aura i {
-    position: absolute;
-    display: block;
-    border-radius: 50%;
-  }
-
-  .aura-a {
-    width: 58%;
-    height: 62%;
-    left: -4%;
-    top: 2%;
-    background: color-mix(in srgb, var(--sw-a) 78%, transparent);
-    animation: signin-wait-drift 7s ease-in-out infinite alternate;
-  }
-
-  .aura-b {
-    width: 52%;
-    height: 58%;
-    right: -2%;
-    bottom: 4%;
-    background: color-mix(in srgb, var(--sw-b) 70%, transparent);
-    animation: signin-wait-drift 8.5s ease-in-out -2s infinite alternate-reverse;
-  }
-
-  .aura-c {
-    width: 44%;
-    height: 46%;
-    right: 14%;
-    top: 0;
-    background: color-mix(in srgb, var(--sw-c) 64%, transparent);
-    animation: signin-wait-drift 6.5s ease-in-out -1s infinite alternate;
-  }
-
   @keyframes signin-wait-scrim {
     from {
       opacity: 0;
     }
     to {
       opacity: 1;
-    }
-  }
-
-  @keyframes signin-wait-drift {
-    from {
-      transform: translate3d(-6px, -4px, 0) scale(0.96);
-    }
-    to {
-      transform: translate3d(8px, 6px, 0) scale(1.06);
     }
   }
 
@@ -535,66 +394,6 @@
     line-height: 1.35;
   }
 
-  :global(.signin-wait-account) {
-    display: flex;
-    align-items: center;
-    gap: 11px;
-    width: 100%;
-    max-width: 320px;
-    margin: 15px 0 0;
-    padding: 10px 12px;
-    border-radius: 16px;
-    background: color-mix(in srgb, var(--text, #f2f2ee) 8%, transparent);
-    text-align: left;
-  }
-
-  :global(.signin-wait-avatar) {
-    display: grid;
-    place-items: center;
-    flex: 0 0 auto;
-    width: 36px;
-    height: 36px;
-    overflow: hidden;
-    border-radius: 50%;
-    background: color-mix(in srgb, var(--sw-a, #4285f4) 34%, transparent);
-    color: var(--text, #f2f2ee);
-    font-size: 14px;
-    font-weight: 800;
-  }
-
-  :global(.signin-wait-avatar img) {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-  }
-
-  :global(.signin-wait-account-copy) {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    gap: 2px;
-  }
-
-  :global(.signin-wait-account-copy strong) {
-    overflow: hidden;
-    color: var(--text, #f2f2ee);
-    font-size: 13px;
-    font-weight: 750;
-    line-height: 1.25;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  :global(.signin-wait-account-copy span) {
-    overflow: hidden;
-    color: color-mix(in srgb, var(--text, #f2f2ee) 62%, transparent);
-    font-size: 11.5px;
-    font-weight: 600;
-    line-height: 1.25;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
   :global(.signin-wait-actions) {
     display: flex;
     align-items: center;
@@ -613,10 +412,6 @@
 
   :global(.signin-wait-card .signin-wait-btn-open) {
     background: color-mix(in srgb, var(--sw-a, #4285f4) 26%, transparent);
-  }
-
-  :global(.signin-wait-card .signin-wait-btn-confirm) {
-    background: color-mix(in srgb, var(--sw-a, #4285f4) 40%, transparent);
   }
 
   :global(.signin-wait-card .signin-wait-btn-cancel) {
@@ -639,8 +434,7 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .signin-wait-backdrop,
-    .signin-wait-aura i,
+    .signin-wait-scrim,
     :global(.signin-wait .signin-wait-card),
     :global(.signin-wait-provider::after),
     :global(.signin-wait-dots i),

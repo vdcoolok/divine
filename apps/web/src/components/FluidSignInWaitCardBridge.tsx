@@ -1,14 +1,10 @@
 import { GlassButton, GlassCard } from "./liquid-glass";
 import { fluidIcon } from "./FluidGlassIcons";
-import type { ProviderLoginAccount } from "../lib/providerSignIn.svelte.ts";
 
 export type FluidSignInWaitCardBridgeProps = {
   provider: "google" | "spotify" | "apple_music";
   reopening: boolean;
-  confirming: boolean;
   error: string;
-  account: ProviderLoginAccount | null;
-  onConfirm: () => void;
   onReopen: () => void;
   onCancel: () => void;
 };
@@ -39,17 +35,12 @@ function GoogleMark() {
 export default function FluidSignInWaitCardBridge({
   provider,
   reopening,
-  confirming,
   error,
-  account,
-  onConfirm,
   onReopen,
   onCancel,
 }: FluidSignInWaitCardBridgeProps) {
   const providerLabel =
     provider === "spotify" ? "Spotify" : provider === "apple_music" ? "Apple Music" : "Google";
-  const accountLabel = account?.name || account?.email || "Google account";
-  const accountInitial = accountLabel.trim().charAt(0).toUpperCase() || "G";
   return (
     <GlassCard
       surface="liquid"
@@ -74,29 +65,15 @@ export default function FluidSignInWaitCardBridge({
       </div>
 
       <h2 className="signin-wait-title" id="signin-wait-title">
-        {account ? `Choose your ${providerLabel} account` : "Waiting for you to login.."}
+        {provider === "google"
+          ? "Waiting for you to choose an account"
+          : "Waiting for you to login.."}
       </h2>
       <p className="signin-wait-desc" id="signin-wait-desc">
-        {account
-          ? "Select an account in your browser, or confirm the account already signed in below."
+        {provider === "google"
+          ? "Pick the account you want in your browser. Divine will finish signing in as soon as you choose one."
           : "Check out the link we just opened on your browser!"}
       </p>
-
-      {account ? (
-        <div className="signin-wait-account">
-          <span className="signin-wait-avatar" aria-hidden="true">
-            {account.thumbnail ? (
-              <img src={account.thumbnail} alt="" referrerPolicy="no-referrer" draggable={false} />
-            ) : (
-              accountInitial
-            )}
-          </span>
-          <span className="signin-wait-account-copy">
-            <strong>{accountLabel}</strong>
-            {account.email && account.email !== accountLabel ? <span>{account.email}</span> : null}
-          </span>
-        </div>
-      ) : null}
 
       <div className="signin-wait-progress" role="status" aria-live="polite">
         <span className="signin-wait-browser" aria-hidden="true">
@@ -110,8 +87,8 @@ export default function FluidSignInWaitCardBridge({
         </span>
       </div>
       <p className="signin-wait-note">
-        {account
-          ? "Only continue if this is the account you want Divine to use."
+        {provider === "google"
+          ? "Nothing is selected until you choose an account in your browser."
           : `Finish signing in on ${providerLabel} and Divine will bring you right back.`}
       </p>
 
@@ -122,16 +99,6 @@ export default function FluidSignInWaitCardBridge({
       ) : null}
 
       <div className="signin-wait-actions">
-        {account ? (
-          <GlassButton
-            material="clear"
-            onClick={onConfirm}
-            disabled={confirming}
-            className="signin-wait-btn signin-wait-btn-confirm"
-          >
-            {confirming ? "Signing in…" : "Continue with this account"}
-          </GlassButton>
-        ) : null}
         <GlassButton
           material="clear"
           onClick={onReopen}
@@ -140,7 +107,7 @@ export default function FluidSignInWaitCardBridge({
           iconPosition="start"
           className="signin-wait-btn signin-wait-btn-open"
         >
-          {reopening ? "Opening browser…" : account ? "Choose another account" : "Open browser again"}
+          {reopening ? "Opening browser…" : "Open browser again"}
         </GlassButton>
         <GlassButton material="clear" onClick={onCancel} className="signin-wait-btn signin-wait-btn-cancel">
           Cancel

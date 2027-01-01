@@ -2,18 +2,20 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
 use crate::provider_login::{
-    apple_music_payload_from_cookies, google_payload_from_cookies, spotify_payload_from_cookies,
+    apple_music_payload_from_cookies, google_payload_from_cookies_with_auth_user,
+    spotify_payload_from_cookies,
 };
 
 static COOKIE_COPY: AtomicU64 = AtomicU64::new(0);
 
 struct Profile {
     path: PathBuf,
+    history: PathBuf,
     modified: SystemTime,
     kind: StoreKind,
 }
@@ -61,16 +63,26 @@ struct ReadCookies {
 
 pub struct BrowserProviderPayload {
     pub payload: Option<Value>,
+    pub auth_user: Option<u32>,
     pub app_bound_encrypted: bool,
     pub unreadable_auth: bool,
 }
 
 pub fn provider_payload_status(provider: &str) -> BrowserProviderPayload {
+    provider_payload_status_since(provider, None)
+}
+
+pub fn provider_payload_status_since(
+    provider: &str,
+    since: Option<SystemTime>,
+) -> BrowserProviderPayload {
     let mut status = BrowserProviderPayload {
         payload: None,
+        auth_user: None,
         app_bound_encrypted: false,
         unreadable_auth: false,
     };
+    let mut fallback: Option<Value> = None;
     let mut profiles = profiles();
     profiles.sort_by(|a, b| b.modified.cmp(&a.modified));
     for profile in profiles {
@@ -86,16 +98,33 @@ pub fn provider_payload_status(provider: &str) -> BrowserProviderPayload {
         if cookies.is_empty() {
             continue;
         }
+        let auth_user = if provider == "google" {
+            since.and_then(|opened| selected_auth_user(&profile, opened))
+        } else {
+            None
+        };
         let payload = match provider {
-            "google" => google_payload_from_cookies(&cookies),
+            "google" => google_payload_from_cookies_with_auth_user(&cookies, auth_user),
             "spotify" => spotify_payload_from_cookies(&cookies),
             "apple_music" | "apple" => apple_music_payload_from_cookies(&cookies),
             _ => None,
         };
-        if payload.is_some() {
-            status.payload = payload;
-            return status;
+        let Some(payload) = payload else {
+            continue;
+        };
+        if provider == "google" && auth_user.is_none() && since.is_some() {
+            if fallback.is_none() {
+                fallback = Some(payload);
+            }
+            continue;
         }
+        status.payload = Some(payload);
+        status.auth_user = auth_user;
+        return status;
+    }
+    if let Some(payload) = fallback {
+        status.payload = Some(payload);
+        status.auth_user = None;
     }
     status
 }
@@ -178,10 +207,12 @@ fn add_firefox_profiles(root: &Path, out: &mut Vec<Profile>) {
         return;
     };
     for entry in entries.flatten() {
-        let db = entry.path().join("cookies.sqlite");
+        let dir = entry.path();
+        let db = dir.join("cookies.sqlite");
         if let Some(modified) = modified(&db) {
             out.push(Profile {
                 path: db,
+                history: dir.join("places.sqlite"),
                 modified,
                 kind: StoreKind::Firefox,
             });
@@ -205,6 +236,7 @@ fn add_chromium_profiles(root: &Path, keyring: &[&'static str], out: &mut Vec<Pr
             if let Some(modified) = modified(&candidate) {
                 out.push(Profile {
                     path: candidate,
+                    history: dir.join("History"),
                     modified,
                     kind: StoreKind::Chromium {
                         root: root.to_path_buf(),
@@ -325,7 +357,7 @@ fn prefer_cookie(candidate: &CookieRecord, existing: &CookieRecord, target: &str
 }
 
 fn read_firefox(path: &Path, provider: &str) -> ReadCookies {
-    let Some(rows) = with_cookie_db(path, read_firefox_rows) else {
+    let Some(rows) = with_sqlite_copy(path, read_firefox_rows) else {
         return ReadCookies::default();
     };
     let cookies = rows
@@ -398,7 +430,7 @@ fn read_chromium(
     provider: &str,
 ) -> ReadCookies {
     let decryptor = Decryptor::new(root, keyring);
-    let Some((meta_version, rows)) = with_cookie_db(path, |conn| {
+    let Some((meta_version, rows)) = with_sqlite_copy(path, |conn| {
         let meta_version = conn
             .query_row("SELECT value FROM meta WHERE key = 'version'", [], |row| {
                 row.get::<_, String>(0)
@@ -519,7 +551,7 @@ fn read_chromium_rows(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<RawCo
     Ok(out)
 }
 
-fn with_cookie_db<T>(
+fn with_sqlite_copy<T>(
     path: &Path,
     read: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<T>,
 ) -> Option<T> {
@@ -529,7 +561,7 @@ fn with_cookie_db<T>(
         std::process::id()
     ));
     fs::copy(path, &tmp).ok()?;
-    for suffix in ["-wal", "-shm"] {
+    for suffix in ["-wal", "-shm", "-journal"] {
         let src = suffixed(path, suffix);
         if src.is_file() {
             let _ = fs::copy(&src, suffixed(&tmp, suffix));
@@ -549,6 +581,162 @@ fn suffixed(path: &Path, suffix: &str) -> PathBuf {
     let mut value = path.as_os_str().to_os_string();
     value.push(suffix);
     PathBuf::from(value)
+}
+
+struct CachedHistory {
+    path: PathBuf,
+    opened: SystemTime,
+    stamp: Vec<(u64, SystemTime)>,
+    value: Option<u32>,
+}
+
+fn history_stamp(path: &Path) -> Option<Vec<(u64, SystemTime)>> {
+    let mut stamp = Vec::new();
+    for candidate in [path.to_path_buf(), suffixed(path, "-wal"), suffixed(path, "-journal")] {
+        if let Ok(meta) = fs::metadata(&candidate) {
+            if let Ok(modified) = meta.modified() {
+                stamp.push((meta.len(), modified));
+            }
+        }
+    }
+    if stamp.is_empty() {
+        None
+    } else {
+        Some(stamp)
+    }
+}
+
+fn selected_auth_user(profile: &Profile, opened: SystemTime) -> Option<u32> {
+    if !profile.history.is_file() {
+        return None;
+    }
+    let stamp = history_stamp(&profile.history)?;
+    {
+        let cache = HISTORY_SCAN.get_or_init(|| std::sync::Mutex::new(Vec::new()));
+        let cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = cache.iter().find(|entry| {
+            entry.path == profile.history && entry.opened == opened && entry.stamp == stamp
+        }) {
+            return entry.value;
+        }
+    }
+    let urls = match &profile.kind {
+        StoreKind::Firefox => with_sqlite_copy(&profile.history, |conn| {
+            let threshold = unix_micros(opened);
+            history_urls(
+                conn,
+                "SELECT p.url FROM moz_historyvisits v JOIN moz_places p ON p.id = v.place_id WHERE v.visit_date >= ?1 ORDER BY v.visit_date DESC LIMIT 128",
+                threshold,
+            )
+        }),
+        StoreKind::Chromium { .. } => with_sqlite_copy(&profile.history, |conn| {
+            let threshold = chromium_micros(opened);
+            history_urls(
+                conn,
+                "SELECT u.url FROM visits v JOIN urls u ON u.id = v.url WHERE v.visit_time >= ?1 ORDER BY v.visit_time DESC LIMIT 128",
+                threshold,
+            )
+        }),
+    };
+    let Some(urls) = urls else {
+        return None;
+    };
+    let value = urls
+        .into_iter()
+        .find_map(|url| auth_user_from_selection_url(&url));
+    {
+        let cache = HISTORY_SCAN.get_or_init(|| std::sync::Mutex::new(Vec::new()));
+        let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache.retain(|entry| entry.path != profile.history);
+        cache.push(CachedHistory {
+            path: profile.history.clone(),
+            opened,
+            stamp,
+            value,
+        });
+    }
+    value
+}
+
+static HISTORY_SCAN: std::sync::OnceLock<std::sync::Mutex<Vec<CachedHistory>>> =
+    std::sync::OnceLock::new();
+
+fn history_urls(
+    conn: &rusqlite::Connection,
+    sql: &str,
+    threshold: i64,
+) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map([threshold], |row| row.get::<_, String>(0))?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
+fn unix_micros(time: SystemTime) -> i64 {
+    time.duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_micros().min(i64::MAX as u128) as i64)
+        .unwrap_or(0)
+}
+
+fn chromium_micros(time: SystemTime) -> i64 {
+    unix_micros(time).saturating_add(11_644_473_600_000_000)
+}
+
+fn auth_user_from_selection_url(url: &str) -> Option<u32> {
+    let url = url.trim();
+    let (scheme, rest) = url.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
+        return None;
+    }
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let host = authority
+        .rsplit('@')
+        .next()?
+        .split(':')
+        .next()?
+        .to_ascii_lowercase();
+    let after_authority = &rest[authority_end..];
+    let (path, query_and_fragment) = match after_authority.split_once('?') {
+        Some((path, query)) => (path, query),
+        None => (after_authority, ""),
+    };
+    let query = query_and_fragment.split('#').next().unwrap_or("");
+    match host.as_str() {
+        "accounts.google.com" => {
+            let path = path.to_ascii_lowercase();
+            if path.contains("accountchooser") || path.contains("restart") {
+                return None;
+            }
+            let continues_to_music = query.split('&').any(|pair| {
+                let Some((key, value)) = pair.split_once('=') else {
+                    return false;
+                };
+                key.eq_ignore_ascii_case("continue")
+                    && value
+                        .to_ascii_lowercase()
+                        .replace("%2e", ".")
+                        .contains("music.youtube.com")
+            });
+            if !continues_to_music {
+                return None;
+            }
+        }
+        "music.youtube.com" => {}
+        _ => return None,
+    }
+    for pair in query.split('&') {
+        let Some((key, value)) = pair.split_once('=') else {
+            continue;
+        };
+        if key.eq_ignore_ascii_case("authuser") {
+            return value.parse::<u32>().ok();
+        }
+    }
+    None
 }
 
 #[cfg(target_os = "linux")]
@@ -831,7 +1019,7 @@ mod tests {
                 ("SAPISID".to_string(), "yt-sapi".to_string()),
             ]
         );
-        let payload = google_payload_from_cookies(&selected).expect("google payload");
+        let payload = google_payload_from_cookies_with_auth_user(&selected, None).expect("google payload");
         assert_eq!(
             payload["cookie"],
             "HSID=yt-hsid-newer; LOGIN_INFO=yt-login; SAPISID=yt-sapi"
@@ -923,5 +1111,114 @@ mod tests {
             select_cookies(&[value_a, value_z], "google")[0].1,
             "z"
         );
+    }
+
+    #[test]
+    fn auth_user_comes_only_from_explicit_account_selection_urls() {
+        assert_eq!(
+            auth_user_from_selection_url("https://accounts.google.com/ServiceLogin?authuser=1&continue=https%3A%2F%2Fmusic.youtube.com"),
+            Some(1)
+        );
+        assert_eq!(
+            auth_user_from_selection_url("https://accounts.google.com/ServiceLogin?authuser=1&continue=https%3A%2F%2Fexample.com"),
+            None
+        );
+        assert_eq!(
+            auth_user_from_selection_url("https://music.youtube.com/?pli=1&authuser=0"),
+            Some(0)
+        );
+        assert_eq!(
+            auth_user_from_selection_url("https://accounts.youtube.com/accounts/SetSID?authuser=1"),
+            None
+        );
+        assert_eq!(
+            auth_user_from_selection_url("https://accounts.google.com/AccountChooser?authuser=1"),
+            None
+        );
+        assert_eq!(
+            auth_user_from_selection_url("https://accounts.google.com/v3/signin/accountchooser?continue=x"),
+            None
+        );
+        assert_eq!(
+            auth_user_from_selection_url("https://music.youtube.com/watch?v=abc"),
+            None
+        );
+        assert_eq!(
+            auth_user_from_selection_url("https://evil.example/ServiceLogin?authuser=1"),
+            None
+        );
+    }
+
+    #[test]
+    fn selected_auth_user_reads_history_after_open_time() {
+        let base = std::env::temp_dir().join(format!(
+            "divine-history-test-{}-{}",
+            std::process::id(),
+            COOKIE_COPY.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&base).unwrap();
+        let history = base.join("History");
+        let conn = rusqlite::Connection::open(&history).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE urls (id INTEGER PRIMARY KEY, url TEXT); CREATE TABLE visits (id INTEGER PRIMARY KEY, url INTEGER, visit_time INTEGER);",
+        )
+        .unwrap();
+        let opened = SystemTime::now();
+        let old = chromium_micros(opened - std::time::Duration::from_secs(60));
+        let new = chromium_micros(opened + std::time::Duration::from_secs(1));
+        let newer = chromium_micros(opened + std::time::Duration::from_secs(2));
+        conn.execute(
+            "INSERT INTO urls (id, url) VALUES (1, ?1), (2, ?2), (3, ?3), (4, ?4)",
+            rusqlite::params![
+                "https://music.youtube.com/?authuser=2",
+                "https://accounts.google.com/AccountChooser?authuser=3",
+                "https://accounts.google.com/ServiceLogin?authuser=1&continue=https%3A%2F%2Fmusic.youtube.com",
+                "https://accounts.google.com/AccountChooser?continue=x",
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO visits (id, url, visit_time) VALUES (1, 1, ?1), (2, 2, ?2), (3, 3, ?3), (4, 4, ?4)",
+            rusqlite::params![old, new, new + 1, newer],
+        )
+        .unwrap();
+        drop(conn);
+        let profile = Profile {
+            path: base.join("Cookies"),
+            history: history.clone(),
+            modified: opened,
+            kind: StoreKind::Chromium {
+                root: base.clone(),
+                keyring: Vec::new(),
+            },
+        };
+        assert_eq!(selected_auth_user(&profile, opened), Some(1));
+        let firefox_profile = Profile {
+            path: base.join("cookies.sqlite"),
+            history: base.join("places.sqlite"),
+            modified: opened,
+            kind: StoreKind::Firefox,
+        };
+        let firefox_conn = rusqlite::Connection::open(&firefox_profile.history).unwrap();
+        firefox_conn
+            .execute_batch(
+                "CREATE TABLE moz_places (id INTEGER PRIMARY KEY, url TEXT); CREATE TABLE moz_historyvisits (id INTEGER PRIMARY KEY, place_id INTEGER, visit_date INTEGER);",
+            )
+            .unwrap();
+        firefox_conn
+            .execute(
+                "INSERT INTO moz_places (id, url) VALUES (1, ?1)",
+                ["https://music.youtube.com/?authuser=4"],
+            )
+            .unwrap();
+        firefox_conn
+            .execute(
+                "INSERT INTO moz_historyvisits (id, place_id, visit_date) VALUES (1, 1, ?1)",
+                [unix_micros(opened + std::time::Duration::from_secs(1))],
+            )
+            .unwrap();
+        drop(firefox_conn);
+        assert_eq!(selected_auth_user(&firefox_profile, opened), Some(4));
+        let _ = fs::remove_dir_all(&base);
     }
 }

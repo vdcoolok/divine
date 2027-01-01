@@ -15,6 +15,7 @@ pub struct AuthState {
     pub youtube_cookies: Option<String>,
     pub youtube_visitor_data: Option<String>,
     pub youtube_data_sync_id: Option<String>,
+    pub youtube_auth_user: Option<u32>,
     pub youtube_account_name: Option<String>,
     pub youtube_account_email: Option<String>,
     pub youtube_account_channel_handle: Option<String>,
@@ -95,6 +96,7 @@ impl AuthState {
         self.youtube_cookies = None;
         self.youtube_visitor_data = None;
         self.youtube_data_sync_id = None;
+        self.youtube_auth_user = None;
         self.youtube_account_name = None;
         self.youtube_account_email = None;
         self.youtube_account_channel_handle = None;
@@ -136,6 +138,7 @@ impl AuthState {
             cookie: normalize_auth_value(self.youtube_cookies.as_deref()),
             visitor_data: normalize_auth_value(self.youtube_visitor_data.as_deref()),
             data_sync_id: normalize_data_sync_id(self.youtube_data_sync_id.as_deref()),
+            auth_user: self.youtube_auth_user,
         }
     }
 }
@@ -146,6 +149,7 @@ pub struct YouTubeAuthContext {
     pub cookie: Option<String>,
     pub visitor_data: Option<String>,
     pub data_sync_id: Option<String>,
+    pub auth_user: Option<u32>,
 }
 
 impl YouTubeAuthContext {

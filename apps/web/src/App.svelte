@@ -599,6 +599,7 @@
             cookie: payload.cookie,
             visitorData: payload.visitorData ?? null,
             dataSyncId: payload.dataSyncId ?? null,
+            authUser: typeof payload.authUser === "number" ? payload.authUser : null,
           });
         } else if (payload.provider === "spotify" && payload.spDc) {
           status = await completeSpotifyLogin(payload.spDc, payload.spKey ?? null);

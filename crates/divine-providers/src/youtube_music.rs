@@ -2059,7 +2059,8 @@ impl YouTubeMusic {
                             "SAPISIDHASH {current_time}_{sapisid_hash}"
                         ))?,
                     );
-                    headers.insert("X-Goog-AuthUser", HeaderValue::from_static("0"));
+                    let auth_user = auth.auth_user.unwrap_or(0).to_string();
+                    headers.insert("X-Goog-AuthUser", HeaderValue::from_str(&auth_user)?);
                     if let Some(page_id) = delegated_session_id_or_none(auth.data_sync_id.as_deref())
                     {
                         headers.insert("X-Goog-PageId", HeaderValue::from_str(&page_id)?);
@@ -2827,7 +2828,8 @@ impl YouTubeMusic {
                             "SAPISIDHASH {current_time}_{sapisid_hash}"
                         ))?,
                     );
-                    headers.insert("X-Goog-AuthUser", HeaderValue::from_static("0"));
+                    let auth_user = ctx.auth_user.unwrap_or(0).to_string();
+                    headers.insert("X-Goog-AuthUser", HeaderValue::from_str(&auth_user)?);
                     let page_id = if include_data_sync {
                         delegated_session_id_or_none(ctx.data_sync_id.as_deref())
                     } else {

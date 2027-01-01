@@ -243,6 +243,7 @@ pub async fn complete_google_login(
     cookie: String,
     visitor_data: Option<String>,
     data_sync_id: Option<String>,
+    auth_user: Option<u32>,
 ) -> Result<AuthStatus, String> {
     let store = auth.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -260,6 +261,7 @@ pub async fn complete_google_login(
             youtube_cookies: Some(normalized_cookie.clone()),
             youtube_visitor_data: normalized_visitor.clone(),
             youtube_data_sync_id: candidate_data_sync_id.clone(),
+            youtube_auth_user: auth_user,
             ..Default::default()
         };
         let verification = AuthState {
@@ -284,6 +286,7 @@ pub async fn complete_google_login(
             s.youtube_cookies = Some(normalized_cookie);
             s.youtube_visitor_data = normalized_visitor;
             s.youtube_data_sync_id = Some(resolved_data_sync_id);
+            s.youtube_auth_user = auth_user;
             s.youtube_account_name = Some(account.name);
             s.youtube_account_email = account.email;
             s.youtube_account_channel_handle = account.channel_handle;

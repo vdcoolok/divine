@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 use std::sync::{Arc, Mutex, OnceLock};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 use divine_core::auth::{AuthState, AuthStore};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -53,19 +53,11 @@ const APPLE_MUSIC_COOKIE_URLS: [&str; 3] = [
 const YOUTUBE_LOGIN_COOKIE_NAMES: [&str; 3] =
     ["SAPISID", "__Secure-3PAPISID", "__Secure-1PAPISID"];
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ProviderLoginAccount {
-    name: String,
-    email: Option<String>,
-    thumbnail: Option<String>,
-}
-
 #[derive(Debug, Serialize)]
 pub struct ProviderLoginPoll {
     payload: Option<Value>,
     done: bool,
     error: Option<String>,
-    account: Option<ProviderLoginAccount>,
 }
 
 fn provider_url(provider: &str) -> Result<Url, String> {
@@ -110,10 +102,13 @@ fn collect_cookies(window: &WebviewWindow, urls: &[&str]) -> Vec<(String, String
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 fn google_payload(window: &WebviewWindow) -> Option<Value> {
     let cookies = collect_cookies(window, &GOOGLE_COOKIE_URLS);
-    google_payload_from_cookies(&cookies)
+    google_payload_from_cookies_with_auth_user(&cookies, None)
 }
 
-pub(crate) fn google_payload_from_cookies(cookies: &[(String, String)]) -> Option<Value> {
+pub(crate) fn google_payload_from_cookies_with_auth_user(
+    cookies: &[(String, String)],
+    auth_user: Option<u32>,
+) -> Option<Value> {
     let map: HashMap<&str, &str> = cookies
         .iter()
         .map(|(name, value)| (name.as_str(), value.as_str()))
@@ -138,6 +133,7 @@ pub(crate) fn google_payload_from_cookies(cookies: &[(String, String)]) -> Optio
         "cookie": cookie,
         "visitorData": null,
         "dataSyncId": null,
+        "authUser": auth_user,
     }))
 }
 
@@ -261,7 +257,6 @@ pub async fn poll_provider_login(provider: String, app: AppHandle) -> Result<Pro
                 payload: None,
                 done: true,
                 error: None,
-                account: None,
             });
         };
         let payload = match provider.as_str() {
@@ -277,7 +272,6 @@ pub async fn poll_provider_login(provider: String, app: AppHandle) -> Result<Pro
                 payload: Some(payload),
                 done: true,
                 error: None,
-                account: None,
             });
         }
         let still_open = app.get_webview_window(AUTH_WINDOW).is_some();
@@ -285,7 +279,6 @@ pub async fn poll_provider_login(provider: String, app: AppHandle) -> Result<Pro
             payload: None,
             done: !still_open,
             error: None,
-            account: None,
         })
     }
 }
@@ -300,14 +293,12 @@ const UNREADABLE_AUTH_ERROR: &str = "Divine found browser sign-in cookies but co
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 #[derive(Default)]
 struct LoginWatch {
+    opened_at: Option<SystemTime>,
     baseline: Option<String>,
-    approved_baseline: bool,
     baseline_prompted: bool,
     fingerprint: Option<String>,
     valid: bool,
     checked_at: Option<Instant>,
-    account_fingerprint: Option<String>,
-    account: Option<ProviderLoginAccount>,
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -321,6 +312,7 @@ enum WatchStep {
 impl LoginWatch {
     fn new(baseline: Option<String>) -> Self {
         Self {
+            opened_at: Some(SystemTime::now()),
             baseline,
             ..Default::default()
         }
@@ -340,33 +332,17 @@ impl LoginWatch {
         WatchStep::Validate
     }
 
-    fn record(
-        &mut self,
-        fingerprint: String,
-        valid: bool,
-        now: Instant,
-        account: Option<ProviderLoginAccount>,
-    ) -> bool {
+    fn record(&mut self, fingerprint: String, valid: bool, now: Instant) -> bool {
         let changed =
             self.fingerprint.as_deref() != Some(fingerprint.as_str()) || self.valid != valid;
-        self.fingerprint = Some(fingerprint.clone());
+        self.fingerprint = Some(fingerprint);
         self.valid = valid;
         self.checked_at = Some(now);
-        self.account_fingerprint = if valid { Some(fingerprint) } else { None };
-        self.account = if valid { account } else { None };
         changed
     }
 
     fn baseline_matches(&self, fingerprint: &str) -> bool {
-        self.baseline.as_deref() == Some(fingerprint) && !self.approved_baseline
-    }
-
-    fn confirm(&mut self) -> Result<(), String> {
-        if self.account.is_none() {
-            return Err("The signed-in account is not ready yet.".to_string());
-        }
-        self.approved_baseline = true;
-        Ok(())
+        self.baseline.as_deref() == Some(fingerprint)
     }
 }
 
@@ -398,14 +374,9 @@ fn google_baseline_fingerprint() -> Option<String> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
-fn login_watch_account(provider: &str, fingerprint: &str) -> Option<ProviderLoginAccount> {
+fn login_watch_opened_at(provider: &str) -> Option<SystemTime> {
     let watches = login_watches().lock().unwrap_or_else(|e| e.into_inner());
-    let watch = watches.get(provider)?;
-    if watch.account_fingerprint.as_deref() == Some(fingerprint) {
-        watch.account.clone()
-    } else {
-        None
-    }
+    watches.get(provider).and_then(|watch| watch.opened_at)
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -468,6 +439,13 @@ fn auth_fingerprint(provider: &str, payload: &Value) -> String {
             hasher.update(b";");
         }
     }
+    if provider == "google" {
+        if let Some(auth_user) = payload.get("authUser").and_then(Value::as_u64) {
+            hasher.update(b"authUser=");
+            hasher.update(auth_user.to_string().as_bytes());
+            hasher.update(b";");
+        }
+    }
     hasher
         .finalize()
         .iter()
@@ -476,10 +454,7 @@ fn auth_fingerprint(provider: &str, payload: &Value) -> String {
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
-fn validate_payload(
-    provider: &str,
-    payload: &Value,
-) -> Result<Option<ProviderLoginAccount>, String> {
+fn validate_payload(provider: &str, payload: &Value) -> Result<(), String> {
     match provider {
         "google" => {
             let cookie = payload
@@ -488,19 +463,20 @@ fn validate_payload(
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .ok_or_else(|| "missing Google cookie".to_string())?;
+            let auth_user = payload
+                .get("authUser")
+                .and_then(Value::as_u64)
+                .map(|value| value as u32);
             let state = AuthState {
                 youtube_cookies: Some(cookie.to_string()),
+                youtube_auth_user: auth_user,
                 ..Default::default()
             };
             let yt = YouTubeMusic::new(Arc::new(AuthStore::memory()));
-            let account = yt.account_info_for(&state).map_err(|e| e.to_string())?;
+            yt.account_info_for(&state).map_err(|e| e.to_string())?;
             yt.account_data_sync_id_for(&state)
                 .map_err(|e| e.to_string())?;
-            Ok(Some(ProviderLoginAccount {
-                name: account.name,
-                email: account.email,
-                thumbnail: account.thumbnail,
-            }))
+            Ok(())
         }
         "spotify" => {
             let sp_dc = payload
@@ -523,7 +499,7 @@ fn validate_payload(
             store.update(|s| *s = state);
             Spotify::new(store)
                 .me()
-                .map(|_| None)
+                .map(|_| ())
                 .map_err(|e| e.to_string())
         }
         "apple_music" | "apple" => {
@@ -541,7 +517,7 @@ fn validate_payload(
             store.update(|s| *s = state);
             AppleMusic::new(store)
                 .me()
-                .map(|_| None)
+                .map(|_| ())
                 .map_err(|e| e.to_string())
         }
         _ => Err(format!("unknown sign-in provider: {provider}")),
@@ -562,16 +538,13 @@ fn check_payload(provider: &str, payload: &Value) -> bool {
     match step {
         WatchStep::Cached(valid) => valid,
         WatchStep::Validate => {
-            let (valid, account) = match validate_payload(provider, payload) {
-                Ok(account) => (true, account),
-                Err(_) => (false, None),
-            };
+            let valid = validate_payload(provider, payload).is_ok();
             let changed = {
                 let mut watches = login_watches().lock().unwrap_or_else(|e| e.into_inner());
                 watches
                     .entry(provider.to_string())
                     .or_default()
-                    .record(fingerprint, valid, Instant::now(), account)
+                    .record(fingerprint, valid, Instant::now())
             };
             if changed {
                 if valid {
@@ -595,7 +568,12 @@ fn check_payload(provider: &str, payload: &Value) -> bool {
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 fn poll_browser_provider(provider: &str) -> Result<ProviderLoginPoll, String> {
-    let status = crate::browser_cookies::provider_payload_status(provider);
+    let opened_at = if provider == "google" {
+        login_watch_opened_at(provider)
+    } else {
+        None
+    };
+    let status = crate::browser_cookies::provider_payload_status_since(provider, opened_at);
     if let Some(payload) = status.payload.as_ref() {
         let fingerprint = auth_fingerprint(provider, payload);
         let baseline_blocked = provider == "google" && {
@@ -606,28 +584,12 @@ fn poll_browser_provider(provider: &str) -> Result<ProviderLoginPoll, String> {
                 .unwrap_or(false)
         };
         if baseline_blocked {
-            if check_payload(provider, payload) {
-                if let Some(account) = login_watch_account(provider, &fingerprint) {
-                    if mark_baseline_prompted(provider) {
-                        crate::logging::push(
-                            "info",
-                            "auth",
-                            "google browser sign-in has an existing session; waiting for account confirmation",
-                        );
-                    }
-                    return Ok(ProviderLoginPoll {
-                        payload: None,
-                        done: false,
-                        error: None,
-                        account: Some(account),
-                    });
-                }
-                return Ok(ProviderLoginPoll {
-                    payload: None,
-                    done: false,
-                    error: None,
-                    account: None,
-                });
+            if mark_baseline_prompted(provider) {
+                crate::logging::push(
+                    "info",
+                    "auth",
+                    "google browser sign-in has an existing session; waiting for account selection in the browser",
+                );
             }
         } else if check_payload(provider, payload) {
             crate::logging::push(
@@ -640,7 +602,6 @@ fn poll_browser_provider(provider: &str) -> Result<ProviderLoginPoll, String> {
                 payload: Some(payload.clone()),
                 done: true,
                 error: None,
-                account: None,
             });
         }
     }
@@ -649,7 +610,6 @@ fn poll_browser_provider(provider: &str) -> Result<ProviderLoginPoll, String> {
             payload: None,
             done: false,
             error: Some(APP_BOUND_ERROR.to_string()),
-            account: None,
         });
     }
     if status.unreadable_auth {
@@ -657,37 +617,13 @@ fn poll_browser_provider(provider: &str) -> Result<ProviderLoginPoll, String> {
             payload: None,
             done: false,
             error: Some(UNREADABLE_AUTH_ERROR.to_string()),
-            account: None,
         });
     }
     Ok(ProviderLoginPoll {
         payload: None,
         done: false,
         error: None,
-        account: None,
     })
-}
-
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-fn confirm_browser_login(provider: &str) -> Result<(), String> {
-    let mut watches = login_watches().lock().unwrap_or_else(|e| e.into_inner());
-    let Some(watch) = watches.get_mut(provider) else {
-        return Err("No sign-in is in progress.".to_string());
-    };
-    watch.confirm()
-}
-
-#[tauri::command]
-pub async fn confirm_provider_login(provider: String) -> Result<(), String> {
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
-    {
-        confirm_browser_login(&provider)
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-    {
-        let _ = provider;
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -700,18 +636,21 @@ mod tests {
             ("LOGIN_INFO".to_string(), "login".to_string()),
             ("SAPISID".to_string(), "sapi".to_string()),
         ];
-        let payload = google_payload_from_cookies(&valid).expect("google payload");
+        let payload = google_payload_from_cookies_with_auth_user(&valid, None).expect("google payload");
         assert_eq!(payload["provider"], "google");
         assert_eq!(payload["cookie"], "LOGIN_INFO=login; SAPISID=sapi");
-        assert!(google_payload_from_cookies(&[
+        assert!(payload["authUser"].is_null());
+        let selected = google_payload_from_cookies_with_auth_user(&valid, Some(1)).expect("google payload");
+        assert_eq!(selected["authUser"], 1);
+        assert!(google_payload_from_cookies_with_auth_user(&[
             ("LOGIN_INFO".to_string(), "login".to_string()),
             ("PREF".to_string(), "x".to_string()),
-        ])
+        ], None)
         .is_none());
-        assert!(google_payload_from_cookies(&[
+        assert!(google_payload_from_cookies_with_auth_user(&[
             ("LOGIN_INFO".to_string(), String::new()),
             ("SAPISID".to_string(), "sapi".to_string()),
-        ])
+        ], None)
         .is_none());
     }
 
@@ -745,7 +684,7 @@ mod tests {
         let t0 = Instant::now();
         let retry = Duration::from_secs(5);
         assert_eq!(watch.step("fp-a", t0, retry), WatchStep::Validate);
-        assert!(watch.record("fp-a".to_string(), false, t0, None));
+        assert!(watch.record("fp-a".to_string(), false, t0));
         assert_eq!(
             watch.step("fp-a", t0 + Duration::from_secs(1), retry),
             WatchStep::Cached(false)
@@ -754,12 +693,12 @@ mod tests {
             watch.step("fp-a", t0 + Duration::from_secs(5), retry),
             WatchStep::Validate
         );
-        assert!(!watch.record("fp-a".to_string(), false, t0 + Duration::from_secs(5), None));
+        assert!(!watch.record("fp-a".to_string(), false, t0 + Duration::from_secs(5)));
         assert_eq!(
             watch.step("fp-b", t0 + Duration::from_secs(6), retry),
             WatchStep::Validate
         );
-        assert!(watch.record("fp-b".to_string(), true, t0 + Duration::from_secs(6), None));
+        assert!(watch.record("fp-b".to_string(), true, t0 + Duration::from_secs(6)));
         assert_eq!(
             watch.step("fp-b", t0 + Duration::from_secs(7), retry),
             WatchStep::Cached(true)
@@ -781,8 +720,23 @@ mod tests {
             "provider": "google",
             "cookie": "LOGIN_INFO=login; SAPISID=other; YSC=one; VISITOR_INFO1_LIVE=a",
         });
+        let selected_zero = json!({
+            "provider": "google",
+            "cookie": "LOGIN_INFO=login; SAPISID=sapi; YSC=one; VISITOR_INFO1_LIVE=a",
+            "authUser": 0,
+        });
+        let selected_one = json!({
+            "provider": "google",
+            "cookie": "LOGIN_INFO=login; SAPISID=sapi; YSC=one; VISITOR_INFO1_LIVE=a",
+            "authUser": 1,
+        });
         assert_eq!(auth_fingerprint("google", &base), auth_fingerprint("google", &volatile));
         assert_ne!(auth_fingerprint("google", &base), auth_fingerprint("google", &changed));
+        assert_ne!(auth_fingerprint("google", &base), auth_fingerprint("google", &selected_zero));
+        assert_ne!(
+            auth_fingerprint("google", &selected_zero),
+            auth_fingerprint("google", &selected_one)
+        );
         let apple_a = json!({"provider": "apple_music", "userToken": "token-a"});
         let apple_b = json!({"provider": "apple_music", "userToken": "token-b"});
         assert_ne!(
@@ -793,101 +747,35 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     #[test]
-    fn login_watch_blocks_baseline_until_approved_or_changed() {
-        let mut watch = LoginWatch::new(Some("existing-session".to_string()));
+    fn login_watch_blocks_baseline_until_account_changes() {
+        let watch = LoginWatch::new(Some("existing-session".to_string()));
         assert!(watch.baseline_matches("existing-session"));
         assert!(!watch.baseline_matches("selected-session"));
-        watch.approved_baseline = true;
-        assert!(!watch.baseline_matches("existing-session"));
     }
 
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     #[test]
-    fn login_watch_requires_account_before_approval_and_resets_on_new_attempt() {
-        let account = ProviderLoginAccount {
-            name: "Test Account".to_string(),
-            email: Some("test@example.com".to_string()),
-            thumbnail: None,
-        };
+    fn login_watch_resets_between_attempts() {
         let mut watch = LoginWatch::new(Some("existing-session".to_string()));
-        assert!(watch.confirm().is_err());
-        assert!(watch.record(
-            "existing-session".to_string(),
-            true,
-            Instant::now(),
-            Some(account)
-        ));
-        watch.confirm().expect("account can be confirmed");
-        assert!(!watch.baseline_matches("existing-session"));
-
-        let mut fresh = LoginWatch::new(Some("existing-session".to_string()));
-        assert!(fresh.baseline_matches("existing-session"));
-        assert!(fresh.account.is_none());
-        assert!(fresh.confirm().is_err());
-
-        let fresh_signed_out = LoginWatch::new(None);
-        assert!(!fresh_signed_out.baseline_matches("new-session"));
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
-    #[test]
-    fn begin_login_watch_replaces_previous_attempt() {
-        let provider = "google-test-refresh";
-        let account = ProviderLoginAccount {
-            name: "Old Account".to_string(),
-            email: None,
-            thumbnail: None,
-        };
-        begin_login_watch(provider, Some("old-session".to_string()));
+        assert!(watch.record("existing-session".to_string(), true, Instant::now()));
+        begin_login_watch("google-test-refresh", Some("new-session".to_string()));
         {
             let mut watches = login_watches().lock().unwrap_or_else(|e| e.into_inner());
-            let watch = watches.get_mut(provider).expect("watch exists");
-            watch.record(
-                "old-session".to_string(),
-                true,
-                Instant::now(),
-                Some(account),
-            );
-            watch.confirm().expect("old account confirmed");
+            let watch = watches.get_mut("google-test-refresh").expect("watch exists");
+            assert!(watch.baseline_matches("new-session"));
+            assert!(!watch.baseline_matches("existing-session"));
+            watch.record("new-session".to_string(), true, Instant::now());
         }
-        begin_login_watch(provider, Some("new-session".to_string()));
+        begin_login_watch("google-test-refresh", Some("newer-session".to_string()));
         {
             let watches = login_watches().lock().unwrap_or_else(|e| e.into_inner());
-            let watch = watches.get(provider).expect("fresh watch exists");
-            assert!(watch.baseline_matches("new-session"));
-            assert!(!watch.baseline_matches("old-session"));
-            assert!(watch.account.is_none());
+            let watch = watches.get("google-test-refresh").expect("fresh watch exists");
+            assert!(watch.baseline_matches("newer-session"));
+            assert!(!watch.baseline_matches("new-session"));
+            assert!(watch.valid == false);
+            assert!(watch.fingerprint.is_none());
         }
-        reset_login_watch(provider);
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
-    #[test]
-    fn login_watch_caches_account_for_confirmation() {
-        let account = ProviderLoginAccount {
-            name: "Test Account".to_string(),
-            email: Some("test@example.com".to_string()),
-            thumbnail: None,
-        };
-        let mut watch = LoginWatch::default();
-        let t0 = Instant::now();
-        assert!(watch.record(
-            "fp-a".to_string(),
-            true,
-            t0,
-            Some(account.clone())
-        ));
-        assert_eq!(watch.account_fingerprint.as_deref(), Some("fp-a"));
-        assert_eq!(watch.account.as_ref(), Some(&account));
-        assert!(!watch.record(
-            "fp-a".to_string(),
-            true,
-            t0,
-            Some(account.clone())
-        ));
-        assert!(watch.record("fp-b".to_string(), false, t0, None));
-        assert!(watch.account.is_none());
-        assert!(watch.account_fingerprint.is_none());
+        reset_login_watch("google-test-refresh");
     }
 
 }

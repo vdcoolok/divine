@@ -7,11 +7,9 @@ import {
   beginBrowserSignIn,
   finishBrowserSignIn,
   hideBrowserSignIn,
-  setBrowserSignInAccount,
   setBrowserSignInCancel,
   setBrowserSignInError,
   usesBrowserSignIn,
-  type ProviderLoginAccount,
 } from "./providerSignIn.svelte.ts";
 
 export type TrackSource = "local" | "spotify" | "youtube_music" | "monochrome" | "apple_music" | "youtube";
@@ -422,6 +420,7 @@ export interface GoogleLoginPayload {
   cookie: string;
   visitorData?: string | null;
   dataSyncId?: string | null;
+  authUser?: number | null;
 }
 
 export function completeGoogleLogin(payload: GoogleLoginPayload): Promise<AuthStatus> {
@@ -429,6 +428,7 @@ export function completeGoogleLogin(payload: GoogleLoginPayload): Promise<AuthSt
     cookie: payload.cookie,
     visitorData: payload.visitorData ?? null,
     dataSyncId: payload.dataSyncId ?? null,
+    authUser: payload.authUser ?? null,
   });
 }
 
@@ -450,7 +450,13 @@ export function completeAppleMusicLogin(
 }
 
 export type ProviderAuthPayload =
-  | { provider: "google"; cookie: string; visitorData?: string | null; dataSyncId?: string | null }
+  | {
+      provider: "google";
+      cookie: string;
+      visitorData?: string | null;
+      dataSyncId?: string | null;
+      authUser?: number | null;
+    }
   | { provider: "spotify"; spDc: string; spKey?: string | null }
   | { provider: "apple_music"; userToken: string; developerToken?: string | null };
 
@@ -458,7 +464,6 @@ interface ProviderLoginPoll {
   payload: ProviderAuthPayload | null;
   done: boolean;
   error?: string | null;
-  account?: ProviderLoginAccount | null;
 }
 
 export async function startProviderSignIn(provider: "google" | "spotify" | "apple_music"): Promise<void> {
@@ -483,10 +488,7 @@ export async function startProviderSignIn(provider: "google" | "spotify" | "appl
         if (browserFlow) setBrowserSignInError(result.error);
         continue;
       }
-      if (browserFlow) {
-        setBrowserSignInError("");
-        if (provider === "google") setBrowserSignInAccount(result.account ?? null);
-      }
+      if (browserFlow) setBrowserSignInError("");
       if (result.payload) {
         const handler = (window as any).__divineAuth;
         if (browserFlow) {
