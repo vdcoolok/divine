@@ -1,7 +1,7 @@
 {
   "name": "divine-web",
   "private": true,
-  "version": "1.156.56",
+  "version": "1.156.57",
   "type": "module",
   "scripts": {
     "dev": "vite dev",

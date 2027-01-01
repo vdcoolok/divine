@@ -8,6 +8,7 @@ import {
   finishBrowserSignIn,
   hideBrowserSignIn,
   setBrowserSignInCancel,
+  setBrowserSignInError,
   usesBrowserSignIn,
 } from "./providerSignIn.svelte.ts";
 
@@ -454,6 +455,7 @@ export type ProviderAuthPayload =
 interface ProviderLoginPoll {
   payload: ProviderAuthPayload | null;
   done: boolean;
+  error?: string | null;
 }
 
 export async function startProviderSignIn(provider: "google" | "spotify" | "apple_music"): Promise<void> {
@@ -474,6 +476,11 @@ export async function startProviderSignIn(provider: "google" | "spotify" | "appl
       if (cancelled) return;
       const result = await invoke<ProviderLoginPoll>("poll_provider_login", { provider });
       if (cancelled) return;
+      if (result.error) {
+        if (browserFlow) setBrowserSignInError(result.error);
+        continue;
+      }
+      if (browserFlow) setBrowserSignInError("");
       if (result.payload) {
         const handler = (window as any).__divineAuth;
         if (browserFlow) {

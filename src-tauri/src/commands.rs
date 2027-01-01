@@ -760,23 +760,63 @@ pub(crate) fn resolve_youtube_audio_track_stream(
         })
 }
 
+pub(crate) struct ResolvedVideoDownloadStream {
+    pub video: ResolvedTrackStream,
+    pub audio: Option<ResolvedTrackStream>,
+}
+
 pub(crate) fn resolve_youtube_video_track_stream(
     track: &Track,
     auth: &Arc<AuthStore>,
-) -> Result<ResolvedTrackStream, String> {
+) -> Result<ResolvedVideoDownloadStream, String> {
     let yt = YouTubeMusic::new(auth.clone());
-    yt.get_video_stream(&track.id)
-        .map(|stream| ResolvedTrackStream {
-            url: stream.url,
-            user_agent: stream.user_agent,
-            referer: stream.referer,
-            quality: "360p".to_string(),
-            via_monochrome: false,
-        })
-        .map_err(|e| {
-            derr!("DivineRust", "youtube video stream failed {}: {}", track.id, e);
-            format!("YouTube video stream failed: {e}")
-        })
+    match yt.get_adaptive_video_stream(&track.id) {
+        Ok(pair) => Ok(ResolvedVideoDownloadStream {
+            video: ResolvedTrackStream {
+                url: pair.video.url,
+                user_agent: pair.video.user_agent,
+                referer: pair.video.referer,
+                quality: pair.quality.clone(),
+                via_monochrome: false,
+            },
+            audio: Some(ResolvedTrackStream {
+                url: pair.audio.url,
+                user_agent: pair.audio.user_agent,
+                referer: pair.audio.referer,
+                quality: pair.quality,
+                via_monochrome: false,
+            }),
+        }),
+        Err(adaptive_err) => {
+            derr!(
+                "DivineRust",
+                "youtube adaptive video stream failed {}: {}; trying muxed fallback",
+                track.id,
+                adaptive_err
+            );
+            yt.get_video_stream(&track.id)
+                .map(|stream| ResolvedVideoDownloadStream {
+                    video: ResolvedTrackStream {
+                        url: stream.url,
+                        user_agent: stream.user_agent,
+                        referer: stream.referer,
+                        quality: "360p".to_string(),
+                        via_monochrome: false,
+                    },
+                    audio: None,
+                })
+                .map_err(|fallback_err| {
+                    derr!(
+                        "DivineRust",
+                        "youtube video stream failed {}: {}; fallback: {}",
+                        track.id,
+                        adaptive_err,
+                        fallback_err
+                    );
+                    format!("YouTube video stream failed: {adaptive_err}; fallback: {fallback_err}")
+                })
+        }
+    }
 }
 
 pub(crate) fn resolve_track_stream_with_options(

@@ -79,6 +79,13 @@ pub struct ExportFileSource {
     pub name: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct ResolvedDownloadAudio {
+    pub url: String,
+    pub user_agent: Option<String>,
+    pub referer: Option<String>,
+}
+
 pub struct ResolvedDownload {
     pub url: String,
     pub user_agent: Option<String>,
@@ -86,6 +93,19 @@ pub struct ResolvedDownload {
     /// Effective quality after provider fallback (e.g. High 320 for a track
     /// that had no Monochrome lossless match).
     pub quality: String,
+    pub audio: Option<ResolvedDownloadAudio>,
+}
+
+struct StreamFetch {
+    bytes: u64,
+    response_total: u64,
+    content_type: String,
+    sniff_sample: Vec<u8>,
+}
+
+enum FetchFailure {
+    Cancelled,
+    Failed(String),
 }
 
 struct DownloadControl {
@@ -858,6 +878,151 @@ impl DownloadManager {
         entries.len()
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn fetch_stream_to_file(
+        &self,
+        app: &AppHandle,
+        track_id: &str,
+        control: &Arc<DownloadControl>,
+        url: &str,
+        user_agent: Option<&str>,
+        referer: Option<&str>,
+        temp_path: &Path,
+        progress_base: u64,
+        progress_base_total: u64,
+    ) -> Result<StreamFetch, FetchFailure> {
+        if !control.wait_while_paused()
+            || control.is_cancelled()
+            || !self.worker_is_active(track_id, control)
+        {
+            return Err(FetchFailure::Cancelled);
+        }
+        let mut request = self
+            .client
+            .get(url)
+            .header(
+                reqwest::header::USER_AGENT,
+                user_agent.unwrap_or(FALLBACK_UA),
+            )
+            .header(reqwest::header::ACCEPT, "*/*")
+            .header(reqwest::header::ACCEPT_ENCODING, "identity")
+            .header(reqwest::header::RANGE, "bytes=0-");
+        if let Some(referer) = referer {
+            request = request.header(reqwest::header::REFERER, referer);
+        }
+        let mut response = match request.send() {
+            Ok(response) => response,
+            Err(error) => {
+                return Err(if control.is_cancelled() {
+                    FetchFailure::Cancelled
+                } else {
+                    FetchFailure::Failed(format!("download request failed: {error}"))
+                });
+            }
+        };
+        let status = response.status();
+        if !status.is_success() {
+            return Err(FetchFailure::Failed(format!(
+                "stream returned HTTP {}",
+                status.as_u16()
+            )));
+        }
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        let response_total = response
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(content_range_total)
+            .or_else(|| response.content_length())
+            .unwrap_or(0);
+        let _ = fs::remove_file(temp_path);
+        let mut file = match File::create(temp_path) {
+            Ok(file) => file,
+            Err(error) => {
+                return Err(FetchFailure::Failed(format!(
+                    "could not create download file: {error}"
+                )));
+            }
+        };
+        let mut downloaded = 0u64;
+        let mut buffer = vec![0u8; 64 * 1024];
+        let mut sniff_sample = Vec::with_capacity(32);
+        let mut last_emit = Instant::now() - PROGRESS_INTERVAL;
+        loop {
+            if !control.wait_while_paused()
+                || control.is_cancelled()
+                || !self.worker_is_active(track_id, control)
+            {
+                drop(file);
+                let _ = fs::remove_file(temp_path);
+                return Err(FetchFailure::Cancelled);
+            }
+            let read = match response.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(error) => {
+                    drop(file);
+                    let _ = fs::remove_file(temp_path);
+                    return Err(FetchFailure::Failed(format!(
+                        "download stream interrupted: {error}"
+                    )));
+                }
+            };
+            if let Err(error) = file.write_all(&buffer[..read]) {
+                drop(file);
+                let _ = fs::remove_file(temp_path);
+                return Err(FetchFailure::Failed(format!(
+                    "could not write download file: {error}"
+                )));
+            }
+            if sniff_sample.len() < 32 {
+                let remaining = 32 - sniff_sample.len();
+                sniff_sample.extend_from_slice(&buffer[..read.min(remaining)]);
+            }
+            downloaded = downloaded.saturating_add(read as u64);
+            if last_emit.elapsed() >= PROGRESS_INTERVAL {
+                let progress_total = if response_total > 0 {
+                    progress_base_total.saturating_add(response_total)
+                } else {
+                    progress_base_total
+                };
+                self.update_progress(
+                    app,
+                    track_id,
+                    control,
+                    progress_base.saturating_add(downloaded),
+                    progress_total,
+                );
+                last_emit = Instant::now();
+            }
+        }
+        if let Err(error) = file.flush() {
+            drop(file);
+            let _ = fs::remove_file(temp_path);
+            return Err(FetchFailure::Failed(format!(
+                "could not flush download file: {error}"
+            )));
+        }
+        drop(file);
+        if downloaded == 0 {
+            let _ = fs::remove_file(temp_path);
+            return Err(FetchFailure::Failed(
+                "stream returned an empty file".to_string(),
+            ));
+        }
+        Ok(StreamFetch {
+            bytes: downloaded,
+            response_total,
+            content_type,
+            sniff_sample,
+        })
+    }
+
     fn download_inner<F>(
         &self,
         app: &AppHandle,
@@ -896,125 +1061,139 @@ impl DownloadManager {
             return WorkerOutcome::Cancelled;
         }
 
-        let mut request = self
-            .client
-            .get(&resolved.url)
-            .header(
-                reqwest::header::USER_AGENT,
-                resolved.user_agent.as_deref().unwrap_or(FALLBACK_UA),
-            )
-            .header(reqwest::header::ACCEPT, "*/*")
-            .header(reqwest::header::ACCEPT_ENCODING, "identity")
-            .header(reqwest::header::RANGE, "bytes=0-");
-        if let Some(referer) = resolved.referer.as_deref() {
-            request = request.header(reqwest::header::REFERER, referer);
-        }
-        let mut response = match request.send() {
-            Ok(response) => response,
-            Err(error) => {
-                return if control.is_cancelled() {
-                    WorkerOutcome::Cancelled
-                } else {
-                    WorkerOutcome::Failed(format!("download request failed: {error}"))
-                };
-            }
-        };
-        let status = response.status();
-        if !status.is_success() {
-            return WorkerOutcome::Failed(format!("stream returned HTTP {}", status.as_u16()));
-        }
-        let content_type = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_string();
-        let total = response
-            .headers()
-            .get(reqwest::header::CONTENT_RANGE)
-            .and_then(|value| value.to_str().ok())
-            .and_then(content_range_total)
-            .or_else(|| response.content_length())
-            .unwrap_or(0);
         let stem = safe_stem(&track_id);
         let generation = control.generation;
-        let temp_path = self.dir.join(format!("{stem}-{generation}.part"));
-        let _ = fs::remove_file(&temp_path);
-        let mut file = match File::create(&temp_path) {
-            Ok(file) => file,
-            Err(error) => {
-                return WorkerOutcome::Failed(format!("could not create download file: {error}"))
-            }
+        let video_temp = self.dir.join(format!("{stem}-{generation}.part"));
+        let _ = fs::remove_file(&video_temp);
+        let primary = match self.fetch_stream_to_file(
+            app,
+            &track_id,
+            control,
+            &resolved.url,
+            resolved.user_agent.as_deref(),
+            resolved.referer.as_deref(),
+            &video_temp,
+            0,
+            0,
+        ) {
+            Ok(fetch) => fetch,
+            Err(FetchFailure::Cancelled) => return WorkerOutcome::Cancelled,
+            Err(FetchFailure::Failed(message)) => return WorkerOutcome::Failed(message),
         };
 
-        let mut downloaded = 0u64;
-        let mut buffer = vec![0u8; 64 * 1024];
-        let mut sniff_sample = Vec::with_capacity(32);
-        let mut last_emit = Instant::now() - PROGRESS_INTERVAL;
-        loop {
-            if !control.wait_while_paused()
-                || control.is_cancelled()
-                || !self.worker_is_active(&track_id, control)
-            {
-                drop(file);
-                let _ = fs::remove_file(&temp_path);
-                return WorkerOutcome::Cancelled;
-            }
-            let read = match response.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(error) => {
-                    drop(file);
-                    let _ = fs::remove_file(&temp_path);
-                    return WorkerOutcome::Failed(format!("download stream interrupted: {error}"));
-                }
+        let mut audio_temp: Option<PathBuf> = None;
+        let mut total_bytes = primary.bytes;
+        let mut total_declared = if primary.response_total > 0 {
+            primary.response_total
+        } else {
+            primary.bytes
+        };
+        if let Some(audio) = resolved.audio.as_ref() {
+            let audio_path = self.dir.join(format!("{stem}-{generation}-audio.part"));
+            let _ = fs::remove_file(&audio_path);
+            let base_total = if primary.response_total > 0 {
+                primary.response_total
+            } else {
+                primary.bytes
             };
-            if let Err(error) = file.write_all(&buffer[..read]) {
-                drop(file);
-                let _ = fs::remove_file(&temp_path);
-                return WorkerOutcome::Failed(format!("could not write download file: {error}"));
+            audio_temp = Some(audio_path.clone());
+            match self.fetch_stream_to_file(
+                app,
+                &track_id,
+                control,
+                &audio.url,
+                audio.user_agent.as_deref().or(resolved.user_agent.as_deref()),
+                audio.referer.as_deref().or(resolved.referer.as_deref()),
+                &audio_path,
+                primary.bytes,
+                base_total,
+            ) {
+                Ok(fetch) => {
+                    total_bytes = total_bytes.saturating_add(fetch.bytes);
+                    let audio_total = if fetch.response_total > 0 {
+                        fetch.response_total
+                    } else {
+                        fetch.bytes
+                    };
+                    total_declared = base_total.saturating_add(audio_total);
+                }
+                Err(failure) => {
+                    let _ = fs::remove_file(&video_temp);
+                    let _ = fs::remove_file(&audio_path);
+                    return match failure {
+                        FetchFailure::Cancelled => WorkerOutcome::Cancelled,
+                        FetchFailure::Failed(message) => WorkerOutcome::Failed(message),
+                    };
+                }
             }
-            if sniff_sample.len() < 32 {
-                let remaining = 32 - sniff_sample.len();
-                sniff_sample.extend_from_slice(&buffer[..read.min(remaining)]);
-            }
-            downloaded = downloaded.saturating_add(read as u64);
-            if last_emit.elapsed() >= PROGRESS_INTERVAL {
-                self.update_progress(app, &track_id, control, downloaded, total);
-                last_emit = Instant::now();
-            }
-        }
-        if let Err(error) = file.flush() {
-            drop(file);
-            let _ = fs::remove_file(&temp_path);
-            return WorkerOutcome::Failed(format!("could not flush download file: {error}"));
-        }
-        drop(file);
-
-        if downloaded == 0 {
-            let _ = fs::remove_file(&temp_path);
-            return WorkerOutcome::Failed("stream returned an empty file".to_string());
         }
         if control.is_cancelled() || !self.worker_is_active(&track_id, control) {
-            let _ = fs::remove_file(&temp_path);
+            let _ = fs::remove_file(&video_temp);
+            if let Some(path) = audio_temp.as_deref() {
+                let _ = fs::remove_file(path);
+            }
             return WorkerOutcome::Cancelled;
         }
+
+        if let Some(audio_path) = audio_temp.as_deref() {
+            let file_name = format!("{stem}-{generation}.mp4");
+            let final_path = self.dir.join(&file_name);
+            if final_path.exists() {
+                let _ = fs::remove_file(&final_path);
+            }
+            if let Err(error) = mux_adaptive_video(&video_temp, audio_path, &final_path) {
+                let _ = fs::remove_file(&video_temp);
+                let _ = fs::remove_file(audio_path);
+                let _ = fs::remove_file(&final_path);
+                return WorkerOutcome::Failed(format!("could not mux video and audio: {error}"));
+            }
+            let _ = fs::remove_file(&video_temp);
+            let _ = fs::remove_file(audio_path);
+            if !self.finish_completed(
+                app,
+                &track_id,
+                control,
+                &file_name,
+                total_bytes,
+                total_declared,
+            ) {
+                let _ = fs::remove_file(&final_path);
+                return WorkerOutcome::Cancelled;
+            }
+            return WorkerOutcome::Completed;
+        }
+
         let extension =
             if track.source == TrackSource::YouTube && include_music_videos {
-                resolve_video_download_extension(&content_type, &resolved.url, &sniff_sample)
+                resolve_video_download_extension(
+                    &primary.content_type,
+                    &resolved.url,
+                    &primary.sniff_sample,
+                )
             } else {
-                resolve_download_extension(&content_type, &resolved.url, &sniff_sample)
+                resolve_download_extension(
+                    &primary.content_type,
+                    &resolved.url,
+                    &primary.sniff_sample,
+                )
             };
         let file_name = format!("{stem}-{generation}{extension}");
         let final_path = self.dir.join(&file_name);
         if final_path.exists() {
             let _ = fs::remove_file(&final_path);
         }
-        if let Err(error) = fs::rename(&temp_path, &final_path) {
-            let _ = fs::remove_file(&temp_path);
+        if let Err(error) = fs::rename(&video_temp, &final_path) {
+            let _ = fs::remove_file(&video_temp);
             return WorkerOutcome::Failed(format!("could not finalize download: {error}"));
         }
-        if !self.finish_completed(app, &track_id, control, &file_name, downloaded, total) {
+        if !self.finish_completed(
+            app,
+            &track_id,
+            control,
+            &file_name,
+            primary.bytes,
+            primary.response_total,
+        ) {
             let _ = fs::remove_file(&final_path);
             return WorkerOutcome::Cancelled;
         }
@@ -1263,6 +1442,20 @@ enum WorkerOutcome {
     Completed,
     Cancelled,
     Failed(String),
+}
+
+fn mux_adaptive_video(video_path: &Path, audio_path: &Path, output_path: &Path) -> Result<(), String> {
+    let request = mp4forge::mux::MuxRequest::new(vec![
+        mp4forge::mux::MuxTrackSpec::mp4(
+            video_path,
+            mp4forge::mux::MuxMp4TrackSelector::Video,
+        ),
+        mp4forge::mux::MuxTrackSpec::mp4(
+            audio_path,
+            mp4forge::mux::MuxMp4TrackSelector::Audio { occurrence: 1 },
+        ),
+    ]);
+    mp4forge::mux::mux_to_path(&request, output_path).map_err(|error| error.to_string())
 }
 
 fn cleanup_partial_files(dir: &Path) {
@@ -1652,6 +1845,7 @@ pub fn queue_downloads(
         let resolve_quality = quality.clone();
         let prefer_monochrome = requested_quality_is_lossless(Some(&resolve_quality));
         let resolve = Box::new(move || {
+            let mut audio = None;
             let stream = if resolve_track.source == TrackSource::YouTube && !include_music_videos
             {
                 resolve_youtube_audio_track_stream(
@@ -1660,7 +1854,13 @@ pub fn queue_downloads(
                     Some(&resolve_quality),
                 )?
             } else if resolve_track.source == TrackSource::YouTube && include_music_videos {
-                resolve_youtube_video_track_stream(&resolve_track, &resolve_auth)?
+                let resolved = resolve_youtube_video_track_stream(&resolve_track, &resolve_auth)?;
+                audio = resolved.audio.map(|audio| ResolvedDownloadAudio {
+                    url: audio.url,
+                    user_agent: audio.user_agent,
+                    referer: audio.referer,
+                });
+                resolved.video
             } else {
                 resolve_track_stream_with_options(
                     &resolve_track.source,
@@ -1677,6 +1877,7 @@ pub fn queue_downloads(
                 user_agent: stream.user_agent,
                 referer: stream.referer,
                 quality: stream.quality,
+                audio,
             })
         });
         pending.push(PendingDownload {
@@ -2000,6 +2201,19 @@ mod tests {
             resolve_download_extension("application/octet-stream", "https://audio-ak-spotify-com.akamaized.net/blob", b"nope"),
             ".m4a"
         );
+    }
+
+    #[test]
+    fn mux_adaptive_video_rejects_corrupt_or_reused_paths() {
+        let dir = temp_dir("mux");
+        let video = dir.join("video.part");
+        let audio = dir.join("audio.part");
+        let output = dir.join("output.mp4");
+        fs::write(&video, b"not an fmp4 video").expect("write video");
+        fs::write(&audio, b"not an fmp4 audio").expect("write audio");
+        assert!(mux_adaptive_video(&video, &audio, &output).is_err());
+        assert!(mux_adaptive_video(&video, &audio, &video).is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

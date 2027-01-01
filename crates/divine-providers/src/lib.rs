@@ -20,6 +20,13 @@ pub struct TrackStream {
     pub referer: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct PairedTrackStream {
+    pub video: TrackStream,
+    pub audio: TrackStream,
+    pub quality: String,
+}
+
 /// Trait that all music providers implement.
 pub trait Provider: Send + Sync {
     fn name(&self) -> &str;

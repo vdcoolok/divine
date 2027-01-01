@@ -2,6 +2,22 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use tauri::{AppHandle, Manager, Url};
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+use std::collections::BTreeMap;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+use std::sync::{Arc, Mutex, OnceLock};
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+use std::time::{Duration, Instant};
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+use divine_core::auth::{AuthState, AuthStore};
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+use divine_providers::applemusic::AppleMusic;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+use divine_providers::spotify::Spotify;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+use divine_providers::youtube_music::YouTubeMusic;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+use sha2::{Digest, Sha256};
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 use tauri::{WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
@@ -41,6 +57,7 @@ const YOUTUBE_LOGIN_COOKIE_NAMES: [&str; 3] =
 pub struct ProviderLoginPoll {
     payload: Option<Value>,
     done: bool,
+    error: Option<String>,
 }
 
 fn provider_url(provider: &str) -> Result<Url, String> {
@@ -173,6 +190,7 @@ pub async fn open_provider_login(provider: String, app: AppHandle) -> Result<(),
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     {
         let _ = &app;
+        reset_login_watch(&provider);
         crate::logging::push(
             "info",
             "auth",
@@ -219,21 +237,9 @@ pub async fn poll_provider_login(provider: String, app: AppHandle) -> Result<Pro
         {
             return Err(format!("unknown sign-in provider: {provider}"));
         }
-        if let Some(payload) = crate::browser_cookies::provider_payload(&provider) {
-            crate::logging::push(
-                "info",
-                "auth",
-                format!("{provider} sign-in cookies captured from the browser"),
-            );
-            return Ok(ProviderLoginPoll {
-                payload: Some(payload),
-                done: true,
-            });
-        }
-        return Ok(ProviderLoginPoll {
-            payload: None,
-            done: false,
-        });
+        return tauri::async_runtime::spawn_blocking(move || poll_browser_provider(&provider))
+            .await
+            .map_err(|e| format!("sign-in poll failed: {e}"))?;
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
@@ -241,6 +247,7 @@ pub async fn poll_provider_login(provider: String, app: AppHandle) -> Result<Pro
             return Ok(ProviderLoginPoll {
                 payload: None,
                 done: true,
+                error: None,
             });
         };
         let payload = match provider.as_str() {
@@ -255,12 +262,375 @@ pub async fn poll_provider_login(provider: String, app: AppHandle) -> Result<Pro
             return Ok(ProviderLoginPoll {
                 payload: Some(payload),
                 done: true,
+                error: None,
             });
         }
         let still_open = app.get_webview_window(AUTH_WINDOW).is_some();
         Ok(ProviderLoginPoll {
             payload: None,
             done: !still_open,
+            error: None,
         })
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+const VALIDATION_RETRY: Duration = Duration::from_secs(5);
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+const APP_BOUND_ERROR: &str = "Your browser protects its cookies with App-Bound Encryption, so Divine cannot read the sign-in session. Sign in with Firefox, then try again.";
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+const UNREADABLE_AUTH_ERROR: &str = "Divine found browser sign-in cookies but could not decrypt them. Unlock your system keyring and try again, or sign in with Firefox.";
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[derive(Default)]
+struct LoginWatch {
+    fingerprint: Option<String>,
+    valid: bool,
+    checked_at: Option<Instant>,
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[derive(Debug, PartialEq, Eq)]
+enum WatchStep {
+    Validate,
+    Cached(bool),
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+impl LoginWatch {
+    fn step(&self, fingerprint: &str, now: Instant, retry_after: Duration) -> WatchStep {
+        if self.fingerprint.as_deref() == Some(fingerprint) {
+            if self.valid {
+                return WatchStep::Cached(true);
+            }
+            if let Some(checked) = self.checked_at {
+                if now.saturating_duration_since(checked) < retry_after {
+                    return WatchStep::Cached(false);
+                }
+            }
+        }
+        WatchStep::Validate
+    }
+
+    fn record(&mut self, fingerprint: String, valid: bool, now: Instant) -> bool {
+        let changed =
+            self.fingerprint.as_deref() != Some(fingerprint.as_str()) || self.valid != valid;
+        self.fingerprint = Some(fingerprint);
+        self.valid = valid;
+        self.checked_at = Some(now);
+        changed
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn login_watches() -> &'static Mutex<HashMap<String, LoginWatch>> {
+    static WATCHES: OnceLock<Mutex<HashMap<String, LoginWatch>>> = OnceLock::new();
+    WATCHES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn reset_login_watch(provider: &str) {
+    let mut watches = login_watches().lock().unwrap_or_else(|e| e.into_inner());
+    watches.remove(provider);
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn auth_fingerprint(provider: &str, payload: &Value) -> String {
+    let mut parts: BTreeMap<&str, &str> = BTreeMap::new();
+    match provider {
+        "google" => {
+            if let Some(cookie) = payload.get("cookie").and_then(Value::as_str) {
+                for part in cookie.split(';') {
+                    if let Some((name, value)) = part.trim().split_once('=') {
+                        let name = name.trim();
+                        if crate::browser_cookies::is_primary_auth_cookie(name, provider) {
+                            let value = value.trim();
+                            if !value.is_empty() {
+                                parts.insert(name, value);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        "spotify" => {
+            if let Some(value) = payload.get("spDc").and_then(Value::as_str) {
+                parts.insert("sp_dc", value);
+            }
+            if let Some(value) = payload.get("spKey").and_then(Value::as_str) {
+                parts.insert("sp_key", value);
+            }
+        }
+        "apple_music" | "apple" => {
+            if let Some(value) = payload.get("userToken").and_then(Value::as_str) {
+                parts.insert("media-user-token", value);
+            }
+        }
+        _ => {}
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(provider.as_bytes());
+    if parts.is_empty() {
+        hasher.update(serde_json::to_vec(payload).unwrap_or_default());
+    } else {
+        for (name, value) in parts {
+            hasher.update(name.as_bytes());
+            hasher.update(b"=");
+            hasher.update(value.as_bytes());
+            hasher.update(b";");
+        }
+    }
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn validate_payload(provider: &str, payload: &Value) -> Result<(), String> {
+    match provider {
+        "google" => {
+            let cookie = payload
+                .get("cookie")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| "missing Google cookie".to_string())?;
+            let state = AuthState {
+                youtube_cookies: Some(cookie.to_string()),
+                ..Default::default()
+            };
+            let yt = YouTubeMusic::new(Arc::new(AuthStore::memory()));
+            yt.account_info_for(&state).map_err(|e| e.to_string())?;
+            yt.account_data_sync_id_for(&state)
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        }
+        "spotify" => {
+            let sp_dc = payload
+                .get("spDc")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| "missing Spotify sp_dc".to_string())?;
+            let state = AuthState {
+                spotify_sp_dc: Some(sp_dc.to_string()),
+                spotify_sp_key: payload
+                    .get("spKey")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string),
+                ..Default::default()
+            };
+            let store = Arc::new(AuthStore::memory());
+            store.update(|s| *s = state);
+            Spotify::new(store)
+                .me()
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        }
+        "apple_music" | "apple" => {
+            let token = payload
+                .get("userToken")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| "missing Apple Music token".to_string())?;
+            let state = AuthState {
+                apple_music_user_token: Some(token.to_string()),
+                ..Default::default()
+            };
+            let store = Arc::new(AuthStore::memory());
+            store.update(|s| *s = state);
+            AppleMusic::new(store)
+                .me()
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        }
+        _ => Err(format!("unknown sign-in provider: {provider}")),
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn check_payload(provider: &str, payload: &Value) -> bool {
+    let fingerprint = auth_fingerprint(provider, payload);
+    let now = Instant::now();
+    let step = {
+        let watches = login_watches().lock().unwrap_or_else(|e| e.into_inner());
+        watches
+            .get(provider)
+            .map(|watch| watch.step(&fingerprint, now, VALIDATION_RETRY))
+            .unwrap_or(WatchStep::Validate)
+    };
+    match step {
+        WatchStep::Cached(valid) => valid,
+        WatchStep::Validate => {
+            let valid = validate_payload(provider, payload).is_ok();
+            let changed = {
+                let mut watches = login_watches().lock().unwrap_or_else(|e| e.into_inner());
+                watches
+                    .entry(provider.to_string())
+                    .or_default()
+                    .record(fingerprint, valid, Instant::now())
+            };
+            if changed {
+                if valid {
+                    crate::logging::push(
+                        "info",
+                        "auth",
+                        format!("{provider} browser sign-in cookies verified"),
+                    );
+                } else {
+                    crate::logging::push(
+                        "info",
+                        "auth",
+                        format!("{provider} browser sign-in cookies not accepted yet; waiting"),
+                    );
+                }
+            }
+            valid
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn poll_browser_provider(provider: &str) -> Result<ProviderLoginPoll, String> {
+    let status = crate::browser_cookies::provider_payload_status(provider);
+    if let Some(payload) = status.payload.as_ref() {
+        if check_payload(provider, payload) {
+            crate::logging::push(
+                "info",
+                "auth",
+                format!("{provider} sign-in cookies captured from the browser"),
+            );
+            return Ok(ProviderLoginPoll {
+                payload: Some(payload.clone()),
+                done: true,
+                error: None,
+            });
+        }
+    }
+    if status.app_bound_encrypted {
+        return Ok(ProviderLoginPoll {
+            payload: None,
+            done: false,
+            error: Some(APP_BOUND_ERROR.to_string()),
+        });
+    }
+    if status.unreadable_auth {
+        return Ok(ProviderLoginPoll {
+            payload: None,
+            done: false,
+            error: Some(UNREADABLE_AUTH_ERROR.to_string()),
+        });
+    }
+    Ok(ProviderLoginPoll {
+        payload: None,
+        done: false,
+        error: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn google_payload_requires_login_info_and_primary_cookie() {
+        let valid = vec![
+            ("LOGIN_INFO".to_string(), "login".to_string()),
+            ("SAPISID".to_string(), "sapi".to_string()),
+        ];
+        let payload = google_payload_from_cookies(&valid).expect("google payload");
+        assert_eq!(payload["provider"], "google");
+        assert_eq!(payload["cookie"], "LOGIN_INFO=login; SAPISID=sapi");
+        assert!(google_payload_from_cookies(&[
+            ("LOGIN_INFO".to_string(), "login".to_string()),
+            ("PREF".to_string(), "x".to_string()),
+        ])
+        .is_none());
+        assert!(google_payload_from_cookies(&[
+            ("LOGIN_INFO".to_string(), String::new()),
+            ("SAPISID".to_string(), "sapi".to_string()),
+        ])
+        .is_none());
+    }
+
+    #[test]
+    fn spotify_and_apple_payloads_extract_tokens() {
+        let spotify = spotify_payload_from_cookies(&[
+            ("sp_dc".to_string(), "dc".to_string()),
+            ("sp_key".to_string(), "key".to_string()),
+        ])
+        .expect("spotify payload");
+        assert_eq!(spotify["spDc"], "dc");
+        assert_eq!(spotify["spKey"], "key");
+        assert!(spotify_payload_from_cookies(&[("sp_dc".to_string(), "  ".to_string())]).is_none());
+        let apple = apple_music_payload_from_cookies(&[(
+            "media-user-token".to_string(),
+            "0123456789abcdef012345".to_string(),
+        )])
+        .expect("apple payload");
+        assert_eq!(apple["userToken"], "0123456789abcdef012345");
+        assert!(apple_music_payload_from_cookies(&[(
+            "media-user-token".to_string(),
+            "short".to_string(),
+        )])
+        .is_none());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    #[test]
+    fn login_watch_caches_until_fingerprint_or_retry() {
+        let mut watch = LoginWatch::default();
+        let t0 = Instant::now();
+        let retry = Duration::from_secs(5);
+        assert_eq!(watch.step("fp-a", t0, retry), WatchStep::Validate);
+        assert!(watch.record("fp-a".to_string(), false, t0));
+        assert_eq!(
+            watch.step("fp-a", t0 + Duration::from_secs(1), retry),
+            WatchStep::Cached(false)
+        );
+        assert_eq!(
+            watch.step("fp-a", t0 + Duration::from_secs(5), retry),
+            WatchStep::Validate
+        );
+        assert!(!watch.record("fp-a".to_string(), false, t0 + Duration::from_secs(5)));
+        assert_eq!(
+            watch.step("fp-b", t0 + Duration::from_secs(6), retry),
+            WatchStep::Validate
+        );
+        assert!(watch.record("fp-b".to_string(), true, t0 + Duration::from_secs(6)));
+        assert_eq!(
+            watch.step("fp-b", t0 + Duration::from_secs(7), retry),
+            WatchStep::Cached(true)
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    #[test]
+    fn auth_fingerprint_tracks_only_login_cookies() {
+        let base = json!({
+            "provider": "google",
+            "cookie": "LOGIN_INFO=login; SAPISID=sapi; YSC=one; VISITOR_INFO1_LIVE=a",
+        });
+        let volatile = json!({
+            "provider": "google",
+            "cookie": "LOGIN_INFO=login; SAPISID=sapi; YSC=two; VISITOR_INFO1_LIVE=b",
+        });
+        let changed = json!({
+            "provider": "google",
+            "cookie": "LOGIN_INFO=login; SAPISID=other; YSC=one; VISITOR_INFO1_LIVE=a",
+        });
+        assert_eq!(auth_fingerprint("google", &base), auth_fingerprint("google", &volatile));
+        assert_ne!(auth_fingerprint("google", &base), auth_fingerprint("google", &changed));
+        let apple_a = json!({"provider": "apple_music", "userToken": "token-a"});
+        let apple_b = json!({"provider": "apple_music", "userToken": "token-b"});
+        assert_ne!(
+            auth_fingerprint("apple_music", &apple_a),
+            auth_fingerprint("apple_music", &apple_b)
+        );
     }
 }

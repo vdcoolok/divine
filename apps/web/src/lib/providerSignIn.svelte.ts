@@ -61,7 +61,13 @@ export function hideBrowserSignIn(run: number): void {
   browserSignIn.active = false;
   browserSignIn.provider = null;
   browserSignIn.reopening = false;
+  browserSignIn.error = "";
   cancelCurrent = null;
+}
+
+export function setBrowserSignInError(message: string): void {
+  if (!browserSignIn.active) return;
+  if (browserSignIn.error !== message) browserSignIn.error = message;
 }
 
 export function finishBrowserSignIn(run: number): void {

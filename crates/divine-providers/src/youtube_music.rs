@@ -91,7 +91,17 @@ struct PlayerClient {
 }
 
 
-const PLAYER_CLIENTS: [PlayerClient; 7] = [
+const PLAYER_CLIENTS: [PlayerClient; 8] = [
+    PlayerClient {
+        key: "IOS_PRODUCER",
+        client_name: "IOS_PRODUCER",
+        client_id: "92",
+        client_version: "0.147.945",
+        user_agent: "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+        origin: YOUTUBE_ORIGIN,
+        referer: YOUTUBE_REFERER,
+        supports_cookie_auth: false,
+    },
     PlayerClient {
         key: "VISIONOS",
         client_name: "VISIONOS",
@@ -166,6 +176,16 @@ const PLAYER_CLIENTS: [PlayerClient; 7] = [
 
 fn client_context(client: &PlayerClient) -> Value {
     match client.key {
+        "IOS_PRODUCER" => json!({
+            "clientName": client.client_name,
+            "clientVersion": client.client_version,
+            "deviceMake": "Apple",
+            "deviceModel": "iPhone16,2",
+            "osName": "iPhone",
+            "osVersion": "18.3.2.22D82",
+            "hl": "en",
+            "gl": "US",
+        }),
         "VISIONOS" => json!({
             "clientName": client.client_name,
             "clientVersion": client.client_version,
@@ -766,7 +786,12 @@ pub fn parse_account_menu_response(response: &Value) -> Result<YouTubeAccountInf
 
 pub fn parse_account_data_sync_id_response(response: &Value) -> Result<String> {
     if let Some(main) = response
-        .pointer("/responseContext/mainAppWebResponseContext/dataSyncId")
+        .pointer("/responseContext/mainAppWebResponseContext")
+        .and_then(|context| {
+            context
+                .get("dataSyncId")
+                .or_else(|| context.get("datasyncId"))
+        })
         .and_then(primitive_text)
     {
         if let Some(normalized) = normalize_data_sync_id(Some(&main)) {
@@ -3096,6 +3121,98 @@ impl YouTubeMusic {
         )
     }
 
+    fn resolve_adaptive_video_stream(&self, video_id: &str) -> Result<crate::PairedTrackStream> {
+        let mut order: Vec<&'static str> = vec!["IOS_PRODUCER", "VISIONOS"];
+        for client in PLAYER_CLIENTS.iter() {
+            if !order.contains(&client.key) {
+                order.push(client.key);
+            }
+        }
+        let started = Instant::now();
+        let mut errors: Vec<String> = Vec::new();
+        for key in order {
+            if started.elapsed() > TOTAL_PLAY_TIMEOUT {
+                break;
+            }
+            let Some(client) = PLAYER_CLIENTS.iter().find(|c| c.key == key) else {
+                continue;
+            };
+            let result = (|| -> Result<crate::PairedTrackStream> {
+                for attempt in 0..2 {
+                    let resp = self.player_request(video_id, client)?;
+                    let Some(pair) = pick_adaptive_media_pair(&resp) else {
+                        let status = resp
+                            .pointer("/playabilityStatus/status")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("UNKNOWN");
+                        let reason = resp
+                            .pointer("/playabilityStatus/reason")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("no adaptive video and audio streams returned");
+                        bail!("{status}: {reason}");
+                    };
+                    let probe = self
+                        .probe_stream_url(&pair.video_url, client, pair.video_content_length)
+                        .and_then(|()| {
+                            self.probe_stream_url(
+                                &pair.audio_url,
+                                client,
+                                pair.audio_content_length,
+                            )
+                        });
+                    match probe {
+                        Ok(()) => {
+                            let user_agent = Some(client.user_agent.to_string());
+                            let referer = Some(client.referer.to_string());
+                            return Ok(crate::PairedTrackStream {
+                                video: crate::TrackStream {
+                                    url: pair.video_url,
+                                    user_agent: user_agent.clone(),
+                                    referer: referer.clone(),
+                                },
+                                audio: crate::TrackStream {
+                                    url: pair.audio_url,
+                                    user_agent,
+                                    referer,
+                                },
+                                quality: pair.quality,
+                            });
+                        }
+                        Err(err) if attempt == 0 => {
+                            if self.refresh_visitor_data().is_none() {
+                                return Err(err);
+                            }
+                        }
+                        Err(err) => return Err(err),
+                    }
+                }
+                unreachable!("adaptive video player client attempt loop always returns")
+            })();
+            match result {
+                Ok(stream) => return Ok(stream),
+                Err(e) => errors.push(format!("{}: {}", client.key, e)),
+            }
+        }
+        bail!(
+            "No YouTube playback client returned playable adaptive video and audio streams ({})",
+            errors.join("; ")
+        )
+    }
+
+    pub fn get_adaptive_video_stream(
+        &self,
+        track_id: &str,
+    ) -> Result<crate::PairedTrackStream> {
+        let video_id = track_id
+            .strip_prefix("youtube:")
+            .unwrap_or(track_id)
+            .trim();
+        if video_id.is_empty() {
+            bail!("missing YouTube video id");
+        }
+        self.resolve_adaptive_video_stream(video_id)
+    }
+
     pub fn get_video_stream(&self, track_id: &str) -> Result<crate::TrackStream> {
         self.get_video_stream_with_resolvers(
             track_id,
@@ -3433,6 +3550,127 @@ where
             "{innertube_error}; YouTube video playback requires yt-dlp (install yt-dlp, set {YTDLP_ENV_VAR}, or place yt-dlp beside the executable; yt-dlp: {ytdlp_error})"
         )),
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdaptiveMediaPair {
+    pub video_url: String,
+    pub video_content_length: Option<u64>,
+    pub audio_url: String,
+    pub audio_content_length: Option<u64>,
+    pub quality: String,
+}
+
+fn adaptive_format_str<'a>(fmt: &'a Value, key: &str) -> Option<&'a str> {
+    fmt.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+fn adaptive_content_length(fmt: &Value) -> Option<u64> {
+    fmt.get("contentLength")
+        .and_then(Value::as_str)
+        .and_then(|value| value.parse::<u64>().ok())
+}
+
+fn adaptive_video_rank(fmt: &Value) -> Option<(u8, u64, u64, String)> {
+    let mime = adaptive_format_str(fmt, "mimeType")?;
+    let base = mime.split(';').next()?.trim();
+    if base != "video/mp4" || !mime.to_ascii_lowercase().contains("avc1") {
+        return None;
+    }
+    let itag = fmt.get("itag").and_then(Value::as_u64);
+    let height = fmt
+        .get("height")
+        .and_then(Value::as_u64)
+        .filter(|height| *height > 0)
+        .or_else(|| {
+            let label = adaptive_format_str(fmt, "qualityLabel")?;
+            label
+                .strip_suffix('p')
+                .or_else(|| label.strip_suffix('P'))
+                .and_then(|value| value.parse::<u64>().ok())
+                .filter(|height| *height > 0)
+        });
+    let quality = adaptive_format_str(fmt, "qualityLabel")
+        .map(str::to_string)
+        .or_else(|| height.map(|height| format!("{height}p")))
+        .or_else(|| (itag == Some(136)).then(|| "720p".to_string()))
+        .unwrap_or_else(|| "video".to_string());
+    let bucket = if itag == Some(136) || height == Some(720) {
+        0
+    } else if height.is_some_and(|height| height < 720) {
+        1
+    } else if height.is_some_and(|height| height > 720) {
+        2
+    } else {
+        3
+    };
+    let priority = 3u8.saturating_sub(bucket);
+    let ranked_height = match bucket {
+        2 => u64::MAX - height.unwrap_or(0),
+        _ => height.unwrap_or(0),
+    };
+    let bitrate = fmt.get("bitrate").and_then(Value::as_u64).unwrap_or(0);
+    Some((priority, ranked_height, bitrate, quality))
+}
+
+fn adaptive_audio_rank(fmt: &Value) -> Option<(u16, u64)> {
+    let mime = adaptive_format_str(fmt, "mimeType")?;
+    let base = mime.split(';').next()?.trim();
+    if base != "audio/mp4" || !mime.to_ascii_lowercase().contains("mp4a") {
+        return None;
+    }
+    let itag = fmt.get("itag").and_then(Value::as_u64).unwrap_or(0);
+    let itag_score = match itag {
+        140 => 100,
+        139 => 90,
+        _ => 10,
+    };
+    let bitrate = fmt.get("bitrate").and_then(Value::as_u64).unwrap_or(0);
+    Some((itag_score, bitrate))
+}
+
+pub fn pick_adaptive_media_pair(player_response: &Value) -> Option<AdaptiveMediaPair> {
+    let formats = player_response
+        .pointer("/streamingData/adaptiveFormats")
+        .and_then(Value::as_array)?;
+    let mut best_video: Option<((u8, u64, u64), String, Option<u64>, String)> = None;
+    let mut best_audio: Option<((u16, u64), String, Option<u64>)> = None;
+    for fmt in formats {
+        if let Some((bucket, height, bitrate, quality)) = adaptive_video_rank(fmt) {
+            if let Some(url) = adaptive_format_str(fmt, "url") {
+                let candidate = ((bucket, height, bitrate), url.to_string(), adaptive_content_length(fmt), quality);
+                if best_video
+                    .as_ref()
+                    .map_or(true, |(best_rank, ..)| candidate.0 > *best_rank)
+                {
+                    best_video = Some(candidate);
+                }
+            }
+        }
+        if let Some(rank) = adaptive_audio_rank(fmt) {
+            if let Some(url) = adaptive_format_str(fmt, "url") {
+                let candidate = (rank, url.to_string(), adaptive_content_length(fmt));
+                if best_audio
+                    .as_ref()
+                    .map_or(true, |(best_rank, ..)| candidate.0 > *best_rank)
+                {
+                    best_audio = Some(candidate);
+                }
+            }
+        }
+    }
+    let (_, video_url, video_content_length, quality) = best_video?;
+    let (_, audio_url, audio_content_length) = best_audio?;
+    Some(AdaptiveMediaPair {
+        video_url,
+        video_content_length,
+        audio_url,
+        audio_content_length,
+        quality,
+    })
 }
 
 /// Pick the best direct audio stream URL and its declared length from an
@@ -5179,6 +5417,33 @@ mod tests {
     }
 
     #[test]
+    fn parses_account_data_sync_id_from_response_context() {
+        let resp = json!({
+            "responseContext": {
+                "mainAppWebResponseContext": {
+                    "datasyncId": "100075373140527032560||",
+                    "loggedOut": false
+                }
+            }
+        });
+        assert_eq!(
+            parse_account_data_sync_id_response(&resp).unwrap(),
+            "100075373140527032560"
+        );
+        let camel = json!({
+            "responseContext": {
+                "mainAppWebResponseContext": {
+                    "dataSyncId": "del%7C%7Cuser"
+                }
+            }
+        });
+        assert_eq!(
+            parse_account_data_sync_id_response(&camel).unwrap(),
+            "del||user"
+        );
+    }
+
+    #[test]
     fn parses_account_data_sync_id_selected_first() {
         let resp = json!({
             "onResponseReceivedActions": [{
@@ -6025,6 +6290,127 @@ mod tests {
             }
         });
         assert_eq!(pick_video_format(&resp), None);
+    }
+
+    #[test]
+    fn pick_adaptive_media_pair_prefers_720p_avc_and_aac() {
+        let resp = json!({
+            "streamingData": {
+                "adaptiveFormats": [
+                    {
+                        "itag": 137,
+                        "mimeType": "video/mp4; codecs=\"avc1.640028\"",
+                        "qualityLabel": "1080p",
+                        "height": 1080,
+                        "bitrate": 1902276,
+                        "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/video-1080",
+                        "contentLength": "18423747"
+                    },
+                    {
+                        "itag": 136,
+                        "mimeType": "video/mp4; codecs=\"avc1.4D401F\"",
+                        "qualityLabel": "720p",
+                        "height": 720,
+                        "bitrate": 748041,
+                        "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/video-720",
+                        "contentLength": "4660180"
+                    },
+                    {
+                        "itag": 247,
+                        "mimeType": "video/webm; codecs=\"vp9\"",
+                        "qualityLabel": "720p",
+                        "height": 720,
+                        "bitrate": 9999999,
+                        "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/video-webm"
+                    },
+                    {
+                        "itag": 139,
+                        "mimeType": "audio/mp4; codecs=\"mp4a.40.5\"",
+                        "bitrate": 48000,
+                        "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/audio-139",
+                        "contentLength": "2000000"
+                    },
+                    {
+                        "itag": 140,
+                        "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+                        "bitrate": 129000,
+                        "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/audio-140",
+                        "contentLength": "3008615"
+                    },
+                    {
+                        "itag": 251,
+                        "mimeType": "audio/webm; codecs=\"opus\"",
+                        "bitrate": 160000,
+                        "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/audio-opus"
+                    }
+                ]
+            }
+        });
+        let pair = pick_adaptive_media_pair(&resp).expect("adaptive pair");
+        assert_eq!(pair.video_url, "https://rr1---sn-4g5e6nsr.googlevideo.com/video-720");
+        assert_eq!(pair.video_content_length, Some(4660180));
+        assert_eq!(pair.audio_url, "https://rr1---sn-4g5e6nsr.googlevideo.com/audio-140");
+        assert_eq!(pair.audio_content_length, Some(3008615));
+        assert_eq!(pair.quality, "720p");
+        assert_eq!(pick_video_format(&resp), None);
+    }
+
+    #[test]
+    fn pick_adaptive_media_pair_requires_both_direct_mp4_tracks() {
+        let video_only = json!({
+            "streamingData": {
+                "adaptiveFormats": [
+                    {
+                        "itag": 136,
+                        "mimeType": "video/mp4; codecs=\"avc1.4D401F\"",
+                        "qualityLabel": "720p",
+                        "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/video-720"
+                    }
+                ]
+            }
+        });
+        assert_eq!(pick_adaptive_media_pair(&video_only), None);
+        let no_direct_urls = json!({
+            "streamingData": {
+                "adaptiveFormats": [
+                    {
+                        "itag": 136,
+                        "mimeType": "video/mp4; codecs=\"avc1.4D401F\"",
+                        "signatureCipher": "s=abc"
+                    },
+                    {
+                        "itag": 140,
+                        "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+                        "url": "https://rr1---sn-4g5e6nsr.googlevideo.com/audio-140"
+                    }
+                ]
+            }
+        });
+        assert_eq!(pick_adaptive_media_pair(&no_direct_urls), None);
+        for hostile in [
+            json!(null),
+            json!([]),
+            json!({}),
+            json!({"streamingData": {"adaptiveFormats": "nope"}}),
+            json!({"streamingData": {"adaptiveFormats": [null, 1, "x", {}]}}),
+        ] {
+            assert_eq!(pick_adaptive_media_pair(&hostile), None);
+        }
+    }
+
+    #[test]
+    fn player_clients_include_ios_producer_context() {
+        let client = PLAYER_CLIENTS
+            .iter()
+            .find(|client| client.key == "IOS_PRODUCER")
+            .expect("IOS_PRODUCER client");
+        assert_eq!(client.client_name, "IOS_PRODUCER");
+        assert_eq!(client.client_id, "92");
+        let context = client_context(client);
+        assert_eq!(context["osName"], "iPhone");
+        assert_eq!(context["osVersion"], "18.3.2.22D82");
+        assert_eq!(context["deviceModel"], "iPhone16,2");
+        assert_eq!(context["deviceMake"], "Apple");
     }
 
     #[test]

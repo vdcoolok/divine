@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -25,16 +26,63 @@ enum StoreKind {
     },
 }
 
-pub fn provider_payload(provider: &str) -> Option<Value> {
+struct CookieRecord {
+    host: String,
+    name: String,
+    value: String,
+    path: String,
+    expires: i64,
+    last_access: i64,
+    last_update: i64,
+    creation: i64,
+    cross_site: bool,
+}
+
+struct RawCookie {
+    host: String,
+    name: String,
+    value: String,
+    encrypted: Vec<u8>,
+    path: String,
+    expires: i64,
+    last_access: i64,
+    last_update: i64,
+    creation: i64,
+    top_frame: String,
+    cross_site: bool,
+}
+
+#[derive(Default)]
+struct ReadCookies {
+    cookies: Vec<CookieRecord>,
+    app_bound_encrypted: bool,
+    unreadable_auth: bool,
+}
+
+pub struct BrowserProviderPayload {
+    pub payload: Option<Value>,
+    pub app_bound_encrypted: bool,
+    pub unreadable_auth: bool,
+}
+
+pub fn provider_payload_status(provider: &str) -> BrowserProviderPayload {
+    let mut status = BrowserProviderPayload {
+        payload: None,
+        app_bound_encrypted: false,
+        unreadable_auth: false,
+    };
     let mut profiles = profiles();
     profiles.sort_by(|a, b| b.modified.cmp(&a.modified));
     for profile in profiles {
-        let cookies = match &profile.kind {
+        let read = match &profile.kind {
             StoreKind::Firefox => read_firefox(&profile.path, provider),
             StoreKind::Chromium { root, keyring } => {
                 read_chromium(&profile.path, root, keyring, provider)
             }
         };
+        status.app_bound_encrypted |= read.app_bound_encrypted;
+        status.unreadable_auth |= read.unreadable_auth;
+        let cookies = select_cookies(&read.cookies, provider);
         if cookies.is_empty() {
             continue;
         }
@@ -45,10 +93,11 @@ pub fn provider_payload(provider: &str) -> Option<Value> {
             _ => None,
         };
         if payload.is_some() {
-            return payload;
+            status.payload = payload;
+            return status;
         }
     }
-    None
+    status
 }
 
 fn profiles() -> Vec<Profile> {
@@ -172,47 +221,174 @@ fn modified(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).ok()?.modified().ok()
 }
 
-fn matches_provider(host: &str, provider: &str) -> bool {
-    let host = host.trim_start_matches('.').to_ascii_lowercase();
+fn provider_target(provider: &str) -> Option<(&'static str, &'static str)> {
     match provider {
-        "google" => {
-            host == "google.com"
-                || host.ends_with(".google.com")
-                || host == "youtube.com"
-                || host.ends_with(".youtube.com")
-        }
-        "spotify" => host == "spotify.com" || host.ends_with(".spotify.com"),
-        "apple_music" | "apple" => {
-            host == "apple.com" || host.ends_with(".apple.com")
-        }
+        "google" => Some(("music.youtube.com", "youtube.com")),
+        "spotify" => Some(("open.spotify.com", "spotify.com")),
+        "apple_music" | "apple" => Some(("music.apple.com", "apple.com")),
+        _ => None,
+    }
+}
+
+fn cookie_host_applies(host: &str, provider: &str) -> bool {
+    let Some((target, domain)) = provider_target(provider) else {
+        return false;
+    };
+    let host = host.trim_start_matches('.').to_ascii_lowercase();
+    host == target || host == domain
+}
+
+pub(crate) fn is_primary_auth_cookie(name: &str, provider: &str) -> bool {
+    match provider {
+        "google" => matches!(
+            name,
+            "LOGIN_INFO"
+                | "SAPISID"
+                | "__Secure-3PAPISID"
+                | "__Secure-1PAPISID"
+                | "HSID"
+                | "SSID"
+                | "SID"
+                | "APISID"
+                | "__Secure-1PSID"
+                | "__Secure-3PSID"
+        ),
+        "spotify" => matches!(name, "sp_dc" | "sp_key"),
+        "apple_music" | "apple" => name.eq_ignore_ascii_case("media-user-token"),
         _ => false,
     }
 }
 
-fn read_firefox(path: &Path, provider: &str) -> Vec<(String, String)> {
-    let Some(rows) = with_cookie_db(path, |conn| {
-        let mut stmt = conn.prepare("SELECT host, name, value FROM moz_cookies")?;
-        let mapped = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })?;
-        let mut out = Vec::new();
-        for row in mapped {
-            out.push(row?);
-        }
-        Ok(out)
-    }) else {
+fn is_extension_context(top_frame: &str) -> bool {
+    let top_frame = top_frame.trim().to_ascii_lowercase();
+    top_frame.starts_with("chrome-extension://")
+        || top_frame.starts_with("moz-extension://")
+        || top_frame.starts_with("safari-web-extension://")
+        || top_frame.starts_with("chrome://")
+        || top_frame.starts_with("edge://")
+}
+
+fn cookie_source_applies(host: &str, top_frame: &str, provider: &str) -> bool {
+    cookie_host_applies(host, provider) && !is_extension_context(top_frame)
+}
+
+fn select_cookies(cookies: &[CookieRecord], provider: &str) -> Vec<(String, String)> {
+    let Some((target, _)) = provider_target(provider) else {
         return Vec::new();
     };
-    rows.into_iter()
-        .filter(|(host, name, value)| {
-            !name.is_empty() && !value.is_empty() && matches_provider(host, provider)
-        })
-        .map(|(_, name, value)| (name, value))
+    let mut selected: BTreeMap<String, &CookieRecord> = BTreeMap::new();
+    for cookie in cookies {
+        if cookie.name.is_empty()
+            || cookie.value.is_empty()
+            || !cookie_host_applies(&cookie.host, provider)
+        {
+            continue;
+        }
+        match selected.get(&cookie.name) {
+            Some(existing) if !prefer_cookie(cookie, existing, target) => {}
+            _ => {
+                selected.insert(cookie.name.clone(), cookie);
+            }
+        }
+    }
+    selected
+        .into_iter()
+        .map(|(name, cookie)| (name, cookie.value.clone()))
         .collect()
+}
+
+fn prefer_cookie(candidate: &CookieRecord, existing: &CookieRecord, target: &str) -> bool {
+    let candidate_exact = candidate.host.trim_start_matches('.').eq_ignore_ascii_case(target);
+    let existing_exact = existing.host.trim_start_matches('.').eq_ignore_ascii_case(target);
+    if candidate_exact != existing_exact {
+        return candidate_exact;
+    }
+    if candidate.path.len() != existing.path.len() {
+        return candidate.path.len() > existing.path.len();
+    }
+    if candidate.cross_site != existing.cross_site {
+        return !candidate.cross_site;
+    }
+    if candidate.last_update != existing.last_update {
+        return candidate.last_update > existing.last_update;
+    }
+    if candidate.last_access != existing.last_access {
+        return candidate.last_access > existing.last_access;
+    }
+    if candidate.expires != existing.expires {
+        return candidate.expires > existing.expires;
+    }
+    if candidate.creation != existing.creation {
+        return candidate.creation > existing.creation;
+    }
+    candidate.value > existing.value
+}
+
+fn read_firefox(path: &Path, provider: &str) -> ReadCookies {
+    let Some(rows) = with_cookie_db(path, read_firefox_rows) else {
+        return ReadCookies::default();
+    };
+    let cookies = rows
+        .into_iter()
+        .filter(|row| cookie_source_applies(&row.host, &row.top_frame, provider))
+        .filter(|row| !row.name.is_empty() && !row.value.is_empty())
+        .map(|row| CookieRecord {
+            host: row.host,
+            name: row.name,
+            value: row.value,
+            path: row.path,
+            expires: row.expires,
+            last_access: row.last_access,
+            last_update: row.last_update,
+            creation: row.creation,
+            cross_site: false,
+        })
+        .collect();
+    ReadCookies {
+        cookies,
+        app_bound_encrypted: false,
+        unreadable_auth: false,
+    }
+}
+
+fn read_firefox_rows(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<RawCookie>> {
+    let columns = table_columns(conn, "moz_cookies")?;
+    let col = |name: &str, fallback: &str| {
+        if columns.contains(name) {
+            name.to_string()
+        } else {
+            fallback.to_string()
+        }
+    };
+    let sql = format!(
+        "SELECT host, name, value, {}, {}, {}, {} FROM moz_cookies",
+        col("path", "'/'"),
+        col("expiry", "0"),
+        col("lastAccessed", "0"),
+        col("creationTime", "0"),
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let mapped = stmt.query_map([], |row| {
+        let last_access = row.get::<_, Option<i64>>(5)?.unwrap_or(0);
+        Ok(RawCookie {
+            host: row.get::<_, String>(0)?,
+            name: row.get::<_, String>(1)?,
+            value: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+            encrypted: Vec::new(),
+            path: row.get::<_, Option<String>>(3)?.unwrap_or_else(|| "/".to_string()),
+            expires: row.get::<_, Option<i64>>(4)?.unwrap_or(0),
+            last_access,
+            last_update: last_access,
+            creation: row.get::<_, Option<i64>>(6)?.unwrap_or(0),
+            top_frame: String::new(),
+            cross_site: false,
+        })
+    })?;
+    let mut out = Vec::new();
+    for row in mapped {
+        out.push(row?);
+    }
+    Ok(out)
 }
 
 fn read_chromium(
@@ -220,7 +396,7 @@ fn read_chromium(
     root: &Path,
     keyring: &[&'static str],
     provider: &str,
-) -> Vec<(String, String)> {
+) -> ReadCookies {
     let decryptor = Decryptor::new(root, keyring);
     let Some((meta_version, rows)) = with_cookie_db(path, |conn| {
         let meta_version = conn
@@ -230,42 +406,117 @@ fn read_chromium(
             .ok()
             .and_then(|value| value.parse::<i64>().ok())
             .unwrap_or(0);
-        let mut stmt =
-            conn.prepare("SELECT host_key, name, value, encrypted_value FROM cookies")?;
-        let mapped = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                row.get::<_, Option<Vec<u8>>>(3)?.unwrap_or_default(),
-            ))
-        })?;
-        let mut out = Vec::new();
-        for row in mapped {
-            out.push(row?);
-        }
-        Ok((meta_version, out))
+        let rows = read_chromium_rows(conn)?;
+        Ok((meta_version, rows))
     }) else {
-        return Vec::new();
+        return ReadCookies::default();
     };
-    let mut cookies = Vec::new();
-    for (host, name, value, encrypted) in rows {
-        if name.is_empty() || !matches_provider(&host, provider) {
+    let mut read = ReadCookies::default();
+    for row in rows {
+        if row.name.is_empty()
+            || !cookie_source_applies(&row.host, &row.top_frame, provider)
+        {
             continue;
         }
-        let value = if !value.is_empty() {
-            value
+        let value = if !row.value.is_empty() {
+            row.value
+        } else if row.encrypted.is_empty() {
+            continue;
         } else {
-            let Some(value) = decryptor.decrypt(&host, &encrypted, meta_version) else {
-                continue;
-            };
-            value
+            let app_bound = row.encrypted.starts_with(b"v20");
+            match decryptor.decrypt(&row.host, &row.encrypted, meta_version) {
+                Some(value) => value,
+                None => {
+                    if is_primary_auth_cookie(&row.name, provider) {
+                        if app_bound {
+                            read.app_bound_encrypted = true;
+                        } else {
+                            read.unreadable_auth = true;
+                        }
+                    }
+                    continue;
+                }
+            }
         };
-        if !value.is_empty() {
-            cookies.push((name, value));
+        if value.is_empty() {
+            continue;
         }
+        read.cookies.push(CookieRecord {
+            host: row.host,
+            name: row.name,
+            value,
+            path: row.path,
+            expires: row.expires,
+            last_access: row.last_access,
+            last_update: row.last_update,
+            creation: row.creation,
+            cross_site: row.cross_site,
+        });
     }
-    cookies
+    read
+}
+
+fn table_columns(
+    conn: &rusqlite::Connection,
+    table: &str,
+) -> rusqlite::Result<HashSet<String>> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+    let mut columns = HashSet::new();
+    for row in rows {
+        columns.insert(row?);
+    }
+    Ok(columns)
+}
+
+fn read_chromium_rows(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<RawCookie>> {
+    let columns = table_columns(conn, "cookies")?;
+    let col = |name: &str, fallback: &str| {
+        if columns.contains(name) {
+            name.to_string()
+        } else {
+            fallback.to_string()
+        }
+    };
+    let last_access = col("last_access_utc", "0");
+    let last_update = if columns.contains("last_update_utc") {
+        "last_update_utc".to_string()
+    } else {
+        last_access.clone()
+    };
+    let sql = format!(
+        "SELECT host_key, name, {}, {}, {}, {}, {}, {}, {}, {}, {} FROM cookies",
+        col("value", "''"),
+        col("encrypted_value", "NULL"),
+        col("path", "'/'"),
+        col("expires_utc", "0"),
+        last_access,
+        last_update,
+        col("creation_utc", "0"),
+        col("top_frame_site_key", "''"),
+        col("has_cross_site_ancestor", "0"),
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let mapped = stmt.query_map([], |row| {
+        Ok(RawCookie {
+            host: row.get::<_, String>(0)?,
+            name: row.get::<_, String>(1)?,
+            value: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+            encrypted: row.get::<_, Option<Vec<u8>>>(3)?.unwrap_or_default(),
+            path: row.get::<_, Option<String>>(4)?.unwrap_or_else(|| "/".to_string()),
+            expires: row.get::<_, Option<i64>>(5)?.unwrap_or(0),
+            last_access: row.get::<_, Option<i64>>(6)?.unwrap_or(0),
+            last_update: row.get::<_, Option<i64>>(7)?.unwrap_or(0),
+            creation: row.get::<_, Option<i64>>(8)?.unwrap_or(0),
+            top_frame: row.get::<_, Option<String>>(9)?.unwrap_or_default(),
+            cross_site: row.get::<_, Option<i64>>(10)?.unwrap_or(0) != 0,
+        })
+    })?;
+    let mut out = Vec::new();
+    for row in mapped {
+        out.push(row?);
+    }
+    Ok(out)
 }
 
 fn with_cookie_db<T>(
@@ -520,5 +771,157 @@ fn dpapi_unprotect(data: &[u8]) -> Option<Vec<u8>> {
         let out = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
         LocalFree(output.pbData as _);
         Some(out)
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cookie(host: &str, name: &str, value: &str) -> CookieRecord {
+        CookieRecord {
+            host: host.to_string(),
+            name: name.to_string(),
+            value: value.to_string(),
+            path: "/".to_string(),
+            expires: 0,
+            last_access: 0,
+            last_update: 0,
+            creation: 0,
+            cross_site: false,
+        }
+    }
+
+    #[test]
+    fn provider_host_scoping_and_extension_filtering() {
+        assert!(cookie_source_applies(".youtube.com", "", "google"));
+        assert!(cookie_source_applies("music.youtube.com", "https://music.youtube.com", "google"));
+        assert!(cookie_source_applies("youtube.com", "", "google"));
+        assert!(!cookie_source_applies(".google.com", "", "google"));
+        assert!(!cookie_source_applies("accounts.google.com", "", "google"));
+        assert!(!cookie_source_applies("www.youtube.com", "", "google"));
+        assert!(!cookie_source_applies(".youtube.com", "chrome-extension://abc", "google"));
+        assert!(!cookie_source_applies(".youtube.com", "moz-extension://abc", "google"));
+        assert!(!cookie_source_applies(".youtube.com", "edge://extensions", "google"));
+        assert!(cookie_source_applies(".spotify.com", "", "spotify"));
+        assert!(!cookie_source_applies("accounts.spotify.com", "", "spotify"));
+        assert!(cookie_source_applies(".apple.com", "", "apple_music"));
+        assert!(cookie_source_applies("music.apple.com", "", "apple_music"));
+        assert!(!cookie_source_applies("accounts.apple.com", "", "apple_music"));
+    }
+
+    #[test]
+    fn select_cookies_ignores_unrelated_hosts_and_keeps_unique_names() {
+        let cookies = vec![
+            cookie(".youtube.com", "LOGIN_INFO", "yt-login"),
+            cookie(".google.com", "LOGIN_INFO", "google-login"),
+            cookie(".youtube.com", "SAPISID", "yt-sapi"),
+            cookie(".google.com", "SAPISID", "google-sapi"),
+            cookie(".youtube.com", "HSID", "yt-hsid"),
+            cookie(".youtube.com", "HSID", "yt-hsid-newer"),
+            cookie(".youtube.com", "EMPTY", ""),
+        ];
+        let selected = select_cookies(&cookies, "google");
+        assert_eq!(
+            selected,
+            vec![
+                ("HSID".to_string(), "yt-hsid-newer".to_string()),
+                ("LOGIN_INFO".to_string(), "yt-login".to_string()),
+                ("SAPISID".to_string(), "yt-sapi".to_string()),
+            ]
+        );
+        let payload = google_payload_from_cookies(&selected).expect("google payload");
+        assert_eq!(
+            payload["cookie"],
+            "HSID=yt-hsid-newer; LOGIN_INFO=yt-login; SAPISID=yt-sapi"
+        );
+    }
+
+    #[test]
+    fn select_cookies_prefers_exact_host_longer_path_and_fresh_rows() {
+        let mut exact = cookie("music.youtube.com", "SAPISID", "exact");
+        exact.last_update = 1;
+        let mut domain = cookie(".youtube.com", "SAPISID", "domain");
+        domain.last_update = 99;
+        assert_eq!(select_cookies(&[domain, exact], "google")[0].1, "exact");
+
+        let mut deep = cookie(".youtube.com", "SAPISID", "deep");
+        deep.path = "/music".to_string();
+        deep.last_update = 1;
+        let mut root = cookie(".youtube.com", "SAPISID", "root");
+        root.path = "/".to_string();
+        root.last_update = 99;
+        assert_eq!(select_cookies(&[root, deep], "google")[0].1, "deep");
+
+        let mut regular = cookie(".youtube.com", "SAPISID", "regular");
+        regular.cross_site = false;
+        regular.last_update = 1;
+        let mut cross = cookie(".youtube.com", "SAPISID", "cross");
+        cross.cross_site = true;
+        cross.last_update = 99;
+        assert_eq!(select_cookies(&[cross, regular], "google")[0].1, "regular");
+
+        let mut newer = cookie(".youtube.com", "SAPISID", "newer");
+        newer.last_update = 20;
+        newer.last_access = 1;
+        let mut older = cookie(".youtube.com", "SAPISID", "older");
+        older.last_update = 10;
+        older.last_access = 99;
+        assert_eq!(select_cookies(&[older, newer], "google")[0].1, "newer");
+
+        let mut fresh_access = cookie(".youtube.com", "SAPISID", "fresh-access");
+        fresh_access.last_update = 20;
+        fresh_access.last_access = 50;
+        let mut stale_access = cookie(".youtube.com", "SAPISID", "stale-access");
+        stale_access.last_update = 20;
+        stale_access.last_access = 40;
+        assert_eq!(
+            select_cookies(&[stale_access, fresh_access], "google")[0].1,
+            "fresh-access"
+        );
+
+        let mut longer_expiry = cookie(".youtube.com", "SAPISID", "longer-expiry");
+        longer_expiry.last_update = 20;
+        longer_expiry.last_access = 50;
+        longer_expiry.expires = 200;
+        let mut shorter_expiry = cookie(".youtube.com", "SAPISID", "shorter-expiry");
+        shorter_expiry.last_update = 20;
+        shorter_expiry.last_access = 50;
+        shorter_expiry.expires = 100;
+        assert_eq!(
+            select_cookies(&[shorter_expiry, longer_expiry], "google")[0].1,
+            "longer-expiry"
+        );
+
+        let mut created_later = cookie(".youtube.com", "SAPISID", "created-later");
+        created_later.last_update = 20;
+        created_later.last_access = 50;
+        created_later.expires = 200;
+        created_later.creation = 5;
+        let mut created_earlier = cookie(".youtube.com", "SAPISID", "created-earlier");
+        created_earlier.last_update = 20;
+        created_earlier.last_access = 50;
+        created_earlier.expires = 200;
+        created_earlier.creation = 4;
+        assert_eq!(
+            select_cookies(&[created_earlier, created_later], "google")[0].1,
+            "created-later"
+        );
+
+        let mut value_z = cookie(".youtube.com", "SAPISID", "z");
+        value_z.last_update = 20;
+        value_z.last_access = 50;
+        value_z.expires = 200;
+        value_z.creation = 5;
+        let mut value_a = cookie(".youtube.com", "SAPISID", "a");
+        value_a.last_update = 20;
+        value_a.last_access = 50;
+        value_a.expires = 200;
+        value_a.creation = 5;
+        assert_eq!(
+            select_cookies(&[value_a, value_z], "google")[0].1,
+            "z"
+        );
     }
 }

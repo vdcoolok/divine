@@ -434,6 +434,7 @@ interface NativePlaybackSnapshot {
 
 const NATIVE_AHEAD = 15;
 let nativeMode = false;
+let nativeVideoActive = false;
 let nativeEpoch = 0;
 let nativeAppendCursor = -1;
 let nativeFillBusy = false;
@@ -727,9 +728,99 @@ async function startNativeTrack(track: DivineTrack, positionMs = 0, explicitInde
   void fillNativeAhead();
 }
 
+async function playNativeVideo(
+  track: DivineTrack,
+  positionMs = 0,
+): Promise<void> {
+  const bridge = nativeBridge();
+  if (!bridge || !video) throw new Error("native video playback unavailable");
+  const token = ++loadToken;
+  nativeEpoch += 1;
+  nativeVideoActive = true;
+  switchingTrack = true;
+  if (activeMedia === video) resetMediaElement(video);
+  switchingTrack = false;
+  setCurrentTrack(track);
+  clearStreamQuality();
+  void maybeAutoDownload(track);
+  setPlaying(false);
+  const cachedUrl = cachedStreamFor(track.id);
+  const requestTrack = cachedUrl && !track.stream_url ? { ...track, stream_url: cachedUrl } : track;
+  log("info", "Player", `native video play requested · ${track.title} — ${track.artist}`, `id=${track.id} source=${track.source} cached=${!!cachedUrl}`);
+  let info: PlaybackInfo;
+  try {
+    info = await withMonochromeSession(requestTrack, () => apiPlayTrack(requestTrack));
+  } catch (e) {
+    if (token === loadToken) {
+      switchingTrack = false;
+      nativeVideoActive = false;
+      if (activeMedia === video) activeMedia = null;
+    }
+    throw e;
+  }
+  if (token !== loadToken) return;
+  const resolved: DivineTrack = info.track ?? requestTrack;
+  const url = resolved.stream_url ?? requestTrack.stream_url ?? "";
+  if (!url) {
+    switchingTrack = false;
+    nativeVideoActive = false;
+    if (activeMedia === video) activeMedia = null;
+    throw new Error("No stream URL resolved for track");
+  }
+  setCurrentTrack(resolved);
+  nativeCurrentUrl = url;
+  nativeCurrentId = resolved.id;
+  currentStreamUrl = url;
+  currentStreamId = resolved.id;
+  refreshStreamQuality(resolved.id, url);
+  streamCache.set(resolved.id, { url, at: Date.now() });
+  const startPos = Math.max(0, positionMs);
+  activeMedia = video;
+  nativeSnapshot = {};
+  nativeSnapshotAt = 0;
+  nativePendingStart = null;
+  clearNativeStartExpectation();
+  try {
+    bridge.stop();
+  } catch {}
+  hasPlayed = false;
+  corsFallbackUsed = false;
+  switchingTrack = true;
+  beginListen(resolved);
+  prefetchQueueTracks();
+  video.removeAttribute("crossorigin");
+  applySpeed();
+  applyVolume();
+  pendingSeekMs = startPos > 0 ? startPos : null;
+  updateProgress(startPos, resolved.duration_ms ?? 0);
+  video.src = url;
+  video.load();
+  switchingTrack = false;
+  try {
+    await video.play();
+  } catch (e) {
+    if (token !== loadToken) return;
+    nativeVideoActive = false;
+    activeMedia = null;
+    nativeSnapshot = {};
+    nativeSnapshotAt = 0;
+    nativeCurrentUrl = "";
+    nativeCurrentId = "";
+    currentStreamUrl = "";
+    currentStreamId = "";
+    resetMediaElement(video);
+    setPlaying(false);
+    throw e;
+  }
+  if (token !== loadToken) return;
+  log("debug", "Player", "native video.play() resolved", describeAudioElement(video));
+  if (!video.paused) setPlaying(true);
+  updateMediaSession(resolved);
+}
+
 async function fillNativeAhead(): Promise<void> {
   const bridge = nativeBridge();
-  if (!nativeMode || !bridge) return;
+  if (!nativeMode || nativeVideoActive || !bridge) return;
   if (nativeFillBusy) {
     nativeFillAgain = true;
     return;
@@ -865,7 +956,7 @@ async function handleNativeError(snap: NativePlaybackSnapshot): Promise<void> {
 }
 
 function applyNativeSnapshot(snap: NativePlaybackSnapshot, event: string): void {
-  if (!nativeMode) return;
+  if (!nativeMode || nativeVideoActive) return;
   if (nativeSnapshotIsStale(snap, event)) return;
   const id = String(snap.id || snap.mediaId || "");
   if (!id) {
@@ -926,7 +1017,7 @@ function applyNativeSnapshot(snap: NativePlaybackSnapshot, event: string): void 
 
 function syncFromNativeState(): void {
   const bridge = nativeBridge();
-  if (!nativeMode || !bridge) return;
+  if (!nativeMode || nativeVideoActive || !bridge) return;
   let snap: NativePlaybackSnapshot | null = null;
   try {
     snap = parseNativeState(bridge.getState());
@@ -955,6 +1046,7 @@ function syncFromNativeState(): void {
 }
 
 function onNativePlayerEvent(event: Event): void {
+  if (nativeVideoActive) return;
   const detail = (event as CustomEvent).detail;
   if (!detail) return;
   const eventName = typeof detail.event === "string" ? detail.event : "state";
@@ -964,7 +1056,7 @@ function onNativePlayerEvent(event: Event): void {
 }
 
 function syncNativeSettings(): void {
-  if (!nativeMode) return;
+  if (!nativeMode || nativeVideoActive) return;
   const bridge = nativeBridge();
   if (!bridge) return;
   if (!appState.currentTrack) return;
@@ -2062,6 +2154,11 @@ export function initPlayer(): void {
   initialized = true;
   startListenTicker();
   if (nativeBridge()) {
+    video = document.createElement("video");
+    video.preload = "auto";
+    video.setAttribute("playsinline", "");
+    if (videoStage) videoStage.appendChild(video);
+    attachAudioEvents(video);
     initNativePlayer();
     return;
   }
@@ -2271,6 +2368,19 @@ export async function playNow(
 
   if (nativeMode) {
     const nativeIndex = appState.queueIndex >= 0 ? appState.queueIndex : undefined;
+    if (useVideo && video) {
+      await playNativeVideo(track, 0);
+      return;
+    }
+    if (nativeVideoActive) {
+      loadToken += 1;
+      nativeVideoActive = false;
+      if (video) resetMediaElement(video);
+      if (activeMedia === video) activeMedia = null;
+      currentStreamUrl = "";
+      currentStreamId = "";
+      pendingSeekMs = null;
+    }
     await startNativeTrack(track, 0, nativeIndex);
     return;
   }
@@ -2379,7 +2489,7 @@ export async function playNow(
 
 export async function togglePlayback(): Promise<void> {
   if (!initialized) initPlayer();
-  if (nativeMode) {
+  if (nativeMode && !nativeVideoActive) {
     await toggleNativePlayback();
     return;
   }
@@ -2454,7 +2564,7 @@ export function pausePlayback(): void {
     apiPauseTrack().catch(() => {});
     return;
   }
-  if (nativeMode) {
+  if (nativeMode && !nativeVideoActive) {
     try {
       nativeBridge()?.pause();
     } catch {}
@@ -2479,7 +2589,7 @@ export function resumePlayback(): void {
     startRustNativeResume();
     return;
   }
-  if (nativeMode) {
+  if (nativeMode && !nativeVideoActive) {
     const bridge = nativeBridge();
     const track = appState.currentTrack;
     if (!bridge || !track) return;
@@ -2532,11 +2642,17 @@ export function stopPlaybackNow(): void {
     nativeAppendCursor = -1;
     nativePendingStart = null;
     nativeAdvanceBusy = false;
+    nativeVideoActive = false;
     clearNativeStartExpectation();
     nativeSnapshot = {};
     nativeCurrentId = "";
     nativeCurrentUrl = "";
     clearStreamQuality();
+    if (video) resetMediaElement(video);
+    if (activeMedia === video) activeMedia = null;
+    currentStreamUrl = "";
+    currentStreamId = "";
+    pendingSeekMs = null;
     try {
       nativeBridge()?.stop();
     } catch {}
@@ -2568,7 +2684,7 @@ export function currentPlaybackMs(): number {
     if (dur > 0) pos = Math.min(pos, dur);
     return Math.max(0, pos);
   }
-  if (nativeMode) {
+  if (nativeMode && !nativeVideoActive) {
     const id = String(nativeSnapshot.id || nativeSnapshot.mediaId || "");
     if (id) {
       let pos = Math.max(0, nativeSnapshot.positionMs ?? 0);
@@ -2603,7 +2719,7 @@ export function seekToMs(ms: number): void {
     updateProgress(clamped, duration);
     return;
   }
-  if (nativeMode) {
+  if (nativeMode && !nativeVideoActive) {
     const duration = appState.durationMs || appState.currentTrack?.duration_ms || 0;
     const clamped = Math.max(0, Math.min(duration > 0 ? duration : ms, ms));
     try {
@@ -2641,6 +2757,7 @@ export function setVolumeLevel(v: number): void {
     try {
       nativeBridge()?.setVolume(clamped);
     } catch {}
+    if (nativeVideoActive) applyVolume();
     if (nativeSnapshot.id || nativeSnapshot.mediaId) {
       nativeSnapshot.volume = clamped;
     }
@@ -2657,6 +2774,7 @@ export function setSpeed(id: SpeedId): void {
   livePlaybackRate = clampPlaybackRate(SPEED_RATES[normalized]);
   if (nativeMode) {
     applyNativeSpeed();
+    if (nativeVideoActive) applySpeed();
     return;
   }
   applySpeed();
@@ -2713,7 +2831,9 @@ export function setVideoStage(stage: HTMLElement | null): void {
 }
 
 export function isWebVideoPlaybackActive(): boolean {
-  return !rustNative && !audioDspCapabilities().native;
+  if (rustNative) return false;
+  if (nativeMode) return !!video;
+  return !audioDspCapabilities().native;
 }
 
 export function isVideoTrack(track: DivineTrack | null | undefined): boolean {
@@ -2731,9 +2851,29 @@ export function setVideoPlaybackMode(on: boolean): void {
 
 export async function switchVideoPlaybackMode(on: boolean): Promise<void> {
   videoModeOn = on;
-  if (nativeMode) return;
   const track = appState.currentTrack;
   if (!track) return;
+  if (nativeMode) {
+    if (on) {
+      if (!isVideoTrack(track) || !hasDownloadedVideo(track)) return;
+      const position = currentPlaybackMs();
+      await playNativeVideo(track, position);
+      return;
+    }
+    if (!nativeVideoActive) return;
+    const position = Math.max(0, video && Number.isFinite(video.currentTime) ? video.currentTime * 1000 : currentPlaybackMs());
+    loadToken += 1;
+    switchingTrack = true;
+    if (video) resetMediaElement(video);
+    if (activeMedia === video) activeMedia = null;
+    switchingTrack = false;
+    nativeVideoActive = false;
+    currentStreamUrl = "";
+    currentStreamId = "";
+    pendingSeekMs = null;
+    await startNativeTrack(track, position);
+    return;
+  }
   const target = on ? video : audio;
   if (!target) return;
   if (!currentStreamUrl) {
