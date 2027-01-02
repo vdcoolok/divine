@@ -3,11 +3,13 @@
 
 import { mount } from "svelte";
 import App from "./App.svelte";
+import TvApp from "./tv/TvApp.svelte";
 import { installLogging } from "./lib/logger.ts";
 import { applyTheme } from "./lib/theme.ts";
 import { getGlassEngine } from "./components/liquid-glass/engine.ts";
 import { prewarmSweep } from "./components/liquid-glass/glass-sweep.ts";
 import "./fluid.css";
+import "./tv/tv.css";
 
 installLogging();
 const warmGlass = () => {
@@ -26,17 +28,32 @@ try {
   }
 } catch {}
 
+function detectTvMode(): boolean {
+  const params = new URLSearchParams(window.location.search);
+  const flag = params.get("tv");
+  if (flag === "1" || flag === "true") return true;
+  if (flag === "0" || flag === "false") return false;
+  try {
+    if ((window as any).DivineNative?.isTv?.() === true) return true;
+  } catch {}
+  const ua = navigator.userAgent || "";
+  return /Android TV|GoogleTV|Google TV|Leanback|AFT[A-Z0-9]|BRAVIA|SmartTV|HbbTV/i.test(ua);
+}
+
+const isTv = detectTvMode();
 const isAndroidNative =
   typeof (window as any).DivineNative === "object" || /Android/i.test(navigator.userAgent);
-if (!isAndroidNative) {
+if (isTv) {
+  document.documentElement.classList.add("tv-ui");
+} else if (!isAndroidNative) {
   document.documentElement.classList.add("desktop-ui");
 }
 
 const target = document.getElementById("app");
 if (target) {
   try {
-    mount(App, { target });
-    console.log("Divine: App mounted successfully");
+    mount(isTv ? TvApp : App, { target });
+    console.log(isTv ? "Divine: TV App mounted successfully" : "Divine: App mounted successfully");
     const splash = document.getElementById("boot-splash");
     if (splash) {
       const shownAt = performance.now();
@@ -47,16 +64,17 @@ if (target) {
       };
       const check = () => {
         if (!splash.isConnected) return;
-        const ready =
-          !document.querySelector(".app-boot") ||
-          !!document.querySelector(".app-boot .home-loading-card") ||
-          performance.now() - shownAt > 1500;
+        const ready = isTv
+          ? !document.querySelector(".tv-boot") || performance.now() - shownAt > 1500
+          : !document.querySelector(".app-boot") ||
+            !!document.querySelector(".app-boot .home-loading-card") ||
+            performance.now() - shownAt > 1500;
         if (ready) dismiss();
         else requestAnimationFrame(check);
       };
       requestAnimationFrame(check);
     }
-    window.setTimeout(warmGlass, 0);
+    if (!isTv) window.setTimeout(warmGlass, 0);
   } catch (e) {
     document.getElementById("boot-splash")?.remove();
     console.error("Divine: mount failed:", e);

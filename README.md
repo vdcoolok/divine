@@ -52,6 +52,7 @@ It's built on **Tauri 2**, **Svelte 5**, and **Rust**: a small native shell, a f
 | **Adapts to the artwork** | Background palette sampled from the current cover, optional surface blur, reduced-motion mode, and a home layout you can reorder. |
 | **Library and listening stats** | Liked songs, playlists, artists, albums, recent history, search, and listening stats in your profile. |
 | **Built-in updates** | In-app update checks with direct download and install on Linux AppImage and Android APK builds. |
+| **Android TV mode** | Auto-detected 10-foot interface with D-pad spatial focus, remote media keys, on-screen keyboard, and a Leanback launcher banner. |
 
 ## Screenshots
 
@@ -78,7 +79,7 @@ Grab the latest build from **[Releases](https://github.com/vdcoolok/divine/relea
 |---|---|
 | **Linux** | `.AppImage` (portable) or `.deb` |
 | **Windows** | NSIS `.exe` installer |
-| **Android** | `.apk` (arm64, sideloadable) |
+| **Android** | `.apk` (arm64 + armv7, phones and Android TV, sideloadable) |
 | **macOS** | `.dmg` |
 | **iOS** | Unsigned `.ipa` — sideload or sign with your own Apple ID |
 
@@ -90,7 +91,7 @@ Grab the latest build from **[Releases](https://github.com/vdcoolok/divine/relea
 - **Rust** — stable toolchain with edition 2024 support.
 - **Tauri 2 system dependencies** for your platform.
 - **Linux AppImage** — `patchelf` on `PATH` so the GStreamer plugins and helpers used for in-app audio playback are bundled.
-- **Android** — Android SDK, NDK, and the `aarch64-linux-android` Rust target.
+- **Android** — Android SDK, NDK, and the `aarch64-linux-android` and `armv7-linux-androideabi` Rust targets.
 - **iOS** — macOS with Xcode, CocoaPods, and the `aarch64-apple-ios` Rust target.
 
 ### Run in development

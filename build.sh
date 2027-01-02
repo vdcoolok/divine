@@ -163,7 +163,7 @@ usage() {
 Usage: ./build.sh [targets...]
 
 Targets:
-  android   Android arm64 APK (debug-signed, sideloadable)
+  android   Android APK for phones and Android TV (debug-signed, sideloadable)
   linux     Linux AppImage and .deb
   ios       Unsigned iOS IPA for AltStore / Sideloadly (macOS host only)
   macos     macOS .dmg (macOS host only)
@@ -553,6 +553,7 @@ build_android() {
   export ANDROID_NDK_HOME="$ndk"
   export NDK_HOME="$ndk"
   ensure_rust_target "aarch64-linux-android"
+  ensure_rust_target "armv7-linux-androideabi"
 
   local gen="$ROOT/src-tauri/gen/android"
   if [ ! -d "$gen" ]; then
@@ -567,21 +568,15 @@ build_android() {
       cp "$kt" "$kt_dst"
     fi
   done
-  for xml in "$ROOT"/src-tauri/android/res/xml/*.xml; do
-    [ -f "$xml" ] || continue
-    local xml_dst="$gen/app/src/main/res/xml/$(basename "$xml")"
-    if [ ! -f "$xml_dst" ] || ! cmp -s "$xml" "$xml_dst"; then
-      cp "$xml" "$xml_dst"
+  local res_file
+  while IFS= read -r -d '' res_file; do
+    local res_rel="${res_file#"$ROOT/src-tauri/android/res/"}"
+    local res_dst="$gen/app/src/main/res/$res_rel"
+    mkdir -p "$(dirname "$res_dst")"
+    if [ ! -f "$res_dst" ] || ! cmp -s "$res_file" "$res_dst"; then
+      cp "$res_file" "$res_dst"
     fi
-  done
-  local drawable
-  for drawable in "$ROOT"/src-tauri/android/res/drawable/*; do
-    [ -f "$drawable" ] || continue
-    local drawable_dst="$gen/app/src/main/res/drawable/$(basename "$drawable")"
-    if [ ! -f "$drawable_dst" ] || ! cmp -s "$drawable" "$drawable_dst"; then
-      cp "$drawable" "$drawable_dst"
-    fi
-  done
+  done < <(find "$ROOT/src-tauri/android/res" -type f -print0)
   python3 - "$gen/app/src/main/AndroidManifest.xml" <<'PY'
 from pathlib import Path
 import re
@@ -605,6 +600,47 @@ if "android:extractNativeLibs" not in text:
         text,
         count=1,
     )
+if "android.software.leanback" not in text:
+    text = text.replace(
+        "<application",
+        '    <uses-feature android:name="android.software.leanback" android:required="false" />\n\n    <application',
+        1,
+    )
+if "android.hardware.touchscreen" not in text:
+    text = text.replace(
+        '<uses-feature android:name="android.software.leanback" android:required="false" />',
+        '<uses-feature android:name="android.software.leanback" android:required="false" />\n'
+        '    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />',
+        1,
+    )
+if "android.hardware.gamepad" not in text:
+    text = text.replace(
+        '<uses-feature android:name="android.hardware.touchscreen" android:required="false" />',
+        '<uses-feature android:name="android.hardware.touchscreen" android:required="false" />\n'
+        '    <uses-feature android:name="android.hardware.gamepad" android:required="false" />',
+        1,
+    )
+if "LEANBACK_LAUNCHER" not in text:
+    text = text.replace(
+        '<category android:name="android.intent.category.LAUNCHER" />',
+        '<category android:name="android.intent.category.LAUNCHER" />\n'
+        '                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />',
+        1,
+    )
+if "android:banner" not in text:
+    if "<application\n" in text:
+        text = text.replace(
+            "<application\n",
+            '<application\n        android:banner="@drawable/tv_banner"\n',
+            1,
+        )
+    else:
+        text = re.sub(
+            r"<application\b",
+            '<application\n        android:banner="@drawable/tv_banner"',
+            text,
+            count=1,
+        )
 if "android.permission.REQUEST_INSTALL_PACKAGES" not in text:
     text = text.replace(
         '<uses-permission android:name="android.permission.INTERNET" />',
@@ -716,16 +752,40 @@ PY
   export AR_aarch64_linux_android=llvm-ar
   export RANLIB_aarch64_linux_android=llvm-ranlib
   export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=aarch64-linux-android26-clang
+  export CC_armv7_linux_androideabi=armv7a-linux-androideabi26-clang
+  export CXX_armv7_linux_androideabi=armv7a-linux-androideabi26-clang++
+  export AR_armv7_linux_androideabi=llvm-ar
+  export RANLIB_armv7_linux_androideabi=llvm-ranlib
+  export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER=armv7a-linux-androideabi26-clang
   local sysroot_lib="$toolchain/sysroot/usr/lib/aarch64-linux-android/26"
-  export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-L$sysroot_lib"
+  local sysroot_lib_armv7="$toolchain/sysroot/usr/lib/arm-linux-androideabi/26"
+  local android_rustflags="${RUSTFLAGS:-}"
+  export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="$android_rustflags -C link-arg=-L$sysroot_lib"
+  export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_RUSTFLAGS="$android_rustflags -C link-arg=-L$sysroot_lib_armv7"
   export CARGO_TARGET_DIR="$CARGO_TARGET"
 
-  (cd "$ROOT" && cargo tauri android build --target aarch64 --apk --ci --config "$TAURI_OVERRIDE")
+  (cd "$ROOT" && cargo tauri android build --target aarch64 --target armv7 --apk --ci --config "$TAURI_OVERRIDE")
 
   local apk
-  apk="$(find "$ROOT/src-tauri/gen/android/app/build/outputs/apk" -name '*-unsigned.apk' -type f | head -1)"
+  apk="$(find "$ROOT/src-tauri/gen/android/app/build/outputs/apk" -path '*universal*' -name '*-unsigned.apk' -type f | head -1)"
+  if [ -z "$apk" ]; then
+    apk="$(find "$ROOT/src-tauri/gen/android/app/build/outputs/apk" -name '*-unsigned.apk' -type f | head -1)"
+  fi
   if [ -z "$apk" ]; then
     apk="$(find "$ROOT/src-tauri/gen/android/app/build/outputs/apk" -name '*.apk' -type f | grep -v -- '-unsigned' | head -1 || true)"
+  fi
+  if [ -n "$apk" ]; then
+    local abis
+    abis="$(unzip -Z1 "$apk" 2>/dev/null | grep -E '^lib/[^/]+/' | cut -d/ -f2 | sort -u | tr '\n' ' ')"
+    echo "APK ABIs: $abis"
+    case "$abis" in
+      *arm64-v8a*) ;;
+      *) echo "APK is missing arm64-v8a native libraries" >&2; return 1 ;;
+    esac
+    case "$abis" in
+      *armeabi-v7a*) ;;
+      *) echo "APK is missing armeabi-v7a native libraries" >&2; return 1 ;;
+    esac
   fi
   if [ -z "$apk" ]; then
     echo "No Android APK produced" >&2

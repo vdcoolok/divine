@@ -6,8 +6,10 @@ import android.app.Dialog
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.Context
+import android.app.UiModeManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
@@ -54,6 +56,7 @@ import org.json.JSONObject
 class MainActivity : TauriActivity() {
   // Hardware/gesture back walks WebView history (SPA pushState) instead of finishing the activity.
   override val handleBackNavigation: Boolean = true
+  private val isTvDevice: Boolean by lazy { detectTvDevice() }
   private var immersive = false
   private var appWebView: WebView? = null
   private var authDialog: Dialog? = null
@@ -96,6 +99,46 @@ class MainActivity : TauriActivity() {
       insets
     }
     ViewCompat.requestApplyInsets(root)
+    if (isTvDevice) {
+      immersive = true
+      applyImmersive(true)
+    }
+  }
+
+  private fun detectTvDevice(): Boolean {
+    val pm = packageManager
+    if (
+      pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
+        pm.hasSystemFeature(PackageManager.FEATURE_TELEVISION)
+    ) {
+      return true
+    }
+    val uiModeManager = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+    if (uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION) return true
+    val characteristics =
+      try {
+        val props = Class.forName("android.os.SystemProperties")
+        props.getMethod("get", String::class.java).invoke(null, "ro.build.characteristics") as? String ?: ""
+      } catch (_: Throwable) {
+        ""
+      }
+    return characteristics.split(",").any { it.trim().equals("tv", ignoreCase = true) }
+  }
+
+  override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+    if (isTvDevice && appWebView != null && authDialog == null) {
+      val code = event.keyCode
+      if (TV_REMOTE_KEYS.contains(code)) {
+        if (event.action == KeyEvent.ACTION_DOWN || event.action == KeyEvent.ACTION_UP) {
+          val action = if (event.action == KeyEvent.ACTION_DOWN) "down" else "up"
+          val script =
+            "window.__divineTvKey&&window.__divineTvKey($code,'$action',${event.repeatCount});"
+          appWebView?.evaluateJavascript(script, null)
+          return true
+        }
+      }
+    }
+    return super.dispatchKeyEvent(event)
   }
 
   override fun onWebViewCreate(webView: WebView) {
@@ -108,6 +151,31 @@ class MainActivity : TauriActivity() {
     webView.settings.displayZoomControls = false
     webView.addJavascriptInterface(
       object : Any() {
+        @JavascriptInterface
+        fun isTv(): Boolean = isTvDevice
+
+        @JavascriptInterface
+        fun exitApp() {
+          runOnUiThread {
+            try {
+              finishAndRemoveTask()
+            } catch (_: Throwable) {
+              finish()
+            }
+          }
+        }
+
+        @JavascriptInterface
+        fun setKeepScreenOn(enabled: Boolean) {
+          runOnUiThread {
+            if (enabled) {
+              window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } else {
+              window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+          }
+        }
+
         @JavascriptInterface
         fun setImmersive(enabled: Boolean) {
           runOnUiThread {
@@ -1120,6 +1188,28 @@ class MainActivity : TauriActivity() {
 
     private const val LOGIN_CONTEXT_SCRIPT =
       "(function(){try{var c=window.ytcfg;var y=window.yt&&window.yt.config_;var s=document.querySelectorAll('script');var v=c&&c.get&&c.get('VISITOR_DATA')||y&&y.VISITOR_DATA;var d=c&&c.get&&c.get('DATASYNC_ID')||y&&y.DATASYNC_ID;for(var i=0;i<s.length&&(!v||!d);i++){var x=s[i].textContent;if(!v){var vm=x.match(/[\"']VISITOR_DATA[\"']\\s*:\\s*[\"']([^\"']+)[\"']/);if(vm)v=vm[1]}if(!d){var dm=x.match(/[\"'](?:DATASYNC_ID|dataSyncId)[\"']\\s*:\\s*[\"']([^\"']+)[\"']/);if(dm)d=dm[1]}}if(v)Android.onRetrieveVisitorData(v);if(d)Android.onRetrieveDataSyncId(d)}catch(e){}})();"
+
+    private val TV_REMOTE_KEYS =
+      setOf(
+        KeyEvent.KEYCODE_DPAD_UP,
+        KeyEvent.KEYCODE_DPAD_DOWN,
+        KeyEvent.KEYCODE_DPAD_LEFT,
+        KeyEvent.KEYCODE_DPAD_RIGHT,
+        KeyEvent.KEYCODE_DPAD_CENTER,
+        KeyEvent.KEYCODE_ENTER,
+        KeyEvent.KEYCODE_NUMPAD_ENTER,
+        KeyEvent.KEYCODE_BACK,
+        KeyEvent.KEYCODE_ESCAPE,
+        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+        KeyEvent.KEYCODE_MEDIA_NEXT,
+        KeyEvent.KEYCODE_MEDIA_PREVIOUS,
+        KeyEvent.KEYCODE_MEDIA_STOP,
+        KeyEvent.KEYCODE_MEDIA_PLAY,
+        KeyEvent.KEYCODE_MEDIA_PAUSE,
+        KeyEvent.KEYCODE_MEDIA_REWIND,
+        KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
+        KeyEvent.KEYCODE_SEARCH,
+      )
 
     private val YOUTUBE_COOKIE_URLS =
       listOf(
