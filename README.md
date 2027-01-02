@@ -79,7 +79,7 @@ Grab the latest build from **[Releases](https://github.com/vdcoolok/divine/relea
 |---|---|
 | **Linux** | `.AppImage` (portable) or `.deb` |
 | **Windows** | NSIS `.exe` installer |
-| **Android** | `.apk` (arm64 + armv7, phones and Android TV, sideloadable) |
+| **Android** | `Divine-Android.apk` (arm64 phones) and `Divine-Android-TV.apk` (arm64 + armv7 Android TV), sideloadable |
 | **macOS** | `.dmg` |
 | **iOS** | Unsigned `.ipa` — sideload or sign with your own Apple ID |
 

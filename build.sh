@@ -459,7 +459,7 @@ artifact_exists() {
   local target="$1"
   case "$target" in
     android)
-      [ -f "$DIST/Divine-Android-TV.apk" ] && [ -f "$ROOT/src-tauri/gen/android/app/build.gradle.kts" ]
+      [ -f "$DIST/Divine-Android.apk" ] && [ -f "$DIST/Divine-Android-TV.apk" ] && [ -f "$ROOT/src-tauri/gen/android/app/build.gradle.kts" ]
       ;;
     linux)
       local has_appimage=0 has_deb=0 f
@@ -764,33 +764,60 @@ PY
   export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_RUSTFLAGS="$android_rustflags -C link-arg=-L$sysroot_lib_armv7"
   export CARGO_TARGET_DIR="$CARGO_TARGET"
 
-  (cd "$ROOT" && cargo tauri android build --target aarch64 --target armv7 --apk --ci --config "$TAURI_OVERRIDE")
+  local apk_dir="$ROOT/src-tauri/gen/android/app/build/outputs/apk"
+  local jni_dir="$gen/app/src/main/jniLibs"
+  local phone_stage="$LOGDIR/divine-phone-unsigned.apk"
+  local tv_stage="$LOGDIR/divine-tv-unsigned.apk"
 
-  local apk
-  apk="$(find "$ROOT/src-tauri/gen/android/app/build/outputs/apk" -path '*universal*' -name '*-unsigned.apk' -type f | head -1)"
-  if [ -z "$apk" ]; then
-    apk="$(find "$ROOT/src-tauri/gen/android/app/build/outputs/apk" -name '*-unsigned.apk' -type f | head -1)"
-  fi
-  if [ -z "$apk" ]; then
-    apk="$(find "$ROOT/src-tauri/gen/android/app/build/outputs/apk" -name '*.apk' -type f | grep -v -- '-unsigned' | head -1 || true)"
-  fi
-  if [ -n "$apk" ]; then
-    local abis
-    abis="$(unzip -Z1 "$apk" 2>/dev/null | grep -E '^lib/[^/]+/' | cut -d/ -f2 | sort -u | tr '\n' ' ')"
-    echo "APK ABIs: $abis"
-    case "$abis" in
-      *arm64-v8a*) ;;
-      *) echo "APK is missing arm64-v8a native libraries" >&2; return 1 ;;
-    esac
-    case "$abis" in
-      *armeabi-v7a*) ;;
-      *) echo "APK is missing armeabi-v7a native libraries" >&2; return 1 ;;
-    esac
-  fi
-  if [ -z "$apk" ]; then
-    echo "No Android APK produced" >&2
+  # Tauri's Android build symlinks each requested target into jniLibs and does not
+  # clear ABIs left by an earlier invocation. Start the phone build from a clean
+  # native-library directory so it only contains arm64-v8a.
+  rm -rf "$jni_dir" "$apk_dir" "$phone_stage" "$tv_stage"
+  (cd "$ROOT" && cargo tauri android build --target aarch64 --apk --ci --config "$TAURI_OVERRIDE")
+  local phone_apk
+  phone_apk="$(find "$apk_dir" -name '*-unsigned.apk' -type f | head -1)"
+  if [ -z "$phone_apk" ]; then
+    echo "No Android phone APK produced" >&2
     return 1
   fi
+  cp "$phone_apk" "$phone_stage"
+  phone_apk="$phone_stage"
+
+  # Both builds write the same universal/release output path, so the phone APK
+  # was staged above. Clear stale jniLibs before building the dual-ABI TV APK.
+  rm -rf "$jni_dir" "$apk_dir"
+  (cd "$ROOT" && cargo tauri android build --target aarch64 --target armv7 --apk --ci --config "$TAURI_OVERRIDE")
+  local tv_apk
+  tv_apk="$(find "$apk_dir" -path '*universal*' -name '*-unsigned.apk' -type f | head -1)"
+  if [ -z "$tv_apk" ]; then
+    tv_apk="$(find "$apk_dir" -name '*-unsigned.apk' -type f | head -1)"
+  fi
+  if [ -z "$tv_apk" ]; then
+    echo "No Android TV APK produced" >&2
+    return 1
+  fi
+  cp "$tv_apk" "$tv_stage"
+  tv_apk="$tv_stage"
+  local phone_abis tv_abis
+  phone_abis="$(unzip -Z1 "$phone_apk" 2>/dev/null | grep -E '^lib/[^/]+/' | cut -d/ -f2 | sort -u | tr '\n' ' ')"
+  tv_abis="$(unzip -Z1 "$tv_apk" 2>/dev/null | grep -E '^lib/[^/]+/' | cut -d/ -f2 | sort -u | tr '\n' ' ')"
+  echo "Phone APK ABIs: $phone_abis"
+  echo "TV APK ABIs: $tv_abis"
+  case "$phone_abis" in
+    *arm64-v8a*) ;;
+    *) echo "Phone APK is missing arm64-v8a native libraries" >&2; return 1 ;;
+  esac
+  case "$phone_abis" in
+    *armeabi-v7a*) echo "Phone APK unexpectedly includes armeabi-v7a native libraries" >&2; return 1 ;;
+  esac
+  case "$tv_abis" in
+    *arm64-v8a*) ;;
+    *) echo "TV APK is missing arm64-v8a native libraries" >&2; return 1 ;;
+  esac
+  case "$tv_abis" in
+    *armeabi-v7a*) ;;
+    *) echo "TV APK is missing armeabi-v7a native libraries" >&2; return 1 ;;
+  esac
   local bt
   bt="$(ls -d "$sdk"/build-tools/* 2>/dev/null | sort -V | tail -1)"
   if [ -z "$bt" ]; then
@@ -811,14 +838,22 @@ PY
       -validity 10000 >/dev/null 2>&1
   fi
   mkdir -p "$DIST"
-  "$bt/zipalign" -f -p 4 "$apk" "$LOGDIR/divine-aligned.apk"
-  "$bt/apksigner" sign \
-    --ks "$keystore" \
-    --ks-pass pass:android \
-    --key-pass pass:android \
-    --out "$DIST/Divine-Android-TV.apk" \
-    "$LOGDIR/divine-aligned.apk"
-  ls -lh "$DIST/Divine-Android-TV.apk"
+  local output input
+  for output in Divine-Android.apk Divine-Android-TV.apk; do
+    if [ "$output" = "Divine-Android.apk" ]; then
+      input="$phone_apk"
+    else
+      input="$tv_apk"
+    fi
+    "$bt/zipalign" -f -p 4 "$input" "$LOGDIR/divine-aligned.apk"
+    "$bt/apksigner" sign \
+      --ks "$keystore" \
+      --ks-pass pass:android \
+      --key-pass pass:android \
+      --out "$DIST/$output" \
+      "$LOGDIR/divine-aligned.apk"
+    ls -lh "$DIST/$output"
+  done
 }
 
 build_linux() {

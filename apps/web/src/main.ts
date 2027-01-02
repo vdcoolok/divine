@@ -37,7 +37,7 @@ function detectTvMode(): boolean {
     if ((window as any).DivineNative?.isTv?.() === true) return true;
   } catch {}
   const ua = navigator.userAgent || "";
-  return /Android TV|GoogleTV|Google TV|Leanback|AFT[A-Z0-9]|BRAVIA|SmartTV|HbbTV/i.test(ua);
+  return /Android TV|GoogleTV|Google TV|Leanback|AFT[A-Z0-9]|BRAVIA|SmartTV|HbbTV|DivineTV/i.test(ua);
 }
 
 const isTv = detectTvMode();

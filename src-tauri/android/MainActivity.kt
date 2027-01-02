@@ -144,6 +144,12 @@ class MainActivity : TauriActivity() {
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     appWebView = webView
+    if (isTvDevice) {
+      val defaultUa = webView.settings.userAgentString ?: ""
+      if (!defaultUa.contains("DivineTV", ignoreCase = true)) {
+        webView.settings.userAgentString = "$defaultUa DivineTV/1.0"
+      }
+    }
     webView.settings.mediaPlaybackRequiresUserGesture = false
     webView.settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
     webView.settings.setSupportZoom(false)

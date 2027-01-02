@@ -65,7 +65,7 @@
     type DivinePreferences,
   } from "../preferences.ts";
 
-  let { reducedMotion = appState.reducedMotion, visible = true } = $props();
+  let { reducedMotion = appState.reducedMotion, visible = true, onClose = closePlayer } = $props();
 
   let prefs: DivinePreferences = $state(readPreferences());
   const playerPrefs = $derived(prefs.player);
@@ -1051,7 +1051,7 @@
       e.stopPropagation();
       return;
     }
-    closePlayer();
+    onClose();
   }
 
   function onCloseDragCancel(e: PointerEvent) {
@@ -2877,7 +2877,7 @@ function sameTrackList(a: DivineTrack[], b: DivineTrack[]): boolean {
     <button class="ctl-btn" aria-label="Previous" onclick={() => stepQueue(-1)}>
       <Icon name="skip-back" size={wide ? 32 : land ? 24 : 26} />
     </button>
-    <button class="ctl-btn play" aria-label={isPlaying ? "Pause" : "Play"} onclick={togglePlay}>
+    <button class="ctl-btn play" data-tv-default aria-label={isPlaying ? "Pause" : "Play"} onclick={togglePlay}>
       <span class="play-glyph-wrap" class:playing={isPlaying}>
         <span class="pg pg-play"><Icon name="play" size={wide ? 40 : land ? 26 : 28} /></span>
         <span class="pg pg-pause"><Icon name="pause" size={wide ? 40 : land ? 26 : 28} /></span>

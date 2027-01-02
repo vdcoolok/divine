@@ -3557,6 +3557,7 @@
       class="dropdown-panel"
       role="listbox"
       aria-label={menu.label}
+      data-tv-modal
       style="top: {menu.top}px; left: {menu.left}px; width: {menu.width}px;"
     >
       {#each menu.options as option (option.value)}

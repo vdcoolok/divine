@@ -1,5 +1,5 @@
 const FOCUSABLE =
-  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]):not([role="tabpanel"])';
 
 function isVisible(el: HTMLElement): boolean {
   const rect = el.getBoundingClientRect();

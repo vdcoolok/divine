@@ -11,7 +11,6 @@
     setAuthenticated,
     setLoginError,
     setLikedTrackIds,
-    toggleLikedTrackId,
     setReducedMotion,
     selectQueueIndex,
     setShuffle,
@@ -37,7 +36,6 @@
     getArtistDetails,
     searchTracks,
     searchArtists,
-    setLiked,
     syncProviders,
     logout,
     startProviderSignIn,
@@ -59,13 +57,16 @@
     applyAudioSettings,
     loadMoreQueue,
   } from "../lib/player.ts";
-  import { loadSettings, saveSetting, settingsStore } from "../lib/settings.svelte.ts";
+  import { loadSettings, settingsStore } from "../lib/settings.svelte.ts";
+  import { dropdownState, closeDropdown } from "../lib/settingDropdown.svelte.ts";
   import { initDownloads } from "../lib/downloads.svelte.ts";
   import { applyTheme } from "../lib/theme.ts";
   import Icon from "../lib/components/Icon.svelte";
   import ArtThumb from "../lib/components/ArtThumb.svelte";
+  import PlayerView from "../lib/components/PlayerView.svelte";
+  import SettingsView from "../lib/components/SettingsView.svelte";
   import TvKeyboard from "./TvKeyboard.svelte";
-  import { activeScope, focusDefault, moveFocus, restoreFocus } from "./focus.ts";
+  import { activeScope, focusDefault, focusElement, moveFocus, restoreFocus } from "./focus.ts";
 
   const KEY = {
     UP: 19,
@@ -192,12 +193,14 @@
   let authChecked = $state(false);
   let keyboardOpen = $state(false);
   let playerOpen = $state(false);
+  let routeAtPlayerOpen = "";
   let exitOpen = $state(false);
   let toast = $state("");
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   let loggingIn = $state<"" | "google" | "spotify" | "apple_music">("");
-  let syncing = $state(false);
   let keepScreenOn = $state(true);
+  let dropdownWasOpen = false;
+  let focusBeforeDropdown: HTMLElement | null = null;
   let libraryTab = $state<LibraryTab>("playlists");
 
   let home = $state({
@@ -295,22 +298,9 @@
     return !!track && tv.likedTrackIds.includes(track.id);
   }
 
-  function toggleLike(track: DivineTrack | null | undefined) {
-    if (!track) return;
-    const next = !isLiked(track);
-    toggleLikedTrackId(track.id, next);
-    setLiked(track.id, next).catch(() => toggleLikedTrackId(track.id, !next));
-  }
-
   function progressPercent() {
     if (!tv.durationMs || tv.durationMs <= 0) return 0;
     return Math.max(0, Math.min(100, (tv.positionMs / tv.durationMs) * 100));
-  }
-
-  function repeatLabel() {
-    if (tv.repeat === "one") return "Repeat one";
-    if (tv.repeat === "all") return "Repeat all";
-    return "Repeat off";
   }
 
   function navigate(path: string) {
@@ -401,16 +391,6 @@
     seekToMs(next);
   }
 
-  function changeVolume(delta: number) {
-    const next = Math.max(0, Math.min(1, tv.volume + delta));
-    setVolumeLevel(next);
-  }
-
-  async function toggleLikeCurrent() {
-    const track = tv.currentTrack;
-    if (track) toggleLike(track);
-  }
-
   async function openKeyboard() {
     focusBeforeKeyboard = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     keyboardOpen = true;
@@ -427,6 +407,7 @@
   async function openPlayer() {
     if (!tv.currentTrack) return;
     focusBeforePlayer = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    routeAtPlayerOpen = tv.route;
     playerOpen = true;
     await tick();
     focusDefault();
@@ -687,47 +668,11 @@
     }
   }
 
-  async function setThemeMode(mode: "system" | "dark" | "light") {
-    try {
-      await saveSetting("theme_mode", mode);
-      if (settingsStore.value) applyTheme(settingsStore.value);
-    } catch {
-      showToast("Couldn't save theme mode");
-    }
-  }
-
-  async function toggleReducedMotion() {
-    const next = !tv.reducedMotion;
-    setReducedMotion(next);
-    try {
-      await saveSetting("reduced_motion", next);
-    } catch {
-      setReducedMotion(!next);
-      showToast("Couldn't save setting");
-    }
-  }
-
   function toggleKeepScreenOn() {
     keepScreenOn = !keepScreenOn;
     try {
       (window as any).DivineNative?.setKeepScreenOn?.(keepScreenOn);
     } catch {}
-  }
-
-  async function syncNow() {
-    if (syncing) return;
-    syncing = true;
-    try {
-      const report = await syncProviders();
-      window.dispatchEvent(new CustomEvent("divine:sync-finished", { detail: report }));
-      await refreshLikes();
-      const total = (report.spotify_tracks ?? 0) + (report.youtube_music_tracks ?? 0) + (report.apple_music_tracks ?? 0);
-      showToast(report.success ? `Sync complete — ${total} tracks` : "Sync finished with a warning");
-    } catch {
-      showToast("Couldn't sync right now");
-    } finally {
-      syncing = false;
-    }
   }
 
   async function signOut() {
@@ -748,7 +693,18 @@
     setRoute("/login", { replace: true });
   }
 
+  $effect(() => {
+    if (playerOpen && routeAtPlayerOpen && tv.route !== routeAtPlayerOpen) {
+      playerOpen = false;
+      routeAtPlayerOpen = "";
+    }
+  });
+
   function requestBack() {
+    if (dropdownState.current) {
+      closeDropdown();
+      return;
+    }
     if (keyboardOpen) {
       void closeKeyboard();
       return;
@@ -792,11 +748,34 @@
       requestBack();
       return;
     }
+    const activeNow = document.activeElement;
+    if (activeNow instanceof HTMLInputElement && activeNow.type === "range") {
+      if (code === KEY.LEFT || code === KEY.RIGHT) {
+        const step = Number(activeNow.step) || 1;
+        const min = activeNow.min !== "" ? Number(activeNow.min) : 0;
+        const max = activeNow.max !== "" ? Number(activeNow.max) : 100;
+        const current = Number(activeNow.value) || 0;
+        const next = Math.max(min, Math.min(max, current + (code === KEY.RIGHT ? step : -step)));
+        activeNow.value = String(next);
+        activeNow.dispatchEvent(new Event("input", { bubbles: true }));
+        activeNow.dispatchEvent(new Event("change", { bubbles: true }));
+        return;
+      }
+    }
     if (code === KEY.UP) {
       moveFocus("up");
       return;
     }
     if (code === KEY.DOWN) {
+      if (
+        activeNow instanceof HTMLElement &&
+        activeNow.classList.contains("tv-nav-item") &&
+        activeNow.classList.contains("active") &&
+        routeInfo.path === "/home"
+      ) {
+        const firstCard = document.querySelector<HTMLElement>(".tv-home .tv-card");
+        if (firstCard && focusElement(firstCard)) return;
+      }
       moveFocus("down");
       return;
     }
@@ -929,6 +908,24 @@
   });
 
   $effect(() => {
+    const open = !!dropdownState.current;
+    if (open && !dropdownWasOpen) {
+      focusBeforeDropdown = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      void tick().then(() => {
+        if (!dropdownState.current) return;
+        const panel = document.querySelector<HTMLElement>(".dropdown-panel");
+        const first = panel?.querySelector<HTMLElement>(".dropdown-option, [role='option']");
+        if (!focusElement(first ?? null)) focusDefault();
+      });
+    } else if (!open && dropdownWasOpen) {
+      void tick().then(() => {
+        if (!dropdownState.current && !restoreFocus(focusBeforeDropdown)) focusDefault();
+      });
+    }
+    dropdownWasOpen = open;
+  });
+
+  $effect(() => {
     const raw = tv.route;
     if (raw === lastRouteForFocus) return;
     lastRouteForFocus = raw;
@@ -944,7 +941,12 @@
         scope.contains(active) &&
         !!active.closest(".tv-main") &&
         !active.closest("[inert]");
-      if (!stillValid) focusDefault();
+      if (stillValid) return;
+      if (parseRoute(raw).path === "/settings") {
+        const tab = document.querySelector<HTMLElement>(".tv-settings-host .settings-tab.active");
+        if (tab && focusElement(tab)) return;
+      }
+      focusDefault();
     });
   });
 
@@ -1114,10 +1116,24 @@
     return library.tracks.filter((track) => ids.has(track.id));
   });
 
-  const themeMode = $derived.by(() => {
-    const value = settingsStore.value?.theme_mode;
-    return value === "light" || value === "system" ? value : "dark";
-  });
+  const heroTrack = $derived<DivineTrack | null>(
+    tv.currentTrack ?? home.recents[0] ?? home.discover[0] ?? null,
+  );
+
+  function playHero(track: DivineTrack) {
+    if (tv.currentTrack && tv.currentTrack.id === track.id) {
+      void openPlayer();
+      return;
+    }
+    const list = home.recents.length ? home.recents : [track];
+    const index = Math.max(0, list.findIndex((item) => item.id === track.id));
+    playTrack(track, list, index);
+  }
+
+  function heroEyebrow() {
+    if (tv.currentTrack) return tv.isPlaying ? "Now playing" : "Paused";
+    return "Pick up where you left off";
+  }
 </script>
 
 <svelte:head>
@@ -1148,10 +1164,13 @@
             <span class="tv-track-title">{track.title}</span>
             <span class="tv-track-meta">{track.artist}{track.album ? ` · ${track.album}` : ""}</span>
           </span>
-          {#if isLiked(track)}
-            <span class="tv-track-liked" aria-label="Liked"><Icon name="heart" size={19} filled /></span>
-          {/if}
-          <span class="tv-track-dur">{formatTime(track.duration_ms)}</span>
+          <span class="tv-track-tail">
+            {#if isLiked(track)}
+              <span class="tv-track-liked" aria-label="Liked"><Icon name="heart" size={19} filled /></span>
+            {/if}
+            <span class="tv-track-dur">{formatTime(track.duration_ms)}</span>
+            <span class="tv-track-go" aria-hidden="true">Press OK to play</span>
+          </span>
         </button>
       {/each}
     </div>
@@ -1166,6 +1185,7 @@
     </span>
     <span class="tv-card-title">{playlist.name}</span>
     <span class="tv-card-meta">{playlist.track_count} {playlist.track_count === 1 ? "song" : "songs"}</span>
+    <span class="tv-card-cta" aria-hidden="true">Press OK to open</span>
   </button>
 {/snippet}
 
@@ -1177,6 +1197,7 @@
     </span>
     <span class="tv-card-title">{album.title}</span>
     <span class="tv-card-meta">{album.artist}{album.year ? ` · ${album.year}` : ""}</span>
+    <span class="tv-card-cta" aria-hidden="true">Press OK to open</span>
   </button>
 {/snippet}
 
@@ -1187,6 +1208,7 @@
     </span>
     <span class="tv-card-title">{artist.name}</span>
     <span class="tv-card-meta">Artist</span>
+    <span class="tv-card-cta" aria-hidden="true">Press OK to open</span>
   </button>
 {/snippet}
 
@@ -1198,6 +1220,7 @@
     </span>
     <span class="tv-card-title">{track.title}</span>
     <span class="tv-card-meta">{track.artist}</span>
+    <span class="tv-card-cta" aria-hidden="true">Press OK to play</span>
   </button>
 {/snippet}
 
@@ -1212,111 +1235,116 @@
     </div>
   {:else if routeInfo.path === "/login"}
     <section class="tv-login" aria-label="Sign in to Divine">
-      <div class="tv-login-bg" aria-hidden="true">
+      <div class="tv-login-backdrop" aria-hidden="true">
+        <div class="tv-login-dots"></div>
         <div class="tv-login-glow"></div>
-        <div class="tv-login-grid"></div>
       </div>
-      <div class="tv-login-content">
-        <div class="tv-login-brand">
-          <span class="tv-login-mark"><img src="/cherub.png" alt="" draggable="false" /></span>
-          <span class="tv-login-word">Divine</span>
-          <span class="tv-tv-badge">TV</span>
+      <div class="tv-login-inner">
+        <div class="tv-login-hero">
+          <div class="tv-login-stage" aria-hidden="true">
+            <span class="tv-login-halo"></span>
+            <span class="tv-login-ring tv-login-ring-a"></span>
+            <span class="tv-login-ring tv-login-ring-b"></span>
+            <img class="tv-login-cherub" src="/cherub.png" alt="" draggable="false" />
+            <span class="tv-login-spark tv-spark-a"></span>
+            <span class="tv-login-spark tv-spark-b"></span>
+            <span class="tv-login-spark tv-spark-c"></span>
+          </div>
+          <div class="tv-login-hero-copy">
+            <p class="tv-login-eyebrow">Your music, lifted</p>
+            <h1>Welcome to <span>Divine</span></h1>
+            <p class="tv-login-sub">Playlists, songs, and streams — all in one place.</p>
+          </div>
         </div>
-        <p class="tv-login-tagline">Your music, made for the biggest screen in the house.</p>
-        <div class="tv-login-actions">
-          <button
-            type="button"
-            class="tv-login-btn tv-login-primary tv-focusable"
-            data-tv-default
-            disabled={loggingIn !== ""}
-            onclick={() => startLogin("google")}
-          >
-            <span class="tv-login-btn-icon"><Icon name="google" size={26} /></span>
-            <span class="tv-login-btn-text">
-              <span>Continue with Google</span>
-              <small>YouTube Music, liked songs and playlists</small>
-            </span>
-            <Icon name="chevron-right" size={24} />
-          </button>
-          <button
-            type="button"
-            class="tv-login-btn tv-focusable"
-            disabled={loggingIn !== ""}
-            onclick={() => startLogin("spotify")}
-          >
-            <span class="tv-login-btn-icon"><Icon name="spotify" size={26} /></span>
-            <span class="tv-login-btn-text"><span>Continue with Spotify</span></span>
-            <Icon name="chevron-right" size={24} />
-          </button>
-          <button
-            type="button"
-            class="tv-login-btn tv-focusable"
-            disabled={loggingIn !== ""}
-            onclick={() => startLogin("apple_music")}
-          >
-            <span class="tv-login-btn-icon"><Icon name="music" size={26} /></span>
-            <span class="tv-login-btn-text"><span>Continue with Apple Music</span></span>
-            <Icon name="chevron-right" size={24} />
-          </button>
-          <button type="button" class="tv-login-btn tv-login-guest tv-focusable" onclick={continueAsGuest}>
-            <span class="tv-login-btn-icon"><Icon name="user" size={26} /></span>
-            <span class="tv-login-btn-text">
-              <span>Continue as guest</span>
-              <small>Browse and play without signing in</small>
-            </span>
-            <Icon name="chevron-right" size={24} />
-          </button>
+        <div class="tv-login-panel">
+          <div class="tv-login-actions">
+            <button
+              type="button"
+              class="tv-login-btn tv-login-primary tv-focusable"
+              data-tv-default
+              disabled={loggingIn !== ""}
+              onclick={() => startLogin("google")}
+            >
+              <span class="tv-login-btn-icon"><Icon name="google" size={26} /></span>
+              <span class="tv-login-btn-text">
+                <span>Continue with Google</span>
+                <small>YouTube Music, liked songs and playlists</small>
+              </span>
+              <span class="tv-login-go" aria-hidden="true"><Icon name="chevron-right" size={20} /></span>
+            </button>
+            <button
+              type="button"
+              class="tv-login-btn tv-focusable"
+              disabled={loggingIn !== ""}
+              onclick={() => startLogin("spotify")}
+            >
+              <span class="tv-login-btn-icon"><Icon name="spotify" size={26} /></span>
+              <span class="tv-login-btn-text"><span>Continue with Spotify</span></span>
+              <span class="tv-login-go" aria-hidden="true"><Icon name="chevron-right" size={20} /></span>
+            </button>
+            <button
+              type="button"
+              class="tv-login-btn tv-focusable"
+              disabled={loggingIn !== ""}
+              onclick={() => startLogin("apple_music")}
+            >
+              <span class="tv-login-btn-icon"><Icon name="music" size={26} /></span>
+              <span class="tv-login-btn-text"><span>Continue with Apple Music</span></span>
+              <span class="tv-login-go" aria-hidden="true"><Icon name="chevron-right" size={20} /></span>
+            </button>
+            <button type="button" class="tv-login-btn tv-login-guest tv-focusable" onclick={continueAsGuest}>
+              <span class="tv-login-btn-icon"><Icon name="user" size={26} /></span>
+              <span class="tv-login-btn-text">
+                <span>Continue as guest</span>
+                <small>Browse and play without signing in</small>
+              </span>
+              <span class="tv-login-go" aria-hidden="true"><Icon name="chevron-right" size={20} /></span>
+            </button>
+          </div>
+          {#if tv.loginError}
+            <p class="tv-login-error" role="alert">{tv.loginError}</p>
+          {/if}
+          <p class="tv-login-foot">Spotify · YouTube Music · Apple Music · Local files</p>
+          <p class="tv-login-hint">D-pad to move · OK to choose</p>
         </div>
-        {#if tv.loginError}
-          <p class="tv-login-error" role="alert">{tv.loginError}</p>
-        {/if}
-        <p class="tv-login-hint">D-pad to move · OK to choose . Supported: YouTube Music, Spotify, Apple Music and local files</p>
       </div>
     </section>
   {:else}
-    <header class="tv-topbar">
+    <header class="tv-head">
       <div class="tv-brand" aria-label="Divine">
         <span class="tv-brand-mark"><img src="/cherub.png" alt="" draggable="false" /></span>
-        <span class="tv-brand-word">Divine</span>
+        <span class="tv-brand-copy">
+          <span class="tv-brand-word dot-display">Divine</span>
+          <span class="tv-brand-sub">{greeting()}, {accountLabel()}</span>
+        </span>
       </div>
-      <nav class="tv-nav" aria-label="Main">
-        {#each navItems as item}
-          <button
-            type="button"
-            class="tv-nav-item tv-focusable"
-            class:active={routeInfo.path === item.path}
-            data-tv-default={topLevel && routeInfo.path === item.path ? "" : undefined}
-            onclick={() => navigate(item.path)}
-          >
-            <Icon name={item.icon} size={24} />
-            <span>{item.label}</span>
-          </button>
-        {/each}
-      </nav>
-      <div class="tv-topbar-right">
-        <span class="tv-account">{accountLabel()}</span>
-        <span class="tv-account-avatar" aria-hidden="true">{accountInitial()}</span>
+      <div class="tv-head-right">
+        <span class="tv-account-pill">
+          <span class="tv-account">{accountLabel()}</span>
+          <span class="tv-account-avatar" aria-hidden="true">{accountInitial()}</span>
+        </span>
       </div>
     </header>
+
+    <nav class="tv-nav tv-dock" aria-label="Main">
+      {#each navItems as item}
+        <button
+          type="button"
+          class="tv-nav-item tv-focusable"
+          class:active={routeInfo.path === item.path}
+          aria-current={routeInfo.path === item.path ? "page" : undefined}
+          data-tv-default={topLevel && routeInfo.path === item.path ? "" : undefined}
+          onclick={() => navigate(item.path)}
+        >
+          <span class="tv-nav-glyph"><Icon name={item.icon} size={26} /></span>
+          <span class="tv-nav-label">{item.label}</span>
+        </button>
+      {/each}
+    </nav>
 
     <main class="tv-main" tabindex="-1">
       {#if routeInfo.path === "/home"}
         <section class="tv-page tv-home">
-          <div class="tv-hero">
-            <div>
-              <p class="tv-eyebrow">Divine on the big screen</p>
-              <h1>{greeting()}, {accountLabel()}.</h1>
-              <p class="tv-hero-sub">Pick up where you left off, or find something new.</p>
-            </div>
-            <div class="tv-remote-hint" aria-hidden="true">
-              <span><kbd>◀</kbd><kbd>▲</kbd><kbd>▼</kbd><kbd>▶</kbd></span>
-              <span>Move</span>
-              <kbd>OK</kbd>
-              <span>Select</span>
-              <kbd>Back</kbd>
-              <span>Return</span>
-            </div>
-          </div>
 
           {#if home.loading && !home.loaded}
             <div class="tv-loading" role="status">
@@ -1342,6 +1370,43 @@
                 <div class="tv-empty-actions">
                   <button type="button" class="tv-btn tv-btn-primary tv-focusable" onclick={() => navigate("/search")}>Search music</button>
                   <button type="button" class="tv-btn tv-focusable" onclick={() => loadHome(true)}>Refresh</button>
+                </div>
+              </div>
+            {/if}
+
+            {#if heroTrack}
+              <div class="tv-hero">
+                <button
+                  type="button"
+                  class="tv-hero-card tv-focusable"
+                  onclick={() => playHero(heroTrack)}
+                  aria-label={`${heroEyebrow()}: ${heroTrack.title} by ${heroTrack.artist}`}
+                >
+                  <span class="tv-hero-tint" aria-hidden="true"></span>
+                  <span class="tv-hero-art"><ArtThumb src={heroTrack.thumbnail} size={64} /></span>
+                  <span class="tv-hero-copy">
+                    <span class="tv-hero-eyebrow">{heroEyebrow()}</span>
+                    <span class="tv-hero-title">{heroTrack.title}</span>
+                    <span class="tv-hero-artist">{heroTrack.artist}</span>
+                  </span>
+                  <span class="tv-hero-play" aria-hidden="true">
+                    <Icon name={tv.currentTrack && tv.currentTrack.id === heroTrack.id && tv.isPlaying ? "pause" : "play"} size={30} filled />
+                  </span>
+                </button>
+                <div class="tv-hero-quick">
+                  <button
+                    type="button"
+                    class="tv-quick-btn tv-focusable"
+                    onclick={() => shufflePlay(home.recents.length ? home.recents : home.discover)}
+                    disabled={!home.recents.length && !home.discover.length}
+                  >
+                    <Icon name="shuffle" size={24} />
+                    <span>Shuffle</span>
+                  </button>
+                  <button type="button" class="tv-quick-btn tv-focusable" onclick={() => navigate("/search")}>
+                    <Icon name="search" size={24} />
+                    <span>Search</span>
+                  </button>
                 </div>
               </div>
             {/if}
@@ -1683,92 +1748,30 @@
         </section>
       {:else if routeInfo.path === "/settings"}
         <section class="tv-page tv-settings">
-          <div class="tv-page-head">
-            <div>
-              <p class="tv-eyebrow">System</p>
-              <h1>Settings</h1>
-              <p class="tv-page-sub">Tune Divine for your living room.</p>
+          <div class="tv-settings-host">
+            <SettingsView reducedMotion={tv.reducedMotion} onReducedMotionChange={(v) => setReducedMotion(v)} />
+          </div>
+          <div class="tv-settings-tv-only">
+            <div class="tv-setting-row">
+              <div>
+                <p class="tv-setting-strong">Keep screen awake</p>
+                <p class="tv-setting-muted">Prevent the TV from sleeping while Divine is open.</p>
+              </div>
+              <button type="button" class="tv-toggle tv-focusable" class:on={keepScreenOn} aria-pressed={keepScreenOn} onclick={toggleKeepScreenOn}>
+                {keepScreenOn ? "On" : "Off"}
+              </button>
+            </div>
+            <div class="tv-setting-row">
+              <div>
+                <p class="tv-setting-strong">Exit Divine</p>
+                <p class="tv-setting-muted">Close the app and return to the TV home screen.</p>
+              </div>
+              <button type="button" class="tv-btn tv-btn-quiet tv-focusable" onclick={() => void openExitConfirm()}>
+                <Icon name="close" size={20} />
+                Exit Divine
+              </button>
             </div>
           </div>
-          <div class="tv-settings-grid">
-            <section class="tv-setting-card">
-              <h2>Account</h2>
-              <div class="tv-account-row">
-                <span class="tv-account-avatar tv-account-avatar-lg">{accountInitial()}</span>
-                <div>
-                  <p class="tv-setting-strong">{accountLabel()}</p>
-                  <p class="tv-setting-muted">{tv.authenticated ? "Signed in" : "Listening as guest"}</p>
-                </div>
-              </div>
-              {#if tv.youtubeAccountEmail}
-                <p class="tv-setting-muted">{tv.youtubeAccountEmail}</p>
-              {/if}
-              <div class="tv-provider-pills">
-                <span class:connected={tv.googleConnected}>YouTube Music</span>
-                <span class:connected={tv.spotifyConnected}>Spotify</span>
-                <span class:connected={tv.appleMusicConnected}>Apple Music</span>
-              </div>
-              <div class="tv-setting-actions">
-                <button type="button" class="tv-btn tv-focusable" onclick={() => void syncNow()} disabled={syncing || !tv.authenticated}>
-                  <Icon name="sync" size={20} />
-                  {syncing ? "Syncing..." : "Sync now"}
-                </button>
-                {#if tv.authenticated}
-                  <button type="button" class="tv-btn tv-btn-danger tv-focusable" onclick={() => void signOut()}>Sign out</button>
-                {:else}
-                  <button type="button" class="tv-btn tv-btn-primary tv-focusable" onclick={() => setRoute("/login")}>Sign in</button>
-                {/if}
-              </div>
-            </section>
-
-            <section class="tv-setting-card">
-              <h2>Appearance</h2>
-              <div class="tv-setting-block">
-                <p class="tv-setting-strong">Theme</p>
-                <p class="tv-setting-muted">Match the room or lock in dark mode for late-night listening.</p>
-                <div class="tv-segmented" role="group" aria-label="Theme mode">
-                  <button type="button" class="tv-seg tv-focusable" class:active={themeMode === "system"} onclick={() => void setThemeMode("system")}><Icon name="moon" size={19} /> System</button>
-                  <button type="button" class="tv-seg tv-focusable" class:active={themeMode === "dark"} onclick={() => void setThemeMode("dark")}><Icon name="moon" size={19} filled /> Dark</button>
-                  <button type="button" class="tv-seg tv-focusable" class:active={themeMode === "light"} onclick={() => void setThemeMode("light")}><Icon name="info" size={19} /> Light</button>
-                </div>
-              </div>
-              <div class="tv-setting-row">
-                <div>
-                  <p class="tv-setting-strong">Reduce motion</p>
-                  <p class="tv-setting-muted">Calmer transitions and animations.</p>
-                </div>
-                <button type="button" class="tv-toggle tv-focusable" class:on={tv.reducedMotion} aria-pressed={tv.reducedMotion} onclick={() => void toggleReducedMotion()}>
-                  {tv.reducedMotion ? "On" : "Off"}
-                </button>
-              </div>
-              <div class="tv-setting-row">
-                <div>
-                  <p class="tv-setting-strong">Keep screen awake</p>
-                  <p class="tv-setting-muted">Prevent the TV from sleeping while Divine is open.</p>
-                </div>
-                <button type="button" class="tv-toggle tv-focusable" class:on={keepScreenOn} aria-pressed={keepScreenOn} onclick={toggleKeepScreenOn}>
-                  {keepScreenOn ? "On" : "Off"}
-                </button>
-              </div>
-            </section>
-
-            <section class="tv-setting-card">
-              <h2>Android TV</h2>
-              <p class="tv-setting-muted">Dedicated 10-foot layout and remote controls. Use the D-pad to move, OK to select, Back to return and the Play/Pause key to control music from anywhere.</p>
-              <div class="tv-celebration-list">
-                <span><Icon name="play" size={18} /> Play / Pause remote key</span>
-                <span><Icon name="skip-forward" size={18} /> Next / Previous remote keys</span>
-                <span><Icon name="search" size={18} /> Search key opens the keyboard</span>
-              </div>
-              <div class="tv-setting-actions">
-                <button type="button" class="tv-btn tv-btn-quiet tv-focusable" onclick={() => void openExitConfirm()}>
-                  <Icon name="close" size={20} />
-                  Exit Divine
-                </button>
-              </div>
-            </section>
-          </div>
-          <p class="tv-remote-help">D-pad move · OK select · Back return · Play/Pause music · Rewind / Fast-forward skip 15s</p>
         </section>
       {:else}
         <section class="tv-page">
@@ -1823,155 +1826,7 @@
 
   {#if playerOpen && tv.currentTrack}
     <div class="tv-player-layer" data-tv-modal role="dialog" aria-modal="true" aria-label="Now playing">
-      <div class="tv-player-bg" aria-hidden="true">
-        {#if tv.currentTrack.thumbnail}
-          <img src={tv.currentTrack.thumbnail} alt="" draggable="false" />
-        {/if}
-      </div>
-      <div class="tv-player">
-        <button type="button" class="tv-player-close tv-focusable" onclick={() => void closePlayer()} aria-label="Close now playing">
-          <Icon name="chevron-down" size={28} />
-        </button>
-
-        <div class="tv-player-art-col">
-          <div class="tv-player-art">
-            <ArtThumb src={tv.currentTrack.thumbnail} size={64} />
-          </div>
-          <p class="tv-player-source">{tv.currentTrack.source.replace(/_/g, " ")}</p>
-        </div>
-
-        <div class="tv-player-info">
-          <p class="tv-eyebrow">Now playing</p>
-          <h1 class="tv-player-title">{tv.currentTrack.title}</h1>
-          <p class="tv-player-artist">
-            {tv.currentTrack.artist}
-            {#if tv.currentTrack.album}<span> · {tv.currentTrack.album}</span>{/if}
-          </p>
-
-          <div class="tv-progress">
-            <div class="tv-progress-bar" aria-hidden="true">
-              <div class="tv-progress-fill" style={`width:${progressPercent()}%`}></div>
-            </div>
-            <div class="tv-progress-times">
-              <span>{formatTime(tv.positionMs)}</span>
-              <span>{formatTime(tv.durationMs || tv.currentTrack.duration_ms)}</span>
-            </div>
-          </div>
-
-          <div class="tv-player-controls">
-            <button type="button" class="tv-pc tv-focusable" onclick={() => skipQueue(-1)} aria-label="Previous track">
-              <Icon name="skip-back" size={26} />
-            </button>
-            <button type="button" class="tv-pc tv-focusable" onclick={() => seekRelative(-10000)} aria-label="Back 10 seconds">
-              <Icon name="chevron-left" size={24} />
-              <span class="tv-pc-caption">10s</span>
-            </button>
-            <button
-              type="button"
-              class="tv-pc tv-pc-main tv-focusable"
-              data-tv-default
-              onclick={togglePlay}
-              aria-label={tv.isPlaying ? "Pause" : "Play"}
-            >
-              <Icon name={tv.isPlaying ? "pause" : "play"} size={34} />
-            </button>
-            <button type="button" class="tv-pc tv-focusable" onclick={() => seekRelative(10000)} aria-label="Forward 10 seconds">
-              <Icon name="chevron-right" size={24} />
-              <span class="tv-pc-caption">10s</span>
-            </button>
-            <button type="button" class="tv-pc tv-focusable" onclick={() => skipQueue(1)} aria-label="Next track">
-              <Icon name="skip-forward" size={26} />
-            </button>
-          </div>
-
-          <div class="tv-player-controls tv-player-controls-secondary">
-            <button
-              type="button"
-              class="tv-pc-soft tv-focusable"
-              class:active={tv.shuffle}
-              onclick={() => setShuffle(!tv.shuffle)}
-              aria-pressed={tv.shuffle}
-            >
-              <Icon name="shuffle" size={20} />
-              <span>Shuffle</span>
-            </button>
-            <button
-              type="button"
-              class="tv-pc-soft tv-focusable"
-              class:active={tv.repeat !== "off"}
-              onclick={() => cycleRepeat()}
-              aria-label={repeatLabel()}
-            >
-              <Icon name={tv.repeat === "one" ? "repeat-one" : "repeat"} size={20} />
-              <span>{tv.repeat === "one" ? "Repeat 1" : tv.repeat === "all" ? "Repeat all" : "Repeat"}</span>
-            </button>
-            <button
-              type="button"
-              class="tv-pc-soft tv-focusable"
-              class:active={isLiked(tv.currentTrack)}
-              onclick={() => void toggleLikeCurrent()}
-              aria-pressed={isLiked(tv.currentTrack)}
-            >
-              <Icon name="heart" size={20} filled={isLiked(tv.currentTrack)} />
-              <span>{isLiked(tv.currentTrack) ? "Liked" : "Like"}</span>
-            </button>
-            <button type="button" class="tv-pc-soft tv-focusable" onclick={() => stopPlaybackNow()}>
-              <Icon name="stop" size={18} />
-              <span>Stop</span>
-            </button>
-          </div>
-
-          <div class="tv-volume-row">
-            <button type="button" class="tv-pc tv-pc-small tv-focusable" onclick={() => changeVolume(-0.1)} aria-label="Volume down">
-              <Icon name="volume" size={20} />
-              <span aria-hidden="true">−</span>
-            </button>
-            <div class="tv-volume-bar" aria-hidden="true">
-              <div class="tv-volume-fill" style={`width:${Math.round(Math.max(0, Math.min(1, tv.volume)) * 100)}%`}></div>
-            </div>
-            <span class="tv-volume-value">{Math.round(tv.volume * 100)}%</span>
-            <button type="button" class="tv-pc tv-pc-small tv-focusable" onclick={() => changeVolume(0.1)} aria-label="Volume up">
-              <Icon name="volume" size={20} />
-              <span aria-hidden="true">+</span>
-            </button>
-          </div>
-        </div>
-
-        <aside class="tv-queue" aria-label="Queue">
-          <div class="tv-queue-head">
-            <h2>Up next</h2>
-            <span>{tv.queue.length} {tv.queue.length === 1 ? "track" : "tracks"}</span>
-          </div>
-          {#if tv.queue.length === 0}
-            <p class="tv-queue-empty">Nothing queued yet.</p>
-          {:else}
-            <div class="tv-queue-list">
-              {#each tv.queue as queued, idx (queued.id + ":" + idx)}
-                <button
-                  type="button"
-                  class="tv-queue-item tv-focusable"
-                  class:current={idx === tv.queueIndex}
-                  onclick={() => {
-                    if (tv.queueIndex !== idx) selectQueueIndex(idx);
-                    playNow(queued, tv.queue.slice(), idx, appState.queueSource ?? undefined).catch(() => {});
-                  }}
-                >
-                  <span class="tv-queue-art"><ArtThumb src={queued.thumbnail} size={18} /></span>
-                  <span class="tv-queue-text">
-                    <span class="tv-queue-title">{queued.title}</span>
-                    <span class="tv-queue-artist">{queued.artist}</span>
-                  </span>
-                  {#if idx === tv.queueIndex && tv.isPlaying}
-                    <span class="tv-queue-playing" aria-label="Playing"><Icon name="volume" size={17} /></span>
-                  {:else}
-                    <span class="tv-queue-dur">{formatTime(queued.duration_ms)}</span>
-                  {/if}
-                </button>
-              {/each}
-            </div>
-          {/if}
-        </aside>
-      </div>
+      <PlayerView reducedMotion={tv.reducedMotion} visible={playerOpen} onClose={() => void closePlayer()} />
     </div>
   {/if}
 
