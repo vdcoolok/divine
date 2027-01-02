@@ -459,7 +459,7 @@ artifact_exists() {
   local target="$1"
   case "$target" in
     android)
-      [ -f "$DIST/divine-android.apk" ] && [ -f "$ROOT/src-tauri/gen/android/app/build.gradle.kts" ]
+      [ -f "$DIST/Divine-Android-TV.apk" ] && [ -f "$ROOT/src-tauri/gen/android/app/build.gradle.kts" ]
       ;;
     linux)
       local has_appimage=0 has_deb=0 f
@@ -816,9 +816,9 @@ PY
     --ks "$keystore" \
     --ks-pass pass:android \
     --key-pass pass:android \
-    --out "$DIST/divine-android.apk" \
+    --out "$DIST/Divine-Android-TV.apk" \
     "$LOGDIR/divine-aligned.apk"
-  ls -lh "$DIST/divine-android.apk"
+  ls -lh "$DIST/Divine-Android-TV.apk"
 }
 
 build_linux() {
