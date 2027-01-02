@@ -66,7 +66,7 @@
   import PlayerView from "../lib/components/PlayerView.svelte";
   import SettingsView from "../lib/components/SettingsView.svelte";
   import TvKeyboard from "./TvKeyboard.svelte";
-  import { activeScope, focusDefault, focusElement, moveFocus, restoreFocus } from "./focus.ts";
+  import { activeScope, focusDefault, focusElement, installFocusWatcher, moveFocus, restoreFocus } from "./focus.ts";
 
   const KEY = {
     UP: 19,
@@ -256,6 +256,7 @@
   let focusBeforeExit: HTMLElement | null = null;
   let lastRouteForFocus = "";
   let detailFocusKey = "";
+  let homeFocusKey = "";
 
   function showToast(message: string) {
     toast = message;
@@ -330,7 +331,9 @@
   function playTrack(track: DivineTrack, list?: DivineTrack[], index?: number) {
     const queue = list && list.length ? list.slice() : [track];
     const start = typeof index === "number" && index >= 0 ? index : Math.max(0, queue.findIndex((t) => t.id === track.id));
-    playNow(track, queue, start).catch(() => showToast("Couldn't start that track"));
+    return playNow(track, queue, start).catch(() => {
+      showToast("Couldn't start that track");
+    });
   }
 
   function playAll(tracks: DivineTrack[]) {
@@ -767,15 +770,6 @@
       return;
     }
     if (code === KEY.DOWN) {
-      if (
-        activeNow instanceof HTMLElement &&
-        activeNow.classList.contains("tv-nav-item") &&
-        activeNow.classList.contains("active") &&
-        routeInfo.path === "/home"
-      ) {
-        const firstCard = document.querySelector<HTMLElement>(".tv-home .tv-card");
-        if (firstCard && focusElement(firstCard)) return;
-      }
       moveFocus("down");
       return;
     }
@@ -927,6 +921,7 @@
 
   $effect(() => {
     const raw = tv.route;
+    if (parseRoute(raw).path !== "/home") homeFocusKey = "";
     if (raw === lastRouteForFocus) return;
     lastRouteForFocus = raw;
     const info = parseRoute(raw);
@@ -945,6 +940,26 @@
       if (parseRoute(raw).path === "/settings") {
         const tab = document.querySelector<HTMLElement>(".tv-settings-host .settings-tab.active");
         if (tab && focusElement(tab)) return;
+      }
+      focusDefault();
+    });
+  });
+
+  $effect(() => {
+    const raw = tv.route;
+    if (parseRoute(raw).path !== "/home" || !home.loaded) return;
+    if (homeFocusKey === raw) return;
+    homeFocusKey = raw;
+    void tick().then(() => {
+      const active = document.activeElement;
+      if (
+        active instanceof HTMLElement &&
+        active !== document.body &&
+        active.isConnected &&
+        !!active.closest(".tv-main") &&
+        !active.closest("[inert]")
+      ) {
+        return;
       }
       focusDefault();
     });
@@ -988,6 +1003,7 @@
   });
 
   onMount(() => {
+    const stopFocusWatcher = installFocusWatcher();
     syncFromState();
     const offState = onStateChange(syncFromState);
     initPlayer();
@@ -1083,6 +1099,7 @@
     return () => {
       alive = false;
       clearTimeout(authTimer);
+      stopFocusWatcher();
       offState();
       window.removeEventListener("divine:sync-finished", onSyncFinished);
       window.removeEventListener("divine:likes-changed", onSyncFinished);
@@ -1120,14 +1137,24 @@
     tv.currentTrack ?? home.recents[0] ?? home.discover[0] ?? null,
   );
 
-  function playHero(track: DivineTrack) {
+  async function playHero(track: DivineTrack) {
     if (tv.currentTrack && tv.currentTrack.id === track.id) {
-      void openPlayer();
+      await openPlayer();
       return;
     }
-    const list = home.recents.length ? home.recents : [track];
+    const list = home.recents.some((item) => item.id === track.id)
+      ? home.recents
+      : home.discover.some((item) => item.id === track.id)
+        ? home.discover
+        : [track];
     const index = Math.max(0, list.findIndex((item) => item.id === track.id));
-    playTrack(track, list, index);
+    try {
+      await playNow(track, list.slice(), index);
+    } catch {
+      showToast("Couldn't start that track");
+      return;
+    }
+    await openPlayer();
   }
 
   function heroEyebrow() {
@@ -1379,7 +1406,8 @@
                 <button
                   type="button"
                   class="tv-hero-card tv-focusable"
-                  onclick={() => playHero(heroTrack)}
+                  data-tv-default
+                  onclick={() => void playHero(heroTrack)}
                   aria-label={`${heroEyebrow()}: ${heroTrack.title} by ${heroTrack.artist}`}
                 >
                   <span class="tv-hero-tint" aria-hidden="true"></span>
@@ -1391,6 +1419,9 @@
                   </span>
                   <span class="tv-hero-play" aria-hidden="true">
                     <Icon name={tv.currentTrack && tv.currentTrack.id === heroTrack.id && tv.isPlaying ? "pause" : "play"} size={30} filled />
+                  </span>
+                  <span class="tv-hero-hint" aria-hidden="true">
+                    {tv.currentTrack && tv.currentTrack.id === heroTrack.id ? "Press OK to open player" : "Press OK to play"}
                   </span>
                 </button>
                 <div class="tv-hero-quick">
@@ -1796,17 +1827,20 @@
             <span class="tv-mini-title">{tv.currentTrack.title}</span>
             <span class="tv-mini-artist">{tv.currentTrack.artist}</span>
           </span>
-          <span class="tv-mini-open-hint">Now playing <Icon name="chevron-up" size={18} /></span>
+          <span class="tv-mini-open-hint">OK to open player <Icon name="chevron-up" size={18} /></span>
         </button>
         <div class="tv-mini-controls">
           <button type="button" class="tv-mini-btn tv-focusable" onclick={() => skipQueue(-1)} aria-label="Previous track">
             <Icon name="skip-back" size={22} />
+            <span class="tv-mini-btn-label">Previous</span>
           </button>
           <button type="button" class="tv-mini-btn tv-mini-play tv-focusable" onclick={togglePlay} aria-label={tv.isPlaying ? "Pause" : "Play"}>
             <Icon name={tv.isPlaying ? "pause" : "play"} size={24} />
+            <span class="tv-mini-btn-label">{tv.isPlaying ? "Pause" : "Play"}</span>
           </button>
           <button type="button" class="tv-mini-btn tv-focusable" onclick={() => skipQueue(1)} aria-label="Next track">
             <Icon name="skip-forward" size={22} />
+            <span class="tv-mini-btn-label">Next</span>
           </button>
         </div>
       </footer>

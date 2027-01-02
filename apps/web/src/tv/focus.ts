@@ -1,6 +1,14 @@
 const FOCUSABLE =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]):not([role="tabpanel"])';
 
+const DOCK_SELECTOR = ".tv-nav.tv-dock";
+const MINIBAR_SELECTOR = ".tv-minibar";
+const MINI_MAIN_SELECTOR = ".tv-mini-main";
+const CONTENT_SELECTOR = ".tv-main";
+
+let lastContentFocus: HTMLElement | null = null;
+let lastDockFocus: HTMLElement | null = null;
+
 function isVisible(el: HTMLElement): boolean {
   const rect = el.getBoundingClientRect();
   if (rect.width < 2 || rect.height < 2) return false;
@@ -8,6 +16,38 @@ function isVisible(el: HTMLElement): boolean {
   if (el.closest("[inert]")) return false;
   const style = window.getComputedStyle(el);
   return style.visibility !== "hidden" && style.display !== "none" && style.opacity !== "0";
+}
+
+function inDock(el: HTMLElement | null): boolean {
+  return !!el?.closest(DOCK_SELECTOR);
+}
+
+function inMiniBar(el: HTMLElement | null): boolean {
+  return !!el?.closest(MINIBAR_SELECTOR);
+}
+
+function rememberFocus(el: HTMLElement) {
+  if (inDock(el)) {
+    lastDockFocus = el;
+    return;
+  }
+  if (inMiniBar(el)) return;
+  if (el.closest(CONTENT_SELECTOR)) lastContentFocus = el;
+}
+
+export function installFocusWatcher(): () => void {
+  const onFocusIn = (event: FocusEvent) => {
+    const el = event.target;
+    if (!(el instanceof HTMLElement)) return;
+    for (const node of Array.from(document.querySelectorAll<HTMLElement>(".tv-focused"))) {
+      if (node !== el) node.classList.remove("tv-focused");
+    }
+    if (el === document.body) return;
+    el.classList.add("tv-focused");
+    rememberFocus(el);
+  };
+  document.addEventListener("focusin", onFocusIn, true);
+  return () => document.removeEventListener("focusin", onFocusIn, true);
 }
 
 export function activeScope(): ParentNode {
@@ -29,10 +69,18 @@ export function getFocusables(scope: ParentNode = activeScope()): HTMLElement[] 
 
 export function focusElement(el: HTMLElement | null | undefined, options?: { scroll?: boolean }) {
   if (!el) return false;
+  for (const node of Array.from(document.querySelectorAll<HTMLElement>(".tv-focused"))) {
+    if (node !== el) node.classList.remove("tv-focused");
+  }
   try {
     el.focus({ preventScroll: true });
   } catch {
     el.focus();
+  }
+  const focused = document.activeElement === el;
+  if (focused) {
+    el.classList.add("tv-focused");
+    rememberFocus(el);
   }
   const scroll = options?.scroll !== false;
   if (scroll) {
@@ -40,7 +88,7 @@ export function focusElement(el: HTMLElement | null | undefined, options?: { scr
       el.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "auto" });
     } catch {}
   }
-  return document.activeElement === el;
+  return focused;
 }
 
 export function focusDefault(scope: ParentNode = activeScope()) {
@@ -59,6 +107,16 @@ export function focusDefault(scope: ParentNode = activeScope()) {
     focusElement(marked);
     return;
   }
+  const main = container.matches?.(CONTENT_SELECTOR)
+    ? container
+    : container.querySelector<HTMLElement>(CONTENT_SELECTOR);
+  if (main) {
+    const mainItems = getFocusables(main);
+    if (mainItems.length > 0) {
+      focusElement(mainItems[0]);
+      return;
+    }
+  }
   const items = getFocusables(scope);
   focusElement(items[0] ?? null);
 }
@@ -73,6 +131,78 @@ export function restoreFocus(el: HTMLElement | null | undefined) {
 
 export type NavDir = "up" | "down" | "left" | "right";
 
+function overlap1d(aStart: number, aEnd: number, bStart: number, bEnd: number): number {
+  return Math.max(0, Math.min(aEnd, bEnd) - Math.max(aStart, bStart));
+}
+
+function pickInBand(
+  current: HTMLElement,
+  pool: HTMLElement[],
+  dir: NavDir,
+  banded: boolean,
+): HTMLElement | null {
+  const cr = current.getBoundingClientRect();
+  const cx = cr.left + cr.width / 2;
+  const cy = cr.top + cr.height / 2;
+  const horizontal = dir === "left" || dir === "right";
+  const sign = dir === "right" || dir === "down" ? 1 : -1;
+  let best: HTMLElement | null = null;
+  let bestScore = Infinity;
+
+  for (const item of pool) {
+    const rect = item.getBoundingClientRect();
+    const ix = rect.left + rect.width / 2;
+    const iy = rect.top + rect.height / 2;
+    const dx = ix - cx;
+    const dy = iy - cy;
+    const primary = horizontal ? dx : dy;
+    if (primary * sign <= 2) continue;
+
+    const perpendicular = horizontal ? dy : dx;
+    const overlap = horizontal
+      ? overlap1d(cr.top, cr.bottom, rect.top, rect.bottom)
+      : overlap1d(cr.left, cr.right, rect.left, rect.right);
+    const minSide = Math.max(
+      1,
+      horizontal ? Math.min(cr.height, rect.height) : Math.min(cr.width, rect.width),
+    );
+    const overlapRatio = Math.min(1, overlap / minSide);
+
+    if (banded) {
+      const sameBand = overlapRatio >= 0.18 || Math.abs(perpendicular) <= minSide * 0.5;
+      if (!sameBand) continue;
+    }
+
+    const score =
+      Math.abs(primary) +
+      Math.abs(perpendicular) * (banded ? (overlapRatio > 0 ? 0.45 : 2.2) : 1.15) -
+      overlapRatio * Math.min(140, Math.abs(primary) * 0.2);
+    if (score < bestScore) {
+      bestScore = score;
+      best = item;
+    }
+  }
+  return best;
+}
+
+function contentFallback(scope: ParentNode, items: HTMLElement[]): HTMLElement | null {
+  if (
+    lastContentFocus &&
+    lastContentFocus.isConnected &&
+    scope.contains(lastContentFocus) &&
+    isVisible(lastContentFocus) &&
+    !inDock(lastContentFocus) &&
+    !inMiniBar(lastContentFocus)
+  ) {
+    return lastContentFocus;
+  }
+  const content = items.filter(
+    (el) => !inDock(el) && !inMiniBar(el) && (el.closest(CONTENT_SELECTOR) || !el.closest(DOCK_SELECTOR)),
+  );
+  if (content.length > 0) return content[0];
+  return null;
+}
+
 export function moveFocus(dir: NavDir, options?: { scope?: ParentNode; from?: HTMLElement | null }) {
   const scope = options?.scope ?? activeScope();
   const items = getFocusables(scope);
@@ -86,57 +216,65 @@ export function moveFocus(dir: NavDir, options?: { scope?: ParentNode; from?: HT
     focusElement(items[0]);
     return true;
   }
-  const cr = current.getBoundingClientRect();
-  const cx = cr.left + cr.width / 2;
-  const cy = cr.top + cr.height / 2;
-  const horizontal = dir === "left" || dir === "right";
-  const sign = dir === "right" || dir === "down" ? 1 : -1;
 
-  let best: HTMLElement | null = null;
-  let bestScore = Infinity;
+  const dockItems = items.filter((el) => inDock(el));
+  const miniItems = items.filter((el) => inMiniBar(el));
+  const miniMain = miniItems.find((el) => el.matches(MINI_MAIN_SELECTOR)) ?? miniItems[0] ?? null;
 
-  for (const item of items) {
-    if (item === current) continue;
-    const rect = item.getBoundingClientRect();
-    const ix = rect.left + rect.width / 2;
-    const iy = rect.top + rect.height / 2;
-    const dx = ix - cx;
-    const dy = iy - cy;
-    const primary = horizontal ? dx : dy;
-    if (primary * sign <= 2) continue;
-
-    const perpendicular = horizontal ? dy : dx;
-    let overlap = 0;
-    if (horizontal) {
-      const top = Math.max(cr.top, rect.top);
-      const bottom = Math.min(cr.bottom, rect.bottom);
-      overlap = Math.max(0, bottom - top);
-    } else {
-      const left = Math.max(cr.left, rect.left);
-      const right = Math.min(cr.right, rect.right);
-      overlap = Math.max(0, right - left);
+  if (inDock(current)) {
+    if (dir === "up" || dir === "down") {
+      const idx = dockItems.indexOf(current);
+      if (idx < 0) return false;
+      const nextIdx = dir === "down" ? Math.min(dockItems.length - 1, idx + 1) : Math.max(0, idx - 1);
+      if (nextIdx === idx) return false;
+      return focusElement(dockItems[nextIdx], { scroll: false });
     }
-
-    const axisSize = horizontal ? cr.height : cr.width;
-    const overlapRatio = axisSize > 0 ? Math.min(1, overlap / Math.max(1, Math.min(axisSize, horizontal ? rect.height : rect.width))) : 0;
-
-    // Strongly prefer candidates aligned with the current item. Without overlap, penalize
-    // lateral drift so D-pad right stays inside the current row instead of jumping to a
-    // far-away control in another column.
-    const score =
-      Math.abs(primary) +
-      Math.abs(perpendicular) * (overlapRatio > 0 ? 2.2 : 5.5) -
-      overlapRatio * 90;
-
-    if (score < bestScore) {
-      bestScore = score;
-      best = item;
+    if (dir === "left") {
+      const target = contentFallback(scope, items);
+      if (target) return focusElement(target);
+      return false;
     }
+    return false;
   }
 
-  if (!best) return false;
-  focusElement(best);
-  return true;
+  if (inMiniBar(current)) {
+    if (dir === "left" || dir === "right") {
+      const idx = miniItems.indexOf(current);
+      if (idx < 0) return false;
+      const nextIdx = dir === "right" ? Math.min(miniItems.length - 1, idx + 1) : Math.max(0, idx - 1);
+      if (nextIdx === idx) return false;
+      return focusElement(miniItems[nextIdx], { scroll: false });
+    }
+    if (dir === "up") {
+      const target = contentFallback(scope, items);
+      if (target) return focusElement(target);
+      return false;
+    }
+    return false;
+  }
+
+  const pool = items.filter((el) => el !== current && !inDock(el) && !inMiniBar(el));
+  const banded = pickInBand(current, pool, dir, true);
+  if (banded) return focusElement(banded);
+
+  if (dir === "right" && dockItems.length > 0) {
+    const preferred =
+      lastDockFocus && dockItems.includes(lastDockFocus)
+        ? lastDockFocus
+        : dockItems.find((el) => el.classList.contains("active")) ?? dockItems[0];
+    return focusElement(preferred, { scroll: false });
+  }
+
+  if (dir === "down" && miniMain) {
+    return focusElement(miniMain, { scroll: false });
+  }
+
+  if (dir === "up" || dir === "down") {
+    const loose = pickInBand(current, pool, dir, false);
+    if (loose) return focusElement(loose);
+  }
+
+  return false;
 }
 
 export function focusByData(attr: string, scope: ParentNode = activeScope()): boolean {
